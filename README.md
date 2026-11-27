@@ -1,5 +1,7 @@
 # Swedish Truck Load Simulator
 
+[![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
+
 Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
 lastbilar. Version **0.1.1** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
 
@@ -9,9 +11,11 @@ lastbilar. Version **0.1.1** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pall
 
 ## Starta
 
-Krav: Node.js ≥ 20.
+Krav: Node.js ≥ 20 och Git.
 
 ```bash
+git clone https://github.com/johanjohansson790-droid/swedish-truck-load-simulator.git
+cd swedish-truck-load-simulator
 npm install
 npm run dev        # utvecklingsserver, http://localhost:5173
 npm test           # alla automatiska tester
