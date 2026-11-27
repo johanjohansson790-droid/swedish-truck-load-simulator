@@ -124,7 +124,7 @@ export function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.1.0</small>
+          Lastsimulator<small>v0.1.1</small>
         </div>
         <select
           value={vehicle.id}

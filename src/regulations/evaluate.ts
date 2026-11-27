@@ -8,9 +8,8 @@ import type { VehicleProfile } from '../vehicles/types';
 import {
   ADVISORY_DEFAULTS,
   AXLE_LIMITS,
-  BK4_USES_BK1_AS_LOWER_BOUND,
   BOGIE_BANDS,
-  GROSS_TABLES,
+  grossTableLimit,
   MOTOR_VEHICLE_AXLE_COUNT_CAP,
   RAISED_CONDITION_TEXT,
   TRIPLE_BANDS,
@@ -90,21 +89,30 @@ const add = (r: Range[], f = 1): Range => ({
   high: r.reduce((s, x) => s + x.high, 0) * f,
 });
 
-/** Villkor för förhöjd gräns: dubbelmontage+luftfjädring på drivaxel, eller drivaxel ≤ 9,5 t. Tre-värd logik. */
-export function raisedCondition(v: VehicleProfile, lifted: string[], loads: Record<string, Range>): boolean | null {
+/**
+ * Villkor för förhöjd gräns (TrF 4 kap. 12 § 2 d, bilaga 1 d och g), tre-värd logik:
+ *   (A) drivaxeln har dubbelmonterade hjul OCH luftfjädring (eller likvärdig), ELLER
+ *   (B) varje drivaxel har dubbelmonterade hjul OCH ingen axel i `scope` överstiger 9,5 t.
+ * scope = boggins axlar för boggitryck, fordonets alla axlar för bruttovikt.
+ */
+export function raisedCondition(
+  v: VehicleProfile,
+  lifted: string[],
+  loads: Record<string, Range>,
+  scope?: string[],
+): boolean | null {
   const drive = v.axles.filter((a) => a.driven && !lifted.includes(a.id));
   if (drive.length === 0) return false;
-  const twinAir: boolean | null = drive.every((a) => a.twinTyres === true && a.airSuspension === true)
-    ? true
-    : drive.some((a) => a.twinTyres === false || a.airSuspension === false)
-      ? false
-      : null;
-  const maxHigh = Math.max(...drive.map((a) => loads[a.id]!.high));
-  const maxNom = Math.max(...drive.map((a) => loads[a.id]!.nominal));
+  const and = (x: boolean | null, y: boolean | null): boolean | null => (x === false || y === false ? false : x === true && y === true ? true : null);
+  const or = (x: boolean | null, y: boolean | null): boolean | null => (x === true || y === true ? true : x === false && y === false ? false : null);
+  const allTrue = (vals: (boolean | null)[]): boolean | null => (vals.some((x) => x === false) ? false : vals.every((x) => x === true) ? true : null);
+  const twin = allTrue(drive.map((a) => a.twinTyres));
+  const air = allTrue(drive.map((a) => a.airSuspension));
+  const ids = (scope ?? v.axles.map((a) => a.id)).filter((id) => !lifted.includes(id));
+  const maxHigh = Math.max(...ids.map((id) => loads[id]!.high));
+  const maxNom = Math.max(...ids.map((id) => loads[id]!.nominal));
   const light: boolean | null = maxHigh <= 9500 ? true : maxNom > 9500 ? false : null;
-  if (twinAir === true || light === true) return true;
-  if (twinAir === false && light === false) return false;
-  return null;
+  return or(and(twin, air), and(twin, light));
 }
 
 function limitWithCondition(
@@ -137,7 +145,7 @@ export function evaluate(inp: EvalInput): Evaluation {
   const { vehicle: v, roadClass: bk, lifted } = inp;
   const checks: Check[] = [];
   const active = v.axles.filter((a) => !lifted.includes(a.id));
-  const cond = raisedCondition(v, lifted, inp.axleLoads);
+  const condGross = raisedCondition(v, lifted, inp.axleLoads);
   const t = (kg: number) => `${(kg / 1000).toLocaleString('sv-SE', { maximumFractionDigits: 2 })} t`;
 
   if (!inp.physicallyValid) {
@@ -180,6 +188,7 @@ export function evaluate(inp: EvalInput): Evaluation {
     const band = findBand(bands, spacing);
     const kind = ax.length === 2 ? 'Boggitryck' : ax.length === 3 ? 'Trippelaxeltryck' : 'Axelgruppstryck';
     const base = band ? band.limit[bk] : null;
+    const cond = raisedCondition(v, lifted, inp.axleLoads, ax.map((a) => a.id));
     const r = limitWithCondition(base, band?.raised?.[bk], cond, val, wf);
     checks.push({
       id: `legal.group.${g.id}`,
@@ -196,17 +205,8 @@ export function evaluate(inp: EvalInput): Evaluation {
 
   // --- Juridiskt: bruttovikt ---
   const distance = (active[active.length - 1]!.position_mm - active[0]!.position_mm) / 1000;
-  const tableFor = (c: RoadClass) => findBand(GROSS_TABLES[c], distance)?.limit[c] ?? null;
-  let tableLimit = tableFor(bk);
-  let tableSource: RuleSource | string | undefined = findBand(GROSS_TABLES[bk], distance)?.source;
-  if (tableLimit === null && bk === 'BK4' && BK4_USES_BK1_AS_LOWER_BOUND) {
-    tableLimit = tableFor('BK1');
-    tableSource = {
-      verification: 'derived',
-      ref: 'BK1-tabellen används som konservativ undre gräns för BK4 (BK4-tabell saknas i regeldatat)',
-    };
-  }
   {
+    const { limit: tableLimit, source: tableSource } = grossTableLimit(bk, distance);
     const s = statusFor(inp.gross, tableLimit, wf);
     checks.push({
       id: 'legal.gross.table',
@@ -215,18 +215,22 @@ export function evaluate(inp: EvalInput): Evaluation {
       value: inp.gross,
       limit: tableLimit,
       ...s,
-      message: tableLimit === null ? 'Tabellvärde för detta axelavstånd saknas i regeldatat – kan inte fastställas.' : '',
+      message: tableLimit === null ? 'Tabellvärde saknas – kan inte fastställas.' : '',
       source: tableSource,
     });
   }
   if (v.category === 'rigid_truck' || v.category === 'tractor') {
-    const cap = MOTOR_VEHICLE_AXLE_COUNT_CAP.find((c) => (v.axles.length >= 4 ? c.axles === 4 : c.axles === v.axles.length));
+    // Konservativt: med upplyft axel räknas bara axlar i marken (ger lägre eller samma gräns).
+    const n = active.length;
+    const cap = MOTOR_VEHICLE_AXLE_COUNT_CAP.find(
+      (c) => c.roadClasses.includes(bk) && (c.orMore ? n >= c.axles : n === c.axles) && c.bus !== true,
+    );
     if (cap) {
-      const r = limitWithCondition(cap.limit, cap.raised, cond, inp.gross, wf);
+      const r = limitWithCondition(cap.limit, cap.raised, condGross, inp.gross, wf);
       checks.push({
         id: 'legal.gross.axlecount',
         category: 'legal',
-        label: `Bruttovikt för motorfordon med ${v.axles.length} axlar`,
+        label: `Bruttovikt för motorfordon med ${n} axlar${n < v.axles.length ? ' i marken' : ''} (${bk})`,
         value: inp.gross,
         limit: r.limit,
         status: r.status,

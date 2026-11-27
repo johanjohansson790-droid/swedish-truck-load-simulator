@@ -1,16 +1,11 @@
 /**
  * Svenska viktbestämmelser – DATA. Separat från logiken (evaluate.ts).
  *
- * Rättslig grund: Trafikförordningen (1998:1276) 4 kap. 12–17 §§ samt bilaga 1–3,
- * och Transportstyrelsens sammanställningar "Tillåtet axel-, boggi- och trippelaxeltryck"
- * och "Bruttoviktstabeller".
+ * PRIMÄRKÄLLA: Trafikförordning (1998:1276) i lydelse t.o.m. SFS 2026:1052,
+ * 4 kap. 12 § (axel-, boggi-, trippelaxeltryck) samt bilaga 1–4 (bruttoviktstabeller).
+ * Hämtad 2026-11-27 från riksdagen.se. Ordagrant utdrag: docs/sources/trafikforordningen_4kap_bilagor_2026-11-27.txt
  *
- * VERIFIERINGSSTATUS (v0.1.0, 2026-11-27):
- * Byggmiljön saknade nätverksåtkomst till transportstyrelsen.se, riksdagen.se och lagen.nu.
- * Värdena nedan har därför hämtats via sökmotorutdrag av Transportstyrelsens sidor och
- * branschsammanställningar ("Lasta lagligt"). De är markerade 'secondary' och ska
- * kontrolleras mot författningstexten. Rader som inte kunnat beläggas är UTELÄMNADE
- * (null), vilket gör att simulatorn redovisar "kan inte fastställas" i stället för att gissa.
+ * Kontrollera mot ny lydelse vid varje förordningsändring (se "Ändrad: t.o.m. SFS ..." på riksdagen.se).
  */
 import type { RoadClass } from '../cargo/scenario';
 
@@ -28,146 +23,155 @@ export interface Band {
   from: number;
   /** Övre gräns [m], exklusive (Infinity = ingen) */
   to: number;
-  /** Gräns per bärighetsklass [kg]. null = ej belagd i källorna → obestämd */
+  /** Gräns per bärighetsklass [kg]. null = ej angiven → obestämd */
   limit: Record<RoadClass, number | null>;
-  /** Förhöjd gräns om villkoret (dubbelmontage + luftfjädring, el. drivaxel ≤ 9,5 t) är uppfyllt */
+  /** Förhöjd gräns om villkoret (se RAISED_CONDITION_TEXT) är uppfyllt */
   raised?: Partial<Record<RoadClass, number>>;
   source: RuleSource;
 }
 
-const TS_AXLE_URL =
-  'https://www.transportstyrelsen.se/sv/vagtrafik/yrkestrafik/gods-och-buss/matt-och-vikt/viktbestammelser/tillatet-axel-boggi-och-trippelaxeltryck/';
-const TS_GROSS_URL =
-  'https://www.transportstyrelsen.se/sv/vagtrafik/Yrkestrafik/Gods-och-buss/Matt-och-vikt/viktbestammelser/Bruttoviktstabeller/';
-const LASTA_LAGLIGT_2025 = 'https://www.trafiktillstand.se/wp-content/uploads/2025/04/lasta-lagligt.pdf';
+export const SFS_VERSION = 'SFS 1998:1276 i lydelse t.o.m. SFS 2026:1052 (hämtad 2026-11-27)';
+const TRF_URL =
+  'https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/trafikforordning-19981276_sfs-1998-1276/';
+const src = (ref: string, note?: string): RuleSource => ({
+  verification: 'primary',
+  ref: `TrF ${ref}; ${SFS_VERSION}`,
+  url: TRF_URL,
+  note,
+});
 
 export const RAISED_CONDITION_TEXT =
-  'Drivaxeln har dubbelmonterade hjul och luftfjädring (eller likvärdig fjädring), eller axeltrycket på ingen drivaxel överstiger 9,5 ton.';
+  'Drivaxeln är försedd med dubbelmonterade hjul och luftfjädring eller likvärdig fjädring, eller varje drivaxel är försedd med dubbelmonterade hjul och vikten inte överstiger 9,5 ton på någon axel.';
 
 export const AXLE_LIMITS: { nonDriven: Record<RoadClass, number>; driven: Record<RoadClass, number>; source: RuleSource } = {
   nonDriven: { BK1: 10000, BK2: 10000, BK3: 8000, BK4: 10000 },
   driven: { BK1: 11500, BK2: 10000, BK3: 8000, BK4: 11500 },
-  source: {
-    verification: 'secondary',
-    ref: 'TrF 4 kap. 12 §; Transportstyrelsen, Tillåtet axel-, boggi- och trippelaxeltryck',
-    url: TS_AXLE_URL,
-  },
+  source: src('4 kap. 12 § första stycket 1'),
 };
 
+const all = (a: number, b: number, c: number, d: number) => ({ BK1: a, BK2: b, BK3: c, BK4: d });
+
 export const BOGIE_BANDS: Band[] = [
-  {
-    from: 0,
-    to: 1.0,
-    limit: { BK1: 11500, BK2: 11500, BK3: 11500, BK4: 11500 },
-    source: {
-      verification: 'secondary',
-      ref: 'TrF bilaga (Länsstyrelsens sammanställning av vägar)',
-      note: 'Äldre sammanställning; BK4-värdet antas lika BK1 – kontrollera.',
-    },
-  },
-  {
-    from: 1.0,
-    to: 1.3,
-    limit: { BK1: 16000, BK2: null, BK3: null, BK4: 16000 },
-    source: {
-      verification: 'secondary',
-      ref: 'Transportstyrelsen, Tillåtet axel-, boggi- och trippelaxeltryck',
-      url: TS_AXLE_URL,
-      note: 'BK2/BK3 för detta intervall ej belagda i tillgängliga källor.',
-    },
-  },
+  { from: 0, to: 1.0, limit: all(11500, 11500, 11500, 11500), source: src('4 kap. 12 § första stycket 2 a') },
+  { from: 1.0, to: 1.3, limit: all(16000, 16000, 12000, 16000), source: src('4 kap. 12 § första stycket 2 b') },
   {
     from: 1.3,
     to: 1.8,
-    limit: { BK1: 18000, BK2: 16000, BK3: 12000, BK4: 18000 },
+    limit: all(18000, 16000, 12000, 18000),
     raised: { BK1: 19000, BK4: 19000 },
-    source: {
-      verification: 'secondary',
-      ref: 'Transportstyrelsen, Tillåtet axel-, boggi- och trippelaxeltryck ("18 (19)")',
-      url: TS_AXLE_URL,
-    },
+    source: src('4 kap. 12 § första stycket 2 c–d'),
   },
-  {
-    from: 1.8,
-    to: Infinity,
-    limit: { BK1: 20000, BK2: 16000, BK3: 12000, BK4: 20000 },
-    source: { verification: 'secondary', ref: 'Transportstyrelsen, Tillåtet axel-, boggi- och trippelaxeltryck', url: TS_AXLE_URL },
-  },
+  { from: 1.8, to: Infinity, limit: all(20000, 16000, 12000, 20000), source: src('4 kap. 12 § första stycket 2 e') },
 ];
 
 export const TRIPLE_BANDS: Band[] = [
-  {
-    from: 0,
-    to: 2.6,
-    limit: { BK1: 21000, BK2: 20000, BK3: null, BK4: null },
-    source: { verification: 'secondary', ref: 'Transportstyrelsen, trippelaxeltryck', url: TS_AXLE_URL },
-  },
-  {
-    from: 2.6,
-    to: 4.4,
-    limit: { BK1: 24000, BK2: 22000, BK3: 13000, BK4: 24000 },
-    source: {
-      verification: 'secondary',
-      ref: 'Transportstyrelsen, trippelaxeltryck; Trafikverket Handbok Dispenstransporter 2025',
-      url: TS_AXLE_URL,
-    },
-  },
+  { from: 0, to: 2.6, limit: all(21000, 20000, 13000, 21000), source: src('4 kap. 12 § första stycket 3 a') },
+  { from: 2.6, to: 4.4, limit: all(24000, 22000, 13000, 24000), source: src('4 kap. 12 § första stycket 3 b') },
+  { from: 4.4, to: 4.7, limit: all(25000, 22000, 13000, 25000), source: src('4 kap. 12 § första stycket 3 c') },
+  { from: 4.7, to: Infinity, limit: all(26000, 22000, 13000, 26000), source: src('4 kap. 12 § första stycket 3 d') },
 ];
 
-/**
- * Bruttoviktstabeller (avstånd mellan fordonets första och sista axel → högsta bruttovikt).
- * Endast belagda rader. Luckor ger "kan inte fastställas".
- */
+/** Bygg band ur [övre gräns (exkl.), ton]-par. Första bandet börjar på 0, sista fortsätter till ∞. */
+function table(c: RoadClass, rows: [number, number][], last: number, ref: string): Band[] {
+  const out: Band[] = [];
+  let from = 0;
+  for (const [to, t] of rows) {
+    out.push({ from, to, limit: one(c, t * 1000), source: src(ref) });
+    from = to;
+  }
+  out.push({ from, to: Infinity, limit: one(c, last * 1000), source: src(ref) });
+  return out;
+}
+function one(c: RoadClass, v: number): Record<RoadClass, number | null> {
+  return { BK1: c === 'BK1' ? v : null, BK2: c === 'BK2' ? v : null, BK3: c === 'BK3' ? v : null, BK4: c === 'BK4' ? v : null };
+}
+
+// Bilaga 1 (BK1)
+const BK1_ROWS: [number, number][] = [
+  [1.0, 11.5], [1.3, 16], [1.8, 18], [2.0, 20], [2.6, 21], [4.4, 24], [4.7, 25], [5.2, 26], [5.4, 27], [5.6, 28],
+  [5.8, 29], [6.0, 30], [6.2, 31], [8.25, 32], [8.5, 33], [8.75, 34], [9.0, 35], [9.25, 36], [9.5, 37], [9.75, 38],
+  [10.0, 39], [10.25, 40], [10.5, 41], [10.75, 42], [11.0, 43], [11.25, 44], [11.5, 45], [11.75, 46], [12.0, 47],
+  [12.5, 48], [13.0, 49], [13.5, 50], [14.0, 51], [14.5, 52], [15.0, 53], [15.5, 54], [16.0, 55], [16.5, 56],
+  [17.0, 57], [17.5, 58], [18.0, 59], [18.5, 60], [19.0, 61], [19.6, 62], [20.2, 63],
+];
+// Bilaga 2 (BK2)
+const BK2_ROWS: [number, number][] = [
+  [2.0, 16.0], [2.6, 20.0], [4.8, 22.0], [5.0, 22.16], [5.2, 22.5], [5.4, 22.84], [5.6, 23.18], [5.8, 23.52],
+  [6.0, 23.86], [6.2, 24.2], [6.4, 24.54], [6.6, 24.88], [6.8, 25.22], [7.0, 25.56], [7.2, 25.9], [7.4, 26.24],
+  [7.6, 26.58], [7.8, 26.92], [8.0, 27.26], [8.2, 27.6], [8.4, 27.94], [8.6, 28.28], [8.8, 28.62], [9.0, 28.96],
+  [9.2, 29.3], [9.4, 29.64], [9.6, 29.98], [9.8, 30.32], [10.0, 30.66], [10.2, 31.0], [10.4, 31.34], [10.6, 31.68],
+  [10.8, 32.02], [11.0, 32.36], [11.2, 32.7], [11.4, 33.04], [13.4, 38.0], [13.6, 38.04], [13.8, 38.56],
+  [14.0, 39.08], [14.2, 39.6], [14.4, 40.12], [14.6, 40.64], [14.8, 41.16], [15.0, 41.68], [15.2, 42.2],
+  [15.4, 42.72], [15.6, 43.24], [15.8, 43.76], [16.0, 44.28], [16.2, 44.8], [16.4, 45.32], [16.6, 45.84],
+  [16.8, 46.36], [17.0, 46.88], [17.2, 47.4], [17.4, 47.92], [17.6, 48.44], [17.8, 48.96], [18.0, 49.48],
+  [18.2, 50.0], [18.4, 50.52], [18.5, 51.04],
+];
+// Bilaga 3 (BK3): 12,0 t under 2,0 m, därefter +0,5 t per 0,4 m upp till 22,0 m (37,0 t)
+const BK3_ROWS: [number, number][] = [[2.0, 12.0]];
+for (let k = 0; k < 50; k++) BK3_ROWS.push([Math.round((2.4 + 0.4 * k) * 10) / 10, 12.5 + 0.5 * k]);
+// Bilaga 4 (BK4)
+const BK4_ROWS: [number, number][] = [
+  [1.0, 11.5], [1.3, 16], [1.8, 18], [2.0, 20], [2.6, 21], [4.4, 24], [4.7, 25], [5.2, 26], [5.4, 27], [5.6, 28],
+  [5.8, 29], [6.0, 30], [6.2, 31], [6.4, 32], [6.8, 33], [7.0, 34], [7.2, 35], [7.6, 36], [7.8, 37], [8.0, 38],
+  [8.2, 39], [8.4, 40], [8.6, 41], [8.8, 42], [9.0, 43], [9.2, 44], [9.4, 45], [9.6, 46], [9.8, 47], [10.0, 48],
+  [10.2, 49], [10.6, 50], [11.0, 51], [11.4, 52], [11.8, 53], [12.2, 54], [12.6, 55], [13.0, 56], [13.4, 57],
+  [13.8, 58], [14.2, 59], [14.6, 60], [15.0, 61], [15.4, 62], [15.8, 63], [16.2, 64], [16.6, 65], [17.0, 66],
+  [17.4, 67], [17.8, 68], [18.2, 69], [18.7, 70], [19.2, 71], [19.7, 72], [20.2, 73],
+];
+
 export const GROSS_TABLES: Record<RoadClass, Band[]> = {
-  BK1: [
-    { from: 4.7, to: 5.2, limit: lim(26000, 'BK1'), source: grossSrc('BK1') },
-    { from: 5.4, to: 5.6, limit: lim(28000, 'BK1'), source: grossSrc('BK1') },
-    { from: 5.6, to: 5.8, limit: lim(29000, 'BK1'), source: grossSrc('BK1') },
-    { from: 6.0, to: 6.2, limit: lim(31000, 'BK1'), source: grossSrc('BK1') },
-    { from: 6.2, to: 8.25, limit: lim(32000, 'BK1'), source: grossSrc('BK1') },
-  ],
-  BK2: [{ from: 6.0, to: 6.2, limit: lim(24200, 'BK2'), source: grossSrc('BK2') }],
-  BK3: [],
-  BK4: [],
+  BK1: table('BK1', BK1_ROWS, 64, 'bilaga 1'),
+  BK2: table('BK2', BK2_ROWS, 51.4, 'bilaga 2'),
+  // Över 22,0 m: 37,5 t + 0,25 t per (hel) 0,2 m utöver 22,0 m – hanteras i grossTableLimit().
+  BK3: table('BK3', BK3_ROWS, 37.5, 'bilaga 3'),
+  BK4: table('BK4', BK4_ROWS, 74, 'bilaga 4'),
 };
 
 /**
- * BK4: bruttoviktstabellen saknas i tillgängliga källor. BK4 är en högre bärighetsklass
- * vars gränser enligt Transportstyrelsen/Trafikverket inte understiger BK1. Därför används
- * BK1-tabellen som en KONSERVATIV undre gräns för BK4 (markerad 'derived').
+ * Bilaga 1, särskild tabell: släpvagn eller dolly med tillkopplad påhängsvagn med minsta avstånd
+ * första–sista axel 6,6 m (BK1). Förberedd för släpvagnsprofiler; används ännu inte av evaluate().
  */
-export const BK4_USES_BK1_AS_LOWER_BOUND = true;
-
-/** Högsta bruttovikt för enskilt motorfordon efter antal axlar. */
-export const MOTOR_VEHICLE_AXLE_COUNT_CAP: { axles: number; limit: number; raised: number; source: RuleSource }[] = [
-  {
-    axles: 3,
-    limit: 25000,
-    raised: 26000,
-    source: {
-      verification: 'secondary',
-      ref: 'TrF 4 kap.; "Lasta lagligt" (Trafikverket/Transportstyrelsen m.fl., uppl. 2025): treaxligt motorfordon 25 (26*) ton',
-      url: LASTA_LAGLIGT_2025,
-    },
-  },
-  {
-    axles: 4,
-    limit: 31000,
-    raised: 32000,
-    source: {
-      verification: 'secondary',
-      ref: '"Lasta lagligt" (uppl. 2025): motorfordon med fyra eller fler axlar 31 (32*) ton',
-      url: LASTA_LAGLIGT_2025,
-    },
-  },
+export const BK1_TRAILER_TABLE: { from: number; to: number; ton: number }[] = [
+  { from: 6.6, to: 6.8, ton: 33 },
+  { from: 6.8, to: 7.0, ton: 34 },
+  { from: 7.0, to: 7.2, ton: 35 },
+  { from: 7.2, to: 7.6, ton: 36 },
+  { from: 7.6, to: 7.8, ton: 37 },
+  { from: 7.8, to: Infinity, ton: 38 },
 ];
 
-function lim(v: number, c: RoadClass): Record<RoadClass, number | null> {
-  return { BK1: c === 'BK1' ? v : null, BK2: c === 'BK2' ? v : null, BK3: c === 'BK3' ? v : null, BK4: null };
+/** Tabellvärde [kg] för avstånd d [m]. */
+export function grossTableLimit(c: RoadClass, d: number): { limit: number | null; source: RuleSource | undefined } {
+  if (c === 'BK3' && d >= 22.0) {
+    const steps = Math.floor((d - 22.0) / 0.2 + 1e-9);
+    return { limit: 37500 + 250 * steps, source: src('bilaga 3 (sista stycket)', 'Tillägg räknas per hel 0,2 m (konservativ tolkning).') };
+  }
+  const b = GROSS_TABLES[c].find((x) => d >= x.from - 1e-9 && d < x.to - 1e-9);
+  return { limit: b?.limit[c] ?? null, source: b?.source };
 }
-function grossSrc(c: RoadClass): RuleSource {
-  return { verification: 'secondary', ref: `TrF bilaga – bruttoviktstabell ${c} (Transportstyrelsen)`, url: TS_GROSS_URL };
+
+/**
+ * Särskild bruttoviktsgräns för motordrivna fordon efter antal axlar ("Bruttovikten för ett motordrivet
+ * fordon får dock inte överstiga ..."). Finns i bilaga 1 (BK1) och bilaga 2 (BK2, endast tvåaxliga).
+ * Bilaga 3 och 4 innehåller ingen sådan begränsning.
+ */
+export interface AxleCountCap {
+  roadClasses: RoadClass[];
+  axles: number;
+  /** true = gäller fordon med minst så många axlar */
+  orMore: boolean;
+  bus: boolean | null;
+  limit: number;
+  raised?: number;
+  source: RuleSource;
 }
+
+export const MOTOR_VEHICLE_AXLE_COUNT_CAP: AxleCountCap[] = [
+  { roadClasses: ['BK1', 'BK2'], axles: 2, orMore: false, bus: false, limit: 18000, source: src('bilaga 1 a; bilaga 2 a') },
+  { roadClasses: ['BK1', 'BK2'], axles: 2, orMore: false, bus: true, limit: 19500, source: src('bilaga 1 b; bilaga 2 b') },
+  { roadClasses: ['BK1'], axles: 3, orMore: false, bus: false, limit: 25000, raised: 28000, source: src('bilaga 1 c–d') },
+  { roadClasses: ['BK1'], axles: 4, orMore: true, bus: null, limit: 31000, raised: 32000, source: src('bilaga 1 f–g') },
+];
 
 /** Vägledande (ej juridiska) kontroller. Värden kan ändras i gränssnittet. */
 export const ADVISORY_DEFAULTS = {

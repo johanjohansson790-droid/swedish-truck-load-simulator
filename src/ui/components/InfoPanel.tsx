@@ -9,8 +9,9 @@ export function InfoPanel() {
         </div>
         <ul className="small">
           <li>
-            <strong>Fordonsuppgifter för EAO533</strong> är preliminära (från användarens specifikation) och har inte kunnat
-            verifieras mot vägtrafikregistret i version 0.1.0. Tomvikterna per axel är utvecklingsvärden, inte mätningar.
+            <strong>Fordonsuppgifter för EAO533</strong> är preliminära (från användarens specifikation). Endast "Scania
+            R-Series, lastbil, en drivande axel" är bekräftat (car.info). Transportstyrelsens uppslag kräver CAPTCHA och
+            måste göras manuellt. Tomvikterna per axel är utvecklingsvärden, inte mätningar.
           </li>
           <li>
             <strong>Boggins fördelning</strong> mellan drivaxel och stödaxel kan inte bestämmas med statisk jämvikt. Simulatorn
@@ -18,8 +19,9 @@ export function InfoPanel() {
             osäkerhetsband. Kalibrera med axelvåg.
           </li>
           <li>
-            <strong>Regeldata</strong> (axel-, boggi- och bruttoviktsgränser) har hämtats ur Transportstyrelsens sammanställningar
-            via sekundära källor och är markerade "sekundärkälla – verifiera". Där uppgift saknas visas "kan inte fastställas".
+            <strong>Regeldata</strong> (axel-, boggi-, trippelaxeltryck och bruttoviktstabeller bilaga 1–4) är verifierade mot
+            Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052, hämtad 2026-11-27. Där uppgift om fordonet saknas
+            (t.ex. dubbelmontage/luftfjädring) visas "kan inte fastställas".
           </li>
           <li>
             Lokala begränsningar (vägskyltar, broar, tjälskador, dispenser) och lastsäkringskrav ingår inte.
@@ -47,7 +49,12 @@ export function InfoPanel() {
       <div className="panel">
         <h2>Källor</h2>
         <ul className="small">
-          <li>Trafikförordningen (1998:1276) 4 kap. 12–17 §§ och bilagor (bruttoviktstabeller).</li>
+          <li>
+            <a href="https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/trafikforordning-19981276_sfs-1998-1276/" target="_blank" rel="noreferrer">
+              Trafikförordning (1998:1276)
+            </a>{' '}
+            4 kap. 12 § och bilaga 1–4, lydelse t.o.m. SFS 2026:1052 (primärkälla).
+          </li>
           <li>
             Transportstyrelsen:{' '}
             <a href="https://www.transportstyrelsen.se/sv/vagtrafik/yrkestrafik/gods-och-buss/matt-och-vikt/viktbestammelser/tillatet-axel-boggi-och-trippelaxeltryck/" target="_blank" rel="noreferrer">

@@ -3,9 +3,9 @@ import type { VehicleProfile } from '../types';
 /**
  * EAO533 – Scania R520 6×2*4, 2014 (PRELIMINÄRT, se provenance).
  *
- * Samtliga uppgifter kommer från användarens preliminära specifikation 2026-11-27.
- * Ingen uppgift har kunnat verifieras mot Transportstyrelsens vägtrafikregister eller
- * Scania under utvecklingen (nätverksåtkomst till dessa källor saknades i byggmiljön).
+ * Uppgifterna kommer från användarens preliminära specifikation 2026-11-27.
+ * Verifierat (car.info): Scania R-Series, lastbil, en drivande axel. Transportstyrelsens
+ * fordonsuppslag kräver CAPTCHA och har inte gjorts automatiskt.
  * Verifiera mot registreringsbeviset (del 1) och kalibrera med vågmätningar.
  */
 export const EAO533: VehicleProfile = {
@@ -111,8 +111,15 @@ export const EAO533: VehicleProfile = {
     cargoPosition_mm: 30,
   },
   provenance: {
-    make: { status: 'preliminary', source: 'Användarens specifikation 2026-11-27' },
-    model: { status: 'preliminary', source: 'Användarens specifikation 2026-11-27' },
+    make: {
+      status: 'verified',
+      source: 'car.info (öppen del), hämtad 2026-11-27: "Scania R-Series", kaross Lastbil, automatlåda, tvåhjulsdrift',
+    },
+    model: {
+      status: 'preliminary',
+      source: 'Användarens specifikation 2026-11-27',
+      note: 'R-Series bekräftad (car.info); motorvarianten 520 ej verifierad.',
+    },
     modelYear: { status: 'preliminary', source: 'Användarens specifikation 2026-11-27' },
     axleConfiguration: {
       status: 'preliminary',
@@ -161,8 +168,8 @@ export const EAO533: VehicleProfile = {
       note: 'Typvärde för stödaxel med singelhjul. Mät.',
       uncertainty: 60,
     },
-    'axles.A2.twinTyres': { status: 'unknown', note: 'Krävs för att avgöra 19 t boggitryck och 26 t bruttovikt.' },
-    'axles.A2.airSuspension': { status: 'unknown', note: 'Krävs för att avgöra 19 t boggitryck och 26 t bruttovikt.' },
+    'axles.A2.twinTyres': { status: 'unknown', note: 'Avgör 19 t boggitryck och 28 t bruttovikt (TrF 4 kap. 12 § 2 d, bilaga 1 d).' },
+    'axles.A2.airSuspension': { status: 'unknown', note: 'Avgör 19 t boggitryck och 28 t bruttovikt (TrF 4 kap. 12 § 2 d, bilaga 1 d).' },
     'axles.A1.technicalMax_kg': { status: 'unknown', note: 'Se registreringsbevis/typintyg (tekniskt tillåten axellast).' },
     'axles.A2.technicalMax_kg': { status: 'unknown', note: 'Se registreringsbevis/typintyg.' },
     'axles.A3.technicalMax_kg': { status: 'unknown', note: 'Se registreringsbevis/typintyg.' },

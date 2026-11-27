@@ -1,13 +1,19 @@
 # EAO533 – fordonsuppgifter
 
-**Ingen uppgift har kunnat verifieras** mot Transportstyrelsens vägtrafikregister, Scania eller försäljningsannonser.
-Försök gjordes 2026-11-27 via transportstyrelsen.se, fordon-fu-regnr.transportstyrelsen.se, biluppgifter.se,
-car.info och bilregistret.ai. Alla blockerades av byggmiljöns nätverkspolicy. En webbsökning på registreringsnumret
-gav inga träffar. Samtliga värden kommer därför från användarens preliminära specifikation.
+Uppslag gjordes 2026-11-27 efter att nätåtkomsten öppnats.
+
+| Källa | Resultat |
+|---|---|
+| car.info (öppen del) | **Bekräftar:** EAO533 är en **Scania R-Series**, kaross *Lastbil*, *automatisk* växellåda, *tvåhjulsdrift* (en drivande axel, vilket stämmer med 6×2). Övriga uppgifter kräver inloggning. |
+| Transportstyrelsen, "Fordonsuppgifter" (fordon-fu-regnr) | Skyddad av reCAPTCHA. Den kringgås inte. **Gör uppslaget själv** (kostnadsfritt) eller använd registreringsbeviset. |
+| biluppgifter.se | Cloudflare-kontroll. Kringgås inte. |
+| Webbsökning (annonser, Scania) | Inga träffar på registreringsnumret. |
+
+Modell, årsmodell, vikter och mått är fortfarande **preliminära** (användarens specifikation).
 
 | Parameter | Värde | Status | Kommentar |
 |---|---|---|---|
-| Fabrikat/modell | Scania R520 | preliminär | |
+| Fabrikat/modell | Scania R520 | delvis verifierad | "Scania R-Series" och lastbil bekräftat av car.info. Motorvarianten R520 är ej verifierad |
 | Axelkonfiguration | 6×2*4 | preliminär | Kontrollera vilken axel som driver och vilken som lyfts (Scanias \* resp. / skiljer stödaxel före och efter drivaxeln) |
 | Årsmodell | 2014 | preliminär | |
 | Tjänstevikt | 13 085 kg | preliminär | |
@@ -43,6 +49,10 @@ Lastens tyngdpunkt hamnar 3 675,8 mm bakom A1.
 | Stödaxel nere | 9 296 kg | 9 294 kg | 6 196 kg | 15 489 kg | 24 785 kg |
 | Stödaxel lyft | 7 510 kg | 17 275 kg | 0 | – | 24 785 kg (**drivaxel överlastad**) |
 
-Värdena är oberoende handräknade och verifierade i `tests/physics.test.ts`. Bruttovikten 24 785 kg ligger
-215 kg under gränsen 25 t för treaxligt motorfordon. Tomvikternas osäkerhet (± 300 kg per axel) gör att bandet
-når över 25 t. Därför visas status "nära gräns".
+Värdena är oberoende handräknade och verifierade i `tests/physics.test.ts`.
+
+Bruttovikten 24 785 kg ligger 215 kg under 25 t, som enligt TrF bilaga 1 c gäller för treaxligt motorfordon i BK1.
+Gränsen blir **28 t** om drivaxeln har dubbelmonterade hjul och luftfjädring. Det villkoret är okänt för EAO533,
+så simulatorn använder 25 t. Tomvikternas osäkerhet (± 300 kg per axel) gör att bandet når över 25 t, och därför
+visas "nära gräns". **Att ange dubbelmontage och luftfjädring i fliken Fordon är den viktigaste enskilda
+uppgiften:** den kan höja tillåten bruttovikt med 3 t, och boggitrycket från 18 t till 19 t.

@@ -1,14 +1,15 @@
 # Testresultat
 
-Körning 2026-11-27 (`npm test`, Vitest 2.1.9, Node 22): **574 tester, 574 godkända, 0 underkända.**
+Körning 2026-11-27, v0.1.1 (`npm test`, Vitest 2.1.9, Node 22): **590 tester, 590 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
 | `tests/physics.test.ts` | 525 | Handberäknade fall (tvåaxlig balk, EAO533-geometri, 13 pallar, lyft stödaxel, boggi 50/50, 60/40, 70/30, elastisk modell med aktiv mängd, lateral fördelning, bromsning, lutning), felaktiga indata och 500 slumpade egenskapstester (kraftjämvikt, momentjämvikt, massbalans, lateral momentbalans, lyft axel = 0) |
-| `tests/regulations.test.ts` | 24 | Gränsfall för axel-, boggi- och bruttoviktsgränser i BK1–BK4, villkoret för 19/26 t (tre-värd logik), "kan inte fastställas", juridiskt vs tekniskt, osäkerhetsband |
+| `tests/regulations.test.ts` | 31 | Gränsfall för axel-, boggi- och bruttoviktsgränser i BK1–BK4, villkoret för 19/28 t (tre-värd logik), "kan inte fastställas", juridiskt vs tekniskt, osäkerhetsband |
 | `tests/cargo.test.ts` | 11 | Kollision (kontakt vs 1 cm överlapp), rotation, gränser, stapling, första lastscenariot, profilkonsistens |
 | `tests/optimizer-calibration.test.ts` | 11 | Planer är kollisionsfria och utan överlast, marginal minst lika god som utgångsläget, lossningsordning, för långt gods. Kalibrering återskapar ett syntetiskt "verkligt" fordon (tomvikter och boggiandel 0,55), avvikelser och tillförlitlighetsgrad |
 | `tests/store.test.ts` | 3 | Ångra/gör om |
+| `tests/regulations-source.test.ts` | 9 | Varje rad i bilaga 1–4 (och släpvagnstabellen) jämförs automatiskt med den sparade författningstexten |
 
 ## Oberoende verifiering
 

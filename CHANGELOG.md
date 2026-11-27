@@ -1,5 +1,21 @@
 # Versionshistorik
 
+## 0.1.1 – 2026-11-27
+
+Viktreglerna är verifierade mot primärkällan.
+
+* Regeldata är verifierade mot Trafikförordning (1998:1276) i lydelse t.o.m. SFS 2026:1052 (riksdagen.se).
+  Ett utdrag är sparat i `docs/sources/`.
+* **Rättelse:** treaxligt motorfordon i BK1 får 28 t med villkor (tidigare felaktigt 26 t).
+* **Rättelse:** villkorets alternativ 2 kräver dubbelmonterade hjul *och* att ingen axel överstiger 9,5 t
+  (tidigare räckte drivaxel ≤ 9,5 t). Det var en för generös tolkning.
+* Fullständiga bruttoviktstabeller för bilaga 1–4, BK3-formeln över 22 m och släpvagnstabellen (förberedd).
+* Kompletterade boggi- och trippelaxelvärden (BK2/BK3 1,0–1,3 m, alla trippelintervall).
+* Gräns efter axelantal per bärighetsklass: bilaga 1 och 2 har sådana gränser, bilaga 3 och 4 har inte det.
+  Med upplyft axel räknas konservativt bara axlarna i marken.
+* Nytt test som jämför varje tabellrad med den sparade författningstexten.
+* EAO533: "Scania R-Series, lastbil, tvåhjulsdrift" bekräftat via car.info.
+
 ## 0.1.0 – 2026-11-27
 
 Första versionen.

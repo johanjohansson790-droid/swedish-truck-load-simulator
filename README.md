@@ -1,11 +1,11 @@
 # Swedish Truck Load Simulator
 
 Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
-lastbilar. Version **0.1.0** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
+lastbilar. Version **0.1.1** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Alla fordonsuppgifter för EAO533 är
-> preliminära tills de verifierats mot registreringsbeviset och kalibrerats med vågmätning. Regeldata är hämtade ur
-> sekundära källor och ska verifieras mot Trafikförordningen. Se [docs/REGLER.md](docs/REGLER.md).
+> preliminära tills de verifierats mot registreringsbeviset och kalibrerats med vågmätning. Viktreglerna är
+> verifierade mot Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052. Se [docs/REGLER.md](docs/REGLER.md).
 
 ## Starta
 
