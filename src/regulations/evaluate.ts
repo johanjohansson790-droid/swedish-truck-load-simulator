@@ -1,0 +1,337 @@
+/**
+ * Utvärdering av svenska viktregler (juridiskt) och fordonets tekniska gränser.
+ * Juridiskt tillåtet och tekniskt tillåtet hålls isär. Saknade uppgifter ger
+ * status 'indeterminate' – aldrig ett felaktigt godkännande.
+ */
+import type { RoadClass } from '../cargo/scenario';
+import type { VehicleProfile } from '../vehicles/types';
+import {
+  ADVISORY_DEFAULTS,
+  AXLE_LIMITS,
+  BK4_USES_BK1_AS_LOWER_BOUND,
+  BOGIE_BANDS,
+  GROSS_TABLES,
+  MOTOR_VEHICLE_AXLE_COUNT_CAP,
+  RAISED_CONDITION_TEXT,
+  TRIPLE_BANDS,
+  type Band,
+  type RuleSource,
+} from './se-data';
+
+export type CheckStatus = 'ok' | 'near' | 'over' | 'indeterminate';
+export type CheckCategory = 'legal' | 'technical' | 'advisory';
+
+export interface Range {
+  nominal: number;
+  low: number;
+  high: number;
+}
+
+export interface Check {
+  id: string;
+  category: CheckCategory;
+  label: string;
+  value: Range;
+  /** Gräns [kg], null = okänd. För minimikrav: lägsta värde */
+  limit: number | null;
+  /** true om gränsen är ett minimum (t.ex. styraxelandel) */
+  isMinimum?: boolean;
+  status: CheckStatus;
+  /** Marginal till gränsen [kg] (positiv = inom gräns) */
+  margin: number | null;
+  message: string;
+  source?: RuleSource | string;
+}
+
+export interface Evaluation {
+  checks: Check[];
+  legal: CheckStatus;
+  technical: CheckStatus;
+  /** true om alla juridiska gränser som användes är verifierade mot primärkälla */
+  legalRulesVerified: boolean;
+  summary: string;
+}
+
+export interface EvalInput {
+  vehicle: VehicleProfile;
+  roadClass: RoadClass;
+  lifted: string[];
+  /** Axellaster [kg] */
+  axleLoads: Record<string, Range>;
+  gross: Range;
+  payload: Range;
+  physicallyValid: boolean;
+  warnFraction?: number;
+  minSteerShare?: number;
+  minDriveShare?: number;
+}
+
+const ORDER: Record<CheckStatus, number> = { ok: 0, near: 1, indeterminate: 2, over: 3 };
+export const worst = (a: CheckStatus, b: CheckStatus): CheckStatus => (ORDER[a] >= ORDER[b] ? a : b);
+
+function statusFor(v: Range, limit: number | null, warnFraction: number, isMin = false): { status: CheckStatus; margin: number | null } {
+  if (limit === null) return { status: 'indeterminate', margin: null };
+  if (!isMin) {
+    const margin = limit - v.nominal;
+    if (v.nominal > limit + 1e-6) return { status: 'over', margin };
+    if (v.high > limit + 1e-6 || margin < warnFraction * limit) return { status: 'near', margin };
+    return { status: 'ok', margin };
+  }
+  const margin = v.nominal - limit;
+  if (v.nominal < limit - 1e-9) return { status: 'over', margin };
+  if (v.low < limit - 1e-9) return { status: 'near', margin };
+  return { status: 'ok', margin };
+}
+
+const findBand = (bands: Band[], d: number) => bands.find((b) => d >= b.from - 1e-9 && d < b.to - 1e-9);
+const add = (r: Range[], f = 1): Range => ({
+  nominal: r.reduce((s, x) => s + x.nominal, 0) * f,
+  low: r.reduce((s, x) => s + x.low, 0) * f,
+  high: r.reduce((s, x) => s + x.high, 0) * f,
+});
+
+/** Villkor för förhöjd gräns: dubbelmontage+luftfjädring på drivaxel, eller drivaxel ≤ 9,5 t. Tre-värd logik. */
+export function raisedCondition(v: VehicleProfile, lifted: string[], loads: Record<string, Range>): boolean | null {
+  const drive = v.axles.filter((a) => a.driven && !lifted.includes(a.id));
+  if (drive.length === 0) return false;
+  const twinAir: boolean | null = drive.every((a) => a.twinTyres === true && a.airSuspension === true)
+    ? true
+    : drive.some((a) => a.twinTyres === false || a.airSuspension === false)
+      ? false
+      : null;
+  const maxHigh = Math.max(...drive.map((a) => loads[a.id]!.high));
+  const maxNom = Math.max(...drive.map((a) => loads[a.id]!.nominal));
+  const light: boolean | null = maxHigh <= 9500 ? true : maxNom > 9500 ? false : null;
+  if (twinAir === true || light === true) return true;
+  if (twinAir === false && light === false) return false;
+  return null;
+}
+
+function limitWithCondition(
+  base: number | null,
+  raised: number | undefined,
+  cond: boolean | null,
+  value: Range,
+  warnFraction: number,
+): { limit: number | null; status: CheckStatus; margin: number | null; note: string } {
+  if (raised === undefined || base === null) {
+    const s = statusFor(value, base, warnFraction);
+    return { limit: base, ...s, note: '' };
+  }
+  if (cond === true) return { limit: raised, ...statusFor(value, raised, warnFraction), note: 'Förhöjd gräns (villkor uppfyllt).' };
+  if (cond === false) return { limit: base, ...statusFor(value, base, warnFraction), note: 'Grundgräns (villkor för förhöjd gräns ej uppfyllt).' };
+  // Okänt villkor
+  const sBase = statusFor(value, base, warnFraction);
+  if (sBase.status === 'ok' || sBase.status === 'near') return { limit: base, ...sBase, note: 'Inom grundgränsen oavsett villkor.' };
+  if (value.nominal > raised) return { limit: raised, ...statusFor(value, raised, warnFraction), note: 'Över även den förhöjda gränsen.' };
+  return {
+    limit: base,
+    status: 'indeterminate',
+    margin: base - value.nominal,
+    note: `Över grundgränsen ${base / 1000} t men under ${raised / 1000} t. Avgörs av villkoret: ${RAISED_CONDITION_TEXT} Uppgift saknas i fordonsprofilen.`,
+  };
+}
+
+export function evaluate(inp: EvalInput): Evaluation {
+  const wf = inp.warnFraction ?? ADVISORY_DEFAULTS.warnFraction;
+  const { vehicle: v, roadClass: bk, lifted } = inp;
+  const checks: Check[] = [];
+  const active = v.axles.filter((a) => !lifted.includes(a.id));
+  const cond = raisedCondition(v, lifted, inp.axleLoads);
+  const t = (kg: number) => `${(kg / 1000).toLocaleString('sv-SE', { maximumFractionDigits: 2 })} t`;
+
+  if (!inp.physicallyValid) {
+    checks.push({
+      id: 'physics',
+      category: 'legal',
+      label: 'Fysikalisk giltighet',
+      value: { nominal: 0, low: 0, high: 0 },
+      limit: null,
+      status: 'indeterminate',
+      margin: null,
+      message: 'Lastfallet är fysikaliskt orimligt (negativ axel-/hjullast). Ingen laglighetsbedömning görs.',
+    });
+  }
+
+  // --- Juridiskt: axeltryck ---
+  for (const a of active) {
+    const limit = a.driven ? AXLE_LIMITS.driven[bk] : AXLE_LIMITS.nonDriven[bk];
+    const val = inp.axleLoads[a.id]!;
+    const s = statusFor(val, limit, wf);
+    checks.push({
+      id: `legal.axle.${a.id}`,
+      category: 'legal',
+      label: `Axeltryck ${a.id} (${a.driven ? 'drivande' : 'ej drivande'}, ${bk})`,
+      value: val,
+      limit,
+      ...s,
+      message: '',
+      source: AXLE_LIMITS.source,
+    });
+  }
+
+  // --- Juridiskt: boggi- och trippelaxeltryck ---
+  for (const g of v.groups) {
+    const ax = g.axleIds.map((id) => v.axles.find((a) => a.id === id)!).filter((a) => !lifted.includes(a.id));
+    if (ax.length < 2) continue;
+    const spacing = (ax[ax.length - 1]!.position_mm - ax[0]!.position_mm) / 1000;
+    const val = add(ax.map((a) => inp.axleLoads[a.id]!));
+    const bands = ax.length === 2 ? BOGIE_BANDS : ax.length === 3 ? TRIPLE_BANDS : [];
+    const band = findBand(bands, spacing);
+    const kind = ax.length === 2 ? 'Boggitryck' : ax.length === 3 ? 'Trippelaxeltryck' : 'Axelgruppstryck';
+    const base = band ? band.limit[bk] : null;
+    const r = limitWithCondition(base, band?.raised?.[bk], cond, val, wf);
+    checks.push({
+      id: `legal.group.${g.id}`,
+      category: 'legal',
+      label: `${kind} ${ax.map((a) => a.id).join('+')} (avstånd ${spacing.toFixed(3).replace('.', ',')} m, ${bk})`,
+      value: val,
+      limit: r.limit,
+      status: r.status,
+      margin: r.margin,
+      message: base === null ? 'Gränsvärde för detta axelavstånd/bärighetsklass saknas i regeldatat – kan inte fastställas.' : r.note,
+      source: band?.source,
+    });
+  }
+
+  // --- Juridiskt: bruttovikt ---
+  const distance = (active[active.length - 1]!.position_mm - active[0]!.position_mm) / 1000;
+  const tableFor = (c: RoadClass) => findBand(GROSS_TABLES[c], distance)?.limit[c] ?? null;
+  let tableLimit = tableFor(bk);
+  let tableSource: RuleSource | string | undefined = findBand(GROSS_TABLES[bk], distance)?.source;
+  if (tableLimit === null && bk === 'BK4' && BK4_USES_BK1_AS_LOWER_BOUND) {
+    tableLimit = tableFor('BK1');
+    tableSource = {
+      verification: 'derived',
+      ref: 'BK1-tabellen används som konservativ undre gräns för BK4 (BK4-tabell saknas i regeldatat)',
+    };
+  }
+  {
+    const s = statusFor(inp.gross, tableLimit, wf);
+    checks.push({
+      id: 'legal.gross.table',
+      category: 'legal',
+      label: `Bruttovikt enligt bruttoviktstabell ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`,
+      value: inp.gross,
+      limit: tableLimit,
+      ...s,
+      message: tableLimit === null ? 'Tabellvärde för detta axelavstånd saknas i regeldatat – kan inte fastställas.' : '',
+      source: tableSource,
+    });
+  }
+  if (v.category === 'rigid_truck' || v.category === 'tractor') {
+    const cap = MOTOR_VEHICLE_AXLE_COUNT_CAP.find((c) => (v.axles.length >= 4 ? c.axles === 4 : c.axles === v.axles.length));
+    if (cap) {
+      const r = limitWithCondition(cap.limit, cap.raised, cond, inp.gross, wf);
+      checks.push({
+        id: 'legal.gross.axlecount',
+        category: 'legal',
+        label: `Bruttovikt för motorfordon med ${v.axles.length} axlar`,
+        value: inp.gross,
+        limit: r.limit,
+        status: r.status,
+        margin: r.margin,
+        message: r.note,
+        source: cap.source,
+      });
+    }
+  }
+
+  // --- Tekniskt ---
+  for (const a of active) {
+    const val = inp.axleLoads[a.id]!;
+    const s = statusFor(val, a.technicalMax_kg, wf);
+    checks.push({
+      id: `tech.axle.${a.id}`,
+      category: 'technical',
+      label: `Tekniskt axeltryck ${a.id}`,
+      value: val,
+      limit: a.technicalMax_kg,
+      ...s,
+      message: a.technicalMax_kg === null ? 'Tekniskt tillåtet axeltryck saknas i profilen (se registreringsbevis) – kan inte fastställas.' : '',
+      source: 'Fordonsprofil',
+    });
+  }
+  for (const g of v.groups) {
+    if (g.technicalMax_kg === null || g.axleIds.length < 2) continue;
+    const val = add(g.axleIds.filter((id) => !lifted.includes(id)).map((id) => inp.axleLoads[id]!));
+    checks.push({
+      id: `tech.group.${g.id}`,
+      category: 'technical',
+      label: `Tekniskt grupptryck ${g.label}`,
+      value: val,
+      limit: g.technicalMax_kg,
+      ...statusFor(val, g.technicalMax_kg, wf),
+      message: '',
+      source: 'Fordonsprofil',
+    });
+  }
+  checks.push({
+    id: 'tech.gross',
+    category: 'technical',
+    label: 'Totalvikt (tekniskt tillåten bruttovikt)',
+    value: inp.gross,
+    limit: v.weights.grossTechnical_kg,
+    ...statusFor(inp.gross, v.weights.grossTechnical_kg, wf),
+    message: v.weights.grossTechnical_kg === null ? 'Totalvikt saknas – kan inte fastställas.' : '',
+    source: 'Fordonsprofil',
+  });
+
+  // --- Vägledande ---
+  const minSteer = inp.minSteerShare ?? ADVISORY_DEFAULTS.minSteerShare;
+  const minDrive = inp.minDriveShare ?? ADVISORY_DEFAULTS.minDriveShare;
+  const steer = active.filter((a) => a.role === 'steer');
+  if (steer.length) {
+    const val = add(steer.map((a) => inp.axleLoads[a.id]!));
+    const limit = minSteer * inp.gross.nominal;
+    checks.push({
+      id: 'adv.steer',
+      category: 'advisory',
+      label: `Styraxellast ≥ ${(minSteer * 100).toFixed(0)} % av bruttovikten`,
+      value: val,
+      limit,
+      isMinimum: true,
+      ...statusFor(val, limit, wf, true),
+      message: `Andel: ${((val.nominal / inp.gross.nominal) * 100).toFixed(1).replace('.', ',')} %. Vägledande – kontrollera tillverkarens påbyggnadsanvisning.`,
+      source: 'Vägledande (ADVISORY_DEFAULTS.minSteerShare)',
+    });
+  }
+  const drive = active.filter((a) => a.driven);
+  if (drive.length) {
+    const val = add(drive.map((a) => inp.axleLoads[a.id]!));
+    const limit = minDrive * inp.gross.nominal;
+    checks.push({
+      id: 'adv.drive',
+      category: 'advisory',
+      label: `Drivaxellast ≥ ${(minDrive * 100).toFixed(0)} % av bruttovikten`,
+      value: val,
+      limit,
+      isMinimum: true,
+      ...statusFor(val, limit, wf, true),
+      message: `Andel: ${((val.nominal / inp.gross.nominal) * 100).toFixed(1).replace('.', ',')} %. Vägledande för dragförmåga (jfr EU-direktiv 96/53/EG).`,
+      source: 'Vägledande',
+    });
+  }
+
+  let legal: CheckStatus = 'ok';
+  let technical: CheckStatus = 'ok';
+  for (const c of checks) {
+    if (c.category === 'legal') legal = worst(legal, c.status);
+    if (c.category === 'technical') technical = worst(technical, c.status);
+  }
+  const legalRulesVerified = checks
+    .filter((c) => c.category === 'legal' && typeof c.source === 'object')
+    .every((c) => (c.source as RuleSource).verification === 'primary');
+
+  const word: Record<CheckStatus, string> = {
+    ok: 'inom gränserna',
+    near: 'nära gräns / kan överskridas inom osäkerheten',
+    over: 'ÖVERSKRIDEN',
+    indeterminate: 'kan inte fastställas',
+  };
+  const summary =
+    `Juridiskt (${bk}): ${word[legal]}. Tekniskt: ${word[technical]}.` +
+    (legalRulesVerified ? '' : ' Regeldata är inte verifierade mot författningstext i denna version.') +
+    ` Bruttovikt ${t(inp.gross.nominal)}.`;
+  return { checks, legal, technical, legalRulesVerified, summary };
+}

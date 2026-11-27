@@ -1,0 +1,211 @@
+/**
+ * Kalibrering mot verkliga mätningar (fordonsvåg, axelvåg, axellastindikator).
+ *
+ * Principer:
+ *  – Mätningar ändrar aldrig profilen automatiskt; systemet FÖRESLÅR parametrar som
+ *    användaren kan godkänna.
+ *  – Varje förslag redovisas med osäkerhet och antal underliggande mätningar.
+ *  – Våg-/mätfel beaktas: en avvikelse inom mätosäkerheten räknas inte som modellfel.
+ */
+import { analyze } from '../analysis';
+import type { RoadClass } from '../cargo/scenario';
+import type { CargoItem } from '../cargo/types';
+import type { VehicleProfile } from '../vehicles/types';
+
+export type ScaleType = 'axle_scale' | 'weighbridge_per_axle' | 'axle_load_indicator' | 'other';
+
+export interface Measurement {
+  id: string;
+  vehicleId: string;
+  date: string;
+  description: string;
+  scaleType: ScaleType;
+  /** Mätosäkerhet per axelavläsning (±kg, ungefär 95 %) */
+  uncertainty_kg: number;
+  lifted: string[];
+  /** Uppmätt axellast per axel [kg]. null = ej mätt */
+  axleReadings: Record<string, number | null>;
+  /** Lasten vid mättillfället (tom lista = tomvikt) */
+  items: CargoItem[];
+  notes: string;
+}
+
+/** Typiska osäkerheter (vägledande). Används som förval i gränssnittet. */
+export const SCALE_DEFAULT_UNCERTAINTY: Record<ScaleType, number> = {
+  axle_scale: 100,
+  weighbridge_per_axle: 200,
+  axle_load_indicator: 300,
+  other: 300,
+};
+
+export interface AxleComparison {
+  axleId: string;
+  measured: number;
+  simulated: number;
+  deviationKg: number;
+  deviationPct: number;
+  /** true om |avvikelse| ≤ mätosäkerhet + modellens osäkerhetsbredd */
+  withinUncertainty: boolean;
+}
+
+export interface Comparison {
+  measurementId: string;
+  axles: AxleComparison[];
+  grossMeasured: number | null;
+  grossSimulated: number;
+  rmsKg: number;
+}
+
+export function compare(v: VehicleProfile, m: Measurement, roadClass: RoadClass = 'BK1'): Comparison {
+  const a = analyze(v, m.items, { roadClass, lifted: m.lifted, samples: 0 });
+  const axles: AxleComparison[] = [];
+  for (const ax of a.axles) {
+    const meas = m.axleReadings[ax.id];
+    if (meas === null || meas === undefined || ax.lifted) continue;
+    const dev = ax.load - meas;
+    axles.push({
+      axleId: ax.id,
+      measured: meas,
+      simulated: ax.load,
+      deviationKg: dev,
+      deviationPct: meas !== 0 ? (dev / meas) * 100 : NaN,
+      withinUncertainty: Math.abs(dev) <= m.uncertainty_kg,
+    });
+  }
+  const allMeasured = v.axles.every((x) => m.lifted.includes(x.id) || typeof m.axleReadings[x.id] === 'number');
+  const grossMeasured = allMeasured
+    ? v.axles.reduce((s, x) => s + (m.lifted.includes(x.id) ? 0 : (m.axleReadings[x.id] as number)), 0)
+    : null;
+  const rms = axles.length ? Math.sqrt(axles.reduce((s, x) => s + x.deviationKg ** 2, 0) / axles.length) : NaN;
+  return { measurementId: m.id, axles, grossMeasured, grossSimulated: a.gross.nominal, rmsKg: rms };
+}
+
+export interface Suggestion {
+  parameter: string;
+  label: string;
+  current: number;
+  suggested: number;
+  /** Standardosäkerhet för förslaget */
+  standardError: number | null;
+  basedOn: number;
+  note: string;
+}
+
+export interface CalibrationReport {
+  suggestions: Suggestion[];
+  comparisons: Comparison[];
+  reliability: 'ingen' | 'låg' | 'medel' | 'hög';
+  reliabilityText: string;
+}
+
+const isEmpty = (m: Measurement) => m.items.filter((i) => i.loaded).length === 0;
+
+/**
+ * Föreslå tomvikt per axel ur tomviktsmätningar (vägt medelvärde, vikt 1/σ²)
+ * och boggifördelning ur lastade mätningar.
+ */
+export function calibrate(v: VehicleProfile, measurements: Measurement[]): CalibrationReport {
+  const ms = measurements.filter((m) => m.vehicleId === v.id);
+  const suggestions: Suggestion[] = [];
+
+  // --- Tomvikt per axel ---
+  const empties = ms.filter((m) => isEmpty(m) && m.lifted.length === v.weights.tareMeasuredWithLifted.length);
+  for (const ax of v.axles) {
+    const obs = empties
+      .map((m) => ({ val: m.axleReadings[ax.id], s: m.uncertainty_kg / 2 }))
+      .filter((o): o is { val: number; s: number } => typeof o.val === 'number');
+    if (!obs.length) continue;
+    const w = obs.map((o) => 1 / Math.max(1, o.s) ** 2);
+    const W = w.reduce((a, b) => a + b, 0);
+    const mean = obs.reduce((s, o, k) => s + o.val * w[k]!, 0) / W;
+    const se = Math.sqrt(1 / W);
+    suggestions.push({
+      parameter: `axles.${ax.id}.tare_kg`,
+      label: `Tomvikt ${ax.id}`,
+      current: ax.tare_kg,
+      suggested: Math.round(mean),
+      standardError: se,
+      basedOn: obs.length,
+      note: obs.length === 1 ? 'En mätning – upprepa för att bekräfta.' : `Vägt medel av ${obs.length} mätningar.`,
+    });
+  }
+
+  // --- Boggifördelning (andel för gruppens första axel), basis 'increment' ---
+  for (const g of v.groups) {
+    if (g.axleIds.length !== 2 || g.share.kind !== 'fixed') continue;
+    const [a, b] = g.axleIds as [string, string];
+    const tA = suggestions.find((s) => s.parameter === `axles.${a}.tare_kg`)?.suggested ?? v.axles.find((x) => x.id === a)!.tare_kg;
+    const tB = suggestions.find((s) => s.parameter === `axles.${b}.tare_kg`)?.suggested ?? v.axles.find((x) => x.id === b)!.tare_kg;
+    const obs: { share: number; weight: number; incr: number }[] = [];
+    for (const m of ms) {
+      if (isEmpty(m) || m.lifted.length) continue;
+      const rA = m.axleReadings[a];
+      const rB = m.axleReadings[b];
+      if (typeof rA !== 'number' || typeof rB !== 'number') continue;
+      const dA = rA - tA;
+      const dB = rB - tB;
+      const incr = dA + dB;
+      if (incr < 1000) continue; // för litet tillskott → andelen blir för osäker
+      // Osäkerhet i andelen ≈ σ·√2 / tillskott (felfortplantning, förenklad)
+      const sigma = (m.uncertainty_kg / 2) * Math.SQRT2 / incr;
+      obs.push({ share: dA / incr, weight: 1 / sigma ** 2, incr });
+    }
+    if (!obs.length) continue;
+    const W = obs.reduce((s, o) => s + o.weight, 0);
+    const mean = obs.reduce((s, o) => s + o.share * o.weight, 0) / W;
+    const se = Math.sqrt(1 / W);
+    const spread = obs.length > 1 ? Math.max(...obs.map((o) => o.share)) - Math.min(...obs.map((o) => o.share)) : 0;
+    suggestions.push({
+      parameter: `groups.${g.id}.share.${a}`,
+      label: `Boggiandel ${a} (av lasttillskott)`,
+      current: g.share.shares?.[a] ?? NaN,
+      suggested: Math.round(mean * 1000) / 1000,
+      standardError: se,
+      basedOn: obs.length,
+      note:
+        spread > 0.05
+          ? `Andelen varierar ${(spread * 100).toFixed(1)} procentenheter mellan mätningar – fördelningen kan vara lastberoende (överväg tabellmodell).`
+          : 'Konsistent mellan mätningar.',
+    });
+  }
+
+  const comparisons = ms.map((m) => compare(v, m));
+  const loadedCount = ms.filter((m) => !isEmpty(m)).length;
+  const emptyCount = empties.length;
+  let reliability: CalibrationReport['reliability'] = 'ingen';
+  if (emptyCount >= 1 && loadedCount >= 3) reliability = 'hög';
+  else if (emptyCount >= 1 && loadedCount >= 1) reliability = 'medel';
+  else if (ms.length >= 1) reliability = 'låg';
+  const allWithin = comparisons.every((c) => c.axles.every((a) => a.withinUncertainty));
+  if (reliability === 'hög' && !allWithin) reliability = 'medel';
+  const reliabilityText =
+    reliability === 'ingen'
+      ? 'Inga mätningar registrerade. Modellen bygger helt på preliminära/uppskattade värden.'
+      : `${emptyCount} tomviktsmätning(ar), ${loadedCount} lastad(e) mätning(ar). ` +
+        (allWithin ? 'Alla simulerade axellaster ligger inom mätosäkerheten.' : 'Minst en axel avviker mer än mätosäkerheten.');
+  return { suggestions, comparisons, reliability, reliabilityText };
+}
+
+/** Applicera godkända förslag på en kopia av profilen. */
+export function applySuggestions(v: VehicleProfile, sugg: Suggestion[], source: string): VehicleProfile {
+  const p = JSON.parse(JSON.stringify(v)) as VehicleProfile;
+  for (const s of sugg) {
+    const tare = /^axles\.(.+)\.tare_kg$/.exec(s.parameter);
+    const share = /^groups\.(.+)\.share\.(.+)$/.exec(s.parameter);
+    if (tare) {
+      const ax = p.axles.find((a) => a.id === tare[1]);
+      if (!ax) continue;
+      ax.tare_kg = s.suggested;
+      p.provenance[s.parameter] = { status: 'measured', source, uncertainty: s.standardError ? 2 * s.standardError : undefined, note: s.note };
+    } else if (share) {
+      const g = p.groups.find((x) => x.id === share[1]);
+      if (!g || g.axleIds.length !== 2) continue;
+      const [a, b] = g.axleIds as [string, string];
+      g.share = { kind: 'fixed', shares: { [a]: s.suggested, [b]: Math.round((1 - s.suggested) * 1000) / 1000 } };
+      g.shareUncertainty = Math.max(0.01, 2 * (s.standardError ?? 0.05));
+      p.provenance[`groups.${g.id}.share`] = { status: 'measured', source, uncertainty: g.shareUncertainty, note: s.note };
+    }
+  }
+  p.weights.kerb_kg = p.axles.reduce((s, a) => s + a.tare_kg, 0);
+  return p;
+}

@@ -1,0 +1,144 @@
+/**
+ * Fordonsdatabasens schema. Varje fordon är en profil kopplad till registreringsnumret.
+ * Profiler lagras i millimeter och kilogram (som i registreringsbevis och mätprotokoll)
+ * och konverteras till SI av adaptern (adapter.ts) innan fysikmotorn anropas.
+ */
+import type { ShareBasis } from '../physics/types';
+
+/**
+ * Proveniens för en uppgift:
+ *  verified     – kontrollerad mot primärkälla (registreringsbevis, Transportstyrelsen, tillverkare)
+ *  measured     – egen mätning (våg, måttband) med angiven osäkerhet
+ *  calculated   – härledd ur andra uppgifter (formeln ska anges i note)
+ *  preliminary  – uppgift från användaren som ännu inte verifierats
+ *  estimated    – uppskattning (typvärde), får inte presenteras som verklig uppgift
+ *  unknown      – saknas
+ */
+export type ProvenanceStatus = 'verified' | 'measured' | 'calculated' | 'preliminary' | 'estimated' | 'unknown';
+
+export interface Provenance {
+  status: ProvenanceStatus;
+  source?: string;
+  note?: string;
+  /** Osäkerhet (±) i fältets egen enhet (mm, kg eller andel) */
+  uncertainty?: number;
+}
+
+export type VehicleCategory =
+  | 'rigid_truck'
+  | 'tractor'
+  | 'full_trailer'
+  | 'semi_trailer'
+  | 'center_axle_trailer'
+  | 'dolly';
+
+export type AxleRole = 'steer' | 'drive' | 'tag' | 'pusher' | 'trailer';
+
+export interface VehicleAxleProfile {
+  id: string;
+  label: string;
+  /** Avstånd bakåt från första axeln [mm] */
+  position_mm: number;
+  role: AxleRole;
+  driven: boolean;
+  steered: boolean | null;
+  liftable: boolean;
+  /** Dubbelmonterade hjul (tvillingmontage). null = okänt */
+  twinTyres: boolean | null;
+  /** Luftfjädring eller likvärdig fjädring. null = okänt */
+  airSuspension: boolean | null;
+  trackWidth_mm: number | null;
+  /** Tomvikt på axeln [kg] */
+  tare_kg: number;
+  /** Tekniskt tillåtet (garanti-)axeltryck [kg]. null = okänt */
+  technicalMax_kg: number | null;
+  tyre?: { size: string | null; loadIndex: string | null };
+}
+
+export interface ShareModelProfile {
+  kind: 'fixed' | 'table';
+  /** fixed: andel per axel */
+  shares?: Record<string, number>;
+  /** table: grupplast [kg] → andelar */
+  points?: { groupLoad_kg: number; shares: Record<string, number> }[];
+}
+
+export interface AxleGroupProfile {
+  id: string;
+  label: string;
+  kind: 'single' | 'bogie' | 'triple' | 'coupling';
+  axleIds: string[];
+  share: ShareModelProfile;
+  shareBasis: ShareBasis;
+  /** ± osäkerhet i andel för första axeln i gruppen (t.ex. 0.05 = ±5 procentenheter) */
+  shareUncertainty: number;
+  /** Tekniskt tillåtet grupptryck [kg]. null = okänt */
+  technicalMax_kg: number | null;
+}
+
+export interface CouplingProfile {
+  kind: 'none' | 'drawbar_hitch' | 'fifth_wheel' | 'kingpin' | 'drawbar_eye';
+  position_mm: number | null;
+  /** D-värde [kN] */
+  dValue_kN: number | null;
+  /** Dc-värde [kN] (centralaxelsläp) */
+  dcValue_kN: number | null;
+  /** V-värde [kN] */
+  vValue_kN: number | null;
+  /** Max vertikal last S [kg] */
+  maxVertical_kg: number | null;
+  /** Max släpvagnsvikt [kg] */
+  maxTrailer_kg: number | null;
+}
+
+export interface CargoSpaceProfile {
+  /** Avstånd från första axeln till lastutrymmets framvägg (framstam) [mm]. Negativt = framför axeln */
+  front_mm: number;
+  length_mm: number;
+  width_mm: number;
+  height_mm: number | null;
+  /** Golvhöjd över mark [mm] */
+  floorHeight_mm: number | null;
+}
+
+export interface VehicleProfile {
+  schemaVersion: 1;
+  id: string;
+  registration: string;
+  category: VehicleCategory;
+  make: string;
+  model: string;
+  modelYear: number | null;
+  axleConfiguration: string;
+  bodyType: string | null;
+  axles: VehicleAxleProfile[];
+  /** Exakt två grupper (främre, bakre) för 'groups'-modellen */
+  groups: [AxleGroupProfile, AxleGroupProfile];
+  weights: {
+    /** Tjänstevikt [kg] (inkl. förare 75 kg och bränsle enligt definition i registret) */
+    kerb_kg: number;
+    /** Totalvikt (tekniskt tillåten bruttovikt) [kg] */
+    grossTechnical_kg: number | null;
+    /** Maxlast [kg] */
+    payloadMax_kg: number | null;
+    /** Vilka axlar var upplyfta när tomvikterna bestämdes */
+    tareMeasuredWithLifted: string[];
+    /** Tomviktens tyngdpunktshöjd [mm] */
+    tareCogHeight_mm: number;
+    /** Tomviktens tyngdpunkt i sidled [mm], positiv åt vänster */
+    tareCogLateral_mm: number;
+  };
+  rearOverhang_mm: number | null;
+  cargoSpace: CargoSpaceProfile;
+  coupling: CouplingProfile | null;
+  /** Osäkerheter för Monte Carlo-analys (±, likformig fördelning) */
+  uncertainty: {
+    tarePerAxle_kg: number;
+    axlePosition_mm: number;
+    cargoMassFraction: number;
+    cargoPosition_mm: number;
+  };
+  /** Proveniens per fält, nyckel = punktnotation, t.ex. "axles.A1.tare_kg" */
+  provenance: Record<string, Provenance>;
+  notes: string[];
+}

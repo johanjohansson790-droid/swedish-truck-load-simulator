@@ -1,0 +1,34 @@
+/// <reference types="vitest" />
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
+
+// `base` kan sättas via env vid framtida publicering (t.ex. GitHub Pages: /swedish-truck-load-simulator/).
+export default defineConfig({
+  base: process.env.STLS_BASE ?? './',
+  plugins: [
+    react(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: ['icon.svg'],
+      manifest: {
+        name: 'Swedish Truck Load Simulator',
+        short_name: 'Lastsimulator',
+        description: 'Lastplanering och axeltrycksberäkning för svenska tunga fordon',
+        lang: 'sv',
+        theme_color: '#0d1117',
+        background_color: '#0d1117',
+        display: 'standalone',
+        orientation: 'any',
+        icons: [
+          { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' },
+        ],
+      },
+      workbox: { globPatterns: ['**/*.{js,css,html,svg,json}'] },
+    }),
+  ],
+  test: {
+    environment: 'node',
+    include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
+  },
+});

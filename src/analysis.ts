@@ -1,0 +1,216 @@
+/**
+ * Analys-orkestrering: gods → punktlaster → fysikmotor → osäkerhet → regelverk.
+ * Det här är den enda modul som kopplar ihop fysik, fordonsdatabas och regelverk.
+ */
+import { checkPlacement, type PlacementProblem } from './cargo/collision';
+import { cargoSpaceOf, itemsToLoads, type RoadClass } from './cargo/scenario';
+import type { CargoItem } from './cargo/types';
+import { solveAxleLoads, PhysicsInputError } from './physics/solver';
+import type { PhysicsIssue, PointLoad, QuasiStaticCase, SolveResult } from './physics/types';
+import { monteCarlo, sym } from './physics/uncertainty';
+import { nToKg } from './physics/units';
+import { evaluate, type Evaluation, type Range } from './regulations/evaluate';
+import { profileToRigidUnit, type ProfileOverrides } from './vehicles/adapter';
+import type { ShareModelProfile, VehicleProfile } from './vehicles/types';
+
+export interface AxleKg {
+  id: string;
+  label: string;
+  lifted: boolean;
+  load: number;
+  tare: number;
+  cargo: number;
+  left: number | null;
+  right: number | null;
+  range: Range;
+}
+
+export interface Analysis {
+  ok: boolean;
+  solve: SolveResult | null;
+  axles: AxleKg[];
+  gross: Range;
+  payload: number;
+  /** Tyngdpunkt [mm] i fordonskoordinater */
+  cog: { x: number; y: number; z: number } | null;
+  cargoCog: { x: number; y: number; z: number } | null;
+  /** Effektivt belastningscentrum för boggin [mm] och teoretiskt axelavstånd [mm] */
+  bogieEffectiveX: number | null;
+  theoreticalWheelbase: number | null;
+  evaluation: Evaluation | null;
+  issues: PhysicsIssue[];
+  placement: PlacementProblem[];
+  /** Kvarvarande lastkapacitet [kg] till närmaste begränsande gräns (juridisk + teknisk), null om okänd */
+  remainingCapacity: { kg: number | null; limitedBy: string | null };
+  mcInvalidFraction: number;
+}
+
+export interface AnalyzeOptions {
+  roadClass: RoadClass;
+  lifted: string[];
+  quasiStatic?: QuasiStaticCase;
+  /** Antal Monte Carlo-stickprov (0 = av) */
+  samples?: number;
+  seed?: number;
+  overrides?: ProfileOverrides;
+}
+
+function shareExtreme(v: VehicleProfile, groupId: string, dir: 1 | -1): ShareModelProfile | null {
+  const g = v.groups.find((x) => x.id === groupId)!;
+  if (g.axleIds.length !== 2 || g.shareUncertainty <= 0 || g.share.kind !== 'fixed') return null;
+  const [a, b] = g.axleIds as [string, string];
+  const s = Math.min(1, Math.max(0, (g.share.shares?.[a] ?? 0.5) + dir * g.shareUncertainty));
+  return { kind: 'fixed', shares: { [a]: s, [b]: 1 - s } };
+}
+
+function solveSafe(v: VehicleProfile, loads: PointLoad[], o: AnalyzeOptions, ov?: ProfileOverrides) {
+  try {
+    return solveAxleLoads(profileToRigidUnit(v, ov ?? o.overrides), loads, { lifted: o.lifted, quasiStatic: o.quasiStatic });
+  } catch (e) {
+    if (e instanceof PhysicsInputError) return e;
+    throw e;
+  }
+}
+
+export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions): Analysis {
+  const placement = checkPlacement(items, cargoSpaceOf(v));
+  const loads = itemsToLoads(v, items);
+  const res = solveSafe(v, loads, o);
+  const empty: Analysis = {
+    ok: false,
+    solve: null,
+    axles: [],
+    gross: { nominal: 0, low: 0, high: 0 },
+    payload: 0,
+    cog: null,
+    cargoCog: null,
+    bogieEffectiveX: null,
+    theoreticalWheelbase: null,
+    evaluation: null,
+    issues: [],
+    placement,
+    remainingCapacity: { kg: null, limitedBy: null },
+    mcInvalidFraction: 0,
+  };
+  if (res instanceof PhysicsInputError) return { ...empty, issues: res.issues };
+
+  // --- Osäkerhet: boggiandelens ytterlägen + Monte Carlo ---
+  const low: Record<string, number> = {};
+  const high: Record<string, number> = {};
+  for (const a of res.axles) {
+    low[a.id] = nToKg(a.loadN);
+    high[a.id] = nToKg(a.loadN);
+  }
+  for (const g of v.groups)
+    for (const dir of [1, -1] as const) {
+      const sh = shareExtreme(v, g.id, dir);
+      if (!sh) continue;
+      const r = solveSafe(v, loads, o, { ...o.overrides, shareOverride: { ...o.overrides?.shareOverride, [g.id]: sh } });
+      if (r instanceof PhysicsInputError) continue;
+      for (const a of r.axles) {
+        low[a.id] = Math.min(low[a.id]!, nToKg(a.loadN));
+        high[a.id] = Math.max(high[a.id]!, nToKg(a.loadN));
+      }
+    }
+  let mcInvalidFraction = 0;
+  const n = o.samples ?? 200;
+  if (n > 0) {
+    const u = v.uncertainty;
+    const mc = monteCarlo(n, o.seed ?? 20141, (rng) => {
+      const tareDelta: Record<string, number> = {};
+      const axleOffset: Record<string, number> = {};
+      for (const a of v.axles) {
+        tareDelta[a.id] = sym(rng) * (v.provenance[`axles.${a.id}.tare_kg`]?.uncertainty ?? u.tarePerAxle_kg);
+        axleOffset[a.id] = a.position_mm === 0 ? 0 : sym(rng) * u.axlePosition_mm;
+      }
+      const shareOverride: Record<string, ShareModelProfile> = {};
+      for (const g of v.groups) {
+        if (g.axleIds.length === 2 && g.share.kind === 'fixed' && g.shareUncertainty > 0) {
+          const [a, b] = g.axleIds as [string, string];
+          const s = Math.min(1, Math.max(0, (g.share.shares?.[a] ?? 0.5) + sym(rng) * g.shareUncertainty));
+          shareOverride[g.id] = { kind: 'fixed', shares: { [a]: s, [b]: 1 - s } };
+        }
+      }
+      const pl = loads.map((l) => ({
+        ...l,
+        forceN: l.forceN * (1 + sym(rng) * u.cargoMassFraction),
+        x: l.x + (sym(rng) * u.cargoPosition_mm) / 1000,
+      }));
+      const r = solveSafe(v, pl, o, { ...o.overrides, tareDelta_kg: tareDelta, axleOffset_mm: axleOffset, shareOverride });
+      if (r instanceof PhysicsInputError || !r.valid) return null;
+      const out: Record<string, number> = {};
+      for (const a of r.axles) out[a.id] = nToKg(a.loadN);
+      out.__gross = nToKg(r.totalN);
+      return out;
+    });
+    mcInvalidFraction = mc.invalid / n;
+    for (const a of res.axles) {
+      const s = mc.stats[a.id];
+      if (!s) continue;
+      low[a.id] = Math.min(low[a.id]!, s.p025);
+      high[a.id] = Math.max(high[a.id]!, s.p975);
+    }
+  }
+
+  const axles: AxleKg[] = res.axles.map((a) => ({
+    id: a.id,
+    label: v.axles.find((x) => x.id === a.id)!.label,
+    lifted: a.lifted,
+    load: nToKg(a.loadN),
+    tare: nToKg(a.tareN),
+    cargo: nToKg(a.cargoN),
+    left: a.leftN === null ? null : nToKg(a.leftN),
+    right: a.rightN === null ? null : nToKg(a.rightN),
+    range: { nominal: nToKg(a.loadN), low: low[a.id]!, high: high[a.id]! },
+  }));
+  const grossNom = nToKg(res.totalN);
+  // Bruttovikt beror inte på boggimodellen; osäkerhet kommer från tomvikt och lastmassa.
+  const tareU = v.axles.reduce((s, a) => s + (v.provenance[`axles.${a.id}.tare_kg`]?.uncertainty ?? v.uncertainty.tarePerAxle_kg), 0);
+  const cargoU = nToKg(res.cargoN) * v.uncertainty.cargoMassFraction;
+  const gross: Range = { nominal: grossNom, low: grossNom - tareU - cargoU, high: grossNom + tareU + cargoU };
+  const axleLoads: Record<string, Range> = {};
+  for (const a of axles) axleLoads[a.id] = a.range;
+
+  const evaluation = evaluate({
+    vehicle: v,
+    roadClass: o.roadClass,
+    lifted: o.lifted,
+    axleLoads,
+    gross,
+    payload: { nominal: nToKg(res.cargoN), low: nToKg(res.cargoN), high: nToKg(res.cargoN) },
+    physicallyValid: res.valid,
+  });
+
+  // Kvarvarande lastkapacitet: minsta (gräns − värde) bland max-kontroller för bruttovikt.
+  // (Axelgränser beror på var lasten placeras och redovisas som marginaler per axel.)
+  let remaining: number | null = null;
+  let limitedBy: string | null = null;
+  for (const c of evaluation.checks) {
+    if (c.isMinimum || c.category === 'advisory' || !c.id.includes('gross')) continue;
+    if (c.limit === null) continue;
+    const m = c.limit - c.value.nominal;
+    if (remaining === null || m < remaining) {
+      remaining = m;
+      limitedBy = c.label;
+    }
+  }
+
+  const bogie = res.groups[1];
+  const mm = (m: number) => m * 1000;
+  return {
+    ok: res.valid,
+    solve: res,
+    axles,
+    gross,
+    payload: nToKg(res.cargoN),
+    cog: { x: mm(res.cog.x), y: mm(res.cog.y), z: mm(res.cog.z) },
+    cargoCog: res.cargoCog ? { x: mm(res.cargoCog.x), y: mm(res.cargoCog.y), z: mm(res.cargoCog.z) } : null,
+    bogieEffectiveX: bogie ? mm(bogie.effectiveX) : null,
+    theoreticalWheelbase: res.theoreticalWheelbase === null ? null : mm(res.theoreticalWheelbase),
+    evaluation,
+    issues: res.issues,
+    placement,
+    remainingCapacity: { kg: remaining, limitedBy },
+    mcInvalidFraction,
+  };
+}

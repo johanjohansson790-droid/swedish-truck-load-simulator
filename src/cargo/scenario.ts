@@ -1,0 +1,100 @@
+import type { PointLoad } from '../physics/types';
+import { kgToN, mmToM } from '../physics/units';
+import type { VehicleProfile } from '../vehicles/types';
+import { PALLET_TYPES, itemCog, type CargoItem, type CargoKind } from './types';
+import type { Space } from './collision';
+
+export type RoadClass = 'BK1' | 'BK2' | 'BK3' | 'BK4';
+
+export interface Scenario {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  vehicleId: string;
+  roadClass: RoadClass;
+  liftedAxles: string[];
+  items: CargoItem[];
+  notes: string;
+  updatedAt: string;
+}
+
+/** Golvhöjd som används när profilen saknar uppgift (påverkar endast kvasistatiska fall). */
+export const DEFAULT_FLOOR_HEIGHT_M = 1.2;
+
+export function cargoSpaceOf(v: VehicleProfile): Space {
+  return {
+    length: mmToM(v.cargoSpace.length_mm),
+    width: mmToM(v.cargoSpace.width_mm),
+    height: v.cargoSpace.height_mm === null ? null : mmToM(v.cargoSpace.height_mm),
+  };
+}
+
+/** Omvandla lastade kollin till punktlaster i fordonskoordinater (SI). */
+export function itemsToLoads(v: VehicleProfile, items: CargoItem[]): PointLoad[] {
+  const x0 = mmToM(v.cargoSpace.front_mm);
+  const halfW = mmToM(v.cargoSpace.width_mm) / 2;
+  const floor = v.cargoSpace.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : mmToM(v.cargoSpace.floorHeight_mm);
+  return items
+    .filter((i) => i.loaded)
+    .map((i) => {
+      const c = itemCog(i);
+      return { id: i.id, forceN: kgToN(i.mass), x: x0 + c.u, y: halfW - c.v, z: floor + c.w };
+    });
+}
+
+let counter = 0;
+export function newId(prefix = 'p'): string {
+  counter += 1;
+  return `${prefix}${Date.now().toString(36)}${counter.toString(36)}`;
+}
+
+export function makePallet(kind: CargoKind, mass: number, u = 0, v = 0, name?: string): CargoItem {
+  const t = PALLET_TYPES.find((p) => p.kind === kind) ?? PALLET_TYPES[0]!;
+  return {
+    id: newId(),
+    name: name ?? t.name,
+    kind: t.kind,
+    length: t.length,
+    width: t.width,
+    height: 1.2,
+    mass,
+    cogHeight: 0.6,
+    cogOffsetU: 0,
+    cogOffsetV: 0,
+    rotated: false,
+    u,
+    v,
+    w: 0,
+    loaded: true,
+    stop: null,
+    fixed: false,
+    stackable: false,
+  };
+}
+
+/**
+ * Första lastscenariot: 13 EUR-pallar à 900 kg, längsgående (1 200 mm längs flaket),
+ * 3 i bredd (3 × 800 = 2 400 mm), lastade mot framstammen. Rad 5 har en pall i mitten.
+ */
+export function defaultScenarioEAO533(): Scenario {
+  const items: CargoItem[] = [];
+  const width = 2.5;
+  const lateralGap = (width - 3 * 0.8) / 2; // 0,05 m kvar på var sida
+  let n = 1;
+  for (let row = 0; row < 4; row++)
+    for (let col = 0; col < 3; col++) {
+      items.push(makePallet('EUR', 900, row * 1.2, lateralGap + col * 0.8, `Pall ${n++}`));
+    }
+  items.push(makePallet('EUR', 900, 4 * 1.2, (width - 0.8) / 2, `Pall ${n++}`));
+  return {
+    schemaVersion: 1,
+    id: 'default-eao533',
+    name: '13 EUR-pallar à 900 kg',
+    vehicleId: 'EAO533',
+    roadClass: 'BK1',
+    liftedAxles: [],
+    items,
+    notes: '',
+    updatedAt: new Date(0).toISOString(),
+  };
+}

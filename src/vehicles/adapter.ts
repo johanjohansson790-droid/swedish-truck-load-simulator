@@ -1,0 +1,84 @@
+/**
+ * Konvertering fordonsprofil (mm/kg) → fysikmodell (SI). Ingen fysik här.
+ */
+import type { RigidUnit, ShareModel } from '../physics/types';
+import { kgToN, mmToM } from '../physics/units';
+import type { AxleGroupProfile, ShareModelProfile, VehicleProfile } from './types';
+
+export interface ProfileOverrides {
+  /** Ersätt grupp-fördelningsmodell (t.ex. vid känslighetsanalys) */
+  shareOverride?: Record<string, ShareModelProfile>;
+  /** Förskjutning av axelpositioner [mm] */
+  axleOffset_mm?: Record<string, number>;
+  /** Förändring av tomvikt per axel [kg] */
+  tareDelta_kg?: Record<string, number>;
+}
+
+export function shareProfileToModel(p: ShareModelProfile): ShareModel {
+  if (p.kind === 'fixed') return { kind: 'fixed', shares: { ...(p.shares ?? {}) } };
+  return {
+    kind: 'table',
+    points: (p.points ?? []).map((pt) => ({ groupLoadN: kgToN(pt.groupLoad_kg), shares: { ...pt.shares } })),
+  };
+}
+
+export function profileToRigidUnit(v: VehicleProfile, o: ProfileOverrides = {}): RigidUnit {
+  const tare: Record<string, number> = {};
+  for (const a of v.axles) tare[a.id] = kgToN(Math.max(0, a.tare_kg + (o.tareDelta_kg?.[a.id] ?? 0)));
+  const grp = (g: AxleGroupProfile) => ({
+    id: g.id,
+    axleIds: [...g.axleIds],
+    share: shareProfileToModel(o.shareOverride?.[g.id] ?? g.share),
+    shareBasis: g.shareBasis,
+  });
+  return {
+    axles: v.axles.map((a) => ({
+      id: a.id,
+      x: mmToM(a.position_mm + (o.axleOffset_mm?.[a.id] ?? 0)),
+      driven: a.driven,
+      liftable: a.liftable,
+      trackWidth: a.trackWidth_mm === null ? null : mmToM(a.trackWidth_mm),
+    })),
+    distribution: { kind: 'groups', groups: [grp(v.groups[0]), grp(v.groups[1])] },
+    tare: {
+      axleLoadsN: tare,
+      measuredWithLifted: [...v.weights.tareMeasuredWithLifted],
+      cogY: mmToM(v.weights.tareCogLateral_mm),
+      cogZ: mmToM(v.weights.tareCogHeight_mm),
+    },
+  };
+}
+
+/** Grundläggande schemavalidering av en profil (t.ex. vid import av JSON). */
+export function validateProfile(v: VehicleProfile): string[] {
+  const e: string[] = [];
+  if (v.schemaVersion !== 1) e.push('Okänd schemaversion.');
+  if (!/^[A-ZÅÄÖ0-9]{2,8}$/.test(v.registration)) e.push('Ogiltigt registreringsnummer.');
+  if (!Array.isArray(v.axles) || v.axles.length < 2) e.push('Minst två axlar krävs.');
+  const ids = new Set(v.axles.map((a) => a.id));
+  if (ids.size !== v.axles.length) e.push('Axel-id måste vara unika.');
+  let prev = -Infinity;
+  for (const a of v.axles) {
+    if (!(a.position_mm >= prev)) e.push(`Axlarna måste anges framifrån och bakåt (${a.id}).`);
+    prev = a.position_mm;
+    if (!(a.tare_kg >= 0)) e.push(`Tomvikt för ${a.id} måste vara ≥ 0.`);
+    if (a.technicalMax_kg !== null && !(a.technicalMax_kg > 0)) e.push(`Tekniskt axeltryck för ${a.id} måste vara > 0.`);
+  }
+  if (!Array.isArray(v.groups) || v.groups.length !== 2) e.push('Exakt två axelgrupper (främre/bakre) krävs.');
+  else {
+    const seen = new Set<string>();
+    for (const g of v.groups)
+      for (const id of g.axleIds) {
+        if (!ids.has(id)) e.push(`Grupp ${g.id} refererar okänd axel ${id}.`);
+        if (seen.has(id)) e.push(`Axel ${id} finns i flera grupper.`);
+        seen.add(id);
+      }
+    if (seen.size !== ids.size) e.push('Alla axlar måste tillhöra en grupp.');
+  }
+  const cs = v.cargoSpace;
+  if (!(cs.length_mm > 0 && cs.width_mm > 0)) e.push('Lastutrymmets längd och bredd måste vara > 0.');
+  const sumTare = v.axles.reduce((s, a) => s + a.tare_kg, 0);
+  if (Math.abs(sumTare - v.weights.kerb_kg) > 1)
+    e.push(`Summan av axeltomvikter (${sumTare} kg) avviker från tjänstevikten (${v.weights.kerb_kg} kg).`);
+  return e;
+}
