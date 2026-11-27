@@ -1,0 +1,41 @@
+# Testresultat
+
+Körning 2026-11-27 (`npm test`, Vitest 2.1.9, Node 22): **574 tester, 574 godkända, 0 underkända.**
+
+| Fil | Tester | Innehåll |
+|---|---|---|
+| `tests/physics.test.ts` | 525 | Handberäknade fall (tvåaxlig balk, EAO533-geometri, 13 pallar, lyft stödaxel, boggi 50/50, 60/40, 70/30, elastisk modell med aktiv mängd, lateral fördelning, bromsning, lutning), felaktiga indata och 500 slumpade egenskapstester (kraftjämvikt, momentjämvikt, massbalans, lateral momentbalans, lyft axel = 0) |
+| `tests/regulations.test.ts` | 24 | Gränsfall för axel-, boggi- och bruttoviktsgränser i BK1–BK4, villkoret för 19/26 t (tre-värd logik), "kan inte fastställas", juridiskt vs tekniskt, osäkerhetsband |
+| `tests/cargo.test.ts` | 11 | Kollision (kontakt vs 1 cm överlapp), rotation, gränser, stapling, första lastscenariot, profilkonsistens |
+| `tests/optimizer-calibration.test.ts` | 11 | Planer är kollisionsfria och utan överlast, marginal minst lika god som utgångsläget, lossningsordning, för långt gods. Kalibrering återskapar ett syntetiskt "verkligt" fordon (tomvikter och boggiandel 0,55), avvikelser och tillförlitlighetsgrad |
+| `tests/store.test.ts` | 3 | Ångra/gör om |
+
+## Oberoende verifiering
+
+De förväntade värdena i fysiktesterna är beräknade separat, för hand och med ett fristående Python-/numpy-skript.
+De är inte motorns egna utdata. Exempel för första lastscenariot:
+
+```
+x_last = 1,045 + (3·(0,6+1,8+3,0+4,2) + 5,4)/13 = 3,675769 m
+x_eff  = 0,6·4,700 + 0,4·6,055 = 5,242 m
+R_boggi,last = 11 700 · 3,675769 / 5,242 = 8 204,216 kg
+A1 = 5 800 + 11 700 − 8 204,216 = 9 295,78 kg
+A2 = 4 371 + 0,6 · 8 204,216   = 9 293,53 kg
+A3 = 2 914 + 0,4 · 8 204,216   = 6 195,69 kg
+```
+
+## Gränssnittstest (manuellt med Playwright/Chromium)
+
+Följande gick igenom:
+
+* Dra-och-släpp med mus på desktop. Axeltrycken uppdaterades (A1 9 296 → 9 055 kg).
+* Ångra återställde värdena.
+* Pekdragning på emulerad Pixel 7.
+* Ingen horisontell scroll på emulerad iPad.
+* Lyft stödaxel gav "ÖVERLAST".
+* Optimeraren utvärderade 272 kandidater och visade 4 planer.
+* Inga JavaScript-fel i konsolen.
+
+## Saknas
+
+Jämförelse med verkliga vågmätningar. Inga mätningar fanns tillgängliga.

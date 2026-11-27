@@ -1,0 +1,81 @@
+# Swedish Truck Load Simulator
+
+Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
+lastbilar. Version **0.1.0** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
+
+> ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Alla fordonsuppgifter för EAO533 är
+> preliminära tills de verifierats mot registreringsbeviset och kalibrerats med vågmätning. Regeldata är hämtade ur
+> sekundära källor och ska verifieras mot Trafikförordningen. Se [docs/REGLER.md](docs/REGLER.md).
+
+## Starta
+
+Krav: Node.js ≥ 20.
+
+```bash
+npm install
+npm run dev        # utvecklingsserver, http://localhost:5173
+npm test           # alla automatiska tester
+npm run build      # produktionsbygge i dist/ (PWA, fungerar offline)
+npm run preview    # servera dist/ lokalt
+```
+
+Bygget i `dist/` är statiska filer som kan publiceras var som helst, till exempel på GitHub Pages eller Netlify.
+För en undersökväg sätter du `STLS_BASE=/sökväg/` vid bygget. Appen kan installeras som PWA ("Lägg till på
+hemskärmen" på Android eller iPad) och fungerar sedan utan nät.
+
+## Användning
+
+1. **Lastplanering:** dra pallar i vyn ovanifrån med mus eller finger. Positionen fästs på 1 cm, och en magnet på
+   3 cm drar pallen mot väggar och grannar. Om placeringen ger kollision eller hamnar utanför flaket ångras den.
+   Markera en pall för att ändra vikt, mått, tyngdpunktshöjd eller position i cm, rotera den 90° (knapp eller
+   tangenten R), lasta och lossa den, eller kopiera och ta bort den. Axeltryck, tyngdpunkter, gränser och marginaler
+   uppdateras medan du drar.
+2. **Stödaxel:** knappen "A3 nedsänkt/upplyft" i toppraden. Under axeltrycken visas hur mycket last som flyttas
+   vid lyft.
+3. **Bärighetsklass:** BK1–BK4 i toppraden.
+4. **Ångra/gör om:** knapparna eller Ctrl+Z / Ctrl+Y. **Spara/Öppna:** scenarier sparas i webbläsaren och kan
+   exporteras och importeras som JSON.
+5. **Optimering:** beräknar alternativa lastplaner och förklarar för- och nackdelar. "Använd denna plan" går att
+   ångra.
+6. **Kalibrering:** mata in vågmätningar (tom eller med aktuell last). Fliken visar avvikelse i kg och %,
+   föreslår tomvikter och boggiandel, och uppdaterar profilen när du godkänner förslaget.
+7. **Fordon:** redigera parametrar som tekniska axeltryck, dubbelmontage/luftfjädring och mått, se varje uppgifts
+   ursprung, och exportera eller importera profiler.
+
+### Färger
+
+Grön betyder inom gräns. Gul betyder nära gräns, eller att gränsen kan överskridas inom osäkerheten. Röd betyder
+överskriden. Lila betyder att lagligheten inte kan fastställas eftersom uppgifter saknas.
+
+## Arkitektur
+
+```
+src/
+  physics/       Fysikmotor (ren TS, SI-enheter): solver, typer, enheter, Monte Carlo
+  regulations/   Svenska viktregler: se-data.ts (data + källor), evaluate.ts (logik)
+  vehicles/      Fordonsdatabas: schema, profiler (profiles/EAO533.ts), adapter → fysik, register
+  cargo/         Godsmodell, palltyper, kollisionskontroll, scenarier
+  optimizer/     Lastplaneringsalgoritm
+  calibration/   Mätningar, jämförelse, parameterförslag
+  analysis.ts    Kopplar gods → fysik → osäkerhet → regler (enda kopplingspunkten)
+  state/         Reducer med ångra/gör om, lagring
+  ui/            React + SVG
+tests/           Vitest: fysik, regler, gods, optimering, kalibrering, tillstånd
+docs/            FYSIK.md, REGLER.md, FORDON_EAO533.md, TESTRESULTAT.md
+```
+
+Beroenden går i en riktning: `ui → analysis → {physics, regulations, vehicles, cargo}`. Fysikmotorn importerar
+ingenting från övriga moduler. För att lägga till ett fordon (till exempel CMO123) skapar du en ny fil i
+`src/vehicles/profiles/` och registrerar den i `registry.ts`, eller importerar profilen som JSON i gränssnittet.
+Fysikmotorn behöver inte ändras.
+
+Val av teknik: React 18 + TypeScript (strict) + SVG för skalenliga, pekvänliga vyer. Vite bygger och
+vite-plugin-pwa (Workbox) ger offlinestöd. Vitest kör testerna.
+
+## Dokumentation
+
+* [docs/FYSIK.md](docs/FYSIK.md): samtliga formler, antaganden och begränsningar
+* [docs/REGLER.md](docs/REGLER.md): implementerade regler, källor och verifieringsstatus
+* [docs/FORDON_EAO533.md](docs/FORDON_EAO533.md): fordonsparametrar, proveniens och mätplan
+* [docs/TESTRESULTAT.md](docs/TESTRESULTAT.md): testöversikt
+* [CHANGELOG.md](CHANGELOG.md): versionshistorik

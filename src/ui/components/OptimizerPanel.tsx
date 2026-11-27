@@ -1,0 +1,94 @@
+import { useState } from 'react';
+import type { RoadClass } from '../../cargo/scenario';
+import type { CargoItem } from '../../cargo/types';
+import { optimize, type Plan } from '../../optimizer/optimize';
+import type { VehicleProfile } from '../../vehicles/types';
+import { kgs, mms, pct, statusText } from './format';
+
+export function OptimizerPanel({ vehicle, items, roadClass, lifted, onApply }: {
+  vehicle: VehicleProfile;
+  items: CargoItem[];
+  roadClass: RoadClass;
+  lifted: string[];
+  onApply: (items: CargoItem[]) => void;
+}) {
+  const [res, setRes] = useState<{ plans: Plan[]; message: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = () => {
+    setBusy(true);
+    setTimeout(() => {
+      setRes(optimize({ vehicle, items, roadClass, lifted }));
+      setBusy(false);
+    }, 10);
+  };
+  return (
+    <div className="col">
+      <div className="panel">
+        <h2>Automatisk lastplanering</h2>
+        <p className="small muted">
+          Optimeraren packar lastade, olåsta kollin i rader tvärs lastutrymmet (längs- eller tvärgående), provar olika
+          sorteringar och förskjutningar, och räknar varje kandidat med samma fysikmotor och regelverk som huvudvyn.
+          Lossningsstopp respekteras (stopp 1 närmast bakdörren). Låsta kollin flyttas inte.
+        </p>
+        <button className="btn primary" onClick={run} disabled={busy}>
+          {busy ? 'Beräknar…' : 'Beräkna lastplaner'}
+        </button>
+        {res && <p className="small muted">{res.message}</p>}
+      </div>
+      {res && (
+        <div className="plans">
+          {res.plans.map((p) => (
+            <div key={p.id} className="plan">
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <strong>{p.title}</strong>
+                <span className={`chip ${p.analysis.evaluation?.legal ?? 'indeterminate'}`}>{statusText[p.analysis.evaluation?.legal ?? 'indeterminate']}</span>
+              </div>
+              <div className="small muted">{p.description}</div>
+              <MiniTop vehicle={vehicle} items={p.items} />
+              <div className="small num">
+                {p.analysis.axles
+                  .filter((a) => !a.lifted)
+                  .map((a) => `${a.id} ${kgs(a.load)}`)
+                  .join(' · ')}
+              </div>
+              <div className="small num muted">
+                Styraxel {pct(p.metrics.steerShare)} · drivaxel {pct(p.metrics.driveShare)} · sidled {mms(p.metrics.lateralOffsetMm)}
+              </div>
+              <ul>
+                {p.pros.map((t) => (
+                  <li key={t} className="pro">
+                    {t}
+                  </li>
+                ))}
+                {p.cons.map((t) => (
+                  <li key={t} className="con">
+                    {t}
+                  </li>
+                ))}
+              </ul>
+              <button className="btn" onClick={() => onApply(p.items)}>
+                Använd denna plan
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MiniTop({ vehicle, items }: { vehicle: VehicleProfile; items: CargoItem[] }) {
+  const cs = vehicle.cargoSpace;
+  return (
+    <svg viewBox={`-50 -50 ${cs.length_mm + 100} ${cs.width_mm + 100}`} width="100%" style={{ margin: '6px 0' }} aria-hidden>
+      <rect x={0} y={0} width={cs.length_mm} height={cs.width_mm} fill="#141c25" stroke="#58a6ff" strokeWidth={20} />
+      {items
+        .filter((i) => i.loaded)
+        .map((i) => {
+          const lu = (i.rotated ? i.width : i.length) * 1000;
+          const lv = (i.rotated ? i.length : i.width) * 1000;
+          return <rect key={i.id} x={i.u * 1000 + 10} y={cs.width_mm - i.v * 1000 - lv + 10} width={lu - 20} height={lv - 20} fill="#c08a4a" />;
+        })}
+    </svg>
+  );
+}

@@ -1,0 +1,197 @@
+import { useState } from 'react';
+import { canPlace } from '../../cargo/collision';
+import { cargoSpaceOf, makePallet, newId } from '../../cargo/scenario';
+import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
+import type { VehicleProfile } from '../../vehicles/types';
+import { kgs } from './format';
+
+interface Props {
+  vehicle: VehicleProfile;
+  items: CargoItem[];
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  onUpdate: (id: string, patch: Partial<CargoItem>) => void;
+  onAdd: (item: CargoItem) => void;
+  onRemove: (id: string) => void;
+}
+
+/** Numeriskt fält i valfri visningsenhet (t.ex. cm för meter internt). */
+function Num({ label, value, onChange, factor = 1, step = 1, min, disabled }: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  factor?: number;
+  step?: number;
+  min?: number;
+  disabled?: boolean;
+}) {
+  const shown = Math.round(value * factor * 1000) / 1000;
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        type="number"
+        inputMode="decimal"
+        key={shown}
+        defaultValue={shown}
+        step={step}
+        min={min}
+        disabled={disabled}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+        }}
+        onBlur={(e) => {
+          const v = parseFloat(e.target.value.replace(',', '.'));
+          if (Number.isFinite(v) && v !== shown) onChange(v / factor);
+          else e.target.value = String(shown);
+        }}
+      />
+    </label>
+  );
+}
+
+/** Hitta första lediga plats (framifrån, vänster→höger) på 5 cm raster. */
+function findFree(item: CargoItem, items: CargoItem[], v: VehicleProfile): { u: number; v: number } | null {
+  const sp = cargoSpaceOf(v);
+  for (let u = 0; u <= sp.length; u += 0.05)
+    for (let w = 0; w <= sp.width; w += 0.05) if (canPlace(item, u, w, items, sp)) return { u: Math.round(u * 100) / 100, v: Math.round(w * 100) / 100 };
+  return null;
+}
+
+export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onAdd, onRemove }: Props) {
+  const [kind, setKind] = useState<CargoKind>('EUR');
+  const [mass, setMass] = useState(900);
+  const [msg, setMsg] = useState<string | null>(null);
+  const sel = items.find((i) => i.id === selectedId) ?? null;
+  const space = cargoSpaceOf(vehicle);
+
+  const tryPatch = (patch: Partial<CargoItem>) => {
+    if (!sel) return;
+    const next = { ...sel, ...patch };
+    if (next.loaded && !canPlace(next, next.u, next.v, items, space, next.rotated) && next.w === 0) {
+      setMsg('Ändringen ger kollision eller hamnar utanför lastutrymmet – den genomfördes ändå inte.');
+      return;
+    }
+    setMsg(null);
+    onUpdate(sel.id, patch);
+  };
+
+  const add = () => {
+    const base = kind === 'colli'
+      ? { ...makePallet('EUR', mass, 0, 0, 'Kolli'), kind: 'colli' as const, length: 1.0, width: 1.0, height: 1.0, cogHeight: 0.5 }
+      : makePallet(kind, mass);
+    const n = items.length + 1;
+    const it = { ...base, id: newId(), name: kind === 'colli' ? `Kolli ${n}` : `Pall ${n}` };
+    const pos = findFree(it, items, vehicle);
+    if (!pos) {
+      onAdd({ ...it, loaded: false });
+      setMsg('Ingen ledig plats – kollit lades till som olastat.');
+    } else {
+      onAdd({ ...it, ...pos });
+      setMsg(null);
+    }
+  };
+
+  const loaded = items.filter((i) => i.loaded);
+  return (
+    <div className="col" style={{ gap: 10 }}>
+      <div className="row">
+        <select value={kind} onChange={(e) => setKind(e.target.value as CargoKind)} aria-label="Typ av lastbärare">
+          {PALLET_TYPES.map((p) => (
+            <option key={p.kind} value={p.kind}>
+              {p.name} {Math.round(p.length * 1000)}×{Math.round(p.width * 1000)}
+            </option>
+          ))}
+          <option value="colli">Kolli (egna mått)</option>
+        </select>
+        <input type="number" value={mass} onChange={(e) => setMass(Math.max(0, +e.target.value))} style={{ width: 110 }} aria-label="Vikt kg" />
+        <span className="muted">kg</span>
+        <button className="btn primary" onClick={add}>
+          + Lägg till
+        </button>
+      </div>
+      <div className="small muted">
+        {loaded.length} lastade kollin · {kgs(loaded.reduce((s, i) => s + i.mass, 0))} · {items.length - loaded.length} olastade
+      </div>
+      {msg && <div className="notice">{msg}</div>}
+      <div className="itemlist">
+        {items.map((i) => (
+          <div key={i.id} className={`itemrow ${i.id === selectedId ? 'sel' : ''} ${i.loaded ? '' : 'unloaded'}`} onClick={() => onSelect(i.id)}>
+            <span className="grow">
+              {i.name} <span className="muted small">{i.kind}</span>
+            </span>
+            <span className="num small">{kgs(i.mass)}</span>
+            <span className="num small muted">
+              {Math.round(i.u * 100)}/{Math.round(i.v * 100)} cm
+            </span>
+            <button
+              className="btn"
+              style={{ minHeight: 30, padding: '2px 8px' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (i.loaded) onUpdate(i.id, { loaded: false });
+                else {
+                  const pos = canPlace(i, i.u, i.v, items, space) ? { u: i.u, v: i.v } : findFree(i, items, vehicle);
+                  if (pos) onUpdate(i.id, { loaded: true, ...pos });
+                  else setMsg(`${i.name} får inte plats.`);
+                }
+              }}
+            >
+              {i.loaded ? 'Lossa' : 'Lasta'}
+            </button>
+          </div>
+        ))}
+      </div>
+      {sel && (
+        <div className="panel" style={{ background: 'var(--panel-2)' }}>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <input type="text" value={sel.name} onChange={(e) => onUpdate(sel.id, { name: e.target.value })} aria-label="Namn" />
+            <div className="row">
+              <button className="btn" onClick={() => tryPatch({ rotated: !sel.rotated })} title="Rotera 90°">
+                ⟳ 90°
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  const c = { ...sel, id: newId(), name: `${sel.name} (kopia)` };
+                  const pos = findFree(c, items, vehicle);
+                  onAdd(pos ? { ...c, ...pos } : { ...c, loaded: false });
+                }}
+              >
+                Kopiera
+              </button>
+              <button className="btn danger" onClick={() => onRemove(sel.id)}>
+                Ta bort
+              </button>
+            </div>
+          </div>
+          <h3>Vikt och mått</h3>
+          <div className="grid4">
+            <Num label="Vikt (kg)" value={sel.mass} min={0} onChange={(v) => onUpdate(sel.id, { mass: Math.max(0, v) })} />
+            <Num label="Längd (mm)" value={sel.length} factor={1000} step={10} min={1} onChange={(v) => tryPatch({ length: Math.max(0.01, v) })} />
+            <Num label="Bredd (mm)" value={sel.width} factor={1000} step={10} min={1} onChange={(v) => tryPatch({ width: Math.max(0.01, v) })} />
+            <Num label="Höjd (mm)" value={sel.height} factor={1000} step={10} min={1} onChange={(v) => onUpdate(sel.id, { height: Math.max(0.01, v), cogHeight: Math.min(sel.cogHeight, v) })} />
+            <Num label="TP-höjd över underkant (mm)" value={sel.cogHeight} factor={1000} step={10} min={0} onChange={(v) => onUpdate(sel.id, { cogHeight: Math.min(Math.max(0, v), sel.height) })} />
+            <Num label="TP-förskjutning längs (mm)" value={sel.cogOffsetU} factor={1000} step={10} onChange={(v) => onUpdate(sel.id, { cogOffsetU: v })} />
+            <Num label="TP-förskjutning sida (mm)" value={sel.cogOffsetV} factor={1000} step={10} onChange={(v) => onUpdate(sel.id, { cogOffsetV: v })} />
+            <Num label="Lossningsstopp (0 = inget)" value={sel.stop ?? 0} min={0} onChange={(v) => onUpdate(sel.id, { stop: v > 0 ? Math.round(v) : null })} />
+          </div>
+          <h3>Position (cm, från framstam / vänster vägg / golv)</h3>
+          <div className="grid3">
+            <Num label="Längs (cm)" value={sel.u} factor={100} onChange={(v) => tryPatch({ u: Math.round(v * 100) / 100 })} />
+            <Num label="Sida (cm)" value={sel.v} factor={100} onChange={(v) => tryPatch({ v: Math.round(v * 100) / 100 })} />
+            <Num label="Höjd (cm)" value={sel.w} factor={100} min={0} onChange={(v) => onUpdate(sel.id, { w: Math.max(0, Math.round(v * 100) / 100) })} />
+          </div>
+          <div className="row" style={{ marginTop: 8 }}>
+            <label className="check">
+              <input type="checkbox" checked={sel.fixed} onChange={(e) => onUpdate(sel.id, { fixed: e.target.checked })} /> Låst position (optimeraren flyttar inte)
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={sel.stackable} onChange={(e) => onUpdate(sel.id, { stackable: e.target.checked })} /> Stapelbar
+            </label>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

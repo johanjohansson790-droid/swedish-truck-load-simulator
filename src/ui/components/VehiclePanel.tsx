@@ -1,0 +1,219 @@
+import { useRef, useState } from 'react';
+import { validateProfile } from '../../vehicles/adapter';
+import { parseProfileJson, PLANNED_REGISTRATIONS } from '../../vehicles/registry';
+import type { ProvenanceStatus, VehicleAxleProfile, VehicleProfile } from '../../vehicles/types';
+import { downloadJson } from '../../state/store';
+import { provText } from './format';
+
+type Tri = boolean | null;
+const triVal = (v: Tri) => (v === null ? '' : v ? 'ja' : 'nej');
+const parseTri = (s: string): Tri => (s === '' ? null : s === 'ja');
+
+export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
+  vehicle: VehicleProfile;
+  onChange: (p: VehicleProfile) => void;
+  onReset: () => void;
+  onImport: (p: VehicleProfile) => void;
+}) {
+  const [errors, setErrors] = useState<string[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const patch = (f: (p: VehicleProfile) => void, provKey?: string, status: ProvenanceStatus = 'preliminary') => {
+    const p = JSON.parse(JSON.stringify(vehicle)) as VehicleProfile;
+    f(p);
+    if (provKey) p.provenance[provKey] = { ...(p.provenance[provKey] ?? {}), status, source: 'Manuellt inmatat i simulatorn' };
+    p.weights.kerb_kg = p.axles.reduce((s, a) => s + a.tare_kg, 0);
+    const e = validateProfile(p);
+    setErrors(e);
+    if (!e.length) onChange(p);
+  };
+  const axPatch = (id: string, f: (a: VehicleAxleProfile) => void, key: string) =>
+    patch((p) => f(p.axles.find((a) => a.id === id)!), `axles.${id}.${key}`);
+
+  const numIn = (value: number | null, onSet: (v: number | null) => void, allowNull = false) => (
+    // Okontrollerat fält som sparas vid fokusbyte/Enter, så att ofullständiga mellanvärden inte valideras.
+    <input
+      type="number"
+      key={String(value)}
+      defaultValue={value ?? ''}
+      placeholder={allowNull ? 'okänt' : ''}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+      }}
+      onBlur={(e) => {
+        if (e.target.value === '' && allowNull) return onSet(null);
+        const v = parseFloat(e.target.value);
+        if (Number.isFinite(v) && v !== value) onSet(v);
+      }}
+    />
+  );
+  const bogie = vehicle.groups[1];
+  const [ga, gb] = bogie.axleIds;
+
+  return (
+    <div className="col">
+      <div className="panel">
+        <h2>
+          Fordonsprofil {vehicle.registration} – {vehicle.make} {vehicle.model} {vehicle.axleConfiguration} {vehicle.modelYear ?? ''}
+        </h2>
+        <div className="notice">
+          Alla värden för {vehicle.registration} är preliminära tills de verifierats mot registreringsbevis och vågmätning. Ändringar här
+          markeras som "preliminär – manuellt inmatat". Använd kalibreringsfliken för uppmätta värden.
+        </div>
+        {errors.length > 0 && <div className="notice err">{errors.join(' ')}</div>}
+        <h3>Axlar</h3>
+        <div className="table-scroll">
+          <table className="checks">
+            <thead>
+              <tr className="small muted">
+                <td>Axel</td>
+                <td>Position från A1 (mm)</td>
+                <td>Tomvikt (kg)</td>
+                <td>Tekn. max (kg)</td>
+                <td>Spårvidd (mm)</td>
+                <td>Dubbelmontage</td>
+                <td>Luftfjädring</td>
+              </tr>
+            </thead>
+            <tbody>
+              {vehicle.axles.map((a, k) => (
+                <tr key={a.id}>
+                  <td>
+                    {a.id}
+                    <div className="msg">{a.label}</div>
+                  </td>
+                  <td>{k === 0 ? '0' : numIn(a.position_mm, (v) => v !== null && axPatch(a.id, (x) => (x.position_mm = v), 'position_mm'))}</td>
+                  <td>{numIn(a.tare_kg, (v) => v !== null && axPatch(a.id, (x) => (x.tare_kg = v), 'tare_kg'))}</td>
+                  <td>{numIn(a.technicalMax_kg, (v) => axPatch(a.id, (x) => (x.technicalMax_kg = v), 'technicalMax_kg'), true)}</td>
+                  <td>{numIn(a.trackWidth_mm, (v) => axPatch(a.id, (x) => (x.trackWidth_mm = v), 'trackWidth_mm'), true)}</td>
+                  <td>
+                    <select value={triVal(a.twinTyres)} onChange={(e) => axPatch(a.id, (x) => (x.twinTyres = parseTri(e.target.value)), 'twinTyres')}>
+                      <option value="">okänt</option>
+                      <option value="ja">ja</option>
+                      <option value="nej">nej</option>
+                    </select>
+                  </td>
+                  <td>
+                    <select value={triVal(a.airSuspension)} onChange={(e) => axPatch(a.id, (x) => (x.airSuspension = parseTri(e.target.value)), 'airSuspension')}>
+                      <option value="">okänt</option>
+                      <option value="ja">ja</option>
+                      <option value="nej">nej</option>
+                    </select>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <h3>Boggifördelning ({bogie.label})</h3>
+        <div className="grid3">
+          <label className="field">
+            <span>Andel {ga} av lasttillskott</span>
+            {numIn(bogie.share.shares?.[ga!] ?? 0.5, (v) =>
+              v !== null &&
+              patch(
+                (p) => {
+                  const s = Math.min(1, Math.max(0, v));
+                  p.groups[1].share = { kind: 'fixed', shares: { [ga!]: s, [gb!]: Math.round((1 - s) * 1e6) / 1e6 } };
+                },
+                'groups.bogie.share',
+              ),
+            )}
+          </label>
+          <label className="field">
+            <span>Osäkerhet ± (andel)</span>
+            {numIn(bogie.shareUncertainty, (v) => v !== null && patch((p) => (p.groups[1].shareUncertainty = Math.min(0.5, Math.max(0, v)))))}
+          </label>
+          <label className="field">
+            <span>Tekn. max boggi (kg)</span>
+            {numIn(bogie.technicalMax_kg, (v) => patch((p) => (p.groups[1].technicalMax_kg = v), 'groups.bogie.technicalMax_kg'), true)}
+          </label>
+        </div>
+        <p className="small muted">
+          Boggins inbördes fördelning kan inte bestämmas med statisk jämvikt. Värdet ovan är en modellparameter som ska
+          kalibreras med vågmätningar; osäkerheten redovisas som band i resultaten.
+        </p>
+        <h3>Vikter och lastutrymme</h3>
+        <div className="grid4">
+          <label className="field">
+            <span>Totalvikt (kg)</span>
+            {numIn(vehicle.weights.grossTechnical_kg, (v) => patch((p) => (p.weights.grossTechnical_kg = v), 'weights.grossTechnical_kg'), true)}
+          </label>
+          <label className="field">
+            <span>Maxlast (kg)</span>
+            {numIn(vehicle.weights.payloadMax_kg, (v) => patch((p) => (p.weights.payloadMax_kg = v), 'weights.payloadMax_kg'), true)}
+          </label>
+          <label className="field">
+            <span>Framstam bakom A1 (mm)</span>
+            {numIn(vehicle.cargoSpace.front_mm, (v) => v !== null && patch((p) => (p.cargoSpace.front_mm = v), 'cargoSpace.front_mm'))}
+          </label>
+          <label className="field">
+            <span>Lastlängd (mm)</span>
+            {numIn(vehicle.cargoSpace.length_mm, (v) => v !== null && patch((p) => (p.cargoSpace.length_mm = v), 'cargoSpace.length_mm'))}
+          </label>
+          <label className="field">
+            <span>Innerbredd (mm)</span>
+            {numIn(vehicle.cargoSpace.width_mm, (v) => v !== null && patch((p) => (p.cargoSpace.width_mm = v), 'cargoSpace.width_mm'))}
+          </label>
+          <label className="field">
+            <span>Innerhöjd (mm)</span>
+            {numIn(vehicle.cargoSpace.height_mm, (v) => patch((p) => (p.cargoSpace.height_mm = v), 'cargoSpace.height_mm'), true)}
+          </label>
+          <label className="field">
+            <span>Golvhöjd (mm)</span>
+            {numIn(vehicle.cargoSpace.floorHeight_mm, (v) => patch((p) => (p.cargoSpace.floorHeight_mm = v), 'cargoSpace.floorHeight_mm'), true)}
+          </label>
+          <label className="field">
+            <span>Tjänstevikt (summa, kg)</span>
+            <input type="number" value={vehicle.weights.kerb_kg} disabled />
+          </label>
+        </div>
+        <div className="row" style={{ marginTop: 10 }}>
+          <button className="btn" onClick={() => downloadJson(`${vehicle.registration}.json`, vehicle)}>
+            Exportera profil (JSON)
+          </button>
+          <button className="btn" onClick={() => fileRef.current?.click()}>
+            Importera profil
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json"
+            hidden
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              const r = parseProfileJson(await f.text());
+              setErrors(r.errors);
+              if (r.profile) onImport(r.profile);
+              e.target.value = '';
+            }}
+          />
+          <button className="btn danger" onClick={onReset}>
+            Återställ inbyggd profil
+          </button>
+        </div>
+      </div>
+      <div className="panel">
+        <h2>Uppgifternas ursprung (proveniens)</h2>
+        <table className="checks">
+          <tbody>
+            {Object.entries(vehicle.provenance).map(([k, p]) => (
+              <tr key={k}>
+                <td>
+                  <span className={`chip prov-${p.status}`}>{provText[p.status]}</span>
+                </td>
+                <td>
+                  <code className="small">{k}</code>
+                  {(p.source || p.note) && <div className="msg">{[p.source, p.note].filter(Boolean).join(' – ')}</div>}
+                </td>
+                <td className="r small muted">{p.uncertainty !== undefined ? `± ${p.uncertainty}` : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="small muted">Förberedda registreringsnummer (saknar data): {PLANNED_REGISTRATIONS.join(', ')}.</p>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,370 @@
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { analyze } from '../analysis';
+import type { Measurement } from '../calibration/calibration';
+import { defaultScenarioEAO533, type RoadClass, type Scenario } from '../cargo/scenario';
+import type { CargoItem } from '../cargo/types';
+import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
+import { BUILTIN_PROFILES, cloneProfile } from '../vehicles/registry';
+import type { VehicleProfile } from '../vehicles/types';
+import { CalibrationPanel } from './components/CalibrationPanel';
+import { CargoPanel } from './components/CargoPanel';
+import { kgs } from './components/format';
+import { InfoPanel } from './components/InfoPanel';
+import { OptimizerPanel } from './components/OptimizerPanel';
+import { AxleGauges, ChecksTable, Kpis, StatusBanner } from './components/Results';
+import { SideView } from './components/SideView';
+import { TopView } from './components/TopView';
+import { VehiclePanel } from './components/VehiclePanel';
+
+type Tab = 'plan' | 'opt' | 'cal' | 'veh' | 'info';
+const TABS: [Tab, string][] = [
+  ['plan', 'Lastplanering'],
+  ['opt', 'Optimering'],
+  ['cal', 'Kalibrering'],
+  ['veh', 'Fordon'],
+  ['info', 'Om & källor'],
+];
+
+function loadVehicles(): VehicleProfile[] {
+  const user = readJson<VehicleProfile[]>(KEYS.vehicles, []);
+  const out = BUILTIN_PROFILES.map(cloneProfile);
+  for (const u of user) {
+    const k = out.findIndex((p) => p.id === u.id);
+    if (k >= 0) out[k] = u;
+    else out.push(u);
+  }
+  return out;
+}
+
+export function App() {
+  const [vehicles, setVehicles] = useState<VehicleProfile[]>(loadVehicles);
+  const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(readJson<Scenario | null>(KEYS.current, null) ?? defaultScenarioEAO533()));
+  const [tab, setTab] = useState<Tab>('plan');
+  const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
+  const [saved, setSaved] = useState<Scenario[]>(() => readJson<Scenario[]>(KEYS.scenarios, []));
+  const [measurements, setMeasurements] = useState<Measurement[]>(() => readJson<Measurement[]>(KEYS.measurements, []));
+  const [qs, setQs] = useState({ gradePct: 0, ax: 0 });
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const scenario = hist.present;
+  const vehicle = vehicles.find((v) => v.id === scenario.vehicleId) ?? vehicles[0]!;
+
+  useEffect(() => void writeJson(KEYS.current, scenario), [scenario]);
+  useEffect(() => void writeJson(KEYS.measurements, measurements), [measurements]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        dispatch({ type: 'redo' });
+      } else if (e.key.toLowerCase() === 'r' && hist.selectedId && !(e.target instanceof HTMLInputElement)) {
+        const it = scenario.items.find((i) => i.id === hist.selectedId);
+        if (it) dispatch({ type: 'updateItem', id: it.id, patch: { rotated: !it.rotated } });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hist.selectedId, scenario.items]);
+
+  const items: CargoItem[] = useMemo(
+    () => (preview ? scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v } : i)) : scenario.items),
+    [scenario.items, preview],
+  );
+  // Under dragning: snabb analys utan Monte Carlo. Annars full analys med osäkerhetsband.
+  const analysis = useMemo(
+    () => analyze(vehicle, items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles, samples: preview ? 0 : 200 }),
+    [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview],
+  );
+  const liftable = vehicle.axles.filter((a) => a.liftable);
+  const liftInfo = useMemo(() => {
+    return liftable.map((a) => {
+      const toggled = scenario.liftedAxles.includes(a.id) ? scenario.liftedAxles.filter((x) => x !== a.id) : [...scenario.liftedAxles, a.id];
+      const other = analyze(vehicle, items, { roadClass: scenario.roadClass, lifted: toggled, samples: 0 });
+      return {
+        id: a.id,
+        lifting: !scenario.liftedAxles.includes(a.id),
+        delta: other.axles.map((x) => ({ id: x.id, d: x.load - (analysis.axles.find((y) => y.id === x.id)?.load ?? 0) })),
+        legal: other.evaluation?.legal,
+      };
+    });
+  }, [vehicle, items, scenario.roadClass, scenario.liftedAxles, analysis, liftable]);
+  const dynamic = useMemo(() => {
+    if (qs.gradePct === 0 && qs.ax === 0) return null;
+    return analyze(vehicle, items, {
+      roadClass: scenario.roadClass,
+      lifted: scenario.liftedAxles,
+      samples: 0,
+      quasiStatic: { gradeRad: Math.atan(qs.gradePct / 100), ax: qs.ax, ay: 0 },
+    });
+  }, [vehicle, items, scenario.roadClass, scenario.liftedAxles, qs]);
+
+  const updateVehicle = (p: VehicleProfile) => {
+    const next = vehicles.map((v) => (v.id === p.id ? p : v));
+    setVehicles(next);
+    const builtinIds = new Set(BUILTIN_PROFILES.map((b) => b.id));
+    writeJson(
+      KEYS.vehicles,
+      next.filter((v) => !builtinIds.has(v.id) || JSON.stringify(v) !== JSON.stringify(BUILTIN_PROFILES.find((b) => b.id === v.id))),
+    );
+  };
+
+  const saveScenario = () => {
+    const name = prompt('Namn på lastscenariot:', scenario.name);
+    if (!name) return;
+    const s = { ...scenario, name, id: `s-${Date.now()}`, updatedAt: new Date().toISOString() };
+    const next = [s, ...saved.filter((x) => x.name !== name)];
+    setSaved(next);
+    writeJson(KEYS.scenarios, next);
+    dispatch({ type: 'setName', name });
+  };
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          Lastsimulator<small>v0.1.0</small>
+        </div>
+        <select
+          value={vehicle.id}
+          aria-label="Fordon"
+          onChange={(e) => dispatch({ type: 'load', scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [] } })}
+        >
+          {vehicles.map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.registration} · {v.make} {v.model} {v.axleConfiguration}
+            </option>
+          ))}
+        </select>
+        <select value={scenario.roadClass} aria-label="Bärighetsklass" onChange={(e) => dispatch({ type: 'setRoadClass', roadClass: e.target.value as RoadClass })}>
+          {(['BK1', 'BK2', 'BK3', 'BK4'] as RoadClass[]).map((b) => (
+            <option key={b}>{b}</option>
+          ))}
+        </select>
+        {liftable.map((a) => (
+          <button key={a.id} className={`btn ${scenario.liftedAxles.includes(a.id) ? 'on' : ''}`} onClick={() => dispatch({ type: 'toggleLift', axleId: a.id })}>
+            {a.id} {scenario.liftedAxles.includes(a.id) ? 'upplyft' : 'nedsänkt'}
+          </button>
+        ))}
+        <div className="spacer" />
+        <button className="btn" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length} title="Ångra (Ctrl+Z)">
+          ↶ Ångra
+        </button>
+        <button className="btn" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length} title="Gör om (Ctrl+Y)">
+          ↷ Gör om
+        </button>
+        <button className="btn" onClick={saveScenario}>
+          Spara
+        </button>
+        <select
+          value=""
+          aria-label="Öppna sparat scenario"
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === '__default') dispatch({ type: 'load', scenario: defaultScenarioEAO533() });
+            else if (v === '__import') fileRef.current?.click();
+            else if (v === '__export') downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario);
+            else if (v.startsWith('del:')) {
+              const next = saved.filter((s) => s.id !== v.slice(4));
+              setSaved(next);
+              writeJson(KEYS.scenarios, next);
+            } else {
+              const s = saved.find((x) => x.id === v);
+              if (s) dispatch({ type: 'load', scenario: s });
+            }
+          }}
+        >
+          <option value="">Öppna…</option>
+          <option value="__default">Grundscenario: 13 EUR-pallar à 900 kg</option>
+          {saved.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+          <option value="__export">Exportera aktuellt scenario (JSON)</option>
+          <option value="__import">Importera scenario (JSON)…</option>
+          {saved.map((s) => (
+            <option key={`d${s.id}`} value={`del:${s.id}`}>
+              Radera: {s.name}
+            </option>
+          ))}
+        </select>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/json"
+          hidden
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            try {
+              const s = JSON.parse(await f.text()) as Scenario;
+              if (s.schemaVersion !== 1 || !Array.isArray(s.items)) throw new Error('Fel format');
+              dispatch({ type: 'load', scenario: s });
+            } catch (err) {
+              alert(`Kunde inte läsa filen: ${(err as Error).message}`);
+            }
+            e.target.value = '';
+          }}
+        />
+      </header>
+      <nav className="tabs" role="tablist">
+        {TABS.map(([id, label]) => (
+          <button key={id} role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {tab === 'plan' && (
+        <main className="main">
+          <div className="col flow">
+            <div className="panel o1">
+              <h2>
+                Ovanifrån – {scenario.name} ({scenario.roadClass})
+              </h2>
+              <TopView
+                vehicle={vehicle}
+                items={items}
+                selectedId={hist.selectedId}
+                analysis={analysis}
+                onSelect={(id) => dispatch({ type: 'select', id })}
+                onPreview={(id, u, v) => setPreview({ id, u, v })}
+                onCommit={(id, u, v) => {
+                  setPreview(null);
+                  const it = scenario.items.find((i) => i.id === id);
+                  if (it && (it.u !== u || it.v !== v)) dispatch({ type: 'updateItem', id, patch: { u, v } });
+                }}
+                onCancel={() => setPreview(null)}
+              />
+            </div>
+            <div className="panel o4">
+              <h2>Sidovy</h2>
+              <SideView vehicle={vehicle} items={items} analysis={analysis} />
+            </div>
+            <div className="panel o5">
+              <h2>Gods</h2>
+              <CargoPanel
+                vehicle={vehicle}
+                items={scenario.items}
+                selectedId={hist.selectedId}
+                onSelect={(id) => dispatch({ type: 'select', id })}
+                onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
+                onAdd={(item) => dispatch({ type: 'addItem', item })}
+                onRemove={(id) => dispatch({ type: 'removeItem', id })}
+              />
+            </div>
+            <div className="panel o6">
+              <h2>Kontroller</h2>
+              {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
+            </div>
+          </div>
+          <div className="col flow">
+            <div className="panel o2">
+              <h2>Status</h2>
+              <StatusBanner analysis={analysis} />
+            </div>
+            <div className="panel o2">
+              <h2>Axeltryck</h2>
+              <AxleGauges analysis={analysis} vehicle={vehicle} />
+              {liftInfo.map((l) => (
+                <div key={l.id} className="small muted" style={{ marginTop: 6 }}>
+                  Om {l.id} {l.lifting ? 'lyfts' : 'sänks'}:{' '}
+                  {l.delta
+                    .filter((d) => Math.abs(d.d) > 0.5)
+                    .map((d) => `${d.id} ${d.d > 0 ? '+' : '−'}${kgs(Math.abs(d.d))}`)
+                    .join(', ')}
+                  {l.legal === 'over' ? ' → ÖVERLAST' : ''}
+                </div>
+              ))}
+            </div>
+            <div className="panel o3">
+              <h2>Nyckeltal</h2>
+              <Kpis analysis={analysis} vehicle={vehicle} />
+            </div>
+            <div className="panel o7">
+              <h2>Kvasistatiskt lastfall (förberett, ej validerat)</h2>
+              <div className="grid2">
+                <label className="field">
+                  <span>Lutning (%), + = uppför</span>
+                  <input type="number" value={qs.gradePct} onChange={(e) => setQs({ ...qs, gradePct: +e.target.value || 0 })} />
+                </label>
+                <label className="field">
+                  <span>Acceleration (m/s²), − = broms</span>
+                  <input type="number" step={0.5} value={qs.ax} onChange={(e) => setQs({ ...qs, ax: +e.target.value || 0 })} />
+                </label>
+              </div>
+              {dynamic && (
+                <div className="small num" style={{ marginTop: 6 }}>
+                  {dynamic.axles
+                    .filter((a) => !a.lifted)
+                    .map((a) => `${a.id} ${kgs(a.load)} (${a.load - (analysis.axles.find((x) => x.id === a.id)?.load ?? 0) >= 0 ? '+' : ''}${Math.round(a.load - (analysis.axles.find((x) => x.id === a.id)?.load ?? 0))})`)
+                    .join(' · ')}
+                  <div className="muted">
+                    Beror på tyngdpunktshöjder som är antagna (golvhöjd, tomviktens TP-höjd). Endast för överslag – juridiska
+                    gränser gäller statisk last.
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </main>
+      )}
+      {tab === 'opt' && (
+        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
+          <OptimizerPanel
+            vehicle={vehicle}
+            items={scenario.items}
+            roadClass={scenario.roadClass}
+            lifted={scenario.liftedAxles}
+            onApply={(it) => {
+              dispatch({ type: 'setItems', items: it });
+              setTab('plan');
+            }}
+          />
+        </div>
+      )}
+      {tab === 'cal' && (
+        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
+          <CalibrationPanel
+            vehicle={vehicle}
+            items={scenario.items}
+            lifted={scenario.liftedAxles}
+            measurements={measurements}
+            onAddMeasurement={(m) => setMeasurements([...measurements, m])}
+            onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
+            onApplyProfile={updateVehicle}
+          />
+        </div>
+      )}
+      {tab === 'veh' && (
+        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
+          <VehiclePanel
+            vehicle={vehicle}
+            onChange={updateVehicle}
+            onImport={(p) => {
+              const exists = vehicles.some((v) => v.id === p.id);
+              const next = exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p];
+              setVehicles(next);
+              writeJson(KEYS.vehicles, next);
+            }}
+            onReset={() => {
+              const b = BUILTIN_PROFILES.find((x) => x.id === vehicle.id);
+              if (b && confirm('Återställ profilen till inbyggda värden? Manuella ändringar försvinner.')) updateVehicle(cloneProfile(b));
+            }}
+          />
+        </div>
+      )}
+      {tab === 'info' && (
+        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
+          <InfoPanel />
+        </div>
+      )}
+      <footer className="footer">
+        Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter. Alla fordonsuppgifter är
+        preliminära tills de verifierats och kalibrerats.
+      </footer>
+    </div>
+  );
+}

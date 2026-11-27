@@ -1,0 +1,118 @@
+/**
+ * Applikationstillstånd med ångra/gör om. Ren reducer (testbar utan React).
+ */
+import type { RoadClass, Scenario } from '../cargo/scenario';
+import type { CargoItem } from '../cargo/types';
+
+export interface DocState {
+  scenario: Scenario;
+}
+
+export interface HistoryState {
+  past: Scenario[];
+  present: Scenario;
+  future: Scenario[];
+  selectedId: string | null;
+}
+
+export type Action =
+  | { type: 'select'; id: string | null }
+  | { type: 'updateItem'; id: string; patch: Partial<CargoItem> }
+  | { type: 'addItem'; item: CargoItem }
+  | { type: 'removeItem'; id: string }
+  | { type: 'setItems'; items: CargoItem[] }
+  | { type: 'setRoadClass'; roadClass: RoadClass }
+  | { type: 'toggleLift'; axleId: string }
+  | { type: 'setName'; name: string }
+  | { type: 'load'; scenario: Scenario }
+  | { type: 'undo' }
+  | { type: 'redo' };
+
+const HISTORY_LIMIT = 200;
+
+export function initHistory(s: Scenario): HistoryState {
+  return { past: [], present: s, future: [], selectedId: null };
+}
+
+function commit(h: HistoryState, next: Scenario): HistoryState {
+  if (next === h.present) return h;
+  return {
+    ...h,
+    past: [...h.past, h.present].slice(-HISTORY_LIMIT),
+    present: { ...next, updatedAt: new Date().toISOString() },
+    future: [],
+  };
+}
+
+export function reducer(h: HistoryState, a: Action): HistoryState {
+  const s = h.present;
+  switch (a.type) {
+    case 'select':
+      return { ...h, selectedId: a.id };
+    case 'updateItem':
+      return commit(h, { ...s, items: s.items.map((i) => (i.id === a.id ? { ...i, ...a.patch } : i)) });
+    case 'addItem':
+      return { ...commit(h, { ...s, items: [...s.items, a.item] }), selectedId: a.item.id };
+    case 'removeItem':
+      return { ...commit(h, { ...s, items: s.items.filter((i) => i.id !== a.id) }), selectedId: null };
+    case 'setItems':
+      return commit(h, { ...s, items: a.items });
+    case 'setRoadClass':
+      return commit(h, { ...s, roadClass: a.roadClass });
+    case 'toggleLift':
+      return commit(h, {
+        ...s,
+        liftedAxles: s.liftedAxles.includes(a.axleId) ? s.liftedAxles.filter((x) => x !== a.axleId) : [...s.liftedAxles, a.axleId],
+      });
+    case 'setName':
+      return commit(h, { ...s, name: a.name });
+    case 'load':
+      return { past: [...h.past, h.present].slice(-HISTORY_LIMIT), present: a.scenario, future: [], selectedId: null };
+    case 'undo': {
+      const prev = h.past[h.past.length - 1];
+      if (!prev) return h;
+      return { ...h, past: h.past.slice(0, -1), present: prev, future: [h.present, ...h.future] };
+    }
+    case 'redo': {
+      const next = h.future[0];
+      if (!next) return h;
+      return { ...h, past: [...h.past, h.present], present: next, future: h.future.slice(1) };
+    }
+  }
+}
+
+// ---------- Lagring (localStorage, robust mot blockerad lagring) ----------
+export const KEYS = {
+  current: 'stls.current.v1',
+  scenarios: 'stls.scenarios.v1',
+  vehicles: 'stls.vehicles.v1',
+  measurements: 'stls.measurements.v1',
+};
+
+export function readJson<T>(key: string, fallback: T): T {
+  try {
+    const t = localStorage.getItem(key);
+    return t ? (JSON.parse(t) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeJson(key: string, value: unknown): boolean {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function downloadJson(filename: string, data: unknown): void {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

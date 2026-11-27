@@ -77,14 +77,13 @@ describe('Treaxligt fordon (EAO533-geometri), boggi 60/40 på lasttillskott', ()
     expect(Math.abs(sum)).toBeLessThan(1e-6);
     expect(t.deltaN.A3!).toBeLessThan(0);
     expect(t.deltaN.A2!).toBeGreaterThan(0);
-    // Framaxeln avlastas inte vid lyft bakom drivaxeln? Jo: effektivt centrum flyttas framåt (5,242 → 4,7)
-    // vilket ökar bakgruppens andel → framaxeln AVLASTAS.
+    // Bakgruppens effektiva centrum flyttas framåt (5,242 → 4,700 m) → bakgruppen tar större andel → framaxeln avlastas.
     expect(t.deltaN.A1!).toBeLessThan(0);
   });
   it('icke lyftbar axel kan inte lyftas', () => {
     expect(() => solveAxleLoads(threeAxle(), [], { lifted: ['A2'] })).toThrow(PhysicsInputError);
   });
-  it('olika boggifördelningar: 50/50 och 70/30 ger olika axellaster men samma A1 vid samma x_eff-förändring', () => {
+  it('olika boggifördelningar 50/50 och 70/30 (handberäknade)', () => {
     // 50/50: x_eff = 5,3775; 70/30: x_eff = 5,1065. 1000 kg vid 3,0:
     // 50/50: Rb = 557,880 → A2 = A3 = 278,940;  70/30: Rb = 587,489 → A2 = 411,242, A3 = 176,247
     const r5 = solveAxleLoads(threeAxle(0.5), [load('a', 1000, 3)]);
