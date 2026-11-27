@@ -16,6 +16,7 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
   onImport: (p: VehicleProfile) => void;
 }) {
   const [errors, setErrors] = useState<string[]>([]);
+  const [confirmReset, setConfirmReset] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const patch = (f: (p: VehicleProfile) => void, provKey?: string, status: ProvenanceStatus = 'preliminary') => {
@@ -189,9 +190,27 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
               e.target.value = '';
             }}
           />
-          <button className="btn danger" onClick={onReset}>
-            Återställ inbyggd profil
-          </button>
+          {!confirmReset ? (
+            <button className="btn danger" onClick={() => setConfirmReset(true)}>
+              Återställ inbyggd profil
+            </button>
+          ) : (
+            <>
+              <span className="small">Manuella ändringar försvinner.</span>
+              <button
+                className="btn danger"
+                onClick={() => {
+                  setConfirmReset(false);
+                  onReset();
+                }}
+              >
+                Ja, återställ
+              </button>
+              <button className="btn" onClick={() => setConfirmReset(false)}>
+                Avbryt
+              </button>
+            </>
+          )}
         </div>
       </div>
       <div className="panel">

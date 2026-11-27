@@ -110,9 +110,15 @@ export function App() {
     );
   };
 
-  const saveScenario = () => {
-    const name = prompt('Namn på lastscenariot:', scenario.name);
+  // Inbyggda dialogrutor (prompt/confirm/alert) blockeras i vissa inbäddade vyer och är
+  // svåra på pekskärm. Därför egna fält/meddelanden i sidan.
+  const [saveName, setSaveName] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const saveScenario = (raw: string) => {
+    const name = raw.trim();
     if (!name) return;
+    setSaveName(null);
+    setNotice(`Sparat: ${name}`);
     const s = { ...scenario, name, id: `s-${Date.now()}`, updatedAt: new Date().toISOString() };
     const next = [s, ...saved.filter((x) => x.name !== name)];
     setSaved(next);
@@ -154,7 +160,7 @@ export function App() {
         <button className="btn" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length} title="Gör om (Ctrl+Y)">
           ↷ Gör om
         </button>
-        <button className="btn" onClick={saveScenario}>
+        <button className="btn" onClick={() => setSaveName(scenario.name)}>
           Spara
         </button>
         <select
@@ -203,12 +209,41 @@ export function App() {
               if (s.schemaVersion !== 1 || !Array.isArray(s.items)) throw new Error('Fel format');
               dispatch({ type: 'load', scenario: s });
             } catch (err) {
-              alert(`Kunde inte läsa filen: ${(err as Error).message}`);
+              setNotice(`Kunde inte läsa filen: ${(err as Error).message}`);
             }
             e.target.value = '';
           }}
         />
       </header>
+      {saveName !== null && (
+        <form
+          className="row panel"
+          style={{ margin: '10px 16px 0' }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveScenario(saveName);
+          }}
+        >
+          <label className="field" style={{ flex: 1, minWidth: 0 }}>
+            <span>Namn på lastscenariot</span>
+            <input id="save-name" type="text" autoFocus value={saveName} onChange={(e) => setSaveName(e.target.value)} />
+          </label>
+          <button type="submit" className="btn primary" disabled={!saveName.trim()}>
+            Spara
+          </button>
+          <button type="button" className="btn" onClick={() => setSaveName(null)}>
+            Avbryt
+          </button>
+        </form>
+      )}
+      {notice && (
+        <div className="notice info row" style={{ margin: '10px 16px 0', justifyContent: 'space-between' }} role="status">
+          <span>{notice}</span>
+          <button className="btn" onClick={() => setNotice(null)}>
+            OK
+          </button>
+        </div>
+      )}
       <nav className="tabs" role="tablist">
         {TABS.map(([id, label]) => (
           <button key={id} role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
@@ -351,7 +386,7 @@ export function App() {
             }}
             onReset={() => {
               const b = BUILTIN_PROFILES.find((x) => x.id === vehicle.id);
-              if (b && confirm('Återställ profilen till inbyggda värden? Manuella ändringar försvinner.')) updateVehicle(cloneProfile(b));
+              if (b) updateVehicle(cloneProfile(b));
             }}
           />
         </div>

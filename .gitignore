@@ -4,3 +4,5 @@ dev-dist
 coverage
 *.local
 *.tsbuildinfo
+dist-single
+dist-single-build

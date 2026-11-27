@@ -8,7 +8,8 @@ export default defineConfig({
   base: process.env.STLS_BASE ?? './',
   plugins: [
     react(),
-    VitePWA({
+    // STLS_NO_PWA=1: bygge utan service worker (t.ex. för inbäddad enfilsversion)
+    process.env.STLS_NO_PWA ? null : VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
       manifest: {

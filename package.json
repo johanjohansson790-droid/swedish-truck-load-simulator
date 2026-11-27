@@ -12,7 +12,8 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:report": "vitest run --reporter=verbose"
+    "test:report": "vitest run --reporter=verbose",
+    "build:single": "node scripts/build-single.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",
