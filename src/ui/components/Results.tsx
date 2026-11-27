@@ -59,15 +59,48 @@ export function StatusBanner({ analysis }: { analysis: Analysis }) {
     over: 'Tekniskt: fordonets gränser överskrids',
     indeterminate: 'Tekniskt: kan inte fastställas (uppgifter saknas)',
   };
+  const why = (cat: 'legal' | 'technical', st: CheckStatus) =>
+    st === 'ok' ? [] : e.checks.filter((c) => c.category === cat && c.status === st).slice(0, 4);
+  const line = (c: Check) => {
+    if (c.status === 'indeterminate') return `${c.label.split(' (')[0]}: ${c.message || 'uppgift saknas'}`;
+    const m = c.margin ?? 0;
+    const base = `${c.label.split(' (')[0]}: ${kgs(c.value.nominal)} av ${kgs(c.limit)}`;
+    if (c.status === 'over') return `${base} – ${kgs(-m)} för mycket`;
+    if (c.value.high > (c.limit ?? Infinity)) return `${base} (marginal ${kgs(m)}, men osäkerhetsbandet når ${kgs(c.value.high)})`;
+    return `${base} (marginal ${kgs(m)})`;
+  };
+  const techWhy = why('technical', e.technical);
+  const missingTech = techWhy.filter((c) => c.status === 'indeterminate' && c.id.startsWith('tech.axle.'));
   return (
     <div className="col" style={{ gap: 6 }}>
       <div className={`status-banner st-${e.legal}`}>
         <span className="dot" />
-        <span>{text[e.legal]}</span>
+        <div>
+          <div>{text[e.legal]}</div>
+          {why('legal', e.legal).map((c) => (
+            <div key={c.id} className="why">
+              {line(c)}
+            </div>
+          ))}
+        </div>
       </div>
       <div className={`status-banner st-${e.technical}`}>
         <span className="dot" />
-        <span>{ttext[e.technical]}</span>
+        <div>
+          <div>{ttext[e.technical]}</div>
+          {missingTech.length > 0 ? (
+            <div className="why">
+              Tekniskt tillåtet axeltryck saknas för {missingTech.map((c) => c.id.slice('tech.axle.'.length)).join(', ')} – ange det under
+              fliken Fordon (står i registreringsbeviset).
+            </div>
+          ) : (
+            techWhy.map((c) => (
+              <div key={c.id} className="why">
+                {line(c)}
+              </div>
+            ))
+          )}
+        </div>
       </div>
       {!analysis.ok && (
         <div className="notice err">

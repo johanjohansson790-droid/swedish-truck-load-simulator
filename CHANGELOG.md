@@ -1,5 +1,23 @@
 # Versionshistorik
 
+## 0.2.0 – 2026-11-27
+
+Gränssnittet är anpassat för iPad och pekskärm.
+
+* **Axeltrycksrad som alltid syns:** A1, A2, A3, boggi och brutto mot gräns, med färg och stapel. Den ligger kvar
+  överst när du rullar och uppdateras medan du drar.
+* **Statusfältet säger vad som avgör statusen,** till exempel "Bruttovikt 24 785 kg av 25 000 kg (marginal 215 kg,
+  men osäkerhetsbandet når 25 919 kg)". Det säger också vilka tekniska uppgifter som saknas.
+* **Verktygsrad för vald pall** direkt under vyn ovanifrån: finjustering i 1, 5 eller 10 cm, vikt ±50 kg, rotera,
+  kopiera, lossa och ta bort (med bekräftelse).
+* **Positionsvisning under dragning** (cm från framstam och vänster vägg). Den visar också kollision innan du
+  släpper.
+* **Tangentbord:** piltangenter flyttar 1 cm (Shift: 10 cm), Esc avmarkerar.
+* Rotation som kolliderar provar samma mittpunkt, därefter närmaste lediga plats.
+* Två kolumner från 960 px bredd (iPad i liggläge) och kompaktare topprad.
+* Inbyggda dialogrutor (prompt, confirm, alert) är ersatta med fält och knappar i sidan.
+* `npm run build:single` bygger hela appen som en enda HTML-fil.
+
 ## 0.1.1 – 2026-11-27
 
 Viktreglerna är verifierade mot primärkällan.

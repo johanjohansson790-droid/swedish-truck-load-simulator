@@ -193,10 +193,10 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
                     <line x1={x + 40} x2={x + w - 40} y1={y + h / 2} y2={y + h / 2} />
                   </g>
                 )}
-                <text x={x + w / 2} y={y + h / 2 - 40} fill="#1b130a" fontSize={130} fontWeight={700} textAnchor="middle" pointerEvents="none">
+                <text x={x + w / 2} y={y + h / 2 - 30} fill="#1b130a" fontSize={Math.min(170, w / 4)} fontWeight={700} textAnchor="middle" pointerEvents="none">
                   {i.name.replace(/^Pall /, 'P')}
                 </text>
-                <text x={x + w / 2} y={y + h / 2 + 120} fill="#1b130a" fontSize={120} textAnchor="middle" pointerEvents="none">
+                <text x={x + w / 2} y={y + h / 2 + 150} fill="#1b130a" fontSize={Math.min(150, w / 5)} textAnchor="middle" pointerEvents="none">
                   {Math.round(i.mass)} kg
                 </text>
               </g>
@@ -206,6 +206,29 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
         {vehicle.axles.map((a) => (
           <line key={`ax-${a.id}`} x1={a.position_mm} x2={a.position_mm} y1={-W / 2 - 120} y2={W / 2 + 120} stroke="#e6edf3" strokeOpacity={0.55} strokeWidth={14} strokeDasharray="80 60" pointerEvents="none" />
         ))}
+        {/* Positionsvisning under dragning (ovanför kollit, där fingret/handen inte skymmer) */}
+        {drag &&
+          (() => {
+            const it = items.find((i) => i.id === drag.id);
+            if (!it) return null;
+            const f = footprint(it);
+            const cx = front + ((f.u0 + f.u1) / 2) * 1000;
+            const top = W / 2 - f.v1 * 1000;
+            const label = drag.valid
+              ? `${Math.round(f.u0 * 100)} cm från framstam · ${Math.round(f.v0 * 100)} cm från vänster`
+              : 'Kollision – släpp för att ångra';
+            const tw = label.length * 78;
+            const lx = Math.min(Math.max(cx, vb.x + tw / 2 + 20), vb.x + vb.w - tw / 2 - 20);
+            const ly = Math.max(top - 260, vb.y + 40);
+            return (
+              <g pointerEvents="none">
+                <rect x={lx - tw / 2} y={ly} width={tw} height={200} rx={50} fill={drag.valid ? '#0b0f14' : '#5a1714'} stroke={drag.valid ? '#58a6ff' : '#f85149'} strokeWidth={14} opacity={0.95} />
+                <text x={lx} y={ly + 138} fill="#e6edf3" fontSize={130} textAnchor="middle" fontWeight={600}>
+                  {label}
+                </text>
+              </g>
+            );
+          })()}
         {/* Tyngdpunkter */}
         {analysis.cargoCog && (
           <g pointerEvents="none">

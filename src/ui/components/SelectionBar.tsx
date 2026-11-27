@@ -1,0 +1,134 @@
+import { useState } from 'react';
+import { newId } from '../../cargo/scenario';
+import type { CargoItem } from '../../cargo/types';
+import type { VehicleProfile } from '../../vehicles/types';
+import { findFree, nudge, rotate } from './cargoActions';
+
+const STEPS = [0.01, 0.05, 0.1] as const;
+
+/**
+ * Pekvänlig verktygsrad för valt kolli, direkt under vyn ovanifrån:
+ * finjustering i 1/5/10 cm, vikt, rotation, lossa, kopiera, ta bort.
+ */
+export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, onClose }: {
+  vehicle: VehicleProfile;
+  items: CargoItem[];
+  item: CargoItem;
+  onUpdate: (id: string, patch: Partial<CargoItem>) => void;
+  onAdd: (item: CargoItem) => void;
+  onRemove: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [step, setStep] = useState<(typeof STEPS)[number]>(0.01);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const move = (du: number, dv: number) => {
+    const p = nudge(item, du, dv, items, vehicle);
+    if (p) {
+      onUpdate(item.id, p);
+      setMsg(null);
+    } else setMsg('Det går inte längre åt det hållet (vägg eller annat kolli).');
+  };
+  const setMass = (m: number) => onUpdate(item.id, { mass: Math.max(0, Math.round(m)) });
+
+  return (
+    <div className="selbar" aria-label={`Valt: ${item.name}`}>
+      <div className="selhead">
+        <strong>{item.name}</strong>
+        <span className="muted small num">
+          {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
+          {item.rotated ? ' · roterad' : ''}
+        </span>
+        <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">
+          ✕
+        </button>
+      </div>
+      <div className="selrow">
+        <div className="pad" role="group" aria-label="Flytta">
+          <button className="btn" aria-label="Flytta mot höger sida" onClick={() => move(0, step)} style={{ gridArea: 'up' }}>
+            ▲
+          </button>
+          <button className="btn" aria-label="Flytta framåt" onClick={() => move(-step, 0)} style={{ gridArea: 'left' }}>
+            ◀
+          </button>
+          <button className="btn" aria-label="Flytta bakåt" onClick={() => move(step, 0)} style={{ gridArea: 'right' }}>
+            ▶
+          </button>
+          <button className="btn" aria-label="Flytta mot vänster sida" onClick={() => move(0, -step)} style={{ gridArea: 'down' }}>
+            ▼
+          </button>
+        </div>
+        <div className="seg" role="radiogroup" aria-label="Steglängd">
+          {STEPS.map((s) => (
+            <button key={s} role="radio" aria-checked={step === s} className={`btn ${step === s ? 'sel' : ''}`} onClick={() => setStep(s)}>
+              {Math.round(s * 100)} cm
+            </button>
+          ))}
+        </div>
+        <div className="massctl" role="group" aria-label="Vikt">
+          <button className="btn" onClick={() => setMass(item.mass - 50)} aria-label="Minska vikt 50 kg">
+            −50
+          </button>
+          <label className="massin">
+            <input
+              id="sel-mass"
+              type="number"
+              inputMode="numeric"
+              key={`${item.id}-${item.mass}`}
+              defaultValue={Math.round(item.mass)}
+              onBlur={(e) => {
+                const v = parseFloat(e.target.value);
+                if (Number.isFinite(v) && v !== item.mass) setMass(v);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+              aria-label="Vikt i kg"
+            />
+            <span>kg</span>
+          </label>
+          <button className="btn" onClick={() => setMass(item.mass + 50)} aria-label="Öka vikt 50 kg">
+            +50
+          </button>
+        </div>
+        <div className="row">
+          <button
+            className="btn"
+            onClick={() => {
+              const r = rotate(item, items, vehicle);
+              if (r) onUpdate(item.id, r);
+              else setMsg('Ingen plats för det roterade kollit.');
+            }}
+          >
+            ⟳ 90°
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              const c = { ...item, id: newId(), name: `${item.name} (kopia)` };
+              const pos = findFree(c, items, vehicle);
+              onAdd(pos ? { ...c, ...pos } : { ...c, loaded: false });
+              if (!pos) setMsg('Ingen ledig plats – kopian lades till som olastad.');
+            }}
+          >
+            Kopiera
+          </button>
+          <button className="btn" onClick={() => onUpdate(item.id, { loaded: false })}>
+            Lossa
+          </button>
+          {!confirmDelete ? (
+            <button className="btn danger" onClick={() => setConfirmDelete(true)}>
+              Ta bort
+            </button>
+          ) : (
+            <button className="btn danger" onClick={() => onRemove(item.id)}>
+              Bekräfta borttagning
+            </button>
+          )}
+        </div>
+      </div>
+      {msg && <div className="small" style={{ color: 'var(--near)' }}>{msg}</div>}
+    </div>
+  );
+}

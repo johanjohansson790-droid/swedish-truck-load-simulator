@@ -3,6 +3,7 @@ import { canPlace } from '../../cargo/collision';
 import { cargoSpaceOf, makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
 import type { VehicleProfile } from '../../vehicles/types';
+import { findFree, rotate } from './cargoActions';
 import { kgs } from './format';
 
 interface Props {
@@ -48,14 +49,6 @@ function Num({ label, value, onChange, factor = 1, step = 1, min, disabled }: {
       />
     </label>
   );
-}
-
-/** Hitta första lediga plats (framifrån, vänster→höger) på 5 cm raster. */
-function findFree(item: CargoItem, items: CargoItem[], v: VehicleProfile): { u: number; v: number } | null {
-  const sp = cargoSpaceOf(v);
-  for (let u = 0; u <= sp.length; u += 0.05)
-    for (let w = 0; w <= sp.width; w += 0.05) if (canPlace(item, u, w, items, sp)) return { u: Math.round(u * 100) / 100, v: Math.round(w * 100) / 100 };
-  return null;
 }
 
 export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onAdd, onRemove }: Props) {
@@ -147,7 +140,15 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <input type="text" value={sel.name} onChange={(e) => onUpdate(sel.id, { name: e.target.value })} aria-label="Namn" />
             <div className="row">
-              <button className="btn" onClick={() => tryPatch({ rotated: !sel.rotated })} title="Rotera 90°">
+              <button
+                className="btn"
+                onClick={() => {
+                  const r = rotate(sel, items, vehicle);
+                  if (r) onUpdate(sel.id, r);
+                  else setMsg('Ingen plats för det roterade kollit.');
+                }}
+                title="Rotera 90°"
+              >
                 ⟳ 90°
               </button>
               <button

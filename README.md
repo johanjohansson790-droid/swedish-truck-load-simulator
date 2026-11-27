@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
-lastbilar. Version **0.1.1** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
+lastbilar. Version **0.2.0** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Alla fordonsuppgifter för EAO533 är
 > preliminära tills de verifierats mot registreringsbeviset och kalibrerats med vågmätning. Viktreglerna är
@@ -29,7 +29,9 @@ hemskärmen" på Android eller iPad) och fungerar sedan utan nät.
 
 ## Användning
 
-1. **Lastplanering:** dra pallar i vyn ovanifrån med mus eller finger. Positionen fästs på 1 cm, och en magnet på
+1. **Lastplanering:** raden överst visar alltid axeltryck, boggitryck och bruttovikt mot gräns. Dra pallar i vyn
+   ovanifrån med mus eller finger. Markera en pall för att finjustera den med pilknappar (1, 5 eller 10 cm) eller
+   piltangenter (Shift ger 10 cm), ändra vikten ±50 kg, rotera, kopiera, lossa eller ta bort den. Positionen fästs på 1 cm, och en magnet på
    3 cm drar pallen mot väggar och grannar. Om placeringen ger kollision eller hamnar utanför flaket ångras den.
    Markera en pall för att ändra vikt, mått, tyngdpunktshöjd eller position i cm, rotera den 90° (knapp eller
    tangenten R), lasta och lossa den, eller kopiera och ta bort den. Axeltryck, tyngdpunkter, gränser och marginaler

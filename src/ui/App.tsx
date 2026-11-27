@@ -9,7 +9,10 @@ import type { VehicleProfile } from '../vehicles/types';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { CargoPanel } from './components/CargoPanel';
 import { kgs } from './components/format';
+import { nudge } from './components/cargoActions';
 import { InfoPanel } from './components/InfoPanel';
+import { LiveStrip } from './components/LiveStrip';
+import { SelectionBar } from './components/SelectionBar';
 import { OptimizerPanel } from './components/OptimizerPanel';
 import { AxleGauges, ChecksTable, Kpis, StatusBanner } from './components/Results';
 import { SideView } from './components/SideView';
@@ -59,6 +62,17 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         dispatch({ type: 'redo' });
+      } else if (e.key.startsWith('Arrow') && hist.selectedId && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) {
+        const it = scenario.items.find((i) => i.id === hist.selectedId);
+        if (!it || !it.loaded) return;
+        e.preventDefault();
+        const st = e.shiftKey ? 0.1 : 0.01;
+        const d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key] as [number, number] | undefined;
+        if (!d) return;
+        const p = nudge(it, d[0], d[1], scenario.items, vehicle);
+        if (p) dispatch({ type: 'updateItem', id: it.id, patch: p });
+      } else if (e.key === 'Escape') {
+        dispatch({ type: 'select', id: null });
       } else if (e.key.toLowerCase() === 'r' && hist.selectedId && !(e.target instanceof HTMLInputElement)) {
         const it = scenario.items.find((i) => i.id === hist.selectedId);
         if (it) dispatch({ type: 'updateItem', id: it.id, patch: { rotated: !it.rotated } });
@@ -66,7 +80,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [hist.selectedId, scenario.items]);
+  }, [hist.selectedId, scenario.items, vehicle]);
 
   const items: CargoItem[] = useMemo(
     () => (preview ? scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v } : i)) : scenario.items),
@@ -78,6 +92,8 @@ export function App() {
     [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview],
   );
   const liftable = vehicle.axles.filter((a) => a.liftable);
+  // Förhandsvisad position under dragning, så att verktygsraden följer med.
+  const selected = items.find((i) => i.id === hist.selectedId) ?? null;
   const liftInfo = useMemo(() => {
     return liftable.map((a) => {
       const toggled = scenario.liftedAxles.includes(a.id) ? scenario.liftedAxles.filter((x) => x !== a.id) : [...scenario.liftedAxles, a.id];
@@ -128,9 +144,10 @@ export function App() {
 
   return (
     <div className="app">
+      <div className="sticky">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.1.1</small>
+          Lastsimulator<small>v0.2.0</small>
         </div>
         <select
           value={vehicle.id}
@@ -154,17 +171,18 @@ export function App() {
           </button>
         ))}
         <div className="spacer" />
-        <button className="btn" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length} title="Ångra (Ctrl+Z)">
-          ↶ Ångra
+        <button className="btn icon" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length} title="Ångra (Ctrl+Z)" aria-label="Ångra">
+          ↶
         </button>
-        <button className="btn" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length} title="Gör om (Ctrl+Y)">
-          ↷ Gör om
+        <button className="btn icon" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length} title="Gör om (Ctrl+Y)" aria-label="Gör om">
+          ↷
         </button>
         <button className="btn" onClick={() => setSaveName(scenario.name)}>
           Spara
         </button>
         <select
           value=""
+          className="opensel"
           aria-label="Öppna sparat scenario"
           onChange={(e) => {
             const v = e.target.value;
@@ -215,6 +233,8 @@ export function App() {
           }}
         />
       </header>
+      {tab === 'plan' && <LiveStrip analysis={analysis} />}
+      </div>
       {saveName !== null && (
         <form
           className="row panel"
@@ -273,6 +293,20 @@ export function App() {
                 }}
                 onCancel={() => setPreview(null)}
               />
+              {selected && selected.loaded ? (
+                <SelectionBar
+                  key={selected.id}
+                  vehicle={vehicle}
+                  items={scenario.items}
+                  item={selected}
+                  onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
+                  onAdd={(item) => dispatch({ type: 'addItem', item })}
+                  onRemove={(id) => dispatch({ type: 'removeItem', id })}
+                  onClose={() => dispatch({ type: 'select', id: null })}
+                />
+              ) : (
+                <div className="small muted hint">Tryck på en pall för att markera den. Dra för att flytta, eller finjustera med pilarna som visas.</div>
+              )}
             </div>
             <div className="panel o4">
               <h2>Sidovy</h2>
