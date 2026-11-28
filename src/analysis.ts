@@ -53,6 +53,8 @@ export interface AnalyzeOptions {
   samples?: number;
   seed?: number;
   overrides?: ProfileOverrides;
+  /** Beräkna band från boggiandelens osäkerhet (standard true). Optimeraren stänger av det för fart. */
+  shareBands?: boolean;
 }
 
 /** Förskjut andelen för gruppens första axel med `delta` (fast eller tabellmodell). null om ej tillämpligt. */
@@ -129,7 +131,7 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
     low[a.id] = nToKg(a.loadN);
     high[a.id] = nToKg(a.loadN);
   }
-  for (const g of v.groups)
+  for (const g of o.shareBands === false ? [] : v.groups)
     for (const dir of [1, -1] as const) {
       const sh = shareExtreme(v, g.id, dir);
       if (!sh) continue;

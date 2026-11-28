@@ -17,10 +17,14 @@ interface Props {
   /** Lossa kollit till lastkajen */
   onUnload: (id: string) => void;
   onCancel: () => void;
+  /** Dubbeltryck på ett kolli: rotera 90° */
+  onRotate: (id: string) => void;
   showCog: boolean;
 }
 
-const SNAP_M = 0.03;
+/** Magnet mot väggar och grannar: större för finger (12 cm ≈ 8 px på iPad) än för mus (4 cm). */
+const snapFor = (pointerType: string) => (pointerType === 'touch' ? 0.12 : pointerType === 'pen' ? 0.06 : 0.04);
+const DOUBLE_TAP_MS = 320;
 
 /**
  * Gemensam längsgeometri [mm] för vyer som ska linjera med vyn ovanifrån (samma viewBox i x).
@@ -48,6 +52,7 @@ interface Drag {
   moved: boolean;
   u: number | null;
   v: number | null;
+  snap: number;
 }
 
 const fillFor = (i: CargoItem, sel: boolean) => (sel ? '#f0b45a' : i.kind === 'colli' || i.kind === 'custom' ? '#8a78b0' : '#c08a4a');
@@ -56,8 +61,9 @@ const fillFor = (i: CargoItem, sel: boolean) => (sel ? '#f0b45a' : i.kind === 'c
  * Lastplan ovanifrån med lastkaj. Enhet i SVG: mm. Fram = vänster i bild, vänster sida (förarsida) = nederkant.
  * Kollin dras mellan kajen (olastade) och flaket. Hela ytan fångar pekaren under en dragning.
  */
-export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPreview, onCommit, onUnload, onCancel, showCog }: Props) {
+export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPreview, onCommit, onUnload, onCancel, onRotate, showCog }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const lastTap = useRef<{ id: string; t: number } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const cs = vehicle.cargoSpace;
   const W = cs.width_mm;
@@ -101,7 +107,7 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
   };
 
   // Magnetfästning mot väggar och andra kollins kanter (3 cm)
-  const magnet = (it: CargoItem, u: number, v: number) => {
+  const magnet = (it: CargoItem, u: number, v: number, snap: number) => {
     const f = footprint({ ...it, u, v });
     const lu = f.u1 - f.u0;
     const lv = f.v1 - f.v0;
@@ -115,7 +121,7 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
     }
     const best = (val: number, cands: number[]) => {
       let b = val;
-      let d = SNAP_M;
+      let d = snap;
       for (const c of cands) if (Math.abs(c - val) < d) (d = Math.abs(c - val)), (b = c);
       return b;
     };
@@ -125,14 +131,37 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
   const startDrag = (e: React.PointerEvent, it: CargoItem, x: number, y: number, fromDock: boolean) => {
     e.stopPropagation();
     onSelect(it.id);
+    // Dubbeltryck (på flaket) roterar kollit
+    const now = performance.now();
+    if (!fromDock && lastTap.current && lastTap.current.id === it.id && now - lastTap.current.t < DOUBLE_TAP_MS) {
+      lastTap.current = null;
+      if (!it.fixed) onRotate(it.id);
+      return;
+    }
+    lastTap.current = { id: it.id, t: now };
     if (it.fixed) return;
     const p = toSvg(e);
     svgRef.current!.setPointerCapture(e.pointerId);
-    setDrag({ id: it.id, fromDock, dx: p.x - x, dy: p.y - y, gx: x, gy: y, overDock: fromDock, overFloor: !fromDock, valid: true, moved: false, u: null, v: null });
+    setDrag({
+      id: it.id,
+      fromDock,
+      dx: p.x - x,
+      dy: p.y - y,
+      gx: x,
+      gy: y,
+      overDock: fromDock,
+      overFloor: !fromDock,
+      valid: true,
+      moved: false,
+      u: null,
+      v: null,
+      snap: snapFor(e.pointerType),
+    });
   };
 
   const onMove = (e: React.PointerEvent) => {
     if (!drag) return;
+    lastTap.current = null;
     const it = items.find((i) => i.id === drag.id);
     if (!it) return;
     const p = toSvg(e);
@@ -150,7 +179,7 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
     let valid = false;
     if (overFloor) {
       ({ u, v } = clampToSpace(it, snapCm((gx - front) / 1000), snapCm((W / 2 - gy) / 1000 - lv), space));
-      ({ u, v } = magnet(it, u, v));
+      ({ u, v } = magnet(it, u, v, drag.snap));
       u = snapCm(u);
       v = snapCm(v);
       valid = canPlace({ ...it, loaded: true }, u, v, items, space);
@@ -171,7 +200,7 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
     setDrag(null);
   };
 
-  const pallet = (i: CargoItem, x: number, y: number, w: number, h: number, opts: { sel: boolean; bad: boolean; dim?: boolean }) => (
+  const pallet = (i: CargoItem, x: number, y: number, w: number, h: number, opts: { sel: boolean; bad: boolean; good?: boolean; dim?: boolean }) => (
     <>
       <rect
         x={x + 8}
@@ -181,8 +210,8 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
         rx={34}
         fill={fillFor(i, opts.sel)}
         fillOpacity={opts.dim ? 0.35 : 0.92}
-        stroke={opts.bad ? '#f85149' : opts.sel ? '#fff' : '#5a3f1f'}
-        strokeWidth={opts.bad ? 40 : opts.sel ? 26 : 14}
+        stroke={opts.bad ? '#f85149' : opts.good ? '#3fb950' : opts.sel ? '#fff' : '#5a3f1f'}
+        strokeWidth={opts.bad || opts.good ? 40 : opts.sel ? 26 : 14}
       />
       {(i.kind === 'EUR' || i.kind === 'FIN' || i.kind === 'IND') && (
         <g stroke="#5a3f1f" strokeWidth={10} opacity={0.5} pointerEvents="none">
@@ -291,7 +320,7 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
             const bad = (isDrag && drag!.overFloor && !drag!.valid) || analysis.placement.some((p) => p.itemId === i.id || p.otherId === i.id);
             return (
               <g key={i.id} style={{ cursor: i.fixed ? 'not-allowed' : 'grab' }} onPointerDown={(e) => startDrag(e, i, x, y, false)}>
-                {pallet(i, x, y, w, h, { sel: i.id === selectedId, bad, dim: isDrag && drag!.overDock })}
+                {pallet(i, x, y, w, h, { sel: i.id === selectedId, bad, good: isDrag && drag!.moved && drag!.overFloor && drag!.valid, dim: isDrag && drag!.overDock })}
               </g>
             );
           })}

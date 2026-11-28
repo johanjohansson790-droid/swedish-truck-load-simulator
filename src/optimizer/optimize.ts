@@ -157,7 +157,7 @@ export function generateCandidates(inp: OptimizeInput): Plan[] {
           const placed = layoutRows(rows, offset, space.width);
           if (placed.some((p) => fixed.some((f) => boxesOverlap(p, f)))) continue;
           const items = [...fixed, ...placed, ...unloaded];
-          const a = analyze(v, items, { roadClass: inp.roadClass, lifted: inp.lifted, samples: 0 });
+          const a = analyze(v, items, { roadClass: inp.roadClass, lifted: inp.lifted, samples: 0, shareBands: false });
           if (!a.ok) continue;
           const m = planMetrics(v, a, items, space.length);
           plans.push({

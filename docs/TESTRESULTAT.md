@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-28, v0.6.0 (`npm test`, Vitest 2.1.9, Node 22): **626 tester, 626 godkända, 0 underkända.**
+Körning 2026-11-28, v0.7.0 (`npm test`, Vitest 2.1.9, Node 22): **630 tester, 630 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -10,6 +10,7 @@ Körning 2026-11-28, v0.6.0 (`npm test`, Vitest 2.1.9, Node 22): **626 tester, 6
 | `tests/optimizer-calibration.test.ts` | 11 | Planer är kollisionsfria och utan överlast, marginal minst lika god som utgångsläget, lossningsordning, för långt gods. Kalibrering återskapar ett syntetiskt "verkligt" fordon (tomvikter och boggiandel 0,55), avvikelser och tillförlitlighetsgrad |
 | `tests/store.test.ts` | 3 | Ångra/gör om |
 | `tests/cmo123.test.ts` | 6 | CMO123: registervärden, 19/28 t-villkor, tomvikt återskapas exakt, vägningarna inom ±100 kg, 18 pallar (A1 6 464 / boggi 19 876 kg, fixpunkt via bisektion), lämna kvar 591 kg |
+| `tests/placement.test.ts` | 4 | Bästa plats: tom EAO533 + 900 kg → roterad längst bak, marginal 33,52 % (handberäknat); oberoende kontroll mot rutnät av andra lägen; ingen tillåten plats flaggas; får inte plats → null |
 | `tests/registry.test.ts` | 2 | Migrering av sparade profiler: verifierade registeruppgifter vinner, egna inmatningar och mätningar behålls |
 | `tests/capacity-unloading.test.ts` | 18 | Lastkapacitet (handberäknade zoner: 879 kg vid framstam, 2 215 kg mitt, 2 179 kg vid bakkant; oberoende kontroll mot huvudanalysen ±3 kg), lossningsförlopp (A1 9 296 → 9 502 → 9 504 kg; överlast mitt i rundan), snabbfyllning (högsta antal per palltyp/orientering), bruttoviktens 95 %-band (±592,6 kg) |
 | `tests/remedy.test.ts` | 7 | Åtgärdsförslag mot verifierade gränser: minst 59 cm, högst 112 cm, rekommenderat 75 cm (marginal 4,649 %), 69 cm om framstammen sitter 10 cm längre fram, 59–140 cm med 19 t boggi, avlastning 1 085 kg vid för hög bruttovikt; 58 cm ger A1 8 001 kg, 59 cm 7 979 kg; systematisk osäkerhet breddar A1-bandet |

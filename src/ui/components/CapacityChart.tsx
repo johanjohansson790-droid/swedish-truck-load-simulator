@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CapacityPoint, CapacityResult, LimitRef } from '../../capacity';
 import type { VehicleProfile } from '../../vehicles/types';
 import { planX } from './TopView';
@@ -45,7 +45,7 @@ function zonesOf(points: CapacityPoint[]): Zone[] {
  * Ledig lastkapacitet längs flaket. Linjerad med vyn ovanifrån (samma x-skala).
  * Enda serien: kg som ryms vid varje position; zoner märks med begränsande gräns.
  */
-export function CapacityChart({ vehicle, cap, selectedU }: { vehicle: VehicleProfile; cap: CapacityResult; selectedU: number | null }) {
+export const CapacityChart = memo(function CapacityChart({ vehicle, cap, selectedU }: { vehicle: VehicleProfile; cap: CapacityResult; selectedU: number | null }) {
   const { x0, w } = planX(vehicle);
   const front = vehicle.cargoSpace.front_mm;
   const L = vehicle.cargoSpace.length_mm / 1000;
@@ -215,4 +215,4 @@ export function CapacityChart({ vehicle, cap, selectedU }: { vehicle: VehiclePro
       </details>
     </div>
   );
-}
+});

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { worst, type Check, type CheckStatus } from '../../regulations/evaluate';
 import type { UnloadPlan } from '../../unloading';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -6,7 +7,7 @@ import { statusColor, statusText } from './format';
 const t2 = (kg: number) => (kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** Axeltryck, boggitryck och bruttovikt efter varje lossningsstopp. */
-export function UnloadingPanel({ vehicle, plan, onAutoStops }: { vehicle: VehicleProfile; plan: UnloadPlan | null; onAutoStops: () => void }) {
+export const UnloadingPanel = memo(function UnloadingPanel({ vehicle, plan, onAutoStops }: { vehicle: VehicleProfile; plan: UnloadPlan | null; onAutoStops: () => void }) {
   if (!plan)
     return (
       <div className="small muted col" style={{ gap: 8 }}>
@@ -96,7 +97,7 @@ export function UnloadingPanel({ vehicle, plan, onAutoStops }: { vehicle: Vehicl
       <div className="small muted">Ton. Stödaxelns läge (nere/lyft) enligt toppraden. Kollin utan stopp antas ligga kvar hela rundan.</div>
     </div>
   );
-}
+});
 
 /** Juridisk status, skärpt med teknisk överlast (okänd teknisk gräns påverkar inte färgen). */
 const worstKnown = (legal: CheckStatus | undefined, tech: Check | undefined): CheckStatus | undefined =>

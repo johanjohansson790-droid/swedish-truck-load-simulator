@@ -64,3 +64,47 @@ export function DockBar({ vehicle, items, onSetItems }: { vehicle: VehicleProfil
     </div>
   );
 }
+
+/** Verktygsrad för ett kolli som står på kajen. */
+export function DockSelection({ item, onBest, onFront, onMass, onRemove, onClose }: {
+  item: CargoItem;
+  onBest: () => void;
+  onFront: () => void;
+  onMass: (kg: number) => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="selbar" aria-label={`Valt på kajen: ${item.name}`}>
+      <div className="selhead">
+        <strong>{item.name}</strong>
+        <span className="muted small num">på kajen · {Math.round(item.mass)} kg</span>
+        <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">
+          ✕
+        </button>
+      </div>
+      <div className="selrow">
+        <button className="btn primary" onClick={onBest} title="Placera där marginalen till alla gränser blir störst">
+          ★ Bästa plats
+        </button>
+        <button className="btn" onClick={onFront}>
+          Längst fram
+        </button>
+        <div className="massctl" role="group" aria-label="Vikt">
+          <button className="btn" onClick={() => onMass(item.mass - 50)}>
+            −50
+          </button>
+          <span className="num" style={{ minWidth: 70, textAlign: 'center' }}>
+            {Math.round(item.mass)} kg
+          </span>
+          <button className="btn" onClick={() => onMass(item.mass + 50)}>
+            +50
+          </button>
+        </div>
+        <button className="btn danger" onClick={onRemove}>
+          Ta bort
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -1,5 +1,29 @@
 # Versionshistorik
 
+## 0.7.0 – 2026-11-28
+
+Förfinad och optimerad.
+
+**Prestanda**
+* Regelutvärderingen använder ingen Intl-formatering i den varma loopen: 32 → 24 µs per utvärdering.
+* Kapacitetskurvan beräknar lutningar direkt ur fysiklösningen och verifierar i 2 punkter i stället för 4:
+  17,3 → 6,4 ms, med samma resultat (handberäknade tester oförändrade).
+* Det som räknas om vid släpp (Monte Carlo, kapacitet, åtgärd) gick från cirka 30 till 13 ms. Kapacitet,
+  åtgärd, lossning och lyftinfo räknas med låg prioritet (`useDeferredValue`), så att pallen och HUD:en ritas
+  först, och räknas inte om under dragning.
+* **Buggfix:** lyftinformationen räknades om vid varje rendering, även under dragning, eftersom den hade en ny
+  array som beroende.
+* Optimeraren hoppar över osäkerhetsband för kandidater: 29 → 13 ms.
+
+**Spelkänsla och arbetsflöde**
+* **Magnet efter pekare:** 12 cm med finger (tidigare 3 cm, under 2 px på iPad), 4 cm med mus.
+* **Bästa plats:** tryck på en pall på kajen och välj ★ Bästa plats. Appen prövar kompakta lägen i båda
+  orienteringarna och väljer det med störst marginal. Finns ingen tillåten plats sägs det.
+* **Dubbeltryck** på en pall roterar den 90°. **Delete/Backspace** lossar markerad pall till kajen.
+* Grön kontur när pallen kan släppas, röd vid kollision.
+* Verktygsrad för pall på kajen: bästa plats, längst fram, vikt ±50 kg, ta bort.
+* 4 nya tester (630 totalt).
+
 ## 0.6.0 – 2026-11-28
 
 Spelupplägg – enklare yta, samma djup.

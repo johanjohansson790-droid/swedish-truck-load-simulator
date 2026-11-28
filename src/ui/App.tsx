@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { analyze } from '../analysis';
 import { capacityProfile } from '../capacity';
 import { footprint } from '../cargo/types';
@@ -25,7 +25,9 @@ import { OptimizerPanel } from './components/OptimizerPanel';
 import { AxleGauges, ChecksTable, Kpis } from './components/Results';
 import { MissionCard } from './components/MissionCard';
 import { Section } from './components/Section';
-import { DockBar } from './components/DockBar';
+import { DockBar, DockSelection } from './components/DockBar';
+import { findFree, rotate } from './components/cargoActions';
+import { bestPlacement } from '../placement';
 import { SideView } from './components/SideView';
 import { TopView } from './components/TopView';
 import { VehiclePanel } from './components/VehiclePanel';
@@ -116,6 +118,12 @@ export function App() {
         if (p) dispatch({ type: 'updateItem', id: it.id, patch: p });
       } else if (e.key === 'Escape') {
         dispatch({ type: 'select', id: null });
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && hist.selectedId && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) {
+        const it = scenario.items.find((i) => i.id === hist.selectedId);
+        if (it && it.loaded) {
+          e.preventDefault();
+          dispatch({ type: 'updateItem', id: it.id, patch: { loaded: false } });
+        }
       } else if (e.key.toLowerCase() === 'r' && hist.selectedId && !(e.target instanceof HTMLInputElement)) {
         const it = scenario.items.find((i) => i.id === hist.selectedId);
         if (it) dispatch({ type: 'updateItem', id: it.id, patch: { rotated: !it.rotated } });
@@ -134,48 +142,40 @@ export function App() {
     () => analyze(vehicle, items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles, samples: preview ? 0 : 200 }),
     [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview],
   );
-  const liftable = vehicle.axles.filter((a) => a.liftable);
   // Förhandsvisad position under dragning, så att verktygsraden följer med.
   const selected = items.find((i) => i.id === hist.selectedId) ?? null;
-  // Tyngre beräkningar görs på det bekräftade läget (inte under pågående dragning).
-  const capacity = useMemo(
-    () => capacityProfile(vehicle, scenario.items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles }),
-    [vehicle, scenario.items, scenario.roadClass, scenario.liftedAxles],
-  );
-  const unload = useMemo(
-    () => unloadingPlan(vehicle, scenario.items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles }),
-    [vehicle, scenario.items, scenario.roadClass, scenario.liftedAxles],
-  );
-  const remedy = useMemo(
-    () => shiftRemedy(vehicle, scenario.items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles }),
-    [vehicle, scenario.items, scenario.roadClass, scenario.liftedAxles],
-  );
+  // Tyngre beräkningar (kapacitet, åtgärd, lossning, lyft) görs på det BEKRÄFTADE läget och med låg prioritet:
+  // React ritar först ut den släppta pallen och HUD:en, sedan dessa (useDeferredValue). Under dragning räknas
+  // de inte om alls.
+  const deferredItems = useDeferredValue(scenario.items);
+  const stale = deferredItems !== scenario.items;
+  const heavyOpts = useMemo(() => ({ roadClass: scenario.roadClass, lifted: scenario.liftedAxles }), [scenario.roadClass, scenario.liftedAxles]);
+  const capacity = useMemo(() => capacityProfile(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
+  const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
+  const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const selectedU = selected && selected.loaded ? (footprint(selected).u0 + footprint(selected).u1) / 2 : null;
   const setItems = (next: CargoItem[], message: string) => {
     dispatch({ type: 'setItems', items: next });
     setNotice(message);
   };
+  const liftable = useMemo(() => vehicle.axles.filter((a) => a.liftable), [vehicle]);
   const liftInfo = useMemo(() => {
+    const base = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 });
     return liftable.map((a) => {
-      const toggled = scenario.liftedAxles.includes(a.id) ? scenario.liftedAxles.filter((x) => x !== a.id) : [...scenario.liftedAxles, a.id];
-      const other = analyze(vehicle, items, { roadClass: scenario.roadClass, lifted: toggled, samples: 0 });
+      const toggled = heavyOpts.lifted.includes(a.id) ? heavyOpts.lifted.filter((x) => x !== a.id) : [...heavyOpts.lifted, a.id];
+      const other = analyze(vehicle, deferredItems, { roadClass: heavyOpts.roadClass, lifted: toggled, samples: 0 });
       return {
         id: a.id,
-        lifting: !scenario.liftedAxles.includes(a.id),
-        delta: other.axles.map((x) => ({ id: x.id, d: x.load - (analysis.axles.find((y) => y.id === x.id)?.load ?? 0) })),
+        lifting: !heavyOpts.lifted.includes(a.id),
+        delta: other.axles.map((x) => ({ id: x.id, d: x.load - (base.axles.find((y) => y.id === x.id)?.load ?? 0) })),
         legal: other.evaluation?.legal,
       };
     });
-  }, [vehicle, items, scenario.roadClass, scenario.liftedAxles, analysis, liftable]);
+  }, [vehicle, deferredItems, heavyOpts, liftable]);
   const dynamic = useMemo(() => {
     if (qs.gradePct === 0 && qs.ax === 0) return null;
-    return analyze(vehicle, items, {
-      roadClass: scenario.roadClass,
-      lifted: scenario.liftedAxles,
-      samples: 0,
-      quasiStatic: { gradeRad: Math.atan(qs.gradePct / 100), ax: qs.ax, ay: 0 },
-    });
-  }, [vehicle, items, scenario.roadClass, scenario.liftedAxles, qs]);
+    return analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0, quasiStatic: { gradeRad: Math.atan(qs.gradePct / 100), ax: qs.ax, ay: 0 } });
+  }, [vehicle, deferredItems, heavyOpts, qs]);
 
   const updateVehicle = (p: VehicleProfile) => {
     const next = vehicles.map((v) => (v.id === p.id ? p : v));
@@ -212,7 +212,7 @@ export function App() {
       <div className="sticky">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.6.0</small>
+          Lastsimulator<small>v0.7.0</small>
         </div>
         <select
           value={vehicle.id}
@@ -373,8 +373,19 @@ export function App() {
                 dispatch({ type: 'updateItem', id, patch: { loaded: false } });
               }}
               onCancel={() => setPreview(null)}
+              onRotate={(id) => {
+                const it = scenario.items.find((i) => i.id === id);
+                if (!it) return;
+                const r = rotate(it, scenario.items, vehicle);
+                if (r) dispatch({ type: 'updateItem', id, patch: r });
+                else setNotice(`${it.name} kan inte roteras här – ingen plats.`);
+              }}
             />
-            {showCap && <CapacityChart vehicle={vehicle} cap={capacity} selectedU={selectedU} />}
+            {showCap && (
+              <div className={stale ? 'stale' : undefined}>
+                <CapacityChart vehicle={vehicle} cap={capacity} selectedU={selectedU} />
+              </div>
+            )}
             {selected && selected.loaded ? (
               <SelectionBar
                 key={selected.id}
@@ -386,16 +397,44 @@ export function App() {
                 onRemove={(id) => dispatch({ type: 'removeItem', id })}
                 onClose={() => dispatch({ type: 'select', id: null })}
               />
+            ) : selected && !selected.loaded ? (
+              <DockSelection
+                key={selected.id}
+                item={selected}
+                onBest={() => {
+                  const p = bestPlacement(vehicle, scenario.items, selected.id, heavyOpts);
+                  if (!p) return setNotice(`${selected.name} får inte plats på flaket.`);
+                  dispatch({ type: 'updateItem', id: selected.id, patch: { u: p.u, v: p.v, rotated: p.rotated, loaded: true } });
+                  setNotice(
+                    p.allowed
+                      ? `${selected.name} placerad där marginalen blir störst (${(p.margin * 100).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %).`
+                      : `${selected.name} placerad på minst dåliga plats – ingen plats klarar alla gränser.`,
+                  );
+                }}
+                onFront={() => {
+                  const pos = findFree(selected, scenario.items, vehicle);
+                  if (pos) dispatch({ type: 'updateItem', id: selected.id, patch: { ...pos, loaded: true } });
+                  else setNotice(`${selected.name} får inte plats på flaket.`);
+                }}
+                onMass={(kg) => dispatch({ type: 'updateItem', id: selected.id, patch: { mass: Math.max(0, Math.round(kg)) } })}
+                onRemove={() => dispatch({ type: 'removeItem', id: selected.id })}
+                onClose={() => dispatch({ type: 'select', id: null })}
+              />
             ) : (
               <div className="small muted hint">
-                Dra pallar från kajen upp på flaket – och tillbaka för att lossa. Tryck på en pall för att finjustera, ändra vikt eller rotera.
+                Dra pallar från kajen upp på flaket – och tillbaka för att lossa. Tryck på en pall för verktyg, dubbeltryck för att rotera.
               </div>
             )}
             <DockBar vehicle={vehicle} items={scenario.items} onSetItems={setItems} />
           </section>
 
           <aside className="side">
-            <MissionCard analysis={analysis} remedy={remedy} unload={unload} onApplyShift={(shift, text) => setItems(applyShift(scenario.items, shift), text)} />
+            <MissionCard
+              analysis={analysis}
+              remedy={stale || preview ? null : remedy}
+              unload={unload}
+              onApplyShift={(shift, text) => setItems(applyShift(scenario.items, shift), text)}
+            />
 
             <Section id="axles" title="Axeltryck i detalj" summary="band, marginal, vänster/höger">
               <AxleGauges analysis={analysis} vehicle={vehicle} />

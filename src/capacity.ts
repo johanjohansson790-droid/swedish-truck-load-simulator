@@ -10,8 +10,8 @@
  *     avlastas (k < 0) ger "axeln får inte lyfta" gränsen R/|k|.
  *  2. m_lin = min_i m_i är en övre gräns (gränser kan bara bli strängare när lasten ökar, t.ex. om villkoret
  *     "ingen axel över 9,5 t" upphör att gälla).
- *  3. Resultatet verifieras med fullständig utvärdering (fysikmotor + regelverk) i fyra punkter upp till
- *     m_lin, och vid behov söks gränsen exakt med intervallhalvering (1 kg upplösning).
+ *  3. Resultatet verifieras med fullständig utvärdering (fysikmotor + regelverk) vid m_lin/2 och m_lin,
+ *     och vid behov söks gränsen exakt med intervallhalvering (1 kg upplösning).
  *
  * Beräkningen använder nominella värden (inga osäkerhetsband) och en punktlast på centrumlinjen.
  * Den tar inte hänsyn till om golvytan vid positionen är ledig.
@@ -19,8 +19,9 @@
 import { DEFAULT_FLOOR_HEIGHT_M, itemsToLoads, type RoadClass } from './cargo/scenario';
 import type { CargoItem } from './cargo/types';
 import { failingChecks, fastEvaluate, isAllowed, isLimitCheck, type FastEval } from './fastEval';
+import { PhysicsInputError, solveAxleLoads } from './physics/solver';
 import type { PointLoad } from './physics/types';
-import { kgToN, mmToM } from './physics/units';
+import { kgToN, mmToM, nToKg } from './physics/units';
 import type { Check } from './regulations/evaluate';
 import { profileToRigidUnit } from './vehicles/adapter';
 import type { VehicleProfile } from './vehicles/types';
@@ -115,6 +116,27 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
   }
 
   const PROBE = 1000;
+  // Snabb lutning: bara fysiklösningen (ingen regelutvärdering) för provlasten.
+  const probeAxles = (u: number): Record<string, number> | null => {
+    try {
+      const r = solveAxleLoads(unit, [...baseLoads, { id: '__probe__', forceN: kgToN(PROBE), x: x0 + u, y: 0, z }], { lifted });
+      const out: Record<string, number> = {};
+      for (const a of r.axles) out[a.id] = nToKg(a.loadN);
+      return out;
+    } catch (e) {
+      if (e instanceof PhysicsInputError) return null;
+      throw e;
+    }
+  };
+  const groupAxles = new Map(v.groups.map((g) => [g.id, g.axleIds.filter((id) => !lifted.includes(id))] as const));
+  /** Hur många kg av provlasten som hamnar på den storhet kontrollen gäller (axel, grupp, brutto). */
+  const checkSlope = (c: Check, d: Record<string, number>): number | null => {
+    if (c.id.startsWith('legal.axle.') || c.id.startsWith('tech.axle.')) return d[c.id.split('.')[2]!] ?? null;
+    if (c.id.startsWith('legal.group.') || c.id.startsWith('tech.group.'))
+      return (groupAxles.get(c.id.split('.')[2]!) ?? []).reduce((s, id) => s + (d[id] ?? 0), 0);
+    if (c.id.includes('gross')) return Object.values(d).reduce((s, x) => s + x, 0);
+    return null;
+  };
   const firstFailure = (e: FastEval): LimitRef | null => {
     const f = failingChecks(e, includeTechnical);
     if (f === 'invalid') return { id: 'physics', label: 'Axel lyfter (fysikaliskt orimligt)', limit: null };
@@ -125,15 +147,16 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
   };
 
   const points: CapacityPoint[] = positions.map((u) => {
-    // 1. Linjär övre gräns
-    const p = ev(u, PROBE);
+    // 1. Linjär övre gräns (lutningar ur en fysiklösning med provlast)
+    const pa = probeAxles(u);
     let mLin = maxKg;
     let arg: LimitRef | null = null;
+    const dAxle: Record<string, number> = {};
+    if (pa) for (const [id, R] of Object.entries(base.axleKg)) dAxle[id] = ((pa[id] ?? R) - R) / PROBE;
     for (const c of base.checks) {
-      if (!isLimitCheck(c, includeTechnical) || c.limit === null || c.id === 'physics') continue;
-      const pc = p.checks.find((x) => x.id === c.id);
-      if (!pc) continue;
-      const slope = (pc.value.nominal - c.value.nominal) / PROBE;
+      if (!pa || !isLimitCheck(c, includeTechnical) || c.limit === null || c.id === 'physics') continue;
+      const slope = checkSlope(c, dAxle);
+      if (slope === null) continue;
       if (slope > 1e-9) {
         const b = (c.limit - c.value.nominal) / slope;
         if (b < mLin) {
@@ -143,8 +166,8 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
       }
     }
     for (const [id, R] of Object.entries(base.axleKg)) {
-      if (lifted.includes(id)) continue;
-      const slope = ((p.axleKg[id] ?? R) - R) / PROBE;
+      if (lifted.includes(id) || !pa) continue;
+      const slope = dAxle[id]!;
       if (slope < -1e-9) {
         const b = R / -slope;
         if (b < mLin) {
@@ -154,10 +177,10 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
       }
     }
     mLin = Math.max(0, Math.floor(mLin + 1e-6));
-    // 2. Verifiera mot fullständig utvärdering
+    // 2. Verifiera mot fullständig utvärdering (fysik + regelverk) vid m_lin/2 och m_lin
     let lo = 0;
     let hi: number | null = null;
-    for (let k = 1; k <= 4; k++) {
+    for (const k of [2, 4]) {
       const m = Math.floor((mLin * k) / 4);
       if (m <= lo) continue;
       if (ok(ev(u, m))) lo = m;

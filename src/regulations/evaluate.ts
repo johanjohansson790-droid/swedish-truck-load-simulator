@@ -146,7 +146,8 @@ export function evaluate(inp: EvalInput): Evaluation {
   const checks: Check[] = [];
   const active = v.axles.filter((a) => !lifted.includes(a.id));
   const condGross = raisedCondition(v, lifted, inp.axleLoads);
-  const t = (kg: number) => `${(kg / 1000).toLocaleString('sv-SE', { maximumFractionDigits: 2 })} t`;
+  // Enkel formatering (ingen Intl) – evaluate() körs hundratals gånger per beräkning av kapacitet/åtgärder.
+  const t = (kg: number) => `${(Math.round(kg / 10) / 100).toString().replace('.', ',')} t`;
 
   if (!inp.physicallyValid) {
     checks.push({
