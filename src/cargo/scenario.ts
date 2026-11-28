@@ -98,3 +98,40 @@ export function defaultScenarioEAO533(): Scenario {
     updatedAt: new Date(0).toISOString(),
   };
 }
+
+/**
+ * CMO123: 18 EUR-pallar, totalt 13 000 kg (722–723 kg per pall), längsgående 3 i bredd, 6 rader mot framstammen.
+ */
+export function defaultScenarioCMO123(): Scenario {
+  const items: CargoItem[] = [];
+  const width = 2.45;
+  const gap = (width - 3 * 0.8) / 2;
+  const total = 13000;
+  const each = Math.floor(total / 18);
+  let rest = total - each * 18;
+  let n = 1;
+  for (let row = 0; row < 6; row++)
+    for (let col = 0; col < 3; col++) {
+      const extra = rest > 0 ? 1 : 0;
+      rest -= extra;
+      items.push(makePallet('EUR', each + extra, row * 1.2, Math.round((gap + col * 0.8) * 1000) / 1000, `Pall ${n++}`));
+    }
+  return {
+    schemaVersion: 1,
+    id: 'default-cmo123',
+    name: '18 EUR-pallar, totalt 13 000 kg',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    liftedAxles: [],
+    items,
+    notes: '',
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+/** Grundscenario för ett fordon (om sådant finns), annars tomt. */
+export function defaultScenarioFor(vehicleId: string): Scenario {
+  if (vehicleId === 'CMO123') return defaultScenarioCMO123();
+  if (vehicleId === 'EAO533') return defaultScenarioEAO533();
+  return { schemaVersion: 1, id: `empty-${vehicleId}`, name: 'Tom last', vehicleId, roadClass: 'BK1', liftedAxles: [], items: [], notes: '', updatedAt: new Date(0).toISOString() };
+}

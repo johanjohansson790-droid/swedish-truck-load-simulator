@@ -34,8 +34,8 @@ describe('Migrering av sparade fordonsprofiler', () => {
     expect(m.profile.groups[1].share.shares).toEqual({ A2: 0.55, A3: 0.45 });
     expect(m.profile.groups[1].shareUncertainty).toBe(0.03);
     expect(m.kept).toEqual(expect.arrayContaining(['axles.A2.twinTyres', 'axles.A1.tare_kg', 'groups.bogie.share']));
-    // Tjänstevikt följer axeltomvikterna och profilen är giltig
-    expect(m.profile.weights.kerb_kg).toBe(6000 + 4371 + 2914);
+    // Tjänstevikten är registrets värde (oförändrad); modellens tomvikt är summan av axlarna
+    expect(m.profile.weights.kerb_kg).toBe(13085);
     expect(validateProfile(m.profile)).toEqual([]);
   });
 

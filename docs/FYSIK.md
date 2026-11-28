@@ -64,7 +64,7 @@ Fördelningsmodeller:
   med fixpunktsiteration: R → s(R) → R … Efter 20 iterationer används dämpning 0,5. Konvergenskravet är |ΔR| < 10⁻⁶ N
   och en andelsändring < 10⁻¹². Om lösningen inte konvergerar rapporteras ett fel.
 
-Grund för andelarna (`shareBasis`):
+Grund för andelarna (`shareBasis`), se även nedan:
 
 * `increment`: andelarna gäller lasttillskottet utöver den uppmätta tomvikten. Tomvikterna per axel används exakt
   som de uppmätts. Det passar fjädring med fast förhållande.
@@ -75,6 +75,19 @@ Grund för andelarna (`shareBasis`):
 Stel ram på linjära fjädrar: Rᵢ = kᵢ (w + θ xᵢ). Med (1)–(2) blir det ett 2×2-system i w och θ. Om en axel skulle
 få dragkraft (Rᵢ < 0) tas den bort (aktiv-mängd-metod), och systemet löses om. Modellen fungerar för godtyckligt
 antal axlar, till exempel för framtida släpvagnar.
+
+### Total-basis med uppmätt tomvikt
+
+För `shareBasis: 'total'` (t.ex. luftfjädring som reglerar boggins fördelning efter last, CMO123) gäller
+andelarna **hela** grupplasten. Lösaren fördelar tomvikt och last tillsammans,
+`R_allt = fördela([tomvikt, last…])`. Uppmätt tomvikt bevaras genom en självbalanserande restterm:
+
+```
+R = R_allt + (R_tom,uppmätt − R_tom,modell)
+```
+
+Resttermen summerar till noll (kraft och moment). Den är liten när tabellen stämmer med den uppmätta
+fördelningen vid tomvikt (CMO123: < 4 kg).
 
 ## Tomvikt
 

@@ -25,6 +25,8 @@ export interface Measurement {
   lifted: string[];
   /** Uppmätt axellast per axel [kg]. null = ej mätt */
   axleReadings: Record<string, number | null>;
+  /** Uppmätt last för en hel axelgrupp (t.ex. boggin vägd på en gång) [kg], nyckel = grupp-id */
+  groupReadings?: Record<string, number | null>;
   /** Lasten vid mättillfället (tom lista = tomvikt) */
   items: CargoItem[];
   notes: string;
@@ -72,9 +74,27 @@ export function compare(v: VehicleProfile, m: Measurement, roadClass: RoadClass 
       withinUncertainty: Math.abs(dev) <= m.uncertainty_kg,
     });
   }
-  const allMeasured = v.axles.every((x) => m.lifted.includes(x.id) || typeof m.axleReadings[x.id] === 'number');
+  // Grupper vägda som helhet (t.ex. hela boggin på en våg)
+  const groupCovered = new Set<string>();
+  for (const [gid, meas] of Object.entries(m.groupReadings ?? {})) {
+    const g = v.groups.find((x) => x.id === gid);
+    if (!g || typeof meas !== 'number') continue;
+    const sim = a.axles.filter((x) => g.axleIds.includes(x.id)).reduce((s, x) => s + x.load, 0);
+    const dev = sim - meas;
+    g.axleIds.forEach((id) => groupCovered.add(id));
+    axles.push({
+      axleId: g.label,
+      measured: meas,
+      simulated: sim,
+      deviationKg: dev,
+      deviationPct: meas !== 0 ? (dev / meas) * 100 : NaN,
+      withinUncertainty: Math.abs(dev) <= m.uncertainty_kg,
+    });
+  }
+  const allMeasured = v.axles.every((x) => m.lifted.includes(x.id) || groupCovered.has(x.id) || typeof m.axleReadings[x.id] === 'number');
   const grossMeasured = allMeasured
-    ? v.axles.reduce((s, x) => s + (m.lifted.includes(x.id) ? 0 : (m.axleReadings[x.id] as number)), 0)
+    ? v.axles.reduce((s, x) => s + (m.lifted.includes(x.id) || groupCovered.has(x.id) ? 0 : (m.axleReadings[x.id] as number)), 0) +
+      Object.values(m.groupReadings ?? {}).reduce<number>((s, x) => s + (typeof x === 'number' ? x : 0), 0)
     : null;
   const rms = axles.length ? Math.sqrt(axles.reduce((s, x) => s + x.deviationKg ** 2, 0) / axles.length) : NaN;
   return { measurementId: m.id, axles, grossMeasured, grossSimulated: a.gross.nominal, rmsKg: rms };
@@ -206,6 +226,37 @@ export function applySuggestions(v: VehicleProfile, sugg: Suggestion[], source: 
       p.provenance[`groups.${g.id}.share`] = { status: 'measured', source, uncertainty: g.shareUncertainty, note: s.note };
     }
   }
-  p.weights.kerb_kg = p.axles.reduce((s, a) => s + a.tare_kg, 0);
   return p;
+}
+
+/**
+ * Användarens vägningar av CMO123 2026-11-26 (för jämförelse i kalibreringsfliken).
+ * 200 kg gods låg längst fram på flaket; exakt läge okänt (antaget: tyngdpunkt 0,4 m från framstammen).
+ */
+export function seedMeasurementsCMO123(cargo: CargoItem): Measurement[] {
+  const common = {
+    vehicleId: 'CMO123',
+    date: '2026-11-26',
+    scaleType: 'weighbridge_per_axle' as const,
+    uncertainty_kg: 100,
+    items: [cargo],
+    notes: 'Fram och bak vägda var för sig. Serierna skiljer 140 kg i summa trots samma gods – vågens osäkerhet ≈ ±100 kg.',
+  };
+  return [
+    {
+      ...common,
+      id: 'cmo123-2026-11-26-uppe',
+      description: 'Stödaxel uppe, 200 kg gods längst fram',
+      lifted: ['A3'],
+      axleReadings: { A1: 4740, A2: 8940, A3: null },
+    },
+    {
+      ...common,
+      id: 'cmo123-2026-11-26-nere',
+      description: 'Stödaxel nere, 200 kg gods längst fram (boggin vägd som helhet)',
+      lifted: [],
+      axleReadings: { A1: 5280, A2: null, A3: null },
+      groupReadings: { bogie: 8260 },
+    },
+  ];
 }

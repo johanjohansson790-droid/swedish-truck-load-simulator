@@ -23,7 +23,6 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
     const p = JSON.parse(JSON.stringify(vehicle)) as VehicleProfile;
     f(p);
     if (provKey) p.provenance[provKey] = { ...(p.provenance[provKey] ?? {}), status, source: MANUAL_SOURCE };
-    p.weights.kerb_kg = p.axles.reduce((s, a) => s + a.tare_kg, 0);
     const e = validateProfile(p);
     setErrors(e);
     if (!e.length) onChange(p);
@@ -225,8 +224,12 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
             {numIn(vehicle.cargoSpace.floorHeight_mm, (v) => patch((p) => (p.cargoSpace.floorHeight_mm = v), 'cargoSpace.floorHeight_mm'), true)}
           </label>
           <label className="field">
-            <span>Tjänstevikt (summa, kg)</span>
+            <span>Tjänstevikt (register, kg)</span>
             <input type="number" value={vehicle.weights.kerb_kg} disabled />
+          </label>
+          <label className="field">
+            <span>Tomvikt i modellen (summa axlar)</span>
+            <input type="number" value={vehicle.axles.reduce((s, a) => s + a.tare_kg, 0)} disabled />
           </label>
         </div>
         <div className="row" style={{ marginTop: 10 }}>

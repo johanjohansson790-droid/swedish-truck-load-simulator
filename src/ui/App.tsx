@@ -6,7 +6,8 @@ import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
 import type { Measurement } from '../calibration/calibration';
-import { defaultScenarioEAO533, type RoadClass, type Scenario } from '../cargo/scenario';
+import { defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
+import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
@@ -66,11 +67,25 @@ function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } 
 export function App() {
   const [initial] = useState(loadVehicles);
   const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
-  const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(readJson<Scenario | null>(KEYS.current, null) ?? defaultScenarioEAO533()));
+  // Engångsbyte av standardfordon till CMO123 (v0.5). Sparade scenarier påverkas inte.
+  const [switchedToCmo] = useState(() => {
+    const done = readJson<string | null>(KEYS.defaultVehicle, null) === 'CMO123';
+    if (!done) writeJson(KEYS.defaultVehicle, 'CMO123');
+    return !done;
+  });
+  const [hist, dispatch] = useReducer(reducer, undefined, () =>
+    initHistory(switchedToCmo ? defaultScenarioCMO123() : (readJson<Scenario | null>(KEYS.current, null) ?? defaultScenarioCMO123())),
+  );
   const [tab, setTab] = useState<Tab>('plan');
   const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
   const [saved, setSaved] = useState<Scenario[]>(() => readJson<Scenario[]>(KEYS.scenarios, []));
-  const [measurements, setMeasurements] = useState<Measurement[]>(() => readJson<Measurement[]>(KEYS.measurements, []));
+  const [measurements, setMeasurements] = useState<Measurement[]>(() => {
+    const stored = readJson<Measurement[]>(KEYS.measurements, []);
+    if (stored.some((m) => m.vehicleId === 'CMO123')) return stored;
+    // Användarens vägningar 2026-11-26: 200 kg gods mot framstammen (kolli 0,8 m långt → tyngdpunkt 0,4 m)
+    const cargo = { ...makePallet('EUR', 200, 0, 0.825, 'Gods 200 kg'), kind: 'colli' as const, length: 0.8, width: 0.8, height: 0.5, cogHeight: 0.25 };
+    return [...stored, ...seedMeasurementsCMO123(cargo)];
+  });
   const [qs, setQs] = useState({ gradePct: 0, ax: 0 });
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -172,7 +187,11 @@ export function App() {
   // Inbyggda dialogrutor (prompt/confirm/alert) blockeras i vissa inbäddade vyer och är
   // svåra på pekskärm. Därför egna fält/meddelanden i sidan.
   const [saveName, setSaveName] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(initial.message);
+  const [notice, setNotice] = useState<string | null>(
+    [switchedToCmo ? 'Standardfordon är nu CMO123 (Volvo FM). EAO533 finns kvar i fordonslistan och dina sparade scenarier är orörda.' : null, initial.message]
+      .filter(Boolean)
+      .join(' ') || null,
+  );
   const saveScenario = (raw: string) => {
     const name = raw.trim();
     if (!name) return;
@@ -190,7 +209,7 @@ export function App() {
       <div className="sticky">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.4.0</small>
+          Lastsimulator<small>v0.5.0</small>
         </div>
         <select
           value={vehicle.id}
@@ -229,7 +248,7 @@ export function App() {
           aria-label="Öppna sparat scenario"
           onChange={(e) => {
             const v = e.target.value;
-            if (v === '__default') dispatch({ type: 'load', scenario: defaultScenarioEAO533() });
+            if (v === '__default') dispatch({ type: 'load', scenario: defaultScenarioFor(vehicle.id) });
             else if (v === '__import') fileRef.current?.click();
             else if (v === '__export') downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario);
             else if (v.startsWith('del:')) {
@@ -243,7 +262,7 @@ export function App() {
           }}
         >
           <option value="">Öppna…</option>
-          <option value="__default">Grundscenario: 13 EUR-pallar à 900 kg</option>
+          <option value="__default">Grundscenario för {vehicle.registration}</option>
           {saved.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}

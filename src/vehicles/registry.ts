@@ -3,14 +3,16 @@
  * Nya fordon (t.ex. CMO123, EJM75C, TUN52A, RJW454, DNL393, AFG089) läggs till som
  * nya profilfiler i ./profiles utan ändringar i fysikmotorn.
  */
+import { CMO123 } from './profiles/CMO123';
 import { EAO533 } from './profiles/EAO533';
 import type { VehicleProfile } from './types';
 import { validateProfile } from './adapter';
 
-export const BUILTIN_PROFILES: VehicleProfile[] = [EAO533];
+/** Första profilen är standardfordon. */
+export const BUILTIN_PROFILES: VehicleProfile[] = [CMO123, EAO533];
 
 /** Registreringsnummer som är förberedda men ännu saknar data. */
-export const PLANNED_REGISTRATIONS = ['CMO123', 'EJM75C', 'TUN52A', 'RJW454', 'DNL393', 'AFG089'];
+export const PLANNED_REGISTRATIONS = ['EJM75C', 'TUN52A', 'RJW454', 'DNL393', 'AFG089'];
 
 export function cloneProfile(p: VehicleProfile): VehicleProfile {
   return JSON.parse(JSON.stringify(p)) as VehicleProfile;
@@ -89,6 +91,5 @@ export function migrateProfile(stored: VehicleProfile, builtin: VehicleProfile |
     next.provenance[key] = { ...prov };
     kept.push(key);
   }
-  next.weights.kerb_kg = next.axles.reduce((s, a) => s + a.tare_kg, 0);
   return { profile: next, migrated: true, kept, replacedByVerified };
 }

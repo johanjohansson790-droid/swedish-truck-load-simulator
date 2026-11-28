@@ -77,8 +77,7 @@ export function validateProfile(v: VehicleProfile): string[] {
   }
   const cs = v.cargoSpace;
   if (!(cs.length_mm > 0 && cs.width_mm > 0)) e.push('Lastutrymmets längd och bredd måste vara > 0.');
-  const sumTare = v.axles.reduce((s, a) => s + a.tare_kg, 0);
-  if (Math.abs(sumTare - v.weights.kerb_kg) > 1)
-    e.push(`Summan av axeltomvikter (${sumTare} kg) avviker från tjänstevikten (${v.weights.kerb_kg} kg).`);
+  // Obs: summan av axeltomvikter (modellens tomvikt) får avvika från registrets tjänstevikt –
+  // t.ex. vid uppmätt tomvikt med annan bränslenivå. Avvikelsen visas i gränssnittet.
   return e;
 }

@@ -41,6 +41,11 @@ export interface Remedy {
   unloadKg: number | null;
   /** Gränser som inte kan klaras genom att flytta lasten */
   blocking: string[];
+  /**
+   * Om ingen förflyttning räcker och bruttovikten inte är problemet: minsta mängd [kg] att lämna kvar av
+   * bakersta raden (proportionellt), och vilka kollin raden består av. null om inte heller det räcker.
+   */
+  removeFromRear: { kg: number; rowMass: number; items: string[] } | null;
 }
 
 export function shiftRemedy(v: VehicleProfile, items: CargoItem[], o: { roadClass: RoadClass; lifted: string[]; includeTechnical?: boolean }): Remedy | null {
@@ -94,7 +99,42 @@ export function shiftRemedy(v: VehicleProfile, items: CargoItem[], o: { roadClas
       f0 === 'invalid'
         ? ['Fysikaliskt orimligt lastfall']
         : f0.map((c) => `${c.label.split(' (')[0]} (${c.status === 'indeterminate' ? 'kan inte fastställas' : 'överskriden'})`);
-    return { currentAllowed, freeFront, freeBack, range: null, minimal: null, recommended: null, minimalIfFrontCloser: null, frontUncertainty: frontUnc, unloadKg, blocking };
+    // Lämna kvar gods från bakersta raden? (Hjälper mot för tung boggi/bakaxel, inte mot bruttovikt.)
+    let removeFromRear: Remedy['removeFromRear'] = null;
+    if (unloadKg === null) {
+      const loaded = items.filter((i) => i.loaded);
+      const maxU0 = Math.max(...loaded.map((i) => footprint(i).u0));
+      const row = loaded.filter((i) => footprint(i).u0 >= maxU0 - 0.05);
+      const rowMass = row.reduce((a, i) => a + i.mass, 0);
+      const ids = new Set(row.map((i) => i.id));
+      const evalRemove = (kg: number) => {
+        const f = rowMass > 0 ? Math.max(0, 1 - kg / rowMass) : 1;
+        return fastEvaluate(v, unit, loads.map((l) => (ids.has(l.id) ? { ...l, forceN: l.forceN * f } : l)), o);
+      };
+      if (rowMass > 0 && isAllowed(evalRemove(rowMass), includeTechnical)) {
+        let lo = 0;
+        let hi = Math.ceil(rowMass);
+        while (hi - lo > 1) {
+          const mid = Math.floor((lo + hi) / 2);
+          if (isAllowed(evalRemove(mid), includeTechnical)) hi = mid;
+          else lo = mid;
+        }
+        removeFromRear = { kg: hi, rowMass, items: row.map((i) => i.name) };
+      }
+    }
+    return {
+      currentAllowed,
+      freeFront,
+      freeBack,
+      range: null,
+      minimal: null,
+      recommended: null,
+      minimalIfFrontCloser: null,
+      frontUncertainty: frontUnc,
+      unloadKg,
+      blocking,
+      removeFromRear,
+    };
   }
   const i0 = results.indexOf(at0);
   const nearest = allowedIdx.reduce((b, i) => (Math.abs(i - i0) < Math.abs(b - i0) ? i : b), allowedIdx[0]!);
@@ -133,6 +173,7 @@ export function shiftRemedy(v: VehicleProfile, items: CargoItem[], o: { roadClas
     frontUncertainty: frontUnc,
     unloadKg,
     blocking: [],
+    removeFromRear: null,
   };
 }
 

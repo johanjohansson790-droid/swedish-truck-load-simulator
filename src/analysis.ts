@@ -11,7 +11,7 @@ import { monteCarlo, sym } from './physics/uncertainty';
 import { nToKg } from './physics/units';
 import { evaluate, type Evaluation, type Range } from './regulations/evaluate';
 import { profileToRigidUnit, type ProfileOverrides } from './vehicles/adapter';
-import type { ShareModelProfile, VehicleProfile } from './vehicles/types';
+import type { AxleGroupProfile, ShareModelProfile, VehicleProfile } from './vehicles/types';
 
 export interface AxleKg {
   id: string;
@@ -55,12 +55,22 @@ export interface AnalyzeOptions {
   overrides?: ProfileOverrides;
 }
 
+/** Förskjut andelen för gruppens första axel med `delta` (fast eller tabellmodell). null om ej tillämpligt. */
+export function shiftShare(g: AxleGroupProfile, delta: number): ShareModelProfile | null {
+  if (g.axleIds.length !== 2) return null;
+  const [a, b] = g.axleIds as [string, string];
+  const sh = (x: number | undefined) => {
+    const s = Math.min(1, Math.max(0, (x ?? 0.5) + delta));
+    return { [a]: s, [b]: 1 - s };
+  };
+  if (g.share.kind === 'fixed') return { kind: 'fixed', shares: sh(g.share.shares?.[a]) };
+  return { kind: 'table', points: (g.share.points ?? []).map((p) => ({ groupLoad_kg: p.groupLoad_kg, shares: sh(p.shares[a]) })) };
+}
+
 function shareExtreme(v: VehicleProfile, groupId: string, dir: 1 | -1): ShareModelProfile | null {
   const g = v.groups.find((x) => x.id === groupId)!;
-  if (g.axleIds.length !== 2 || g.shareUncertainty <= 0 || g.share.kind !== 'fixed') return null;
-  const [a, b] = g.axleIds as [string, string];
-  const s = Math.min(1, Math.max(0, (g.share.shares?.[a] ?? 0.5) + dir * g.shareUncertainty));
-  return { kind: 'fixed', shares: { [a]: s, [b]: 1 - s } };
+  if (g.shareUncertainty <= 0) return null;
+  return shiftShare(g, dir * g.shareUncertainty);
 }
 
 function solveSafe(v: VehicleProfile, loads: PointLoad[], o: AnalyzeOptions, ov?: ProfileOverrides) {
@@ -143,10 +153,9 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
       }
       const shareOverride: Record<string, ShareModelProfile> = {};
       for (const g of v.groups) {
-        if (g.axleIds.length === 2 && g.share.kind === 'fixed' && g.shareUncertainty > 0) {
-          const [a, b] = g.axleIds as [string, string];
-          const s = Math.min(1, Math.max(0, (g.share.shares?.[a] ?? 0.5) + sym(rng) * g.shareUncertainty));
-          shareOverride[g.id] = { kind: 'fixed', shares: { [a]: s, [b]: 1 - s } };
+        if (g.shareUncertainty > 0) {
+          const m = shiftShare(g, sym(rng) * g.shareUncertainty);
+          if (m) shareOverride[g.id] = m;
         }
       }
       // Systematisk osäkerhet: lastutrymmets läge (framaxel → framstam) flyttar ALLA kollin lika mycket.

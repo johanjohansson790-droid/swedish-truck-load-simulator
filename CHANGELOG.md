@@ -1,5 +1,24 @@
 # Versionshistorik
 
+## 0.5.0 – 2026-11-28
+
+CMO123 är standardfordon.
+
+* **CMO123 (Volvo FM 62TR 6×2, 2021)** har lagts till och är nu standardfordon. Registeruppgifterna är
+  verifierade (fram 9 000 kg, boggi 19 000 kg, dubbelmontage och vägvänlig fjädring, vilket ger 19 t boggi och
+  28 t brutto på BK1). Tomvikt per axel är härledd ur användarens två vägningar 2026-11-26. EAO533 finns kvar.
+* **Lastberoende boggifördelning på hela boggilasten** ("total"-basis): lösaren fördelar nu hela grupplasten
+  efter tabellen, med en självbalanserande restterm så att uppmätt tomvikt återskapas exakt. Tidigare delades
+  bara tillskottet.
+* **Vägning av hel axelgrupp** i kalibreringen (t.ex. boggin på en våg). De två vägningarna av CMO123 finns
+  inlagda för jämförelse.
+* **Åtgärdsförslag:** när lasten inte kan flyttas föreslås hur mycket av bakersta raden som ska lämnas kvar
+  (CMO123, 18 pallar: 591 kg).
+* Tjänstevikt (register) och modellens tomvikt (summan av axlarna) hålls isär och får skilja sig åt.
+* Osäkerhetsband för tabellmodellen (förskjutning ± osäkerhet).
+* Engångsbyte till CMO123 som standardfordon. Sparade scenarier påverkas inte.
+* 6 nya tester (626 totalt).
+
 ## 0.4.0 – 2026-11-28
 
 Verifierade fordonsuppgifter och åtgärdsförslag.

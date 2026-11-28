@@ -87,6 +87,7 @@ export const KEYS = {
   scenarios: 'stls.scenarios.v1',
   vehicles: 'stls.vehicles.v1',
   measurements: 'stls.measurements.v1',
+  defaultVehicle: 'stls.defaultVehicle.v1',
 };
 
 export function readJson<T>(key: string, fallback: T): T {

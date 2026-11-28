@@ -424,7 +424,26 @@ export function solveAxleLoads(unit: RigidUnit, loads: PointLoad[], opts: SolveO
     for (const g of unit.distribution.groups) baseGroupLoad[g.id] = g.axleIds.reduce((s, id) => s + Rtare[id]!, 0);
 
   const tLoads = loads.map((l) => transformLoad(l, qs));
-  const cargo = distribute(unit, tLoads, lifted, baseGroupLoad, null, maxIter, tol);
+  const anyTotal = unit.distribution.kind === 'groups' && unit.distribution.groups.some((g) => g.shareBasis === 'total');
+  let cargo: DistOut;
+  if (anyTotal) {
+    // 'total': andelen gäller HELA grupplasten (t.ex. luftfjädring som reglerar boggins fördelning efter last).
+    // Lös tomvikt + last tillsammans; lastens bidrag = (allt) − (bara tomvikt). Totalt blir då
+    // R = R_tom(uppmätt) + R_allt − R_tommodell, dvs. modellen för allt plus en självbalanserande restterm
+    // (uppmätt − modellerad tomvikt) som är noll när tabellen stämmer vid tomvikt.
+    const all = distribute(unit, [tTare, ...tLoads], lifted, null, 'total', maxIter, tol);
+    const tareOnly = distribute(unit, [tTare], lifted, null, 'total', maxIter, tol);
+    const R: Record<string, number> = {};
+    for (const a of unit.axles) R[a.id] = all.R[a.id]! - tareOnly.R[a.id]!;
+    cargo = {
+      R,
+      coeff: all.coeff.slice(1),
+      groups: all.groups,
+      converged: all.converged && tareOnly.converged,
+      iterations: all.iterations,
+      issues: [...all.issues, ...tareOnly.issues],
+    };
+  } else cargo = distribute(unit, tLoads, lifted, baseGroupLoad, null, maxIter, tol);
   issues.push(...cargo.issues);
 
   // --- Sammanställ ---

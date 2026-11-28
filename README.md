@@ -3,10 +3,11 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
-lastbilar. Version **0.4.0** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
+lastbilar. Version **0.5.0** har standardfordonet **CMO123** (Volvo FM 62TR 6×2) med 18 EUR-pallar, och även EAO533 (Scania R520 6×2*4).
 
-> ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Alla fordonsuppgifter för EAO533 är
-> preliminära tills de verifierats mot registreringsbeviset och kalibrerats med vågmätning. Viktreglerna är
+> ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och
+> EAO533 är kontrollerade mot Transportstyrelsen, men boggins fördelning och flera mått är uppskattade eller antagna
+> (se docs/FORDON_CMO123.md och docs/FORDON_EAO533.md). Viktreglerna är
 > verifierade mot Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052. Se [docs/REGLER.md](docs/REGLER.md).
 
 ## Starta
@@ -88,6 +89,7 @@ vite-plugin-pwa (Workbox) ger offlinestöd. Vitest kör testerna.
 
 * [docs/FYSIK.md](docs/FYSIK.md): samtliga formler, antaganden och begränsningar
 * [docs/REGLER.md](docs/REGLER.md): implementerade regler, källor och verifieringsstatus
+* [docs/FORDON_CMO123.md](docs/FORDON_CMO123.md): CMO123, vägningar, härledning och antaganden
 * [docs/FORDON_EAO533.md](docs/FORDON_EAO533.md): fordonsparametrar, proveniens och mätplan
 * [docs/TESTRESULTAT.md](docs/TESTRESULTAT.md): testöversikt
 * [CHANGELOG.md](CHANGELOG.md): versionshistorik

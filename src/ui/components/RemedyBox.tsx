@@ -26,14 +26,23 @@ export function RemedyBox({ remedy, onApply }: { remedy: Remedy | null; onApply:
   }
 
   if (!r) {
+    const rr = remedy.removeFromRear;
     return (
       <div className="remedy err">
-        <strong>{remedy.unloadKg ? `Lasta av minst ${kgs(remedy.unloadKg)}` : 'Ingen förflyttning av hela lasten räcker'}</strong>
+        <strong>
+          {remedy.unloadKg
+            ? `Lasta av minst ${kgs(remedy.unloadKg)}`
+            : rr
+              ? `Lämna kvar minst ${kgs(rr.kg)} av bakersta raden`
+              : 'Ingen förflyttning av hela lasten räcker'}
+        </strong>
         <div className="small">
           {remedy.unloadKg
             ? 'Bruttovikten beror inte på var lasten står – ingen placering klarar gränsen.'
-            : 'Prova fliken Optimering (andra radordningar och orienteringar), eller lasta av.'}{' '}
-          Begränsande: {remedy.blocking.join(', ')}.
+            : rr
+              ? `Lasten kan inte flyttas så att alla gränser hålls. Bakersta raden (${rr.items.join(', ')}, totalt ${kgs(rr.rowMass)}) belastar boggin mest – minska den med minst ${kgs(rr.kg)}, eller byt plats så att tyngre gods står längre fram.`
+              : 'Prova fliken Optimering (andra radordningar och orienteringar), eller lasta av.'}{' '}
+          Begränsande nu: {remedy.blocking.join(', ')}.
         </div>
       </div>
     );
