@@ -1,5 +1,21 @@
 # Versionshistorik
 
+## 0.3.0 – 2026-11-28
+
+Planering inför och under körning.
+
+* **Ledig lastkapacitet längs flaket:** ett diagram under vyn ovanifrån visar hur många kg till som ryms på varje
+  position och vilken gräns som begränsar där (zoner). Värdet för vald pall visas i diagrammet, och alla värden
+  finns i en tabellvy. Den linjära gränsen verifieras mot det fullständiga regelverket med intervallhalvering.
+* **Lossningsförlopp:** axeltryck, boggi och brutto efter varje stopp, varning om överlast mitt i rundan, och
+  besked om när stödaxeln kan lyftas lagligt. Stoppnummer visas på pallarna och ställs in i verktygsraden.
+* **Snabbåtgärder:** fyll flaket med N pallar (längs- eller tvärgående, med kontroll av högsta antal), samma vikt
+  på alla, fördela totalvikt från följesedeln, numrera stopp rad för rad bakifrån.
+* **Rättelse:** bruttoviktens osäkerhetsband är nu ett 95 %-intervall (±592 kg i grundscenariot) i stället för
+  linjärt summerat värsta fall (±1 134 kg). Det är konsekvent med axlarnas band.
+* Radpackningen är flyttad till `src/cargo/packing.ts` och används av både optimeraren och snabbfyllningen.
+* 16 nya tester med handberäknade värden (606 totalt).
+
 ## 0.2.0 – 2026-11-27
 
 Gränssnittet är anpassat för iPad och pekskärm.

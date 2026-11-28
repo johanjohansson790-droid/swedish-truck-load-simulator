@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { analyze } from '../analysis';
+import { capacityProfile } from '../capacity';
+import { footprint } from '../cargo/types';
+import { unloadingPlan } from '../unloading';
+import { stopsByRowFromRear } from '../cargo/bulk';
 import type { Measurement } from '../calibration/calibration';
 import { defaultScenarioEAO533, type RoadClass, type Scenario } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
@@ -7,6 +11,8 @@ import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '.
 import { BUILTIN_PROFILES, cloneProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
 import { CalibrationPanel } from './components/CalibrationPanel';
+import { CapacityChart } from './components/CapacityChart';
+import { UnloadingPanel } from './components/UnloadingPanel';
 import { CargoPanel } from './components/CargoPanel';
 import { kgs } from './components/format';
 import { nudge } from './components/cargoActions';
@@ -94,6 +100,20 @@ export function App() {
   const liftable = vehicle.axles.filter((a) => a.liftable);
   // Förhandsvisad position under dragning, så att verktygsraden följer med.
   const selected = items.find((i) => i.id === hist.selectedId) ?? null;
+  // Tyngre beräkningar görs på det bekräftade läget (inte under pågående dragning).
+  const capacity = useMemo(
+    () => capacityProfile(vehicle, scenario.items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles }),
+    [vehicle, scenario.items, scenario.roadClass, scenario.liftedAxles],
+  );
+  const unload = useMemo(
+    () => unloadingPlan(vehicle, scenario.items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles }),
+    [vehicle, scenario.items, scenario.roadClass, scenario.liftedAxles],
+  );
+  const selectedU = selected && selected.loaded ? (footprint(selected).u0 + footprint(selected).u1) / 2 : null;
+  const setItems = (next: CargoItem[], message: string) => {
+    dispatch({ type: 'setItems', items: next });
+    setNotice(message);
+  };
   const liftInfo = useMemo(() => {
     return liftable.map((a) => {
       const toggled = scenario.liftedAxles.includes(a.id) ? scenario.liftedAxles.filter((x) => x !== a.id) : [...scenario.liftedAxles, a.id];
@@ -147,7 +167,7 @@ export function App() {
       <div className="sticky">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.2.0</small>
+          Lastsimulator<small>v0.3.0</small>
         </div>
         <select
           value={vehicle.id}
@@ -293,6 +313,7 @@ export function App() {
                 }}
                 onCancel={() => setPreview(null)}
               />
+              <CapacityChart vehicle={vehicle} cap={capacity} selectedU={selectedU} />
               {selected && selected.loaded ? (
                 <SelectionBar
                   key={selected.id}
@@ -322,6 +343,15 @@ export function App() {
                 onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
                 onAdd={(item) => dispatch({ type: 'addItem', item })}
                 onRemove={(id) => dispatch({ type: 'removeItem', id })}
+                onSetItems={setItems}
+              />
+            </div>
+            <div className="panel o5">
+              <h2>Lossningsförlopp</h2>
+              <UnloadingPanel
+                vehicle={vehicle}
+                plan={unload}
+                onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
               />
             </div>
             <div className="panel o6">
@@ -333,6 +363,12 @@ export function App() {
             <div className="panel o2">
               <h2>Status</h2>
               <StatusBanner analysis={analysis} />
+              {unload && unload.problems.length > 0 && (
+                <div className="notice err" style={{ marginTop: 6 }}>
+                  Under lossningen:{' '}
+                  {unload.problems.map((p) => `${p.label.toLowerCase()} ${p.status === 'over' ? 'överlast' : 'kan inte fastställas'} (${p.checks.join(', ')})`).join('; ')}. Se Lossningsförlopp.
+                </div>
+              )}
             </div>
             <div className="panel o2">
               <h2>Axeltryck</h2>

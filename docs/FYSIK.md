@@ -132,3 +132,52 @@ Funktionen är **inte validerad** mot verkliga mätningar och påverkar inte lag
    97,5-percentilerna.
 
 Bandet är enveloppen av båda. Regelkontrollen markerar "nära gräns" om bandets övre kant passerar gränsen.
+
+**Bruttovikt:** bruttovikten är en summa av oberoende termer, nämligen tomvikt per axel och varje kollis massa.
+Därför beräknas dess 95 %-intervall analytiskt, med samma fördelningar som Monte Carlo-analysen:
+
+```
+σ² = Σ_axlar u_i²/3 + Σ_kollin (f · m_j)²/3        (likformig ±u har varians u²/3)
+bruttovikt = nominell ± 1,96 σ
+```
+
+För grundscenariot gäller σ² = 3·300²/3 + 13·18²/3 = 91 404 kg², vilket ger ±592,6 kg. Fram till v0.2 summerades
+osäkerheterna linjärt (värsta fall, ±1 134 kg). Det var inkonsekvent med axlarnas 95 %-intervall.
+
+## Lastkapacitet längs flaket (`src/capacity.ts`)
+
+Frågan är hur mycket mer last (kg) som får plats med tyngdpunkten på en viss position u innan någon gräns nås.
+
+För fast boggiandel är alla axellaster linjära i en tillskottslast m vid x = framstam + u:
+
+```
+R_i(m) = R_i(0) + k_i(x) · m        k_A1 = 1 − x/x_eff,  k_boggi = x/x_eff,  k_A2 = s·x/x_eff,  k_A3 = (1−s)·x/x_eff,  k_brutto = 1
+```
+
+1. Varje gräns ger en övre gräns: `m_i = (gräns_i − värde_i) / k_i` om k_i > 0. En axel som avlastas
+   (k_i < 0) får inte bli negativ: `m ≤ R_i / |k_i|`.
+2. `m_lin = min m_i` är en övre gräns. Gränser kan bara bli strängare när lasten ökar: villkoret
+   "ingen axel över 9,5 t" kan upphöra att gälla, men aldrig börja gälla av att last läggs till.
+3. Resultatet verifieras med fullständig utvärdering (fysikmotor + regelverk) vid m_lin/4, m_lin/2, 3m_lin/4 och
+   m_lin. Om någon punkt inte är tillåten söks gränsen exakt med intervallhalvering (1 kg). Det fångar också
+   lastberoende boggifördelning (tabellmodell), som inte är linjär.
+
+"Tillåten" betyder att ingen juridisk gräns och ingen *känd* teknisk gräns överskrids eller är "kan inte
+fastställas". Tekniska gränser som saknas redovisas men begränsar inte. Beräkningen avser nominella värden och en
+punktlast mitt i bredd, och tar inte hänsyn till om golvytan är ledig.
+
+**Exempel (handräknat, testat), EAO533 med dubbelmontage och luftfjädring, 13 pallar:**
+
+| u | Kapacitet | Begränsas av |
+|---|---|---|
+| 0 (framstam, x = 1,045) | 704,2 / (1 − 1,045/5,242) = **879 kg** | A1 10 t |
+| 2,53–7,26 m | 27 000 − 24 785 = **2 215 kg** | totalvikt 27 t (teknisk) |
+| 7,4 (bakkant, x = 8,445) | 3 510,8 / (8,445/5,242) = **2 179 kg** | boggi 19 t |
+
+## Lossningsförlopp (`src/unloading.ts`)
+
+För varje lossningsstopp k (stigande) analyseras lasten som är kvar: kollin utan stopp, och kollin med stopp
+större än k. När bakre rader lossas flyttas lastens tyngdpunkt framåt. Framaxelns andel `1 − x_G/x_eff` ökar då,
+och A1 kan bli tyngre trots att bruttovikten minskar. Exempel (13 pallar, stopp rad för rad bakifrån):
+A1 = 9 296 kg vid avgång, 9 502 kg efter stopp 1 och 9 504 kg efter stopp 2. För varje steg prövas också om
+lyftbara axlar kan lyftas lagligt.

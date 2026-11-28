@@ -5,6 +5,7 @@ import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types'
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree, rotate } from './cargoActions';
 import { kgs } from './format';
+import { QuickActions } from './QuickActions';
 
 interface Props {
   vehicle: VehicleProfile;
@@ -14,6 +15,7 @@ interface Props {
   onUpdate: (id: string, patch: Partial<CargoItem>) => void;
   onAdd: (item: CargoItem) => void;
   onRemove: (id: string) => void;
+  onSetItems: (items: CargoItem[], message: string) => void;
 }
 
 /** Numeriskt fält i valfri visningsenhet (t.ex. cm för meter internt). */
@@ -51,7 +53,7 @@ function Num({ label, value, onChange, factor = 1, step = 1, min, disabled }: {
   );
 }
 
-export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onAdd, onRemove }: Props) {
+export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onAdd, onRemove, onSetItems }: Props) {
   const [kind, setKind] = useState<CargoKind>('EUR');
   const [mass, setMass] = useState(900);
   const [msg, setMsg] = useState<string | null>(null);
@@ -106,12 +108,13 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
       <div className="small muted">
         {loaded.length} lastade kollin · {kgs(loaded.reduce((s, i) => s + i.mass, 0))} · {items.length - loaded.length} olastade
       </div>
+      <QuickActions vehicle={vehicle} items={items} onSetItems={onSetItems} />
       {msg && <div className="notice">{msg}</div>}
       <div className="itemlist">
         {items.map((i) => (
           <div key={i.id} className={`itemrow ${i.id === selectedId ? 'sel' : ''} ${i.loaded ? '' : 'unloaded'}`} onClick={() => onSelect(i.id)}>
             <span className="grow">
-              {i.name} <span className="muted small">{i.kind}</span>
+              {i.name} <span className="muted small">{i.kind}{i.stop !== null ? ` · stopp ${i.stop}` : ''}</span>
             </span>
             <span className="num small">{kgs(i.mass)}</span>
             <span className="num small muted">

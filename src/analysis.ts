@@ -72,6 +72,24 @@ function solveSafe(v: VehicleProfile, loads: PointLoad[], o: AnalyzeOptions, ov?
   }
 }
 
+/**
+ * Halva bredden [kg] av 95 %-intervallet för bruttovikten.
+ * Varje tomvikt per axel och varje kollis massa antas oberoende och likformigt fördelad inom ±u
+ * (varians u²/3). Summan approximeras som normalfördelad: ±1,96·√(Σ u²/3).
+ */
+export function grossHalfWidth(v: VehicleProfile, loads: PointLoad[]): number {
+  let variance = 0;
+  for (const a of v.axles) {
+    const u = v.provenance[`axles.${a.id}.tare_kg`]?.uncertainty ?? v.uncertainty.tarePerAxle_kg;
+    variance += (u * u) / 3;
+  }
+  for (const l of loads) {
+    const u = nToKg(l.forceN) * v.uncertainty.cargoMassFraction;
+    variance += (u * u) / 3;
+  }
+  return 1.96 * Math.sqrt(variance);
+}
+
 export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions): Analysis {
   const placement = checkPlacement(items, cargoSpaceOf(v));
   const loads = itemsToLoads(v, items);
@@ -164,10 +182,11 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
     range: { nominal: nToKg(a.loadN), low: low[a.id]!, high: high[a.id]! },
   }));
   const grossNom = nToKg(res.totalN);
-  // Bruttovikt beror inte på boggimodellen; osäkerhet kommer från tomvikt och lastmassa.
-  const tareU = v.axles.reduce((s, a) => s + (v.provenance[`axles.${a.id}.tare_kg`]?.uncertainty ?? v.uncertainty.tarePerAxle_kg), 0);
-  const cargoU = nToKg(res.cargoN) * v.uncertainty.cargoMassFraction;
-  const gross: Range = { nominal: grossNom, low: grossNom - tareU - cargoU, high: grossNom + tareU + cargoU };
+  // Bruttovikt beror inte på boggimodellen; osäkerhet kommer från tomvikt per axel och varje kollis massa.
+  // Samma fördelningar som Monte Carlo-analysen (oberoende, likformiga ±u ⇒ varians u²/3), kombinerade
+  // som 95 %-intervall (±1,96 σ) – konsekvent med axlarnas 2,5–97,5-percentiler.
+  const grossHalf = grossHalfWidth(v, loads);
+  const gross: Range = { nominal: grossNom, low: grossNom - grossHalf, high: grossNom + grossHalf };
   const axleLoads: Record<string, Range> = {};
   for (const a of axles) axleLoads[a.id] = a.range;
 

@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-27, v0.1.1 (`npm test`, Vitest 2.1.9, Node 22): **590 tester, 590 godkända, 0 underkända.**
+Körning 2026-11-28, v0.3.0 (`npm test`, Vitest 2.1.9, Node 22): **606 tester, 606 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -9,6 +9,7 @@ Körning 2026-11-27, v0.1.1 (`npm test`, Vitest 2.1.9, Node 22): **590 tester, 5
 | `tests/cargo.test.ts` | 11 | Kollision (kontakt vs 1 cm överlapp), rotation, gränser, stapling, första lastscenariot, profilkonsistens |
 | `tests/optimizer-calibration.test.ts` | 11 | Planer är kollisionsfria och utan överlast, marginal minst lika god som utgångsläget, lossningsordning, för långt gods. Kalibrering återskapar ett syntetiskt "verkligt" fordon (tomvikter och boggiandel 0,55), avvikelser och tillförlitlighetsgrad |
 | `tests/store.test.ts` | 3 | Ångra/gör om |
+| `tests/capacity-unloading.test.ts` | 16 | Lastkapacitet (handberäknade zoner: 879 kg vid framstam, 2 215 kg mitt, 2 179 kg vid bakkant; oberoende kontroll mot huvudanalysen ±3 kg), lossningsförlopp (A1 9 296 → 9 502 → 9 504 kg; överlast mitt i rundan), snabbfyllning (högsta antal per palltyp/orientering), bruttoviktens 95 %-band (±592,6 kg) |
 | `tests/regulations-source.test.ts` | 9 | Varje rad i bilaga 1–4 (och släpvagnstabellen) jämförs automatiskt med den sparade författningstexten |
 
 ## Oberoende verifiering

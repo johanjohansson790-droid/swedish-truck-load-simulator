@@ -19,6 +19,17 @@ interface Props {
 
 const SNAP_M = 0.03;
 
+/**
+ * Gemensam längsgeometri [mm] för vyer som ska linjera med vyn ovanifrån (samma viewBox i x).
+ * x0/w: viewBox-start och -bredd; cabFront: hyttens framkant (schematisk); rearEnd: fordonets bakkant.
+ */
+export function planX(vehicle: VehicleProfile) {
+  const cs = vehicle.cargoSpace;
+  const rearEnd = Math.max(cs.front_mm + cs.length_mm, (vehicle.axles.at(-1)?.position_mm ?? 0) + (vehicle.rearOverhang_mm ?? 0));
+  const cabFront = -1450;
+  return { x0: cabFront - 250, w: rearEnd - cabFront + 600, rearEnd, cabFront };
+}
+
 /** Skalenlig vy ovanifrån. Enhet i SVG: mm. Fram = vänster i bild, vänster sida (förarsida) = nederkant. */
 export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPreview, onCommit, onCancel }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -26,9 +37,8 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
   const cs = vehicle.cargoSpace;
   const W = cs.width_mm;
   const front = cs.front_mm;
-  const rearEnd = Math.max(front + cs.length_mm, (vehicle.axles.at(-1)?.position_mm ?? 0) + (vehicle.rearOverhang_mm ?? 0));
-  const cabFront = -1450;
-  const vb = { x: cabFront - 250, y: -W / 2 - 900, w: rearEnd - cabFront + 600, h: W + 1700 };
+  const { x0, w: vbW, rearEnd, cabFront } = planX(vehicle);
+  const vb = { x: x0, y: -W / 2 - 900, w: vbW, h: W + 1700 };
   const space = cargoSpaceOf(vehicle);
 
   const toSvg = (e: React.PointerEvent) => {
@@ -191,6 +201,14 @@ export function TopView({ vehicle, items, selectedId, analysis, onSelect, onPrev
                 {!i.rotated && i.kind === 'EUR' && (
                   <g stroke="#5a3f1f" strokeWidth={10} opacity={0.6}>
                     <line x1={x + 40} x2={x + w - 40} y1={y + h / 2} y2={y + h / 2} />
+                  </g>
+                )}
+                {i.stop !== null && (
+                  <g pointerEvents="none">
+                    <circle cx={x + 120} cy={y + 120} r={85} fill="#0b0f14" fillOpacity={0.85} />
+                    <text x={x + 120} y={y + 165} fill="#e6edf3" fontSize={120} fontWeight={700} textAnchor="middle">
+                      {i.stop}
+                    </text>
                   </g>
                 )}
                 <text x={x + w / 2} y={y + h / 2 - 30} fill="#1b130a" fontSize={Math.min(170, w / 4)} fontWeight={700} textAnchor="middle" pointerEvents="none">

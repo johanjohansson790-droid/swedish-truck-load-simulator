@@ -31,6 +31,7 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
     } else setMsg('Det går inte längre åt det hållet (vägg eller annat kolli).');
   };
   const setMass = (m: number) => onUpdate(item.id, { mass: Math.max(0, Math.round(m)) });
+  const setStop = (n: number) => onUpdate(item.id, { stop: n > 0 ? n : null });
 
   return (
     <div className="selbar" aria-label={`Valt: ${item.name}`}>
@@ -90,6 +91,18 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
           </label>
           <button className="btn" onClick={() => setMass(item.mass + 50)} aria-label="Öka vikt 50 kg">
             +50
+          </button>
+        </div>
+        <div className="massctl" role="group" aria-label="Lossningsstopp">
+          <span className="muted small">Stopp</span>
+          <button className="btn" onClick={() => setStop((item.stop ?? 0) - 1)} disabled={!item.stop} aria-label="Tidigare stopp">
+            −
+          </button>
+          <span className="stopval num" aria-live="polite">
+            {item.stop ?? '–'}
+          </span>
+          <button className="btn" onClick={() => setStop((item.stop ?? 0) + 1)} aria-label="Senare stopp">
+            +
           </button>
         </div>
         <div className="row">
