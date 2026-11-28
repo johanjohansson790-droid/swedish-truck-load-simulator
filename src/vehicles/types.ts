@@ -118,6 +118,8 @@ export interface CargoSpaceProfile {
 
 export interface VehicleProfile {
   schemaVersion: 1;
+  /** Revision av den inbyggda profilen. Höjs när profilens grunddata ändras (t.ex. verifierade registeruppgifter). */
+  revision?: number;
   id: string;
   registration: string;
   category: VehicleCategory;

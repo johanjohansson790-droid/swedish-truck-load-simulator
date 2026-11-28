@@ -21,7 +21,10 @@ Verifierade fordonsuppgifter och åtgärdsförslag.
 * Optimeraren visar bara planer utan överlast när sådana finns. Den hittar till exempel planen med den ensamma
   pallen mot framstammen (A1 7 648 kg).
 * Kontrolltabellen visar källan för tekniska gränser och flaggar gränser som inte kommer från registret.
-* 12 nya tester (618 totalt).
+* **Profilrevision och migrering:** sparade fordonsprofiler från äldre versioner ersätts av den nya inbyggda
+  profilen. Egna inmatningar och uppmätta värden följer med, utom där registret nu har en verifierad uppgift. Ett
+  meddelande visas när det sker.
+* 14 nya tester (620 totalt).
 
 ## 0.3.0 – 2026-11-28
 

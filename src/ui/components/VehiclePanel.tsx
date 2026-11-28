@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { validateProfile } from '../../vehicles/adapter';
-import { parseProfileJson, PLANNED_REGISTRATIONS } from '../../vehicles/registry';
+import { MANUAL_SOURCE, parseProfileJson, PLANNED_REGISTRATIONS } from '../../vehicles/registry';
 import type { ProvenanceStatus, VehicleAxleProfile, VehicleProfile } from '../../vehicles/types';
 import { downloadJson } from '../../state/store';
 import { provText } from './format';
@@ -22,7 +22,7 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
   const patch = (f: (p: VehicleProfile) => void, provKey?: string, status: ProvenanceStatus = 'preliminary') => {
     const p = JSON.parse(JSON.stringify(vehicle)) as VehicleProfile;
     f(p);
-    if (provKey) p.provenance[provKey] = { ...(p.provenance[provKey] ?? {}), status, source: 'Manuellt inmatat i simulatorn' };
+    if (provKey) p.provenance[provKey] = { ...(p.provenance[provKey] ?? {}), status, source: MANUAL_SOURCE };
     p.weights.kerb_kg = p.axles.reduce((s, a) => s + a.tare_kg, 0);
     const e = validateProfile(p);
     setErrors(e);

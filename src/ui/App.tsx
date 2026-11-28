@@ -9,7 +9,7 @@ import type { Measurement } from '../calibration/calibration';
 import { defaultScenarioEAO533, type RoadClass, type Scenario } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
-import { BUILTIN_PROFILES, cloneProfile } from '../vehicles/registry';
+import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { CapacityChart } from './components/CapacityChart';
@@ -36,19 +36,36 @@ const TABS: [Tab, string][] = [
   ['info', 'Om & källor'],
 ];
 
-function loadVehicles(): VehicleProfile[] {
+/** Ladda fordon: inbyggda profiler + användarens sparade. Äldre sparade revisioner migreras (se migrateProfile). */
+function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } {
   const user = readJson<VehicleProfile[]>(KEYS.vehicles, []);
   const out = BUILTIN_PROFILES.map(cloneProfile);
+  const messages: string[] = [];
+  let changed = false;
   for (const u of user) {
     const k = out.findIndex((p) => p.id === u.id);
-    if (k >= 0) out[k] = u;
-    else out.push(u);
+    if (k < 0) {
+      out.push(u);
+      continue;
+    }
+    const m = migrateProfile(u, BUILTIN_PROFILES[k]);
+    out[k] = m.profile;
+    if (m.migrated) {
+      changed = true;
+      messages.push(
+        `Fordonsprofilen ${u.registration} har uppdaterats med verifierade registeruppgifter.` +
+          (m.kept.length ? ` Dina egna värden behölls (${m.kept.length} st).` : '') +
+          (m.replacedByVerified.length ? ` ${m.replacedByVerified.length} egna värden ersattes av registeruppgifter.` : ''),
+      );
+    }
   }
-  return out;
+  if (changed) writeJson(KEYS.vehicles, out);
+  return { vehicles: out, message: messages.length ? messages.join(' ') : null };
 }
 
 export function App() {
-  const [vehicles, setVehicles] = useState<VehicleProfile[]>(loadVehicles);
+  const [initial] = useState(loadVehicles);
+  const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
   const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(readJson<Scenario | null>(KEYS.current, null) ?? defaultScenarioEAO533()));
   const [tab, setTab] = useState<Tab>('plan');
   const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
@@ -155,7 +172,7 @@ export function App() {
   // Inbyggda dialogrutor (prompt/confirm/alert) blockeras i vissa inbäddade vyer och är
   // svåra på pekskärm. Därför egna fält/meddelanden i sidan.
   const [saveName, setSaveName] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initial.message);
   const saveScenario = (raw: string) => {
     const name = raw.trim();
     if (!name) return;

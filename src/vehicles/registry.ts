@@ -30,3 +30,65 @@ export function parseProfileJson(text: string): { profile: VehicleProfile | null
     return { profile: null, errors: [`Ogiltig JSON: ${(e as Error).message}`] };
   }
 }
+
+/** Källa som gränssnittet sätter på manuellt inmatade värden. */
+export const MANUAL_SOURCE = 'Manuellt inmatat i simulatorn';
+
+type AnyObj = Record<string, unknown>;
+
+/** Läs/skriv ett fält i en profil via proveniensnyckel ("axles.A1.tare_kg", "groups.bogie.share", "cargoSpace.front_mm" …). */
+function fieldRef(p: VehicleProfile, key: string): { obj: AnyObj; field: string } | null {
+  const parts = key.split('.');
+  if (parts[0] === 'axles' && parts.length === 3) {
+    const ax = p.axles.find((a) => a.id === parts[1]);
+    return ax ? { obj: ax as unknown as AnyObj, field: parts[2]! } : null;
+  }
+  if (parts[0] === 'groups' && parts.length === 3) {
+    const g = p.groups.find((x) => x.id === parts[1]);
+    return g ? { obj: g as unknown as AnyObj, field: parts[2]! } : null;
+  }
+  if ((parts[0] === 'weights' || parts[0] === 'cargoSpace') && parts.length === 2)
+    return { obj: (p as unknown as AnyObj)[parts[0]] as AnyObj, field: parts[1]! };
+  if (parts.length === 1 && parts[0] === 'rearOverhang_mm') return { obj: p as unknown as AnyObj, field: parts[0] };
+  return null;
+}
+
+export interface MigrationResult {
+  profile: VehicleProfile;
+  migrated: boolean;
+  /** Egna värden som behölls */
+  kept: string[];
+  /** Egna värden som ersattes av verifierade registeruppgifter */
+  replacedByVerified: string[];
+}
+
+/**
+ * Sparad (användarändrad) profil mot inbyggd profil. Om den inbyggda har högre revision används den, och
+ * användarens manuella/uppmätta värden förs över – utom där den nya profilen har en verifierad uppgift.
+ */
+export function migrateProfile(stored: VehicleProfile, builtin: VehicleProfile | undefined): MigrationResult {
+  if (!builtin || (stored.revision ?? 1) >= (builtin.revision ?? 1)) return { profile: stored, migrated: false, kept: [], replacedByVerified: [] };
+  const next = cloneProfile(builtin);
+  const kept: string[] = [];
+  const replacedByVerified: string[] = [];
+  for (const [key, prov] of Object.entries(stored.provenance)) {
+    const userValue = prov.status === 'measured' || prov.source === MANUAL_SOURCE;
+    if (!userValue) continue;
+    if (next.provenance[key]?.status === 'verified') {
+      replacedByVerified.push(key);
+      continue;
+    }
+    const from = fieldRef(stored, key);
+    const to = fieldRef(next, key);
+    if (!from || !to || !(from.field in from.obj)) continue;
+    to.obj[to.field] = JSON.parse(JSON.stringify(from.obj[from.field]));
+    if (key.endsWith('.share')) {
+      // Boggiandel: osäkerheten hör ihop med andelen
+      (to.obj as AnyObj).shareUncertainty = (from.obj as AnyObj).shareUncertainty;
+    }
+    next.provenance[key] = { ...prov };
+    kept.push(key);
+  }
+  next.weights.kerb_kg = next.axles.reduce((s, a) => s + a.tare_kg, 0);
+  return { profile: next, migrated: true, kept, replacedByVerified };
+}

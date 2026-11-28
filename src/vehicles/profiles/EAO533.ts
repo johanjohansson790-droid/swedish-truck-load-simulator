@@ -12,6 +12,7 @@ const SCANIA_SHEET = 'Scanias chassiblad – modellvärde, inte registeruppgift 
 
 export const EAO533: VehicleProfile = {
   schemaVersion: 1,
+  revision: 2,
   id: 'EAO533',
   registration: 'EAO533',
   category: 'rigid_truck',
