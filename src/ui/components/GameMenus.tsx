@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { MISSIONS, SCORE, type Mission, type MissionRecord, type MissionState, type Score } from '../../game/missions';
 import { FEE, SCALE_RESOLUTION_KG, type Weighing } from '../../game/weighing';
 import type { Check } from '../../regulations/evaluate';
@@ -51,6 +51,9 @@ export function MissionSelect({ records, onStart, onFree }: { records: Record<st
       <div className="start-hero">
         <div className="start-title">Lastsimulator</div>
         <div className="start-sub">Lasta rätt – innan vågen säger ifrån.</div>
+        <div className="start-progress" aria-label={`Stjärnor ${total} av ${MISSIONS.length * 3}`}>
+          <span style={{ width: `${(total / (MISSIONS.length * 3)) * 100}%` }} />
+        </div>
         <div className="small muted">
           Stjärnor: {total} av {MISSIONS.length * 3}. Fysik och viktregler är desamma som i planeringsverktyget – spelet gör dem aldrig
           snällare. Ett godkänt uppdrag ersätter inte vägning.
@@ -60,7 +63,7 @@ export function MissionSelect({ records, onStart, onFree }: { records: Record<st
         {MISSIONS.map((m, i) => {
           const r = records[m.id];
           return (
-            <button key={m.id} className="mcard" onClick={() => onStart(m.id)}>
+            <button key={m.id} className={`mcard ${r && r.stars > 0 ? 'done' : ''}`} onClick={() => onStart(m.id)}>
               <div className="mc-top">
                 <span className="mc-num">Uppdrag {i + 1}</span>
                 <span className={`diff d-${m.difficulty === 'Lätt' ? 'easy' : m.difficulty === 'Medel' ? 'mid' : 'hard'}`}>{m.difficulty}</span>
@@ -164,12 +167,25 @@ export function ResultDialog({ mission, score, record, seconds, moves, margin, w
 }) {
   const newBest = record !== undefined && record.best === score.total && score.total > 0;
   const failed = !!weighing && weighing.over.length > 0;
+  // Poängen räknas upp
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const start = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const f = Math.min(1, (now - start) / 900);
+      setShown(Math.round(score.total * (1 - (1 - f) ** 3)));
+      if (f < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [score.total]);
   return (
     <div className="result">
       <div className="result-stars">
         <Stars n={score.stars} />
       </div>
-      {failed ? <div className="result-total bad">Underkänd vid vägningen</div> : <div className="result-total num">{score.total} p</div>}
+      {failed ? <div className="result-total bad">Underkänd vid vägningen</div> : <div className="result-total num">{shown} p</div>}
       {newBest && <div className="chip ok">Nytt rekord</div>}
       {weighing && <WeighingReport weighing={weighing} />}
       <table className="checks result-table">
@@ -313,7 +329,8 @@ const KEYS: [string, string][] = [
   ['Tab', 'Välj nästa pall på kajen'],
   ['Enter', 'Kör iväg till vågen (lämna in uppdraget). Under vägningen: hoppa till resultatet'],
   ['Ctrl+Z / Ctrl+Y', 'Ångra / gör om'],
-  ['D', 'Visa/dölj detaljpanelen'],
+  ['D', 'Visa/dölj detaljpanelen (flikar: Status, Axlar, Säkring, Dynamik, Lossning, Gods, Regler)'],
+  ['L', 'Visa lastsäkring i 3D (grön ✔ = blockerad, röd ! = kräver säkring)'],
   ['F11', 'Helskärm'],
   ['Esc', 'Avmarkera / meny'],
 ];

@@ -136,11 +136,19 @@ som för analysens osäkerhetsband, och implementationen är gemensam (`perturbe
 Analysen redovisar också **risken för överlast vid vägning**, det vill säga andelen Monte Carlo-stickprov där någon
 känd gräns överskrids. Vågens upplösning antas vara 10 kg (spelantagande).
 
-## Lastsäkring – krav (ännu inte beräknat)
+## Lastsäkring – förenklad kontroll (v0.12)
 
 Transportstyrelsens *Lasta lagligt* (2026) anger att lastsäkringen ska klara en kraft framåt på minst 80 % av lastens
-vikt, och bakåt och åt sidorna minst halva lastens vikt. Reglerna finns i TSFS 2017:25. Simulatorn beräknar ännu inte
-lastsäkring, till exempel friktion, spännband eller blockering. Den varnar bara för en lucka mot framstammen.
+vikt, och bakåt och åt sidorna minst halva lastens vikt. Reglerna finns i TSFS 2017:25.
+
+`src/physics/securing.ts` kontrollerar för varje pall och riktning:
+
+* **Blockering:** en kontaktkedja mot vägg eller framstam, med högst 3 cm glipa och minst 5 cm överlapp.
+* **Friktion:** ett *antaget* friktionstal som användaren väljer. Friktionstal är inte verifierade.
+* **Tippning:** för stel kropp tippar pallen om kravet × tyngdpunktshöjden är större än halva fotavtrycket.
+
+Kontrollen ingår inte i laglighetsbedömningen. Väggarnas hållfasthet beror på karossens certifiering, som är okänd.
+Föreskriftens metoder för att dimensionera spännband är inte implementerade.
 
 ## Inte implementerat
 

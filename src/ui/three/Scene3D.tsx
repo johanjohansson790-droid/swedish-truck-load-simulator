@@ -26,6 +26,7 @@ import { canPlace, clampToSpace, snapCm } from '../../cargo/collision';
 import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
 import { footprint, type CargoItem } from '../../cargo/types';
 import { canReachPlace, canTakeOut, corridor, type AccessSide } from '../../game/access';
+import type { SecuringResult } from '../../physics/securing';
 import type { VehicleProfile } from '../../vehicles/types';
 import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
@@ -58,6 +59,10 @@ export interface Scene3DProps {
   depart: DepartPlan | null;
   keysEnabled: boolean;
   quality?: Quality;
+  /** Lastsäkringsmarkeringar (null = dolda) */
+  securing?: SecuringResult | null;
+  /** Provbromsning: nytt u per kolli (glider fram och tillbaka) */
+  brakeTest?: { id: number; newU: Record<string, number> } | null;
   camSlot?: HTMLElement | null;
   onSelect: (id: string | null) => void;
   onPreview: (id: string, u: number, v: number) => void;
@@ -1277,6 +1282,75 @@ export default function Scene3D(props: Scene3DProps) {
     t.kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysis, vehicle]);
+
+  // ---------- Lastsäkring i 3D: färgad bricka ovanpå varje pall ----------
+  useEffect(() => {
+    const t = three.current;
+    if (!t) return;
+    for (const g of t.pallets.values()) {
+      const old = g.userData.secMark as THREE.Object3D | undefined;
+      if (old) {
+        g.remove(old);
+        g.userData.secMark = undefined;
+      }
+    }
+    const sec = props.securing;
+    if (sec) {
+      for (const r of sec.items) {
+        const g = t.pallets.get(r.id);
+        const it = items.find((i) => i.id === r.id);
+        if (!g || !it) continue;
+        const dirs = ['forward', 'backward', 'left', 'right'] as const;
+        const needs = dirs.filter((d) => r.status[d] === 'needs' || r.tips[d]);
+        const color = needs.length ? '#f85149' : dirs.some((d) => r.status[d] === 'friction') ? '#d29922' : '#3fb950';
+        const label = needs.length ? `! ${needs.map((d) => ({ forward: 'fram', backward: 'bak', left: 'vä', right: 'hö' })[d]).join(' ')}` : '✔';
+        const sp = spriteFrom(t.cache, `sec|${label}|${color}`, () => labelCanvas([{ text: label, color, size: needs.length ? 64 : 96, weight: 800 }], color, 320, 160));
+        sp.scale.set(0.62, 0.31, 1);
+        sp.position.set(0, it.height + 0.32, 0);
+        sp.renderOrder = 18;
+        g.add(overlay(sp));
+        g.userData.secMark = sp;
+      }
+    }
+    t.render();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.securing, items]);
+
+  // ---------- Provbromsning: osäkrade pallar glider fram och tillbaka ----------
+  useEffect(() => {
+    const t = three.current;
+    const bt = props.brakeTest;
+    if (!t || !bt) return;
+    const moves: { g: THREE.Group; x0: number; x1: number }[] = [];
+    for (const it of items) {
+      if (!it.loaded) continue;
+      const g = t.pallets.get(it.id);
+      const nu = bt.newU[it.id];
+      if (!g || nu === undefined || Math.abs(nu - it.u) < 0.005 || g.parent !== t.truck.body) continue;
+      moves.push({ g, x0: g.position.x, x1: g.position.x - (it.u - nu) });
+    }
+    t.anim.vF += 0.5; // framvagnen nigar
+    t.kick();
+    if (!moves.length) return;
+    sfx.error();
+    const start = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const s = (now - start) / 1000;
+      // 0–0,6 s glider (accelererar), håller 1,2 s, tillbaka på 0,8 s
+      const f = s < 0.6 ? (s / 0.6) ** 2 : s < 1.8 ? 1 : s < 2.6 ? 1 - ((s - 1.8) / 0.8) ** 2 : 0;
+      for (const m of moves) m.g.position.x = m.x0 + (m.x1 - m.x0) * f;
+      t.render();
+      if (s < 2.6) raf = requestAnimationFrame(step);
+      else for (const m of moves) m.g.position.x = m.x0;
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      for (const m of moves) m.g.position.x = m.x0;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.brakeTest]);
 
   // ---------- Infoskylt över pall under muspekaren (eller vald pall) ----------
   useEffect(() => {

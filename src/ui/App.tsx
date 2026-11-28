@@ -25,17 +25,24 @@ import { LiveStrip } from './components/LiveStrip';
 import { SelectionBar } from './components/SelectionBar';
 import { OptimizerPanel } from './components/OptimizerPanel';
 import { AxleGauges, ChecksTable, Kpis } from './components/Results';
+import { statusColor } from './components/format';
+import { overallStatus } from './components/limits';
 import { MissionCard } from './components/MissionCard';
-import { Section } from './components/Section';
 import { DockBar, DockSelection } from './components/DockBar';
 import { VehiclePanel } from './components/VehiclePanel';
 import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog, WeighingReport } from './components/GameMenus';
+import { Icon } from './components/Icon';
+import { MenuButton, type MenuItem } from './components/MenuButton';
+import { DynamicsPanel, SecuringPanel } from './components/PhysicsPanels';
+import { securingAnalysis, slideForward, SECURING_DEFAULTS } from '../physics/securing';
+import { brakingLoads, rolloverThreshold } from '../physics/stability';
+import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -85,6 +92,44 @@ function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } 
   return { vehicles: out, message: messages.length ? messages.join(' ') : null };
 }
 
+type ToastKind = 'info' | 'ok' | 'warn' | 'error';
+interface Toast {
+  id: number;
+  text: string;
+  kind: ToastKind;
+}
+let toastSeq = 0;
+type SideTab = 'status' | 'axlar' | 'sakring' | 'dynamik' | 'lossning' | 'gods' | 'regler';
+
+/** Staplade meddelanden; vart och ett försvinner efter 7 s (9 s för varningar). */
+function Toasts({ toasts, onClose }: { toasts: Toast[]; onClose: (id: number) => void }) {
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {toasts.map((t) => (
+        <ToastItem key={t.id} t={t} onClose={onClose} />
+      ))}
+    </div>
+  );
+}
+function ToastItem({ t, onClose }: { t: Toast; onClose: (id: number) => void }) {
+  const ms = t.kind === 'warn' || t.kind === 'error' ? 9000 : 7000;
+  useEffect(() => {
+    const h = setTimeout(() => onClose(t.id), ms);
+    return () => clearTimeout(h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t.id]);
+  return (
+    <div className={`toast ${t.kind}`}>
+      <Icon name={t.kind === 'ok' ? 'check' : t.kind === 'warn' ? 'warn' : t.kind === 'error' ? 'stop' : 'info'} />
+      <span>{t.text}</span>
+      <button className="btn ghost" onClick={() => onClose(t.id)} aria-label="Stäng meddelande">
+        <Icon name="close" size={16} />
+      </button>
+      <i className="toast-timer" style={{ animationDuration: `${ms}ms` }} />
+    </div>
+  );
+}
+
 const isField = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
 
 export function App() {
@@ -117,14 +162,23 @@ export function App() {
     const cargo = { ...makePallet('EUR', 200, 0, 0.825, 'Gods 200 kg'), kind: 'colli' as const, length: 0.8, width: 0.8, height: 0.5, cogHeight: 0.25 };
     return [...stored, ...seedMeasurementsCMO123(cargo)];
   });
-  const [qs, setQs] = useState({ gradePct: 0, ax: 0 });
   const [now, setNow] = useState(() => Date.now());
   const [saveName, setSaveName] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(
-    [switchedToCmo && hadPrevious ? 'Standardfordon är nu CMO123 (Volvo FM). EAO533 finns kvar i fordonslistan och dina sparade scenarier är orörda.' : null, initial.message]
+  const [toasts, setToasts] = useState<Toast[]>(() => {
+    const t = [switchedToCmo && hadPrevious ? 'Standardfordon är nu CMO123 (Volvo FM). EAO533 finns kvar i fordonslistan och dina sparade scenarier är orörda.' : null, initial.message]
       .filter(Boolean)
-      .join(' ') || null,
-  );
+      .join(' ');
+    return t ? [{ id: ++toastSeq, text: t, kind: 'info' }] : [];
+  });
+  /** Visa ett meddelande (staplas, försvinner av sig själv). null rensar alla. */
+  const setNotice = (text: string | null, kind: ToastKind = 'info') => {
+    if (!text) return setToasts([]);
+    setToasts((ts) => [...ts.filter((x) => x.text !== text).slice(-2), { id: ++toastSeq, text, kind }]);
+  };
+  const [sideTab, setSideTab] = useState<SideTab>(() => readJson<SideTab>('stls.sidetab.v1', 'status'));
+  const [mu, setMu] = useState<number>(() => readJson<number>('stls.mu.v1', SECURING_DEFAULTS.mu));
+  const [showSecuring, setShowSecuring] = useState(false);
+  const [brakeTest, setBrakeTest] = useState<{ id: number; newU: Record<string, number> } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [camSlot, setCamSlot] = useState<HTMLDivElement | null>(null);
 
@@ -142,11 +196,8 @@ export function App() {
   useEffect(() => void writeJson('stls.side.v1', sideOpen), [sideOpen]);
   useEffect(() => void writeJson('stls.access.v1', accessMode), [accessMode]);
   useEffect(() => void writeJson('stls.quality.v1', quality), [quality]);
-  useEffect(() => {
-    if (!notice) return;
-    const t = setTimeout(() => setNotice(null), 9000);
-    return () => clearTimeout(t);
-  }, [notice]);
+  useEffect(() => void writeJson('stls.sidetab.v1', sideTab), [sideTab]);
+  useEffect(() => void writeJson('stls.mu.v1', mu), [mu]);
 
   // Uppdragsklockan går bara när ingen meny är öppen.
   useEffect(() => {
@@ -213,10 +264,16 @@ export function App() {
       };
     });
   }, [vehicle, deferredItems, heavyOpts, liftable]);
-  const dynamic = useMemo(() => {
-    if (qs.gradePct === 0 && qs.ax === 0) return null;
-    return analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0, quasiStatic: { gradeRad: Math.atan(qs.gradePct / 100), ax: qs.ax, ay: 0 } });
-  }, [vehicle, deferredItems, heavyOpts, qs]);
+  // Fysik: lastsäkring, tippgräns och inbromsning (på bekräftat läge, låg prioritet)
+  const securing = useMemo(() => securingAnalysis(deferredItems, space, { mu }), [deferredItems, space, mu]);
+  const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
+  const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
+  const brakeTestRun = () => {
+    const newU = Object.fromEntries(slideForward(scenario.items, space, securing));
+    const moving = Object.entries(newU).filter(([id, u]) => Math.abs((scenario.items.find((i) => i.id === id)?.u ?? u) - u) > 0.01).length;
+    setBrakeTest({ id: Date.now(), newU });
+    setNotice(moving ? `Provbromsning 0,8 g: ${moving} pall${moving > 1 ? 'ar' : ''} glider fram – de behöver lastsäkring framåt.` : 'Provbromsning 0,8 g: inga pallar glider (blockerade eller tillräcklig friktion).', moving ? 'warn' : 'ok');
+  };
 
   // ---------- Åtgärder ----------
   const countMove = () => setGame((g) => (g.kind === 'mission' && !g.ended ? { ...g, moves: g.moves + 1 } : g));
@@ -237,7 +294,7 @@ export function App() {
       const r = canTakeOut(it, scenario.items, space, accessSides);
       if (!r.ok) {
         sfx.error();
-        setNotice(`${it.name} kan inte tas ut – ${r.blockedBy.slice(0, 3).map((b) => b.name).join(', ')} står i vägen.`);
+        setNotice(`${it.name} kan inte tas ut – ${r.blockedBy.slice(0, 3).map((b) => b.name).join(', ')} står i vägen.`, 'warn');
         return;
       }
     }
@@ -268,7 +325,7 @@ export function App() {
     if (!mState.passed) {
       sfx.fail();
       const missing = mState.objectives.filter((o) => !o.done).map((o) => (o.detail ? `${o.text} (${o.detail})` : o.text));
-      setNotice(`Inte klart än: ${missing.join('; ')}.`);
+      setNotice(`Inte klart än: ${missing.join('; ')}.`, 'warn');
       return;
     }
     const secs = seconds;
@@ -348,7 +405,7 @@ export function App() {
     const name = raw.trim();
     if (!name) return;
     setSaveName(null);
-    setNotice(`Sparat: ${name}`);
+    setNotice(`Sparat: ${name}`, 'ok');
     const s = { ...scenario, name, id: `s-${Date.now()}`, updatedAt: new Date().toISOString() };
     const next = [s, ...saved.filter((x) => x.name !== name)];
     setSaved(next);
@@ -424,6 +481,8 @@ export function App() {
         finishMission();
       } else if (e.key.toLowerCase() === 'd') {
         setSideOpen((o) => !o);
+      } else if (e.key.toLowerCase() === 'l') {
+        setShowSecuring((v) => !v);
       } else if (e.key === 'F1' || e.key.toLowerCase() === 'h') {
         e.preventDefault();
         setMenu('info');
@@ -452,6 +511,8 @@ export function App() {
           lifted={scenario.liftedAxles}
           access={accessSides}
           depart={depart}
+          securing={showSecuring ? securing : null}
+          brakeTest={brakeTest}
           keysEnabled={menu === null && !depart}
           onSelect={(id) => dispatch({ type: 'select', id })}
           onPreview={(id, u, v) => setPreview({ id, u, v })}
@@ -468,7 +529,7 @@ export function App() {
           onRotate={rotateItem}
           onBlocked={(msg) => {
             sfx.error();
-            setNotice(msg);
+            setNotice(msg, 'warn');
           }}
           onDepartDone={onDepartDone}
           camSlot={camSlot}
@@ -479,6 +540,7 @@ export function App() {
         <div className="hud-top">
           <header className="topbar">
             <button className="brand" onClick={() => setMenu('start')} title="Meny (Esc)">
+              <Icon name="truck" size={20} />
               Lastsimulator<small>v{VERSION}</small>
             </button>
             {mission ? (
@@ -488,132 +550,128 @@ export function App() {
             ) : (
               <span className="chip mode free">Fritt läge</span>
             )}
-            {inMission ? (
-              <span className="small muted">
-                {vehicle.registration} · {scenario.roadClass}
-              </span>
-            ) : (
-              <>
-                <select
-                  value={vehicle.id}
-                  aria-label="Fordon"
-                  onChange={(e) => dispatch({ type: 'load', scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [] } })}
-                >
-                  {vehicles.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.registration} · {v.make} {v.model} {v.axleConfiguration}
-                    </option>
-                  ))}
-                </select>
-                <select value={scenario.roadClass} aria-label="Bärighetsklass" onChange={(e) => dispatch({ type: 'setRoadClass', roadClass: e.target.value as RoadClass })}>
-                  {(['BK1', 'BK2', 'BK3', 'BK4'] as RoadClass[]).map((b) => (
-                    <option key={b}>{b}</option>
-                  ))}
-                </select>
-                <select
-                  value={accessMode}
-                  aria-label="Lastning"
-                  title="Hur pallarna kommer in i lastutrymmet"
-                  onChange={(e) => setAccessMode(e.target.value as AccessMode)}
-                >
-                  <option value="rear">Pallyft bakifrån</option>
-                  {openSides(vehicle).some((x) => x !== 'rear') && <option value="rearSide">Bak + öppningsbar sida</option>}
-                  <option value="free">Fri placering</option>
-                </select>
-              </>
-            )}
-            {liftable.map((a) => (
-              <button
-                key={a.id}
-                className={`btn ${scenario.liftedAxles.includes(a.id) ? 'on' : ''}`}
-                disabled={liftLocked}
-                title={mission?.liftLocked ? 'Låst i det här uppdraget' : undefined}
-                onClick={() => {
-                  dispatch({ type: 'toggleLift', axleId: a.id });
-                  countMove();
-                }}
-              >
-                {a.id} {scenario.liftedAxles.includes(a.id) ? 'upplyft' : 'nedsänkt'}
-              </button>
-            ))}
-            <div className="spacer" />
-            <button className="btn icon" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length || ended} title="Ångra (Ctrl+Z)" aria-label="Ångra">
-              ↶
-            </button>
-            <button className="btn icon" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length || ended} title="Gör om (Ctrl+Y)" aria-label="Gör om">
-              ↷
-            </button>
-            <button className="btn" onClick={() => setMenu('start')}>
-              Uppdrag
-            </button>
-            {!inMission && (
-              <>
-                <button className="btn" onClick={() => setMenu('opt')}>
-                  Planer
-                </button>
-                <button className="btn" onClick={() => setMenu('veh')} title="Fordon, vägning och kalibrering">
-                  Fordon
-                </button>
-                <button className="btn" onClick={weighFree} disabled={!!depart} title="Kör till axelvågen (simulerad vägning inom fordonsdatans osäkerhet)">
-                  Till vågen
-                </button>
-                <button className="btn" onClick={() => setSaveName(scenario.name)}>
-                  Spara
-                </button>
-                <select
-                  value=""
-                  className="opensel"
-                  title="Öppna, exportera eller importera scenario"
-                  aria-label="Öppna sparat scenario"
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v === '__default') dispatch({ type: 'load', scenario: defaultScenarioFor(vehicle.id) });
-                    else if (v === '__import') fileRef.current?.click();
-                    else if (v === '__export') downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario);
-                    else if (v.startsWith('del:')) {
-                      const next = saved.filter((s) => s.id !== v.slice(4));
-                      setSaved(next);
-                      writeJson(KEYS.scenarios, next);
-                    } else {
-                      const s = saved.find((x) => x.id === v);
-                      if (s) dispatch({ type: 'load', scenario: s });
-                    }
+            <div className="tb-group">
+              {inMission ? (
+                <span className="small muted tb-info">
+                  {vehicle.registration} · {vehicle.make} {vehicle.model} · {scenario.roadClass}
+                </span>
+              ) : (
+                <>
+                  <select
+                    value={vehicle.id}
+                    aria-label="Fordon"
+                    title="Fordon"
+                    onChange={(e) => dispatch({ type: 'load', scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [] } })}
+                  >
+                    {vehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.registration} · {v.make} {v.model} {v.axleConfiguration}
+                      </option>
+                    ))}
+                  </select>
+                  <select value={scenario.roadClass} aria-label="Bärighetsklass" title="Bärighetsklass" onChange={(e) => dispatch({ type: 'setRoadClass', roadClass: e.target.value as RoadClass })}>
+                    {(['BK1', 'BK2', 'BK3', 'BK4'] as RoadClass[]).map((b) => (
+                      <option key={b}>{b}</option>
+                    ))}
+                  </select>
+                  <select value={accessMode} aria-label="Lastning" title="Hur pallarna kommer in i lastutrymmet" onChange={(e) => setAccessMode(e.target.value as AccessMode)}>
+                    <option value="rear">Pallyft bakifrån</option>
+                    {openSides(vehicle).some((x) => x !== 'rear') && <option value="rearSide">Bak + öppningsbar sida</option>}
+                    <option value="free">Fri placering</option>
+                  </select>
+                </>
+              )}
+              {liftable.map((a) => (
+                <button
+                  key={a.id}
+                  className={`btn ${scenario.liftedAxles.includes(a.id) ? 'on' : ''}`}
+                  disabled={liftLocked}
+                  title={mission?.liftLocked ? 'Låst i det här uppdraget' : `Lyft eller sänk ${a.id}`}
+                  onClick={() => {
+                    dispatch({ type: 'toggleLift', axleId: a.id });
+                    countMove();
                   }}
                 >
-                  <option value="">Öppna…</option>
-                  <option value="__default">Grundscenario för {vehicle.registration}</option>
-                  {saved.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                  <option value="__export">Exportera aktuellt scenario (JSON)</option>
-                  <option value="__import">Importera scenario (JSON)…</option>
-                  {saved.map((s) => (
-                    <option key={`d${s.id}`} value={`del:${s.id}`}>
-                      Radera: {s.name}
-                    </option>
-                  ))}
-                </select>
-              </>
-            )}
-            <button className="btn" onClick={() => setMenu('info')} title="Kontroller och information (F1)">
-              Hjälp
-            </button>
-            <button
-              className="btn icon"
-              onClick={() => {
-                setMuted(!muted);
-                setMutedState(!muted);
-              }}
-              title={muted ? 'Slå på ljud' : 'Stäng av ljud'}
-              aria-label={muted ? 'Slå på ljud' : 'Stäng av ljud'}
-            >
-              {muted ? '🔇' : '🔊'}
-            </button>
-            <button className="btn icon" onClick={toggleFullscreen} title="Helskärm (F11)" aria-label="Helskärm">
-              ⛶
-            </button>
+                  <Icon name="axle" />
+                  {a.id} {scenario.liftedAxles.includes(a.id) ? 'upplyft' : 'nedsänkt'}
+                </button>
+              ))}
+            </div>
+            <div className="spacer" />
+            <div className="tb-group">
+              <button className="btn icon" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length || ended} title="Ångra (Ctrl+Z)" aria-label="Ångra">
+                <Icon name="undo" />
+              </button>
+              <button className="btn icon" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length || ended} title="Gör om (Ctrl+Y)" aria-label="Gör om">
+                <Icon name="redo" />
+              </button>
+            </div>
+            <div className="tb-group">
+              <button className="btn" onClick={() => setMenu('start')} title="Uppdrag och fritt läge">
+                <Icon name="flag" />
+                Uppdrag
+              </button>
+              {!inMission && (
+                <>
+                  <MenuButton
+                    label="Verktyg"
+                    icon="tools"
+                    items={[
+                      { label: 'Lastplaner (optimering)', icon: 'plan', onSelect: () => setMenu('opt') },
+                      { label: 'Fordon, vägning och kalibrering', icon: 'truck', onSelect: () => setMenu('veh') },
+                      { label: 'Kör till vågen (simulerad)', icon: 'scale', disabled: !!depart, onSelect: weighFree },
+                      { label: 'Provbromsa 0,8 g', icon: 'brake', disabled: !!depart, onSelect: brakeTestRun },
+                    ]}
+                  />
+                  <MenuButton
+                    label="Arkiv"
+                    icon="folder"
+                    items={[
+                      { label: 'Spara som…', icon: 'save', onSelect: () => setSaveName(scenario.name) },
+                      { label: 'Öppna', heading: true },
+                      { label: `Grundscenario för ${vehicle.registration}`, icon: 'truck', onSelect: () => dispatch({ type: 'load', scenario: defaultScenarioFor(vehicle.id) }) },
+                      ...saved.map((x): MenuItem => ({ label: x.name, icon: 'folder', onSelect: () => dispatch({ type: 'load', scenario: x }) })),
+                      { label: 'Fil', heading: true },
+                      { label: 'Exportera scenario (JSON)', icon: 'unload', onSelect: () => downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario) },
+                      { label: 'Importera scenario (JSON)…', icon: 'folder', onSelect: () => fileRef.current?.click() },
+                      ...(saved.length ? [{ label: 'Radera', heading: true } as MenuItem] : []),
+                      ...saved.map(
+                        (x): MenuItem => ({
+                          label: x.name,
+                          icon: 'close',
+                          danger: true,
+                          onSelect: () => {
+                            const next = saved.filter((q) => q.id !== x.id);
+                            setSaved(next);
+                            writeJson(KEYS.scenarios, next);
+                            setNotice(`Raderat: ${x.name}`);
+                          },
+                        }),
+                      ),
+                    ]}
+                  />
+                </>
+              )}
+            </div>
+            <div className="tb-group">
+              <button className="btn icon" onClick={() => setMenu('info')} title="Hjälp och inställningar (F1)" aria-label="Hjälp och inställningar">
+                <Icon name="help" />
+              </button>
+              <button
+                className="btn icon"
+                onClick={() => {
+                  setMuted(!muted);
+                  setMutedState(!muted);
+                }}
+                title={muted ? 'Slå på ljud' : 'Stäng av ljud'}
+                aria-label={muted ? 'Slå på ljud' : 'Stäng av ljud'}
+              >
+                <Icon name={muted ? 'mute' : 'sound'} />
+              </button>
+              <button className="btn icon" onClick={toggleFullscreen} title="Helskärm (F11)" aria-label="Helskärm">
+                <Icon name="full" />
+              </button>
+            </div>
             <input
               ref={fileRef}
               type="file"
@@ -623,17 +681,18 @@ export function App() {
                 const f = e.target.files?.[0];
                 if (!f) return;
                 try {
-                  const s = JSON.parse(await f.text()) as Scenario;
-                  if (s.schemaVersion !== 1 || !Array.isArray(s.items)) throw new Error('Fel format');
-                  dispatch({ type: 'load', scenario: s });
+                  const sc = JSON.parse(await f.text()) as Scenario;
+                  if (sc.schemaVersion !== 1 || !Array.isArray(sc.items)) throw new Error('Fel format');
+                  dispatch({ type: 'load', scenario: sc });
+                  setNotice(`Importerat: ${sc.name}`, 'ok');
                 } catch (err) {
-                  setNotice(`Kunde inte läsa filen: ${(err as Error).message}`);
+                  setNotice(`Kunde inte läsa filen: ${(err as Error).message}`, 'error');
                 }
                 e.target.value = '';
               }}
             />
           </header>
-          <LiveStrip analysis={analysis} />
+          <LiveStrip analysis={analysis} risk={risk} />
           {saveName !== null && (
             <form
               className="row panel savebar"
@@ -654,14 +713,7 @@ export function App() {
               </button>
             </form>
           )}
-          {notice && (
-            <div className="toast" role="status">
-              <span>{notice}</span>
-              <button className="btn ghost" onClick={() => setNotice(null)} aria-label="Stäng meddelande">
-                ✕
-              </button>
-            </div>
-          )}
+          <Toasts toasts={toasts} onClose={(id) => setToasts((ts) => ts.filter((x) => x.id !== id))} />
         </div>
 
         {mission && mState && game.kind === 'mission' && (
@@ -686,91 +738,118 @@ export function App() {
             {sideOpen ? 'Dölj ▸' : '◂ Detaljer'}
           </button>
           {sideOpen && (
-            <div className="side-scroll">
-              <MissionCard
-                analysis={analysis}
-                remedy={stale || preview ? null : remedy}
-                unload={unload}
-                risk={risk}
-                onApplyShift={(shift, text) => {
-                  setItems(applyShift(scenario.items, shift), text);
-                  if (inMission) {
-                    countHint();
-                    setNotice(`${text} Hjälp: −100 p.`);
-                  }
-                }}
-              />
-              <Section id="axles" title="Axeltryck i detalj" summary="band, marginal, vänster/höger">
-                <AxleGauges analysis={analysis} vehicle={vehicle} />
-                {liftInfo.map((l) => (
-                  <div key={l.id} className="small muted" style={{ marginTop: 6 }}>
-                    Om {l.id} {l.lifting ? 'lyfts' : 'sänks'}:{' '}
-                    {l.delta
-                      .filter((d) => Math.abs(d.d) > 0.5)
-                      .map((d) => `${d.id} ${d.d > 0 ? '+' : '−'}${kgs(Math.abs(d.d))}`)
-                      .join(', ')}
-                    {l.legal === 'over' ? ' → ÖVERLAST' : ''}
-                  </div>
-                ))}
-              </Section>
-              <Section id="unload" title="Lossningsförlopp" summary={unload ? `${unload.steps.length - 1} stopp` : 'inga stopp'}>
-                <UnloadingPanel
-                  vehicle={vehicle}
-                  plan={unload}
-                  onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
-                />
-              </Section>
-              {!inMission && (
-                <Section id="cargo" title="Godslista och snabbåtgärder" summary={`${scenario.items.length} kollin`}>
-                  <CargoPanel
-                    vehicle={vehicle}
-                    items={scenario.items}
-                    selectedId={hist.selectedId}
-                    onSelect={(id) => dispatch({ type: 'select', id })}
-                    onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
-                    onAdd={(item) => dispatch({ type: 'addItem', item })}
-                    onRemove={(id) => dispatch({ type: 'removeItem', id })}
-                    onSetItems={setItems}
-                  />
-                </Section>
-              )}
-              <Section id="kpi" title="Nyckeltal" summary="tyngdpunkt, fördelning, kapacitet">
-                <Kpis analysis={analysis} vehicle={vehicle} />
-              </Section>
-              <Section id="checks" title="Alla kontroller och källor" summary="juridiskt, tekniskt, vägledande">
-                {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
-              </Section>
-              {!inMission && (
-                <Section id="dyn" title="Broms och lutning (förberett)" summary="ej validerat">
-                  <div className="grid2">
-                    <label className="field">
-                      <span>Lutning (%), + = uppför</span>
-                      <input type="number" value={qs.gradePct} onChange={(e) => setQs({ ...qs, gradePct: +e.target.value || 0 })} />
-                    </label>
-                    <label className="field">
-                      <span>Acceleration (m/s²), − = broms</span>
-                      <input type="number" step={0.5} value={qs.ax} onChange={(e) => setQs({ ...qs, ax: +e.target.value || 0 })} />
-                    </label>
-                  </div>
-                  {dynamic && (
-                    <div className="small num" style={{ marginTop: 6 }}>
-                      {dynamic.axles
-                        .filter((a) => !a.lifted)
-                        .map((a) => {
-                          const d = a.load - (analysis.axles.find((x) => x.id === a.id)?.load ?? 0);
-                          return `${a.id} ${kgs(a.load)} (${d >= 0 ? '+' : ''}${Math.round(d)})`;
-                        })
-                        .join(' · ')}
-                      <div className="muted">
-                        Beror på tyngdpunktshöjder som är antagna (golvhöjd, tomviktens TP-höjd). Endast för överslag – juridiska gränser gäller
-                        statisk last.
-                      </div>
+            <div className="side-panel">
+              <div className="side-tabs" role="tablist" aria-label="Detaljer">
+                {(
+                  [
+                    ['status', 'Status', 'check'],
+                    ['axlar', 'Axlar', 'axle'],
+                    ['sakring', 'Säkring', 'strap'],
+                    ['dynamik', 'Dynamik', 'gauge'],
+                    ['lossning', 'Lossning', 'unload'],
+                    ...(inMission ? [] : [['gods', 'Gods', 'list']]),
+                    ['regler', 'Regler', 'info'],
+                  ] as [SideTab, string, string][]
+                ).map(([id, label, icon]) => {
+                  const badge =
+                    id === 'status'
+                      ? statusColor(overallStatus(analysis.evaluation).status)
+                      : id === 'sakring' && securing.items.length && Object.values(securing.needs).some((n) => n > 0)
+                        ? statusColor('near')
+                        : id === 'lossning' && unload && unload.problems.length
+                          ? statusColor('over')
+                          : null;
+                  return (
+                    <button key={id} role="tab" aria-selected={sideTab === id} className="side-tab" onClick={() => setSideTab(id)} title={label}>
+                      <Icon name={icon} size={17} />
+                      <span>{label}</span>
+                      {badge && <i className="tab-dot" style={{ background: badge }} />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="side-scroll" role="tabpanel">
+                {sideTab === 'status' && (
+                  <>
+                    <MissionCard
+                      analysis={analysis}
+                      remedy={stale || preview ? null : remedy}
+                      unload={unload}
+                      risk={risk}
+                      onApplyShift={(shift, text) => {
+                        setItems(applyShift(scenario.items, shift), text);
+                        if (inMission) {
+                          countHint();
+                          setNotice(`${text} Hjälp: −100 p.`);
+                        }
+                      }}
+                    />
+                    <div className="panel">
+                      <h2>Nyckeltal</h2>
+                      <Kpis analysis={analysis} vehicle={vehicle} />
                     </div>
-                  )}
-                </Section>
-              )}
-              <div className="small muted disclaimer">
-                Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter.
+                  </>
+                )}
+                {sideTab === 'axlar' && (
+                  <div className="panel">
+                    <h2>Axeltryck i detalj</h2>
+                    <AxleGauges analysis={analysis} vehicle={vehicle} />
+                    {liftInfo.map((l) => (
+                      <div key={l.id} className="small muted" style={{ marginTop: 6 }}>
+                        Om {l.id} {l.lifting ? 'lyfts' : 'sänks'}:{' '}
+                        {l.delta
+                          .filter((d) => Math.abs(d.d) > 0.5)
+                          .map((d) => `${d.id} ${d.d > 0 ? '+' : '−'}${kgs(Math.abs(d.d))}`)
+                          .join(', ')}
+                        {l.legal === 'over' ? ' → ÖVERLAST' : ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {sideTab === 'sakring' && (
+                  <div className="panel">
+                    <h2>Lastsäkring (förenklad)</h2>
+                    <SecuringPanel result={securing} mu={mu} onMu={setMu} show3d={showSecuring} onShow3d={setShowSecuring} onBrakeTest={brakeTestRun} busy={!!depart} />
+                  </div>
+                )}
+                {sideTab === 'dynamik' && (
+                  <div className="panel">
+                    <h2>Fordonsdynamik</h2>
+                    <DynamicsPanel analysis={analysis} rollover={rollover} braking={braking} />
+                  </div>
+                )}
+                {sideTab === 'lossning' && (
+                  <div className="panel">
+                    <h2>Lossningsförlopp</h2>
+                    <UnloadingPanel
+                      vehicle={vehicle}
+                      plan={unload}
+                      onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
+                    />
+                  </div>
+                )}
+                {sideTab === 'gods' && !inMission && (
+                  <div className="panel">
+                    <h2>Godslista och snabbåtgärder</h2>
+                    <CargoPanel
+                      vehicle={vehicle}
+                      items={scenario.items}
+                      selectedId={hist.selectedId}
+                      onSelect={(id) => dispatch({ type: 'select', id })}
+                      onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
+                      onAdd={(item) => dispatch({ type: 'addItem', item })}
+                      onRemove={(id) => dispatch({ type: 'removeItem', id })}
+                      onSetItems={setItems}
+                    />
+                  </div>
+                )}
+                {sideTab === 'regler' && (
+                  <div className="panel">
+                    <h2>Alla kontroller och källor</h2>
+                    {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
+                  </div>
+                )}
+                <div className="small muted disclaimer">Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter.</div>
               </div>
             </div>
           )}

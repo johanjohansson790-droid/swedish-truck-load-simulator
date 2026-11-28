@@ -1,5 +1,47 @@
 # Versionshistorik
 
+## 0.12.0 – 2026-11-28
+
+Förfinat gränssnitt och mer avancerad fysik.
+
+**Fysik**
+* **Lastsäkring (förenklad)** (`src/physics/securing.ts`):
+  * Kraven är 0,8 × lastens vikt framåt och 0,5 bakåt och åt sidorna (Transportstyrelsen, *Lasta lagligt* 2026,
+    TSFS 2017:25).
+  * Kontrollen görs per pall och riktning. En pall är *blockerad* om den står mot väggen eller mot en annan
+    blockerad pall, med högst 3 cm glipa och minst 5 cm överlapp. Annars hålls den av *friktionen* om friktionstalet
+    räcker, och i övriga fall *kräver den lastsäkring*.
+  * Friktionstalet är ett tydligt märkt antagande som du väljer: 0,2/0,3/0,45/0,6.
+  * Tippning räknas som stel kropp: pallen tippar om kravet × tyngdpunktshöjden är större än halva fotavtrycket.
+  * Väggarnas och bakdörrarnas hållfasthet är okänd och redovisas därför inte som godkänd.
+* **Provbromsa 0,8 g:** osäkrade pallar glider fram till närmaste stöd i 3D. Det är en illustration, och
+  framvagnen nigar.
+* **Lastsäkring i 3D** (tangent L): en bricka på varje pall visar ✔ blockerad, eller ! och riktning när pallen kräver
+  säkring.
+* **Tippgräns i kurva** (`src/physics/stability.ts`):
+  * Den sidoacceleration då första hjulsidan avlastas helt, ur fysikmotorns hjullaster för stel kropp.
+  * Den räknas exakt ur två lösningar, eftersom hjullasterna är linjära i sidoaccelerationen. Den kritiska axeln
+    redovisas.
+  * Värdet är en övre gräns: fjädring och däck sänker den verkliga tippgränsen.
+* **Axeltryck vid inbromsning** 0,3/0,5/0,8 g, och tyngdpunktens höjd för ekipaget och lasten.
+
+**Gränssnitt**
+* **Verktygsraden** har grupper och egna SVG-ikoner i stället för emoji. Menyerna **Verktyg** (planer, fordon och
+  vägning, vågen, provbromsning) och **Arkiv** (spara, öppna, exportera, importera, radera) är rullgardiner som går
+  att styra med tangentbordet.
+* **Detaljpanelen har flikar:** Status, Axlar, Säkring, Dynamik, Lossning, Gods och Regler. En färgprick visar
+  status, och vald flik sparas.
+* **Notiser staplas.** De har typ (info, klart, varning, fel), en nedräkningslinje och ligger ovanpå utan att flytta
+  panelerna.
+* **Statusraden** visar risken vid vägning.
+* **Uppdragsmenyn** har en framstegsrad, och klarade uppdrag markeras.
+* **Resultatet** räknar upp poängen.
+* **Laddningsskärmen** har en snurra.
+
+**Tester:** 700 (+13): tippgräns mot handräkning (tom CMO123: g·1,83/(2·1,0) = 0,915 g, A2 först), kontroll att den
+inre hjulsidan är 0 vid gränsen, lastöverföring vid inbromsning, samt blockeringskedjor, glipor, friktion, tippning
+och provbromsning.
+
 ## 0.11.0 – 2026-11-28
 
 Bättre fysik och grafik.

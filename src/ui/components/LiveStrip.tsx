@@ -8,7 +8,7 @@ const SHORT: Record<CheckStatus, string> = { ok: 'OK', near: 'Nära gräns', ove
 const RANK: Record<CheckStatus, number> = { ok: 0, near: 1, indeterminate: 2, over: 3 };
 
 /** HUD: axeltryck, boggi och brutto mot styrande gräns. Blinkar till när en status blir sämre eller bättre. */
-export function LiveStrip({ analysis }: { analysis: Analysis }) {
+export function LiveStrip({ analysis, risk = null }: { analysis: Analysis; risk?: number | null }) {
   const cells = hudItems(analysis);
   const { status: overall, techOver } = overallStatus(analysis.evaluation);
   const prev = useRef<Record<string, CheckStatus>>({});
@@ -67,6 +67,11 @@ export function LiveStrip({ analysis }: { analysis: Analysis }) {
       <div className={`cell overall st-${overall}`}>
         <div className="cl">{techOver ? 'Status' : 'Juridiskt'}</div>
         <div className="cv">{techOver ? 'Teknisk överlast' : SHORT[overall]}</div>
+        {risk !== null && overall !== 'over' && (
+          <div className="cs num" title="Sannolikhet att vågen visar överlast (osäkerhet i fordonsdata och godsvikter)">
+            risk vid vägning {(risk * 100).toLocaleString('sv-SE', { maximumFractionDigits: risk < 0.1 ? 1 : 0 })} %
+          </div>
+        )}
       </div>
     </div>
   );

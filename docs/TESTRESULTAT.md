@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-28, v0.11.0 (`npm test`, Vitest 2.1.9, Node 22): **687 tester, 687 godkända, 0 underkända.**
+Körning 2026-11-28, v0.12.0 (`npm test`, Vitest 2.1.9, Node 22): **700 tester, 700 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -17,6 +17,8 @@ Körning 2026-11-28, v0.11.0 (`npm test`, Vitest 2.1.9, Node 22): **687 tester, 
 | `tests/access.test.ts` | 12 | Åtkomst: öppningar ur fordonsprofilen (CMO123 bak + vänster, EAO533 bak), korridor bakifrån/från sidan, pall framför en annan i samma fil blockeras, filen bredvid fri (kant mot kant), delvis överlapp blockerar, staplad pall blockerar inte, uttag från sidan, lossning stopp för stopp (ok, blockerat med angivna hinder, sidoöppning löser, gods utan stopp blockerar) |
 | `tests/weighing.test.ts` | 17 | Överlastavgift handräknad enligt lag (1972:435): taxans trappsteg, axel 3 050 kg → 10 000 kr, boggi 3 250 kg → 6 800 kr (2 000 kg avdrag), inom avdraget → 0 kr, bruttovikt 3 000 kg/3 axlar → 8 000 kr, högsta beloppet (5 §), flera enheter; ur regelutvärdering för CMO123 (A1 mot registrets 9 000 kg; boggi med A2 inom avdraget → 3 200 kr). Vägning: reproducerbar, utan osäkerhet = beräknat, riskskattning stämmer med andelen överlastade vägningar (±0,12), samlad dom med känd teknisk gräns nära |
 | `tests/longitudinal.test.ts` | 6 | Längsdynamik: effektbegränsad (0,9·345 kW/5 m/s − rullmotstånd) och friktionsbegränsad (0,8·N_driv·g) acceleration mot handräkning, tyngre bil accelererar långsammare, profilen stannar exakt vid målet inom 0–5 m/s, triangelprofil mot analytisk topphastighet och tid |
+| `tests/stability.test.ts` | 4 | Tippgräns stel kropp: tom CMO123 g·T/(2h) = 0,915 g med A2 (1,83 m) först, A1 g·2,05/2; ensidig last gör högerkurvan kritisk; inre hjulsidan ≈ 0 vid gränsen; lastöverföring vid inbromsning ΔA1·L = m·a·h |
+| `tests/securing.test.ts` | 9 | Lastsäkring: krav 0,8/0,5/0,5, blockeringskedja mot framstam, glipa 2 cm räknas som kontakt (10 cm inte), stöd kräver överlapp, tre pallar i bredd blockerade i sidled, friktion 0,6 räcker åt sidorna men inte framåt, tippning (0,8·0,6 < 0,6; hög last tippar), provbromsning glider till närmaste stöd |
 | `tests/models.test.ts` | 5 | 3D-modellens mått: däckdiameter 385/55 R22,5 = 995 mm, 315/70 R22,5 = 1 012,5 mm; CMO123 bakkant 8 676 mm, främre överhäng 1 225 mm; EAO533 främre överhäng 1 455 mm |
 | `tests/missions.test.ts` | 17 | Uppdrag: alla 6 lösbara (lösning bland optimerarens kandidater), tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; poäng handräknade (980 p/3★, 650 p/1★, tak för drag, aldrig negativ), rekord |
 | `tests/regulations-source.test.ts` | 9 | Varje rad i bilaga 1–4 (och släpvagnstabellen) jämförs automatiskt med den sparade författningstexten |

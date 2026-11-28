@@ -85,6 +85,18 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
 * **Fjädring och krängning:** dämpad svängning med nigning vid inbromsning och efterfjädring vid lastförändring,
   plus krängning ur vänster- och högerlasterna. Rörelserna är illustrativa.
 
+### Lastsäkring och stabilitet (v0.12)
+
+* **Säkring:** kontrollen görs per pall och riktning mot kraven 0,8 g framåt och 0,5 g bakåt och åt sidorna
+  (Transportstyrelsen, *Lasta lagligt* 2026, TSFS 2017:25).
+  * Blockering räknas genom en kontaktkedja mot vägg eller framstam, med högst 3 cm glipa.
+  * Friktionen räknas med ett *antaget*, valbart friktionstal.
+  * Tippning räknas som stel kropp.
+  * Tangent L visar resultatet i 3D, och **Provbromsa 0,8 g** låter osäkrade pallar glida fram.
+  * Antalet spännband dimensioneras inte. Karossens hållfasthet är okänd.
+* **Dynamik:** tippgräns i kurva (stel kropp, övre gräns) med kritisk axel, tyngdpunktens höjd och axeltryck vid
+  inbromsning 0,3/0,5/0,8 g.
+
 ### Grafiknivå
 
 Välj under Hjälp → Inställningar:
@@ -163,7 +175,7 @@ lastbilen iväg och resultatet visas.
 
 | Steg | Innehåll |
 | --- | --- |
-| Lastsäkring | Spännband, blockering och friktion enligt TSFS 2017:25 (minst 0,8 g framåt, 0,5 g bakåt och åt sidorna enligt *Lasta lagligt* 2026), verifierat mot föreskriften innan det räknas. Provbromsning som visar vad som glider. |
+| Spännband | Dimensionering av spännband (överfalls- och direktsurrning) enligt TSFS 2017:25, verifierad mot föreskriften. Blockering och friktion finns sedan v0.12. |
 | Kör pallyften själv | Styr pallyften eller trucken med tangentbordet. Kollisionskontrollen och åtkomstregeln är desamma. |
 | Lossning vid stopp | Animerad lossning bakifrån och från sidan, med lossningsförloppets axeltryck efter varje stopp. |
 | Introduktion | En guidad första nivå om axeltryck, boggi, stödaxel, BK-klass och vägning. |
