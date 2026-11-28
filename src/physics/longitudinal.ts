@@ -69,37 +69,39 @@ export interface MotionSample {
 export function motionProfile(distance: number, d: DriveParams, dt = 0.02): MotionSample[] {
   const q = p(d);
   const out: MotionSample[] = [{ t: 0, x: 0, v: 0, a: 0 }];
-  if (distance <= 0) return out;
+  if (distance <= 0 || dt <= 0 || q.brake <= 0 || q.vMax <= 0) return out;
   let t = 0;
   let x = 0;
   let v = 0;
   for (let k = 0; k < 100000; k++) {
-    const rest = distance - x;
-    let a: number;
-    if (v * v / (2 * q.brake) >= rest - 1e-9 && v > 0) a = -q.brake;
-    else a = Math.max(0, Math.min(q.aComfort, availableAccel(v, d)));
-    if (v >= q.vMax && a > 0) a = 0;
-    let nv = Math.min(q.vMax, Math.max(0, v + a * dt));
-    let nx = x + ((v + nv) / 2) * dt;
-    t += dt;
-    if (nx >= distance || (a < 0 && nv === 0)) {
-      nx = distance;
-      nv = 0;
-      out.push({ t, x: nx, v: nv, a });
+    const a = v < q.vMax ? Math.max(0, Math.min(q.aComfort, availableAccel(v, d))) : 0;
+    if (a === 0 && v === 0) break;
+    const step = a > 0 ? Math.min(dt, (q.vMax - v) / a) : dt;
+
+    // Avstånd kvar efter avdrag för bromssträckan vid nuvarande fart.
+    // Efter h sekunder har marginalen minskat med (1 + a/b) · (v·h + a·h²/2).
+    const margin = Math.max(0, distance - x - v * v / (2 * q.brake));
+    const toBrake = margin / (1 + a / q.brake);
+    if ((v + 0.5 * a * step) * step >= toBrake) {
+      const peak = Math.sqrt(v * v + 2 * a * toBrake);
+      const h = 2 * toBrake / (v + peak);
+      if (h > 0) out.push({ t: t + h, x: x + toBrake, v: peak, a });
+      out.push({ t: t + h + peak / q.brake, x: distance, v: 0, a: -q.brake });
       break;
     }
-    x = nx;
-    v = nv;
+    x += (v + 0.5 * a * step) * step;
+    v = Math.min(q.vMax, v + a * step);
+    t += step;
     out.push({ t, x, v, a });
   }
   return out;
 }
 
-/** Läge vid tiden t (linjär interpolation i profilen). */
+/** Läge vid tiden t (konstant acceleration inom varje delsteg). */
 export function sampleAt(profile: MotionSample[], t: number): MotionSample {
   if (t <= 0) return profile[0]!;
   const last = profile[profile.length - 1]!;
-  if (t >= last.t) return last;
+  if (t >= last.t) return { ...last, a: 0 };
   let lo = 0;
   let hi = profile.length - 1;
   while (hi - lo > 1) {
@@ -109,6 +111,6 @@ export function sampleAt(profile: MotionSample[], t: number): MotionSample {
   }
   const a = profile[lo]!;
   const b = profile[hi]!;
-  const f = (t - a.t) / (b.t - a.t);
-  return { t, x: a.x + (b.x - a.x) * f, v: a.v + (b.v - a.v) * f, a: b.a };
+  const elapsed = t - a.t;
+  return { t, x: a.x + (a.v + 0.5 * b.a * elapsed) * elapsed, v: a.v + b.a * elapsed, a: b.a };
 }
