@@ -1,10 +1,5 @@
-import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-
-// 3D-läget (three.js) laddas först när det väljs.
-const Scene3D = lazy(() => import('./three/Scene3D'));
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { analyze } from '../analysis';
-import { capacityProfile } from '../capacity';
-import { footprint } from '../cargo/types';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
@@ -12,15 +7,16 @@ import type { Measurement } from '../calibration/calibration';
 import { defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
+import { MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
+import { bestPlacement } from '../placement';
 import { CalibrationPanel } from './components/CalibrationPanel';
-import { CapacityChart } from './components/CapacityChart';
 import { UnloadingPanel } from './components/UnloadingPanel';
 import { CargoPanel } from './components/CargoPanel';
 import { kgs } from './components/format';
-import { nudge } from './components/cargoActions';
+import { findFree, nudge, rotate } from './components/cargoActions';
 import { InfoPanel } from './components/InfoPanel';
 import { LiveStrip } from './components/LiveStrip';
 import { SelectionBar } from './components/SelectionBar';
@@ -29,19 +25,31 @@ import { AxleGauges, ChecksTable, Kpis } from './components/Results';
 import { MissionCard } from './components/MissionCard';
 import { Section } from './components/Section';
 import { DockBar, DockSelection } from './components/DockBar';
-import { findFree, rotate } from './components/cargoActions';
-import { bestPlacement } from '../placement';
-import { SideView } from './components/SideView';
-import { TopView } from './components/TopView';
 import { VehiclePanel } from './components/VehiclePanel';
+import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog } from './components/GameMenus';
+import { isMuted, setMuted, sfx } from './sound';
 
-type Tab = 'plan' | 'opt' | 'veh' | 'info';
-const TABS: [Tab, string][] = [
-  ['plan', 'Lasta'],
-  ['opt', 'Planer'],
-  ['veh', 'Fordon & vägning'],
-  ['info', 'Info'],
-];
+// 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
+const Scene3D = lazy(() => import('./three/Scene3D'));
+
+const VERSION = '0.9.0';
+
+type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result';
+
+type Game =
+  | { kind: 'free' }
+  | {
+      kind: 'mission';
+      id: string;
+      /** Spelad tid [ms] före runningSince */
+      elapsed: number;
+      /** Klockan går sedan (ms), null = pausad (meny öppen) eller avslutad */
+      runningSince: number | null;
+      moves: number;
+      hints: number;
+      ended: boolean;
+      score: Score | null;
+    };
 
 /** Ladda fordon: inbyggda profiler + användarens sparade. Äldre sparade revisioner migreras (se migrateProfile). */
 function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } {
@@ -70,19 +78,26 @@ function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } 
   return { vehicles: out, message: messages.length ? messages.join(' ') : null };
 }
 
+const isField = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+
 export function App() {
   const [initial] = useState(loadVehicles);
   const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
-  // Engångsbyte av standardfordon till CMO123 (v0.5). Sparade scenarier påverkas inte.
+  // Engångsbyte av standardfordon till CMO123 (v0.5). Meddelas bara om det fanns ett tidigare scenario.
   const [switchedToCmo] = useState(() => {
     const done = readJson<string | null>(KEYS.defaultVehicle, null) === 'CMO123';
     if (!done) writeJson(KEYS.defaultVehicle, 'CMO123');
     return !done;
   });
-  const [hist, dispatch] = useReducer(reducer, undefined, () =>
-    initHistory(switchedToCmo ? defaultScenarioCMO123() : (readJson<Scenario | null>(KEYS.current, null) ?? defaultScenarioCMO123())),
-  );
-  const [tab, setTab] = useState<Tab>('plan');
+  const [hadPrevious] = useState(() => readJson<Scenario | null>(KEYS.current, null) !== null);
+  const freeScenario = () => (switchedToCmo ? null : readJson<Scenario | null>(KEYS.current, null)) ?? defaultScenarioCMO123();
+  const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(freeScenario()));
+  const [game, setGame] = useState<Game>({ kind: 'free' });
+  const [menu, setMenu] = useState<Menu>('start');
+  const [records, setRecords] = useState<Record<string, MissionRecord>>(() => readJson(KEYS.missions, {}));
+  const [departing, setDeparting] = useState(false);
+  const [sideOpen, setSideOpen] = useState<boolean>(() => readJson('stls.side.v1', typeof window === 'undefined' || window.innerWidth > 1100));
+  const [muted, setMutedState] = useState(isMuted());
   const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
   const [saved, setSaved] = useState<Scenario[]>(() => readJson<Scenario[]>(KEYS.scenarios, []));
   const [measurements, setMeasurements] = useState<Measurement[]>(() => {
@@ -93,50 +108,51 @@ export function App() {
     return [...stored, ...seedMeasurementsCMO123(cargo)];
   });
   const [qs, setQs] = useState({ gradePct: 0, ax: 0 });
-  const [showCog, setShowCog] = useState(true);
-  const [showCap, setShowCap] = useState(true);
-  const [mode, setMode] = useState<'2d' | '3d'>(() => (readJson<string>('stls.view.v1', '2d') === '3d' ? '3d' : '2d'));
-  useEffect(() => void writeJson('stls.view.v1', mode), [mode]);
+  const [now, setNow] = useState(() => Date.now());
+  const [saveName, setSaveName] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    [switchedToCmo && hadPrevious ? 'Standardfordon är nu CMO123 (Volvo FM). EAO533 finns kvar i fordonslistan och dina sparade scenarier är orörda.' : null, initial.message]
+      .filter(Boolean)
+      .join(' ') || null,
+  );
   const fileRef = useRef<HTMLInputElement>(null);
+  const [camSlot, setCamSlot] = useState<HTMLDivElement | null>(null);
 
   const scenario = hist.present;
-  const vehicle = vehicles.find((v) => v.id === scenario.vehicleId) ?? vehicles[0]!;
+  const mission = game.kind === 'mission' ? MISSIONS.find((m) => m.id === game.id)! : null;
+  const missionIndex = mission ? MISSIONS.indexOf(mission) : -1;
+  // Uppdrag använder alltid den inbyggda fordonsprofilen, så att alla spelar på samma villkor.
+  const builtin = useMemo(() => (mission ? cloneProfile(BUILTIN_PROFILES.find((p) => p.id === mission.vehicleId)!) : null), [mission]);
+  const vehicle = builtin ?? vehicles.find((v) => v.id === scenario.vehicleId) ?? vehicles[0]!;
 
-  useEffect(() => void writeJson(KEYS.current, scenario), [scenario]);
-  useEffect(() => void writeJson(KEYS.measurements, measurements), [measurements]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        dispatch({ type: 'redo' });
-      } else if (e.key.startsWith('Arrow') && hist.selectedId && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) {
-        const it = scenario.items.find((i) => i.id === hist.selectedId);
-        if (!it || !it.loaded) return;
-        e.preventDefault();
-        const st = e.shiftKey ? 0.1 : 0.01;
-        const d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key] as [number, number] | undefined;
-        if (!d) return;
-        const p = nudge(it, d[0], d[1], scenario.items, vehicle);
-        if (p) dispatch({ type: 'updateItem', id: it.id, patch: p });
-      } else if (e.key === 'Escape') {
-        dispatch({ type: 'select', id: null });
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && hist.selectedId && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) {
-        const it = scenario.items.find((i) => i.id === hist.selectedId);
-        if (it && it.loaded) {
-          e.preventDefault();
-          dispatch({ type: 'updateItem', id: it.id, patch: { loaded: false } });
-        }
-      } else if (e.key.toLowerCase() === 'r' && hist.selectedId && !(e.target instanceof HTMLInputElement)) {
-        const it = scenario.items.find((i) => i.id === hist.selectedId);
-        if (it) dispatch({ type: 'updateItem', id: it.id, patch: { rotated: !it.rotated } });
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [hist.selectedId, scenario.items, vehicle]);
+    if (game.kind === 'free') writeJson(KEYS.current, scenario);
+  }, [scenario, game.kind]);
+  useEffect(() => void writeJson(KEYS.measurements, measurements), [measurements]);
+  useEffect(() => void writeJson('stls.side.v1', sideOpen), [sideOpen]);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 9000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  // Uppdragsklockan går bara när ingen meny är öppen.
+  useEffect(() => {
+    setGame((g) => {
+      if (g.kind !== 'mission' || g.ended) return g;
+      const running = menu === null;
+      if (running && g.runningSince === null) return { ...g, runningSince: Date.now() };
+      if (!running && g.runningSince !== null) return { ...g, elapsed: g.elapsed + Date.now() - g.runningSince, runningSince: null };
+      return g;
+    });
+  }, [menu, game.kind]);
+  const clockRunning = game.kind === 'mission' && game.runningSince !== null;
+  useEffect(() => {
+    if (!clockRunning) return;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [clockRunning]);
+  const seconds = game.kind === 'mission' ? (game.elapsed + (game.runningSince !== null ? Math.max(0, now - game.runningSince) : 0)) / 1000 : 0;
 
   const items: CargoItem[] = useMemo(
     () => (preview ? scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i)) : scenario.items),
@@ -147,22 +163,16 @@ export function App() {
     () => analyze(vehicle, items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles, samples: preview ? 0 : 200 }),
     [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview],
   );
-  // Förhandsvisad position under dragning, så att verktygsraden följer med.
   const selected = items.find((i) => i.id === hist.selectedId) ?? null;
-  // Tyngre beräkningar (kapacitet, åtgärd, lossning, lyft) görs på det BEKRÄFTADE läget och med låg prioritet:
-  // React ritar först ut den släppta pallen och HUD:en, sedan dessa (useDeferredValue). Under dragning räknas
-  // de inte om alls.
   const deferredItems = useDeferredValue(scenario.items);
   const stale = deferredItems !== scenario.items;
   const heavyOpts = useMemo(() => ({ roadClass: scenario.roadClass, lifted: scenario.liftedAxles }), [scenario.roadClass, scenario.liftedAxles]);
-  const capacity = useMemo(() => capacityProfile(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
-  const selectedU = selected && selected.loaded ? (footprint(selected).u0 + footprint(selected).u1) / 2 : null;
-  const setItems = (next: CargoItem[], message: string) => {
-    dispatch({ type: 'setItems', items: next });
-    setNotice(message);
-  };
+  const mState = useMemo(
+    () => (mission ? missionState(mission, scenario.items, analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 }), unloadingPlan(vehicle, scenario.items, heavyOpts)) : null),
+    [mission, vehicle, scenario.items, heavyOpts],
+  );
   const liftable = useMemo(() => vehicle.axles.filter((a) => a.liftable), [vehicle]);
   const liftInfo = useMemo(() => {
     const base = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 });
@@ -182,6 +192,90 @@ export function App() {
     return analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0, quasiStatic: { gradeRad: Math.atan(qs.gradePct / 100), ax: qs.ax, ay: 0 } });
   }, [vehicle, deferredItems, heavyOpts, qs]);
 
+  // ---------- Åtgärder ----------
+  const countMove = () => setGame((g) => (g.kind === 'mission' && !g.ended ? { ...g, moves: g.moves + 1 } : g));
+  const countHint = () => setGame((g) => (g.kind === 'mission' && !g.ended ? { ...g, hints: g.hints + 1 } : g));
+  const setItems = (next: CargoItem[], message: string) => {
+    dispatch({ type: 'setItems', items: next });
+    setNotice(message);
+  };
+  const update = (id: string, patch: Partial<CargoItem>, move = true) => {
+    dispatch({ type: 'updateItem', id, patch });
+    if (move) countMove();
+  };
+
+  const startMission = (id: string) => {
+    const m = MISSIONS.find((x) => x.id === id)!;
+    setPreview(null);
+    setDeparting(false);
+    dispatch({ type: 'reset', scenario: missionScenario(m) });
+    setGame({ kind: 'mission', id, elapsed: 0, runningSince: null, moves: 0, hints: 0, ended: false, score: null });
+    setMenu(null);
+    setNotice(null);
+  };
+  const toFree = () => {
+    setPreview(null);
+    setDeparting(false);
+    if (game.kind !== 'free') dispatch({ type: 'reset', scenario: freeScenario() });
+    setGame({ kind: 'free' });
+    setMenu(null);
+    setNotice(null);
+  };
+  const finishMission = () => {
+    if (game.kind !== 'mission' || game.ended || !mission || !mState) return;
+    if (!mState.passed) {
+      sfx.fail();
+      const missing = mState.objectives.filter((o) => !o.done).map((o) => (o.detail ? `${o.text} (${o.detail})` : o.text));
+      setNotice(`Inte klart än: ${missing.join('; ')}.`);
+      return;
+    }
+    const secs = seconds;
+    const score = scoreMission(mission, { passed: true, margin: mState.margin, seconds: secs, moves: game.moves, hints: game.hints });
+    setGame({ ...game, ended: true, elapsed: secs * 1000, runningSince: null, score });
+    const rec = recordResult(records, mission.id, score);
+    setRecords(rec);
+    writeJson(KEYS.missions, rec);
+    dispatch({ type: 'select', id: null });
+    setDeparting(true);
+    sfx.engine();
+  };
+  const onDepartDone = useCallback(() => {
+    sfx.success();
+    setMenu('result');
+  }, []);
+
+  const bestFor = (it: CargoItem) => {
+    const p = bestPlacement(vehicle, scenario.items, it.id, heavyOpts);
+    if (!p) return setNotice(`${it.name} får inte plats på flaket.`);
+    update(it.id, { u: p.u, v: p.v, rotated: p.rotated, loaded: true });
+    if (mission) countHint();
+    sfx.place();
+    setNotice(
+      p.allowed
+        ? `${it.name} placerad där marginalen blir störst (${(p.margin * 100).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %).${mission ? ' Hjälp: −100 p.' : ''}`
+        : `${it.name} placerad på minst dåliga plats – ingen plats klarar alla gränser.`,
+    );
+  };
+  const frontFor = (it: CargoItem) => {
+    const pos = findFree(it, scenario.items, vehicle);
+    if (!pos) {
+      sfx.error();
+      return setNotice(`${it.name} får inte plats på flaket.`);
+    }
+    update(it.id, { ...pos, loaded: true });
+    sfx.place();
+  };
+  const rotateItem = (id: string) => {
+    const it = scenario.items.find((i) => i.id === id);
+    if (!it) return;
+    const r = rotate(it, scenario.items, vehicle);
+    if (r) update(id, r);
+    else {
+      sfx.error();
+      setNotice(`${it.name} kan inte roteras här – ingen plats.`);
+    }
+  };
+
   const updateVehicle = (p: VehicleProfile) => {
     const next = vehicles.map((v) => (v.id === p.id ? p : v));
     setVehicles(next);
@@ -191,15 +285,6 @@ export function App() {
       next.filter((v) => !builtinIds.has(v.id) || JSON.stringify(v) !== JSON.stringify(BUILTIN_PROFILES.find((b) => b.id === v.id))),
     );
   };
-
-  // Inbyggda dialogrutor (prompt/confirm/alert) blockeras i vissa inbäddade vyer och är
-  // svåra på pekskärm. Därför egna fält/meddelanden i sidan.
-  const [saveName, setSaveName] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(
-    [switchedToCmo ? 'Standardfordon är nu CMO123 (Volvo FM). EAO533 finns kvar i fordonslistan och dina sparade scenarier är orörda.' : null, initial.message]
-      .filter(Boolean)
-      .join(' ') || null,
-  );
   const saveScenario = (raw: string) => {
     const name = raw.trim();
     if (!name) return;
@@ -211,347 +296,473 @@ export function App() {
     writeJson(KEYS.scenarios, next);
     dispatch({ type: 'setName', name });
   };
+  const toggleFullscreen = () => {
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else void document.documentElement.requestFullscreen();
+    } catch {
+      setNotice('Helskärm stöds inte här – tryck F11.');
+    }
+  };
+
+  // ---------- Tangentbord ----------
+  const keyState = useRef({ hist, scenario, vehicle, menu, mission });
+  keyState.current = { hist, scenario, vehicle, menu, mission };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const { hist: h, scenario: s, vehicle: v, menu: mn, mission: ms } = keyState.current;
+      const field = isField(e.target);
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (e.key === 'Escape') {
+        if (saveName !== null) setSaveName(null);
+        else if (mn === 'result') return;
+        else if (mn) setMenu(null);
+        else if (h.selectedId) dispatch({ type: 'select', id: null });
+        else setMenu('start');
+        return;
+      }
+      if (mn || field) return;
+      if (ctrl && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        dispatch({ type: 'redo' });
+        return;
+      }
+      if (ctrl || e.altKey) return;
+      const it = s.items.find((i) => i.id === h.selectedId);
+      if (e.key.startsWith('Arrow') && it?.loaded) {
+        e.preventDefault();
+        const st = e.shiftKey ? 0.1 : 0.01;
+        const d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key] as [number, number] | undefined;
+        if (!d) return;
+        const p = nudge(it, d[0], d[1], s.items, v);
+        if (p) dispatch({ type: 'updateItem', id: it.id, patch: p });
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && it?.loaded) {
+        e.preventDefault();
+        update(it.id, { loaded: false });
+      } else if (e.key.toLowerCase() === 'r' && it) {
+        rotateItem(it.id);
+      } else if (e.key.toLowerCase() === 'b' && it && !it.loaded) {
+        bestFor(it);
+      } else if (e.key.toLowerCase() === 'f' && it && !it.loaded) {
+        frontFor(it);
+      } else if (e.key === 'Tab') {
+        const dock = s.items.filter((i) => !i.loaded);
+        if (!dock.length) return;
+        e.preventDefault();
+        const k = dock.findIndex((i) => i.id === h.selectedId);
+        dispatch({ type: 'select', id: dock[(k + (e.shiftKey ? dock.length - 1 : 1)) % dock.length]!.id });
+      } else if (e.key === 'Enter' && ms) {
+        e.preventDefault();
+        finishMission();
+      } else if (e.key.toLowerCase() === 'd') {
+        setSideOpen((o) => !o);
+      } else if (e.key === 'F1' || e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setMenu('info');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const inMission = !!mission;
+  const ended = game.kind === 'mission' && game.ended;
+  const liftLocked = !!mission?.liftLocked || ended;
 
   return (
-    <div className="app">
-      <div className="sticky">
-      <header className="topbar">
-        <div className="brand">
-          Lastsimulator<small>v0.8.0</small>
-        </div>
-        <select
-          value={vehicle.id}
-          aria-label="Fordon"
-          onChange={(e) => dispatch({ type: 'load', scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [] } })}
-        >
-          {vehicles.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.registration} · {v.make} {v.model} {v.axleConfiguration}
-            </option>
-          ))}
-        </select>
-        <select value={scenario.roadClass} aria-label="Bärighetsklass" onChange={(e) => dispatch({ type: 'setRoadClass', roadClass: e.target.value as RoadClass })}>
-          {(['BK1', 'BK2', 'BK3', 'BK4'] as RoadClass[]).map((b) => (
-            <option key={b}>{b}</option>
-          ))}
-        </select>
-        {liftable.map((a) => (
-          <button key={a.id} className={`btn ${scenario.liftedAxles.includes(a.id) ? 'on' : ''}`} onClick={() => dispatch({ type: 'toggleLift', axleId: a.id })}>
-            {a.id} {scenario.liftedAxles.includes(a.id) ? 'upplyft' : 'nedsänkt'}
-          </button>
-        ))}
-        <div className="spacer" />
-        <button className="btn icon" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length} title="Ångra (Ctrl+Z)" aria-label="Ångra">
-          ↶
-        </button>
-        <button className="btn icon" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length} title="Gör om (Ctrl+Y)" aria-label="Gör om">
-          ↷
-        </button>
-        <button className="btn" onClick={() => setSaveName(scenario.name)}>
-          Spara
-        </button>
-        <select
-          value=""
-          className="opensel"
-          aria-label="Öppna sparat scenario"
-          onChange={(e) => {
-            const v = e.target.value;
-            if (v === '__default') dispatch({ type: 'load', scenario: defaultScenarioFor(vehicle.id) });
-            else if (v === '__import') fileRef.current?.click();
-            else if (v === '__export') downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario);
-            else if (v.startsWith('del:')) {
-              const next = saved.filter((s) => s.id !== v.slice(4));
-              setSaved(next);
-              writeJson(KEYS.scenarios, next);
-            } else {
-              const s = saved.find((x) => x.id === v);
-              if (s) dispatch({ type: 'load', scenario: s });
+    <div className="game3d">
+      <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
+        <Scene3D
+          vehicle={vehicle}
+          items={items}
+          selectedId={hist.selectedId}
+          analysis={analysis}
+          roadClass={scenario.roadClass}
+          lifted={scenario.liftedAxles}
+          departing={departing}
+          keysEnabled={menu === null}
+          onSelect={(id) => dispatch({ type: 'select', id })}
+          onPreview={(id, u, v) => setPreview({ id, u, v })}
+          onCommit={(id, u, v) => {
+            setPreview(null);
+            const it = scenario.items.find((i) => i.id === id);
+            if (it && (it.u !== u || it.v !== v || !it.loaded)) {
+              update(id, { u, v, loaded: true });
+              sfx.place();
             }
           }}
-        >
-          <option value="">Öppna…</option>
-          <option value="__default">Grundscenario för {vehicle.registration}</option>
-          {saved.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-          <option value="__export">Exportera aktuellt scenario (JSON)</option>
-          <option value="__import">Importera scenario (JSON)…</option>
-          {saved.map((s) => (
-            <option key={`d${s.id}`} value={`del:${s.id}`}>
-              Radera: {s.name}
-            </option>
-          ))}
-        </select>
-        <input
-          ref={fileRef}
-          type="file"
-          accept="application/json"
-          hidden
-          onChange={async (e) => {
-            const f = e.target.files?.[0];
-            if (!f) return;
-            try {
-              const s = JSON.parse(await f.text()) as Scenario;
-              if (s.schemaVersion !== 1 || !Array.isArray(s.items)) throw new Error('Fel format');
-              dispatch({ type: 'load', scenario: s });
-            } catch (err) {
-              setNotice(`Kunde inte läsa filen: ${(err as Error).message}`);
-            }
-            e.target.value = '';
+          onUnload={(id) => {
+            setPreview(null);
+            update(id, { loaded: false });
+            sfx.lift();
           }}
+          onCancel={() => setPreview(null)}
+          onRotate={rotateItem}
+          onBlocked={(msg) => {
+            sfx.error();
+            setNotice(msg);
+          }}
+          onDepartDone={onDepartDone}
+          camSlot={camSlot}
         />
-      </header>
-      {tab === 'plan' && <LiveStrip analysis={analysis} />}
-      </div>
-      {saveName !== null && (
-        <form
-          className="row panel"
-          style={{ margin: '10px 16px 0' }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            saveScenario(saveName);
-          }}
-        >
-          <label className="field" style={{ flex: 1, minWidth: 0 }}>
-            <span>Namn på lastscenariot</span>
-            <input id="save-name" type="text" autoFocus value={saveName} onChange={(e) => setSaveName(e.target.value)} />
-          </label>
-          <button type="submit" className="btn primary" disabled={!saveName.trim()}>
-            Spara
-          </button>
-          <button type="button" className="btn" onClick={() => setSaveName(null)}>
-            Avbryt
-          </button>
-        </form>
-      )}
-      {notice && (
-        <div className="notice info row" style={{ margin: '10px 16px 0', justifyContent: 'space-between' }} role="status">
-          <span>{notice}</span>
-          <button className="btn" onClick={() => setNotice(null)}>
-            OK
-          </button>
-        </div>
-      )}
-      <nav className="tabs" role="tablist">
-        {TABS.map(([id, label]) => (
-          <button key={id} role="tab" className="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </nav>
+      </Suspense>
 
-      {tab === 'plan' && (
-        <main className="game">
-          <section className="stage">
-            <div className="stage-bar">
-              <strong className="stage-title">{scenario.name}</strong>
-              <span className="muted small">
-                {vehicle.registration} · {scenario.roadClass} · {scenario.items.filter((i) => i.loaded).length} på flaket ·{' '}
-                {scenario.items.filter((i) => !i.loaded).length} på kajen
+      <div className={`hud ${mission ? 'has-left' : ''}`}>
+        <div className="hud-top">
+          <header className="topbar">
+            <button className="brand" onClick={() => setMenu('start')} title="Meny (Esc)">
+              Lastsimulator<small>v{VERSION}</small>
+            </button>
+            {mission ? (
+              <span className="chip mode">
+                Uppdrag {missionIndex + 1}: {mission.title}
               </span>
-              <span className="spacer" />
-              <div className="seg" role="radiogroup" aria-label="Vy">
-                <button role="radio" aria-checked={mode === '2d'} className={`btn ${mode === '2d' ? 'sel' : ''}`} onClick={() => setMode('2d')}>
-                  2D
+            ) : (
+              <span className="chip mode free">Fritt läge</span>
+            )}
+            {inMission ? (
+              <span className="small muted">
+                {vehicle.registration} · {scenario.roadClass}
+              </span>
+            ) : (
+              <>
+                <select
+                  value={vehicle.id}
+                  aria-label="Fordon"
+                  onChange={(e) => dispatch({ type: 'load', scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [] } })}
+                >
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.registration} · {v.make} {v.model} {v.axleConfiguration}
+                    </option>
+                  ))}
+                </select>
+                <select value={scenario.roadClass} aria-label="Bärighetsklass" onChange={(e) => dispatch({ type: 'setRoadClass', roadClass: e.target.value as RoadClass })}>
+                  {(['BK1', 'BK2', 'BK3', 'BK4'] as RoadClass[]).map((b) => (
+                    <option key={b}>{b}</option>
+                  ))}
+                </select>
+              </>
+            )}
+            {liftable.map((a) => (
+              <button
+                key={a.id}
+                className={`btn ${scenario.liftedAxles.includes(a.id) ? 'on' : ''}`}
+                disabled={liftLocked}
+                title={mission?.liftLocked ? 'Låst i det här uppdraget' : undefined}
+                onClick={() => {
+                  dispatch({ type: 'toggleLift', axleId: a.id });
+                  countMove();
+                }}
+              >
+                {a.id} {scenario.liftedAxles.includes(a.id) ? 'upplyft' : 'nedsänkt'}
+              </button>
+            ))}
+            <div className="spacer" />
+            <button className="btn icon" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length || ended} title="Ångra (Ctrl+Z)" aria-label="Ångra">
+              ↶
+            </button>
+            <button className="btn icon" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length || ended} title="Gör om (Ctrl+Y)" aria-label="Gör om">
+              ↷
+            </button>
+            <button className="btn" onClick={() => setMenu('start')}>
+              Uppdrag
+            </button>
+            {!inMission && (
+              <>
+                <button className="btn" onClick={() => setMenu('opt')}>
+                  Planer
                 </button>
-                <button role="radio" aria-checked={mode === '3d'} className={`btn ${mode === '3d' ? 'sel' : ''}`} onClick={() => setMode('3d')}>
-                  3D
+                <button className="btn" onClick={() => setMenu('veh')} title="Fordon, vägning och kalibrering">
+                  Fordon
                 </button>
-              </div>
-              {mode === '2d' && (
-                <>
-                  <label className="toggle">
-                    <input type="checkbox" checked={showCog} onChange={(e) => setShowCog(e.target.checked)} /> Tyngdpunkt
-                  </label>
-                  <label className="toggle">
-                    <input type="checkbox" checked={showCap} onChange={(e) => setShowCap(e.target.checked)} /> Kapacitetskurva
-                  </label>
-                </>
-              )}
+                <button className="btn" onClick={() => setSaveName(scenario.name)}>
+                  Spara
+                </button>
+                <select
+                  value=""
+                  className="opensel"
+                  title="Öppna, exportera eller importera scenario"
+                  aria-label="Öppna sparat scenario"
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === '__default') dispatch({ type: 'load', scenario: defaultScenarioFor(vehicle.id) });
+                    else if (v === '__import') fileRef.current?.click();
+                    else if (v === '__export') downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario);
+                    else if (v.startsWith('del:')) {
+                      const next = saved.filter((s) => s.id !== v.slice(4));
+                      setSaved(next);
+                      writeJson(KEYS.scenarios, next);
+                    } else {
+                      const s = saved.find((x) => x.id === v);
+                      if (s) dispatch({ type: 'load', scenario: s });
+                    }
+                  }}
+                >
+                  <option value="">Öppna…</option>
+                  <option value="__default">Grundscenario för {vehicle.registration}</option>
+                  {saved.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                  <option value="__export">Exportera aktuellt scenario (JSON)</option>
+                  <option value="__import">Importera scenario (JSON)…</option>
+                  {saved.map((s) => (
+                    <option key={`d${s.id}`} value={`del:${s.id}`}>
+                      Radera: {s.name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+            <button className="btn" onClick={() => setMenu('info')} title="Kontroller och information (F1)">
+              Hjälp
+            </button>
+            <button
+              className="btn icon"
+              onClick={() => {
+                setMuted(!muted);
+                setMutedState(!muted);
+              }}
+              title={muted ? 'Slå på ljud' : 'Stäng av ljud'}
+              aria-label={muted ? 'Slå på ljud' : 'Stäng av ljud'}
+            >
+              {muted ? '🔇' : '🔊'}
+            </button>
+            <button className="btn icon" onClick={toggleFullscreen} title="Helskärm (F11)" aria-label="Helskärm">
+              ⛶
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json"
+              hidden
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                try {
+                  const s = JSON.parse(await f.text()) as Scenario;
+                  if (s.schemaVersion !== 1 || !Array.isArray(s.items)) throw new Error('Fel format');
+                  dispatch({ type: 'load', scenario: s });
+                } catch (err) {
+                  setNotice(`Kunde inte läsa filen: ${(err as Error).message}`);
+                }
+                e.target.value = '';
+              }}
+            />
+          </header>
+          <LiveStrip analysis={analysis} />
+          {saveName !== null && (
+            <form
+              className="row panel savebar"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveScenario(saveName);
+              }}
+            >
+              <label className="field" style={{ flex: 1, minWidth: 0 }}>
+                <span>Namn på lastscenariot</span>
+                <input id="save-name" type="text" autoFocus value={saveName} onChange={(e) => setSaveName(e.target.value)} />
+              </label>
+              <button type="submit" className="btn primary" disabled={!saveName.trim()}>
+                Spara
+              </button>
+              <button type="button" className="btn" onClick={() => setSaveName(null)}>
+                Avbryt
+              </button>
+            </form>
+          )}
+          {notice && (
+            <div className="toast" role="status">
+              <span>{notice}</span>
+              <button className="btn ghost" onClick={() => setNotice(null)} aria-label="Stäng meddelande">
+                ✕
+              </button>
             </div>
-            {mode === '3d' ? (
-              <Suspense fallback={<div className="small muted" style={{ padding: 24 }}>Laddar 3D…</div>}>
-                <Scene3D
-                  vehicle={vehicle}
-                  items={items}
-                  selectedId={hist.selectedId}
-                  analysis={analysis}
-                  onSelect={(id) => dispatch({ type: 'select', id })}
-                  onPreview={(id, u, v) => setPreview({ id, u, v })}
-                  onCommit={(id, u, v) => {
-                    setPreview(null);
-                    const it = scenario.items.find((i) => i.id === id);
-                    if (it && (it.u !== u || it.v !== v || !it.loaded)) dispatch({ type: 'updateItem', id, patch: { u, v, loaded: true } });
-                  }}
-                  onUnload={(id) => {
-                    setPreview(null);
-                    dispatch({ type: 'updateItem', id, patch: { loaded: false } });
-                  }}
-                  onCancel={() => setPreview(null)}
-                  onRotate={(id) => {
-                    const it = scenario.items.find((i) => i.id === id);
-                    if (!it) return;
-                    const r = rotate(it, scenario.items, vehicle);
-                    if (r) dispatch({ type: 'updateItem', id, patch: r });
-                    else setNotice(`${it.name} kan inte roteras här – ingen plats.`);
-                  }}
-                />
-              </Suspense>
-            ) : (
-            <>
-            <SideView vehicle={vehicle} items={items} analysis={analysis} showCog={showCog} />
-            <TopView
-              vehicle={vehicle}
-              items={items}
-              selectedId={hist.selectedId}
-              analysis={analysis}
-              showCog={showCog}
-              onSelect={(id) => dispatch({ type: 'select', id })}
-              onPreview={(id, u, v) => setPreview({ id, u, v })}
-              onCommit={(id, u, v) => {
-                setPreview(null);
-                const it = scenario.items.find((i) => i.id === id);
-                if (it && (it.u !== u || it.v !== v || !it.loaded)) dispatch({ type: 'updateItem', id, patch: { u, v, loaded: true } });
-              }}
-              onUnload={(id) => {
-                setPreview(null);
-                dispatch({ type: 'updateItem', id, patch: { loaded: false } });
-              }}
-              onCancel={() => setPreview(null)}
-              onRotate={(id) => {
-                const it = scenario.items.find((i) => i.id === id);
-                if (!it) return;
-                const r = rotate(it, scenario.items, vehicle);
-                if (r) dispatch({ type: 'updateItem', id, patch: r });
-                else setNotice(`${it.name} kan inte roteras här – ingen plats.`);
-              }}
-            />
-            {showCap && (
-              <div className={stale ? 'stale' : undefined}>
-                <CapacityChart vehicle={vehicle} cap={capacity} selectedU={selectedU} />
-              </div>
-            )}
-            </>
-            )}
-            {selected && selected.loaded ? (
-              <SelectionBar
-                key={selected.id}
-                vehicle={vehicle}
-                items={scenario.items}
-                item={selected}
-                onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
-                onAdd={(item) => dispatch({ type: 'addItem', item })}
-                onRemove={(id) => dispatch({ type: 'removeItem', id })}
-                onClose={() => dispatch({ type: 'select', id: null })}
-              />
-            ) : selected && !selected.loaded ? (
-              <DockSelection
-                key={selected.id}
-                item={selected}
-                onBest={() => {
-                  const p = bestPlacement(vehicle, scenario.items, selected.id, heavyOpts);
-                  if (!p) return setNotice(`${selected.name} får inte plats på flaket.`);
-                  dispatch({ type: 'updateItem', id: selected.id, patch: { u: p.u, v: p.v, rotated: p.rotated, loaded: true } });
-                  setNotice(
-                    p.allowed
-                      ? `${selected.name} placerad där marginalen blir störst (${(p.margin * 100).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %).`
-                      : `${selected.name} placerad på minst dåliga plats – ingen plats klarar alla gränser.`,
-                  );
-                }}
-                onFront={() => {
-                  const pos = findFree(selected, scenario.items, vehicle);
-                  if (pos) dispatch({ type: 'updateItem', id: selected.id, patch: { ...pos, loaded: true } });
-                  else setNotice(`${selected.name} får inte plats på flaket.`);
-                }}
-                onMass={(kg) => dispatch({ type: 'updateItem', id: selected.id, patch: { mass: Math.max(0, Math.round(kg)) } })}
-                onRemove={() => dispatch({ type: 'removeItem', id: selected.id })}
-                onClose={() => dispatch({ type: 'select', id: null })}
-              />
-            ) : (
-              <div className="small muted hint">
-                Dra pallar från kajen upp på flaket – och tillbaka för att lossa. Tryck på en pall för verktyg, dubbeltryck för att rotera.
-              </div>
-            )}
-            <DockBar vehicle={vehicle} items={scenario.items} onSetItems={setItems} />
-          </section>
+          )}
+        </div>
 
-          <aside className="side">
-            <MissionCard
-              analysis={analysis}
-              remedy={stale || preview ? null : remedy}
-              unload={unload}
-              onApplyShift={(shift, text) => setItems(applyShift(scenario.items, shift), text)}
+        {mission && mState && game.kind === 'mission' && (
+          <aside className="hud-left">
+            <MissionHud
+              mission={mission}
+              index={missionIndex}
+              state={mState}
+              seconds={seconds}
+              moves={game.moves}
+              hints={game.hints}
+              onFinish={finishMission}
+              onRestart={() => startMission(mission.id)}
             />
-
-            <Section id="axles" title="Axeltryck i detalj" summary="band, marginal, vänster/höger">
-              <AxleGauges analysis={analysis} vehicle={vehicle} />
-              {liftInfo.map((l) => (
-                <div key={l.id} className="small muted" style={{ marginTop: 6 }}>
-                  Om {l.id} {l.lifting ? 'lyfts' : 'sänks'}:{' '}
-                  {l.delta
-                    .filter((d) => Math.abs(d.d) > 0.5)
-                    .map((d) => `${d.id} ${d.d > 0 ? '+' : '−'}${kgs(Math.abs(d.d))}`)
-                    .join(', ')}
-                  {l.legal === 'over' ? ' → ÖVERLAST' : ''}
-                </div>
-              ))}
-            </Section>
-            <Section id="unload" title="Lossningsförlopp" summary={unload ? `${unload.steps.length - 1} stopp` : 'inga stopp'}>
-              <UnloadingPanel
-                vehicle={vehicle}
-                plan={unload}
-                onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
-              />
-            </Section>
-            <Section id="cargo" title="Godslista och snabbåtgärder" summary={`${scenario.items.length} kollin`}>
-              <CargoPanel
-                vehicle={vehicle}
-                items={scenario.items}
-                selectedId={hist.selectedId}
-                onSelect={(id) => dispatch({ type: 'select', id })}
-                onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
-                onAdd={(item) => dispatch({ type: 'addItem', item })}
-                onRemove={(id) => dispatch({ type: 'removeItem', id })}
-                onSetItems={setItems}
-              />
-            </Section>
-            <Section id="kpi" title="Nyckeltal" summary="tyngdpunkt, fördelning, kapacitet">
-              <Kpis analysis={analysis} vehicle={vehicle} />
-            </Section>
-            <Section id="checks" title="Alla kontroller och källor" summary="juridiskt, tekniskt, vägledande">
-              {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
-            </Section>
-            <Section id="dyn" title="Broms och lutning (förberett)" summary="ej validerat">
-              <div className="grid2">
-                <label className="field">
-                  <span>Lutning (%), + = uppför</span>
-                  <input type="number" value={qs.gradePct} onChange={(e) => setQs({ ...qs, gradePct: +e.target.value || 0 })} />
-                </label>
-                <label className="field">
-                  <span>Acceleration (m/s²), − = broms</span>
-                  <input type="number" step={0.5} value={qs.ax} onChange={(e) => setQs({ ...qs, ax: +e.target.value || 0 })} />
-                </label>
-              </div>
-              {dynamic && (
-                <div className="small num" style={{ marginTop: 6 }}>
-                  {dynamic.axles
-                    .filter((a) => !a.lifted)
-                    .map((a) => `${a.id} ${kgs(a.load)} (${a.load - (analysis.axles.find((x) => x.id === a.id)?.load ?? 0) >= 0 ? '+' : ''}${Math.round(a.load - (analysis.axles.find((x) => x.id === a.id)?.load ?? 0))})`)
-                    .join(' · ')}
-                  <div className="muted">
-                    Beror på tyngdpunktshöjder som är antagna (golvhöjd, tomviktens TP-höjd). Endast för överslag – juridiska
-                    gränser gäller statisk last.
-                  </div>
-                </div>
-              )}
-            </Section>
           </aside>
-        </main>
+        )}
+
+        <aside className={`hud-right ${sideOpen ? 'open' : 'closed'}`}>
+          <button className="btn side-toggle" onClick={() => setSideOpen(!sideOpen)} title="Detaljpanel (D)" aria-expanded={sideOpen}>
+            {sideOpen ? 'Dölj ▸' : '◂ Detaljer'}
+          </button>
+          {sideOpen && (
+            <div className="side-scroll">
+              <MissionCard
+                analysis={analysis}
+                remedy={stale || preview ? null : remedy}
+                unload={unload}
+                onApplyShift={(shift, text) => {
+                  setItems(applyShift(scenario.items, shift), text);
+                  if (inMission) {
+                    countHint();
+                    setNotice(`${text} Hjälp: −100 p.`);
+                  }
+                }}
+              />
+              <Section id="axles" title="Axeltryck i detalj" summary="band, marginal, vänster/höger">
+                <AxleGauges analysis={analysis} vehicle={vehicle} />
+                {liftInfo.map((l) => (
+                  <div key={l.id} className="small muted" style={{ marginTop: 6 }}>
+                    Om {l.id} {l.lifting ? 'lyfts' : 'sänks'}:{' '}
+                    {l.delta
+                      .filter((d) => Math.abs(d.d) > 0.5)
+                      .map((d) => `${d.id} ${d.d > 0 ? '+' : '−'}${kgs(Math.abs(d.d))}`)
+                      .join(', ')}
+                    {l.legal === 'over' ? ' → ÖVERLAST' : ''}
+                  </div>
+                ))}
+              </Section>
+              <Section id="unload" title="Lossningsförlopp" summary={unload ? `${unload.steps.length - 1} stopp` : 'inga stopp'}>
+                <UnloadingPanel
+                  vehicle={vehicle}
+                  plan={unload}
+                  onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
+                />
+              </Section>
+              {!inMission && (
+                <Section id="cargo" title="Godslista och snabbåtgärder" summary={`${scenario.items.length} kollin`}>
+                  <CargoPanel
+                    vehicle={vehicle}
+                    items={scenario.items}
+                    selectedId={hist.selectedId}
+                    onSelect={(id) => dispatch({ type: 'select', id })}
+                    onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
+                    onAdd={(item) => dispatch({ type: 'addItem', item })}
+                    onRemove={(id) => dispatch({ type: 'removeItem', id })}
+                    onSetItems={setItems}
+                  />
+                </Section>
+              )}
+              <Section id="kpi" title="Nyckeltal" summary="tyngdpunkt, fördelning, kapacitet">
+                <Kpis analysis={analysis} vehicle={vehicle} />
+              </Section>
+              <Section id="checks" title="Alla kontroller och källor" summary="juridiskt, tekniskt, vägledande">
+                {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
+              </Section>
+              {!inMission && (
+                <Section id="dyn" title="Broms och lutning (förberett)" summary="ej validerat">
+                  <div className="grid2">
+                    <label className="field">
+                      <span>Lutning (%), + = uppför</span>
+                      <input type="number" value={qs.gradePct} onChange={(e) => setQs({ ...qs, gradePct: +e.target.value || 0 })} />
+                    </label>
+                    <label className="field">
+                      <span>Acceleration (m/s²), − = broms</span>
+                      <input type="number" step={0.5} value={qs.ax} onChange={(e) => setQs({ ...qs, ax: +e.target.value || 0 })} />
+                    </label>
+                  </div>
+                  {dynamic && (
+                    <div className="small num" style={{ marginTop: 6 }}>
+                      {dynamic.axles
+                        .filter((a) => !a.lifted)
+                        .map((a) => {
+                          const d = a.load - (analysis.axles.find((x) => x.id === a.id)?.load ?? 0);
+                          return `${a.id} ${kgs(a.load)} (${d >= 0 ? '+' : ''}${Math.round(d)})`;
+                        })
+                        .join(' · ')}
+                      <div className="muted">
+                        Beror på tyngdpunktshöjder som är antagna (golvhöjd, tomviktens TP-höjd). Endast för överslag – juridiska gränser gäller
+                        statisk last.
+                      </div>
+                    </div>
+                  )}
+                </Section>
+              )}
+              <div className="small muted disclaimer">
+                Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter.
+              </div>
+            </div>
+          )}
+        </aside>
+
+        <div className="hud-cams" ref={setCamSlot} />
+        <div className="hud-bottom">
+          {ended ? null : selected && selected.loaded ? (
+            <SelectionBar
+              key={selected.id}
+              vehicle={vehicle}
+              items={scenario.items}
+              item={selected}
+              locked={inMission}
+              onUpdate={(id, patch) => update(id, patch, patch.loaded === false || patch.rotated !== undefined)}
+              onAdd={(item) => dispatch({ type: 'addItem', item })}
+              onRemove={(id) => dispatch({ type: 'removeItem', id })}
+              onClose={() => dispatch({ type: 'select', id: null })}
+            />
+          ) : selected && !selected.loaded ? (
+            <DockSelection
+              key={selected.id}
+              item={selected}
+              locked={inMission}
+              onBest={() => bestFor(selected)}
+              onFront={() => frontFor(selected)}
+              onMass={(kg) => dispatch({ type: 'updateItem', id: selected.id, patch: { mass: Math.max(0, Math.round(kg)) } })}
+              onRemove={() => dispatch({ type: 'removeItem', id: selected.id })}
+              onClose={() => dispatch({ type: 'select', id: null })}
+            />
+          ) : (
+            <div className="hintbar small">
+              <span>
+                <kbd>Vänsterklick</kbd> dra pall · <kbd>Dubbelklick</kbd> rotera · <kbd>Höger</kbd> panorera · <kbd>Hjul</kbd> zooma ·{' '}
+                <kbd>Tab</kbd> nästa pall på kajen
+                {inMission ? (
+                  <>
+                    {' '}
+                    · <kbd>Enter</kbd> kör iväg
+                  </>
+                ) : null}
+              </span>
+            </div>
+          )}
+          {!inMission && <DockBar vehicle={vehicle} items={scenario.items} onSetItems={setItems} />}
+        </div>
+      </div>
+
+      {menu === 'start' && (
+        <Overlay title="Meny" wide onClose={() => setMenu(null)}>
+          <MissionSelect records={records} onStart={startMission} onFree={toFree} />
+        </Overlay>
       )}
-      {tab === 'opt' && (
-        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
+      {menu === 'result' && mission && game.kind === 'mission' && game.score && (
+        <Overlay title={`Uppdrag klart: ${mission.title}`}>
+          <ResultDialog
+            mission={mission}
+            score={game.score}
+            record={records[mission.id]}
+            seconds={game.elapsed / 1000}
+            moves={game.moves}
+            margin={mState?.margin ?? null}
+            hasNext={missionIndex < MISSIONS.length - 1}
+            onNext={() => startMission(MISSIONS[missionIndex + 1]!.id)}
+            onRetry={() => startMission(mission.id)}
+            onMenu={() => setMenu('start')}
+          />
+        </Overlay>
+      )}
+      {menu === 'opt' && (
+        <Overlay title="Lastplaner" wide onClose={() => setMenu(null)}>
           <OptimizerPanel
             vehicle={vehicle}
             items={scenario.items}
@@ -559,47 +770,48 @@ export function App() {
             lifted={scenario.liftedAxles}
             onApply={(it) => {
               dispatch({ type: 'setItems', items: it });
-              setTab('plan');
+              setMenu(null);
             }}
           />
-        </div>
+        </Overlay>
       )}
-      {tab === 'veh' && (
-        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
-          <VehiclePanel
-            vehicle={vehicle}
-            onChange={updateVehicle}
-            onImport={(p) => {
-              const exists = vehicles.some((v) => v.id === p.id);
-              const next = exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p];
-              setVehicles(next);
-              writeJson(KEYS.vehicles, next);
-            }}
-            onReset={() => {
-              const b = BUILTIN_PROFILES.find((x) => x.id === vehicle.id);
-              if (b) updateVehicle(cloneProfile(b));
-            }}
-          />
-          <CalibrationPanel
-            vehicle={vehicle}
-            items={scenario.items}
-            lifted={scenario.liftedAxles}
-            measurements={measurements}
-            onAddMeasurement={(m) => setMeasurements([...measurements, m])}
-            onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
-            onApplyProfile={updateVehicle}
-          />
-        </div>
+      {menu === 'veh' && (
+        <Overlay title="Fordon & vägning" wide onClose={() => setMenu(null)}>
+          <div className="col">
+            <VehiclePanel
+              vehicle={vehicle}
+              onChange={updateVehicle}
+              onImport={(p) => {
+                const exists = vehicles.some((v) => v.id === p.id);
+                const next = exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p];
+                setVehicles(next);
+                writeJson(KEYS.vehicles, next);
+              }}
+              onReset={() => {
+                const b = BUILTIN_PROFILES.find((x) => x.id === vehicle.id);
+                if (b) updateVehicle(cloneProfile(b));
+              }}
+            />
+            <CalibrationPanel
+              vehicle={vehicle}
+              items={scenario.items}
+              lifted={scenario.liftedAxles}
+              measurements={measurements}
+              onAddMeasurement={(m) => setMeasurements([...measurements, m])}
+              onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
+              onApplyProfile={updateVehicle}
+            />
+          </div>
+        </Overlay>
       )}
-      {tab === 'info' && (
-        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
-          <InfoPanel />
-        </div>
+      {menu === 'info' && (
+        <Overlay title="Hjälp och information" wide onClose={() => setMenu(null)}>
+          <div className="col">
+            <ControlsHelp />
+            <InfoPanel />
+          </div>
+        </Overlay>
       )}
-      <footer className="footer">
-        Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter. Se Fordon & vägning för
-        vilka uppgifter som är verifierade, uppmätta eller antagna.
-      </footer>
     </div>
   );
 }

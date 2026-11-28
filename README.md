@@ -2,15 +2,30 @@
 
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
-Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
-lastbilar. Version **0.8.0** har standardfordonet **CMO123** (Volvo FM 62TR 6×2) med 18 EUR-pallar, och även EAO533 (Scania R520 6×2*4).
+Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
+Version **0.9.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord. Den har sex uppdrag med poäng och
+stjärnor, och ett fritt läge med alla planeringsverktyg. Standardfordonet är **CMO123** (Volvo FM 62TR 6×2).
+EAO533 (Scania R520 6×2*4) finns också.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och
 > EAO533 är kontrollerade mot Transportstyrelsen, men boggins fördelning och flera mått är uppskattade eller antagna
 > (se docs/FORDON_CMO123.md och docs/FORDON_EAO533.md). Viktreglerna är
 > verifierade mot Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052. Se [docs/REGLER.md](docs/REGLER.md).
 
-## Starta
+## Spela på Windows
+
+Ladda ned från **Releases** (eller från senaste körningen av arbetsflödet *Windows-app* under Actions):
+
+* `Lastsimulator-0.9.0-portabel.exe`: dubbelklicka, ingen installation.
+* `Lastsimulator-0.9.0-installation.exe`: installerar med genväg på skrivbordet och i Start-menyn.
+
+Programmet är inte kodsignerat. Windows SmartScreen kan därför visa "Windows skyddade datorn". Välj
+**Mer information → Kör ändå**. Allt körs lokalt utan nät. Sparade scenarier och resultat ligger i
+`%APPDATA%\Lastsimulator`. Se [docs/WINDOWS.md](docs/WINDOWS.md).
+
+Det går också att öppna `dist-single/lastsimulator.html` direkt i Edge eller Chrome (bygg med `npm run build:single`).
+
+## Utveckla
 
 Krav: Node.js ≥ 20 och Git.
 
@@ -30,36 +45,44 @@ hemskärmen" på Android eller iPad) och fungerar sedan utan nät.
 
 ## Användning
 
-1. **Lasta:** dra pallar från **lastkajen** upp på flaket, och tillbaka för att lossa. Sidovyn visar axeltrycken vid
-   hjulen och uppdragskortet ger beskedet (✔ / ! / ✖) och en åtgärd. Detaljer finns i de utfällbara sektionerna.
-   Tryck på en pall på kajen och välj **★ Bästa plats** så placeras den där marginalen blir störst.
-   **Dubbeltryck** roterar en pall, och **Delete** lossar den markerade pallen.
-   Knappen **2D/3D** byter till en **3D-vy** med samma dra-och-släpp, axeltryck vid hjulen och flera
-   kameravinklar. Se [docs/SPEL_3D.md](docs/SPEL_3D.md).
-   Raden överst visar alltid axeltryck, boggitryck och bruttovikt mot gräns. Dra pallar i vyn
-   ovanifrån med mus eller finger. Markera en pall för att finjustera den med pilknappar (1, 5 eller 10 cm) eller
-   piltangenter (Shift ger 10 cm), ändra vikten ±50 kg, rotera, kopiera, lossa eller ta bort den. Positionen fästs på 1 cm, och en magnet på
-   3 cm drar pallen mot väggar och grannar. Om placeringen ger kollision eller hamnar utanför flaket ångras den.
-   Markera en pall för att ändra vikt, mått, tyngdpunktshöjd eller position i cm, rotera den 90° (knapp eller
-   tangenten R), lasta och lossa den, eller kopiera och ta bort den. Axeltryck, tyngdpunkter, gränser och marginaler
-   uppdateras medan du drar.
-   Under vyn visas **ledig lastkapacitet längs flaket**: hur många kg till som ryms på varje position och vilken
-   gräns som begränsar. Tryck eller dra i diagrammet för att läsa av, eller öppna tabellvyn.
-   Under **Gods → Snabbåtgärder** kan du fylla flaket med N pallar, sätta samma vikt på alla, fördela totalvikten
-   från följesedeln eller numrera lossningsstopp. **Lossningsförlopp** visar axeltrycken efter varje stopp.
-   Om en gräns överskrids visar **Status** ett åtgärdsförslag ("flytta hela lasten 59–112 cm bakåt") med en knapp
-   som gör det. Det går att ångra.
-2. **Stödaxel:** knappen "A3 nedsänkt/upplyft" i toppraden. Under axeltrycken visas hur mycket last som flyttas
-   vid lyft.
-3. **Bärighetsklass:** BK1–BK4 i toppraden.
-4. **Ångra/gör om:** knapparna eller Ctrl+Z / Ctrl+Y. **Spara/Öppna:** scenarier sparas i webbläsaren och kan
-   exporteras och importeras som JSON.
-5. **Optimering:** beräknar alternativa lastplaner och förklarar för- och nackdelar. "Använd denna plan" går att
-   ångra.
-6. **Kalibrering:** mata in vågmätningar (tom eller med aktuell last). Fliken visar avvikelse i kg och %,
-   föreslår tomvikter och boggiandel, och uppdaterar profilen när du godkänner förslaget.
-7. **Fordon:** redigera parametrar som tekniska axeltryck, dubbelmontage/luftfjädring och mått, se varje uppgifts
-   ursprung, och exportera eller importera profiler.
+Spelet visar lastbilen vid en lastkaj i 3D. Kajen ligger i flakhöjd, så pallarna flyttas vågrätt mellan kaj och flak.
+
+* **Mus:** dra en pall med vänster knapp. Släpp den på flaket eller tillbaka på kajen. Dubbelklick roterar pallen.
+  Vänster knapp i tomrum roterar kameran, höger knapp panorerar och hjulet zoomar.
+* **Tangentbord:**
+
+  | Tangent | Funktion |
+  | --- | --- |
+  | 1–4 | Kameravinkel |
+  | Q / E | Rotera kameran |
+  | Piltangenter | Finjustera vald pall |
+  | R | Rotera vald pall |
+  | Delete | Lossa vald pall |
+  | Tab | Välj nästa pall på kajen |
+  | F / B | Ställ pallen längst fram / på bästa plats |
+  | Enter | Kör iväg |
+  | Ctrl+Z / Ctrl+Y | Ångra / gör om |
+  | D | Visa eller dölj detaljpanelen |
+  | F1 | Hjälp |
+  | F11 | Helskärm |
+  | Esc | Meny |
+
+* **Medan du drar en pall** färgas golvet. Grönt betyder att pallens mitt kan stå där utan att någon känd gräns
+  överskrids, rött att den inte kan det. Lila betyder att det inte kan fastställas.
+* **Den orange kulan** är lastens tyngdpunkt. **Siffrorna vid hjulen** är axeltrycken mot styrande gräns.
+  Vikten står på varje pall. Flakets sviktning är överdriven för att synas och är inte beräknad.
+* **Uppdrag:** sex nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, följa
+  lossningsordningen eller uppfylla BK2. Tryck **Kör iväg** när du är klar. Poängen räknas från marginal, tid och
+  antal drag. Hjälp, som ★ Bästa plats eller ett åtgärdsförslag, kostar poäng. Uppdragen använder alltid den
+  inbyggda fordonsprofilen. Se [docs/SPEL_3D.md](docs/SPEL_3D.md).
+* **Fritt läge** har allt från planeringsverktyget:
+  * egna pallar och vikter på kajen
+  * Planer (optimering)
+  * Fordon & vägning (kalibrering och egna profiler)
+  * spara, öppna, exportera och importera
+  * lossningsförlopp
+  * stödaxel och bärighetsklass
+  * detaljpanelen med alla kontroller och källor
 
 ### Färger
 
@@ -75,11 +98,13 @@ src/
   vehicles/      Fordonsdatabas: schema, profiler (profiles/EAO533.ts), adapter → fysik, register
   cargo/         Godsmodell, palltyper, kollisionskontroll, scenarier
   optimizer/     Lastplaneringsalgoritm
+  game/          Uppdrag, mål och poäng (ren logik, testad)
   calibration/   Mätningar, jämförelse, parameterförslag
   analysis.ts    Kopplar gods → fysik → osäkerhet → regler (enda kopplingspunkten)
   state/         Reducer med ångra/gör om, lagring
-  ui/            React + SVG
-tests/           Vitest: fysik, regler, gods, optimering, kalibrering, tillstånd
+  ui/            React-HUD och menyer; ui/three/Scene3D.tsx är 3D-scenen (three.js)
+tests/           Vitest: fysik, regler, gods, optimering, kalibrering, tillstånd, uppdrag
+desktop/         Windows-app (Electron) som laddar enfilsbygget
 docs/            FYSIK.md, REGLER.md, FORDON_EAO533.md, TESTRESULTAT.md
 ```
 
@@ -88,8 +113,13 @@ ingenting från övriga moduler. För att lägga till ett fordon (till exempel C
 `src/vehicles/profiles/` och registrerar den i `registry.ts`, eller importerar profilen som JSON i gränssnittet.
 Fysikmotorn behöver inte ändras.
 
-Val av teknik: React 18 + TypeScript (strict) + SVG för skalenliga, pekvänliga vyer och three.js för 3D-läget (laddas vid behov). Vite bygger och
-vite-plugin-pwa (Workbox) ger offlinestöd. Vitest kör testerna.
+Teknik:
+
+* React 18 och TypeScript (strict) för HUD och menyer.
+* three.js för 3D-scenen.
+* Vite bygger. vite-plugin-pwa ger offlinestöd i webbversionen.
+* Vitest kör testerna.
+* Electron 33 paketerar Windows-appen. Arbetsflödet `.github/workflows/windows.yml` bygger den på `windows-latest`.
 
 ## Dokumentation
 
@@ -97,6 +127,7 @@ vite-plugin-pwa (Workbox) ger offlinestöd. Vitest kör testerna.
 * [docs/REGLER.md](docs/REGLER.md): implementerade regler, källor och verifieringsstatus
 * [docs/FORDON_CMO123.md](docs/FORDON_CMO123.md): CMO123, vägningar, härledning och antaganden
 * [docs/FORDON_EAO533.md](docs/FORDON_EAO533.md): fordonsparametrar, proveniens och mätplan
-* [docs/SPEL_3D.md](docs/SPEL_3D.md): 3D-läget och spelplanen
+* [docs/SPEL_3D.md](docs/SPEL_3D.md): spelet, uppdragen, poängen och planen framåt
+* [docs/WINDOWS.md](docs/WINDOWS.md): Windows-appen, installation och bygge
 * [docs/TESTRESULTAT.md](docs/TESTRESULTAT.md): testöversikt
 * [CHANGELOG.md](CHANGELOG.md): versionshistorik

@@ -1,0 +1,51 @@
+name: Windows-app
+# Bygger Lastsimulator för Windows (Electron): en portabel .exe (ingen installation) och ett
+# installationsprogram. Vid tagg v* publiceras båda som en GitHub-release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run desktop:prepare
+      - name: Bygg Windows-app
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lastsimulator-Windows
+          path: |
+            desktop/release/*.exe
+          retention-days: 30
+      - name: Publicera release (endast tagg)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: desktop/release/*.exe
+          body: |
+            Lastsimulator för Windows.
+
+            * **Lastsimulator-…-portabel.exe** – starta direkt, ingen installation.
+            * **Lastsimulator-…-installation.exe** – installerar med genväg på skrivbordet och i Start-menyn.
+
+            Programmet är inte kodsignerat. Windows SmartScreen kan därför visa "Windows skyddade datorn":
+            välj **Mer information → Kör ändå**.
+
+            Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter.

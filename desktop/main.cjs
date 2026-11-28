@@ -1,0 +1,71 @@
+/**
+ * Lastsimulator för Windows (Electron). Laddar spelets fristående HTML-fil (app/index.html) i ett eget
+ * fönster. Inga nätverksanrop behövs; sparade scenarier och resultat ligger i appens egen lagring
+ * (%APPDATA%\Lastsimulator).
+ */
+const { app, BrowserWindow, Menu, shell } = require('electron');
+const path = require('node:path');
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  let win = null;
+
+  const createWindow = () => {
+    win = new BrowserWindow({
+      width: 1600,
+      height: 900,
+      minWidth: 1100,
+      minHeight: 680,
+      show: false,
+      backgroundColor: '#0b1119',
+      title: 'Lastsimulator',
+      icon: path.join(__dirname, 'icon.png'),
+      autoHideMenuBar: true,
+      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    win.once('ready-to-show', () => {
+      win.maximize();
+      win.show();
+    });
+    // Länkar till webben öppnas i standardwebbläsaren, aldrig i spelfönstret.
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    win.webContents.on('will-navigate', (e, url) => {
+      if (!url.startsWith('file:')) {
+        e.preventDefault();
+        if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+      }
+    });
+    void win.loadFile(path.join(__dirname, 'app', 'index.html'));
+  };
+
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { label: 'Arkiv', submenu: [{ role: 'quit', label: 'Avsluta' }] },
+      {
+        label: 'Visa',
+        submenu: [
+          { role: 'togglefullscreen', label: 'Helskärm' },
+          { type: 'separator' },
+          { role: 'zoomIn', label: 'Större text' },
+          { role: 'zoomOut', label: 'Mindre text' },
+          { role: 'resetZoom', label: 'Normal storlek' },
+          { type: 'separator' },
+          { role: 'reload', label: 'Ladda om' },
+        ],
+      },
+    ]),
+  );
+
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+  app.whenReady().then(createWindow);
+  app.on('window-all-closed', () => app.quit());
+}

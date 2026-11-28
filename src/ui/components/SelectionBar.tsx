@@ -10,8 +10,10 @@ const STEPS = [0.01, 0.05, 0.1] as const;
  * Pekvänlig verktygsrad för valt kolli, direkt under vyn ovanifrån:
  * finjustering i 1/5/10 cm, vikt, rotation, lossa, kopiera, ta bort.
  */
-export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, onClose }: {
+export function SelectionBar({ vehicle, items, item, locked = false, onUpdate, onAdd, onRemove, onClose }: {
   vehicle: VehicleProfile;
+  /** Uppdragsläge: bara flytta, rotera och lossa (godset får inte ändras) */
+  locked?: boolean;
   items: CargoItem[];
   item: CargoItem;
   onUpdate: (id: string, patch: Partial<CargoItem>) => void;
@@ -38,7 +40,7 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
       <div className="selhead">
         <strong>{item.name}</strong>
         <span className="muted small num">
-          {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
+          {Math.round(item.mass)} kg · {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
           {item.rotated ? ' · roterad' : ''}
         </span>
         <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">
@@ -67,6 +69,7 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
             </button>
           ))}
         </div>
+        {!locked && (
         <div className="massctl" role="group" aria-label="Vikt">
           <button className="btn" onClick={() => setMass(item.mass - 50)} aria-label="Minska vikt 50 kg">
             −50
@@ -93,6 +96,8 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
             +50
           </button>
         </div>
+        )}
+        {!locked && (
         <div className="massctl" role="group" aria-label="Lossningsstopp">
           <span className="muted small">Stopp</span>
           <button className="btn" onClick={() => setStop((item.stop ?? 0) - 1)} disabled={!item.stop} aria-label="Tidigare stopp">
@@ -105,6 +110,7 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
             +
           </button>
         </div>
+        )}
         <div className="row">
           <button
             className="btn"
@@ -114,8 +120,9 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
               else setMsg('Ingen plats för det roterade kollit.');
             }}
           >
-            ⟳ 90°
+            ⟳ 90° <kbd>R</kbd>
           </button>
+          {!locked && (
           <button
             className="btn"
             onClick={() => {
@@ -127,10 +134,11 @@ export function SelectionBar({ vehicle, items, item, onUpdate, onAdd, onRemove, 
           >
             Kopiera
           </button>
-          <button className="btn" onClick={() => onUpdate(item.id, { loaded: false })}>
+          )}
+          <button className="btn" onClick={() => onUpdate(item.id, { loaded: false })} title="Delete">
             Lossa
           </button>
-          {!confirmDelete ? (
+          {locked ? null : !confirmDelete ? (
             <button className="btn danger" onClick={() => setConfirmDelete(true)}>
               Ta bort
             </button>

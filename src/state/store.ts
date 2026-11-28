@@ -25,6 +25,8 @@ export type Action =
   | { type: 'toggleLift'; axleId: string }
   | { type: 'setName'; name: string }
   | { type: 'load'; scenario: Scenario }
+  /** Ladda utan ångrahistorik (byte mellan uppdrag och fritt läge) */
+  | { type: 'reset'; scenario: Scenario }
   | { type: 'undo' }
   | { type: 'redo' };
 
@@ -68,6 +70,8 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       return commit(h, { ...s, name: a.name });
     case 'load':
       return { past: [...h.past, h.present].slice(-HISTORY_LIMIT), present: a.scenario, future: [], selectedId: null };
+    case 'reset':
+      return initHistory(a.scenario);
     case 'undo': {
       const prev = h.past[h.past.length - 1];
       if (!prev) return h;
@@ -88,6 +92,7 @@ export const KEYS = {
   vehicles: 'stls.vehicles.v1',
   measurements: 'stls.measurements.v1',
   defaultVehicle: 'stls.defaultVehicle.v1',
+  missions: 'stls.missions.v1',
 };
 
 export function readJson<T>(key: string, fallback: T): T {

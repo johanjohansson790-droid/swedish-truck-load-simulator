@@ -1,0 +1,172 @@
+/**
+ * Uppdrag och poäng. Lösbarheten kontrolleras med samma fysikmotor och regelverk som spelet använder.
+ * Poängen jämförs med handräknade värden enligt formeln i src/game/missions.ts.
+ */
+import { describe, expect, it } from 'vitest';
+import { analyze } from '../src/analysis';
+import { MISSIONS, missionItems, missionScenario, missionState, recordResult, scoreMission, type Mission } from '../src/game/missions';
+import type { CargoItem } from '../src/cargo/types';
+import { generateCandidates } from '../src/optimizer/optimize';
+import { unloadingPlan } from '../src/unloading';
+import { CMO123 } from '../src/vehicles/profiles/CMO123';
+
+const mission = (id: string) => MISSIONS.find((m) => m.id === id)!;
+const stateOf = (m: Mission, items: CargoItem[]) => {
+  const o = { roadClass: m.roadClass, lifted: m.lifted };
+  return missionState(m, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o));
+};
+/** Lägg kollin i rader om 3 (längsgående EUR-pallar) bakifrån i given ordning, med start på rad `row0`. */
+const rows = (items: CargoItem[], row0 = 0): CargoItem[] =>
+  items.map((it, k) => ({ ...it, loaded: true, u: (row0 + Math.floor(k / 3)) * 1.2, v: 0.025 + (k % 3) * 0.8 }));
+
+describe('Uppdrag – data', () => {
+  it('id:n är unika, alla kollin börjar på kajen med deterministiska id:n', () => {
+    expect(new Set(MISSIONS.map((m) => m.id)).size).toBe(MISSIONS.length);
+    for (const m of MISSIONS) {
+      const s = missionScenario(m);
+      expect(s.vehicleId).toBe('CMO123');
+      expect(s.items.every((i) => !i.loaded)).toBe(true);
+      expect(s.items.length).toBe(m.cargo.reduce((a, c) => a + c.count, 0));
+      expect(missionItems(m).map((i) => i.id)).toEqual(s.items.map((i) => i.id));
+    }
+  });
+
+  it('varje uppdrag går att klara (lösning finns bland optimerarens kandidater)', () => {
+    for (const m of MISSIONS) {
+      const all = missionItems(m);
+      const subsets: CargoItem[][] = [];
+      if (m.goals.minPayload_kg) {
+        const heavy = all.filter((i) => i.name.startsWith('Tung'));
+        const light = all.filter((i) => i.name.startsWith('Lätt'));
+        for (let h = heavy.length; h >= 0; h--)
+          for (let l = light.length; l >= 0; l--) {
+            const s = [...heavy.slice(0, h), ...light.slice(0, l)];
+            if (s.reduce((a, i) => a + i.mass, 0) >= m.goals.minPayload_kg) subsets.push(s);
+          }
+      } else subsets.push(all);
+      let found = false;
+      for (const s of subsets) {
+        const ids = new Set(s.map((i) => i.id));
+        const items = all.map((i) => ({ ...i, loaded: ids.has(i.id) }));
+        for (const c of generateCandidates({ vehicle: CMO123, items, roadClass: m.roadClass, lifted: m.lifted }))
+          if (stateOf(m, c.items).passed) {
+            found = true;
+            break;
+          }
+        if (found) break;
+      }
+      expect(found, `${m.id} ${m.title}`).toBe(true);
+    }
+  }, 60000);
+});
+
+describe('Uppdrag – mål', () => {
+  it('Fullt flak: tunga pallar längst bak ger överlast, längst fram klarar uppdraget', () => {
+    const m = mission('m5');
+    const all = missionItems(m);
+    const heavy = all.filter((i) => i.mass === 1100);
+    const light = all.filter((i) => i.mass === 500);
+    const bad = stateOf(m, rows([...light, ...heavy]));
+    expect(bad.passed).toBe(false);
+    expect(bad.objectives.find((o) => o.id === 'legal')!.done).toBe(false);
+    expect(bad.objectives.find((o) => o.id === 'all')!.done).toBe(true);
+    const good = stateOf(m, rows([...heavy, ...light]));
+    expect(good.passed).toBe(true);
+    expect(good.margin!).toBeGreaterThan(0);
+  });
+
+  it('Stödaxeln uppe: lasten längst bak ger överlast på drivaxeln, längst fram klarar sig', () => {
+    const m = mission('m2');
+    const all = missionItems(m);
+    expect(stateOf(m, rows(all, 0)).passed).toBe(true);
+    expect(stateOf(m, rows(all, 4)).passed).toBe(false);
+  });
+
+  it('Två stopp: stopp 1 längst fram bryter lossningsordningen', () => {
+    const m = mission('m4');
+    const all = missionItems(m);
+    const s1 = all.filter((i) => i.stop === 1);
+    const s2 = all.filter((i) => i.stop === 2);
+    const wrong = stateOf(m, rows([...s1, ...s2]));
+    expect(wrong.objectives.find((o) => o.id === 'order')!.done).toBe(false);
+    expect(wrong.passed).toBe(false);
+    const right = stateOf(m, rows([...s2, ...s1]));
+    expect(right.objectives.find((o) => o.id === 'order')!.done).toBe(true);
+  });
+
+  it('Tungt och lätt: marginalmålet räknas mot minsta marginal till någon känd gräns', () => {
+    const m = mission('m3');
+    const st = stateOf(m, rows(missionItems(m)));
+    const marginGoal = st.objectives.find((o) => o.id === 'margin')!;
+    expect(marginGoal.done).toBe(st.margin! >= 0.08 && st.objectives.find((o) => o.id === 'legal')!.done);
+  });
+
+  it('BK2: för lite last ger inte godkänt även om allt är lagligt', () => {
+    const m = mission('m6');
+    const all = missionItems(m);
+    const items = rows(all.slice(0, 3)).concat(all.slice(3));
+    const st = stateOf(m, items);
+    expect(st.objectives.find((o) => o.id === 'legal')!.done).toBe(true);
+    expect(st.objectives.find((o) => o.id === 'payload')!.done).toBe(false);
+    expect(st.passed).toBe(false);
+  });
+
+  it('laglighet som inte kan fastställas ger aldrig godkänt', () => {
+    const m = mission('m1');
+    const items = rows(missionItems(m));
+    const a = analyze(CMO123, items, { roadClass: 'BK1', lifted: [], samples: 0 });
+    const ind = { ...a, evaluation: { ...a.evaluation!, legal: 'indeterminate' as const } };
+    const st = missionState(m, items, ind, null);
+    expect(st.passed).toBe(false);
+    expect(st.objectives.find((o) => o.id === 'legal')!.detail).toMatch(/kan inte fastställas/);
+  });
+
+  it('tom lastbil klarar inte "ingen överlast"-målet (inget lastat)', () => {
+    const m = mission('m1');
+    expect(stateOf(m, missionItems(m)).passed).toBe(false);
+  });
+});
+
+describe('Poäng', () => {
+  const m1 = mission('m1'); // ref 90 s, 8 drag
+
+  it('handräknat: marginal 12,34 %, 60 s, 10 drag, ingen hjälp → 980 p, 3 stjärnor', () => {
+    // marginal 12,34 · 30 = 370 → tak 300; tid ≤ 90 s → 200; drag (10 − 8) · 10 = −20
+    const s = scoreMission(m1, { passed: true, margin: 0.1234, seconds: 60, moves: 10, hints: 0 });
+    expect(s.total).toBe(980);
+    expect(s.stars).toBe(3);
+  });
+
+  it('handräknat: marginal 5 %, 180 s, 8 drag, 1 hjälp → 650 p, 1 stjärna', () => {
+    // 500 + 5 · 30 = 150 + tid 200 · (1 − 90/180) = 100 − 100 = 650
+    const s = scoreMission(m1, { passed: true, margin: 0.05, seconds: 180, moves: 8, hints: 1 });
+    expect(s.total).toBe(650);
+    expect(s.stars).toBe(1);
+  });
+
+  it('tidspoäng är 0 vid tre gånger referenstiden, dragavdraget har tak', () => {
+    const s = scoreMission(m1, { passed: true, margin: 0.1, seconds: 270, moves: 100, hints: 0 });
+    // 500 + 300 + 0 − 150 = 650
+    expect(s.parts.find((p) => p.label === 'Tid')!.points).toBe(0);
+    expect(s.total).toBe(650);
+  });
+
+  it('två stjärnor från 750 p', () => {
+    // 500 + 2 % · 30 = 60 + 200 = 760
+    expect(scoreMission(m1, { passed: true, margin: 0.02, seconds: 10, moves: 8, hints: 0 }).stars).toBe(2);
+  });
+
+  it('inte klarat eller okänd marginal → 0 p, 0 stjärnor; totalen blir aldrig negativ', () => {
+    expect(scoreMission(m1, { passed: false, margin: 0.2, seconds: 1, moves: 1, hints: 0 })).toMatchObject({ total: 0, stars: 0 });
+    expect(scoreMission(m1, { passed: true, margin: null, seconds: 1, moves: 1, hints: 0 })).toMatchObject({ total: 0, stars: 0 });
+    expect(scoreMission(m1, { passed: true, margin: 0, seconds: 999, moves: 99, hints: 9 }).total).toBe(0);
+  });
+
+  it('bästa resultat sparas per uppdrag', () => {
+    let r = recordResult({}, 'm1', { total: 700, stars: 1, parts: [] });
+    r = recordResult(r, 'm1', { total: 650, stars: 1, parts: [] });
+    expect(r.m1).toEqual({ best: 700, stars: 1 });
+    r = recordResult(r, 'm1', { total: 920, stars: 3, parts: [] });
+    expect(r.m1).toEqual({ best: 920, stars: 3 });
+  });
+});

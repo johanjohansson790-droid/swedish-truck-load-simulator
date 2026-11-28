@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-28, v0.8.0 (`npm test`, Vitest 2.1.9, Node 22): **630 tester, 630 godkända, 0 underkända.**
+Körning 2026-11-28, v0.9.0 (`npm test`, Vitest 2.1.9, Node 22): **645 tester, 645 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -14,6 +14,7 @@ Körning 2026-11-28, v0.8.0 (`npm test`, Vitest 2.1.9, Node 22): **630 tester, 6
 | `tests/registry.test.ts` | 2 | Migrering av sparade profiler: verifierade registeruppgifter vinner, egna inmatningar och mätningar behålls |
 | `tests/capacity-unloading.test.ts` | 18 | Lastkapacitet (handberäknade zoner: 879 kg vid framstam, 2 215 kg mitt, 2 179 kg vid bakkant; oberoende kontroll mot huvudanalysen ±3 kg), lossningsförlopp (A1 9 296 → 9 502 → 9 504 kg; överlast mitt i rundan), snabbfyllning (högsta antal per palltyp/orientering), bruttoviktens 95 %-band (±592,6 kg) |
 | `tests/remedy.test.ts` | 7 | Åtgärdsförslag mot verifierade gränser: minst 59 cm, högst 112 cm, rekommenderat 75 cm (marginal 4,649 %), 69 cm om framstammen sitter 10 cm längre fram, 59–140 cm med 19 t boggi, avlastning 1 085 kg vid för hög bruttovikt; 58 cm ger A1 8 001 kg, 59 cm 7 979 kg; systematisk osäkerhet breddar A1-bandet |
+| `tests/missions.test.ts` | 15 | Uppdrag: alla 6 lösbara (lösning bland optimerarens kandidater), tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; poäng handräknade (980 p/3★, 650 p/1★, tak för drag, aldrig negativ), rekord |
 | `tests/regulations-source.test.ts` | 9 | Varje rad i bilaga 1–4 (och släpvagnstabellen) jämförs automatiskt med den sparade författningstexten |
 
 ## Oberoende verifiering
@@ -42,6 +43,14 @@ Följande gick igenom:
 * Optimeraren utvärderade 272 kandidater och visade 4 planer.
 * 3D-läget (v0.8, Chromium med SwiftShader): pekdragning från kajen till flaket gav 0 → 1 pall på flaket,
   och HUD:en uppdaterades. Dragning tillbaka gav 1 → 0. Kameravyerna renderades.
+* v0.9 (endast 3D, 1600×900 och 1366×768, Chromium med SwiftShader):
+  * Uppdrag 1: en pall drogs med musen från kajen till flaket. Golvet visade gröna zoner under dragningen.
+    Resten lastades med Tab+F. Kör iväg gav avfärd och resultat (1 000 p, tre stjärnor).
+  * Uppdrag 4 lastades i fel ordning. Kör iväg nekades med "Stopp 1 lastat bakom stopp 2 (gods blockeras vid
+    lossning)".
+  * Fritt läge visade grundscenariot med åtgärdsförslag.
+* Windows-appen (Electron 33) startade under Xvfb och visade startmenyn med 7 kort. Den portabla .exe-filen byggdes
+  med electron-builder. Ikonen bäddades inte in, eftersom det kräver Wine på Linux.
 * Inga JavaScript-fel i konsolen.
 
 ## Saknas

@@ -1,0 +1,41 @@
+{
+  "name": "lastsimulator-desktop",
+  "productName": "Lastsimulator",
+  "version": "0.9.0",
+  "description": "Lastsimulator – 3D-spel för lastplanering och axeltryck på svenska lastbilar",
+  "author": "Lastsimulator",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "se.lastsimulator.game",
+    "productName": "Lastsimulator",
+    "copyright": "Hjälpmedel för lastplanering – ersätter inte vägning",
+    "directories": { "output": "release" },
+    "files": ["main.cjs", "icon.png", "app/**"],
+    "win": {
+      "target": [
+        { "target": "portable", "arch": ["x64"] },
+        { "target": "nsis", "arch": ["x64"] }
+      ],
+      "icon": "icon.png"
+    },
+    "portable": { "artifactName": "Lastsimulator-${version}-portabel.exe" },
+    "nsis": {
+      "artifactName": "Lastsimulator-${version}-installation.exe",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Lastsimulator"
+    }
+  }
+}

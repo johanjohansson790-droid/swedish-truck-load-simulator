@@ -1,5 +1,47 @@
 # Versionshistorik
 
+## 0.9.0 – 2026-11-28
+
+Endast 3D, uppdrag med poäng, och en Windows-app.
+
+**Spelet**
+* **Bara 3D.** Scenen fyller fönstret och HUD:en ligger ovanpå. Sidovyn, vyn ovanifrån och kapacitetsdiagrammet
+  i 2D är borttagna.
+* **Startmeny** med sex uppdrag, från lätt till svårt, och fritt läge med alla planeringsverktyg.
+* **Uppdrag:** följesedel, mål som bockas av live, klocka, antal drag och **Kör iväg** (Enter). Lastbilen kör iväg
+  och resultatet visas med poäng, 1–3 stjärnor och bästa resultat. Hjälp kostar poäng. Uppdragen använder den
+  inbyggda fordonsprofilen.
+* **Kapacitetszoner:** när en pall lyfts visar golvet var dess mitt kan stå utan att någon känd gräns överskrids.
+  Grönt betyder ja, rött nej och lila att det inte kan fastställas.
+* **Ny scen:**
+  * kaj i flakhöjd med kantlist och bryggplåtar, och ett lager i bakgrunden
+  * detaljerad lastbil
+  * vikt och lossningsstopp på varje pall, och godsfärg efter vikt
+  * lastens tyngdpunkt som en orange kula
+  * mjuk fjädring och mjuka kameraövergångar
+  * infoskylt över pallen under muspekaren
+* **PC-kontroller:**
+  * kameravinkel med 1–4, rotation med Q/E och zoom med +/−
+  * Tab väljer nästa pall på kajen, F ställer den längst fram och B på bästa plats
+  * D visar eller döljer detaljpanelen, F1 öppnar hjälpen och Esc menyn
+  * helskärmsknapp
+* **Ljudeffekter** syntetiseras med Web Audio och kan stängas av.
+
+**Windows**
+* `desktop/`: Electron-app som laddar enfilsbygget i ett eget fönster, sandlådat och helt utan nätverksanrop.
+* Arbetsflödet *Windows-app* bygger en portabel .exe och ett installationsprogram på `windows-latest`. Vid tagg
+  `v*` blir de en GitHub-release.
+* Se [docs/WINDOWS.md](docs/WINDOWS.md).
+
+**Motor och tester**
+* `src/game/missions.ts`: uppdrag, mål, poäng och rekord som ren logik.
+* 15 nya tester (645 totalt):
+  * varje uppdrag är lösbart med samma fysik och regler
+  * målen bryts i rätt fall, till exempel tunga pallar längst bak, stopp i fel ordning och för lite last på BK2
+  * laglighet som inte kan fastställas ger aldrig godkänt
+  * poängformeln jämförs med handräknade värden
+* Reducern har fått åtgärden `reset` för byte mellan uppdrag och fritt läge utan ångrahistorik.
+
 ## 0.8.0 – 2026-11-28
 
 Början på 3D-spelet.

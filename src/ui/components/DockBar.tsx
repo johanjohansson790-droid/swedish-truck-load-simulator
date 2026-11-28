@@ -66,8 +66,10 @@ export function DockBar({ vehicle, items, onSetItems }: { vehicle: VehicleProfil
 }
 
 /** Verktygsrad för ett kolli som står på kajen. */
-export function DockSelection({ item, onBest, onFront, onMass, onRemove, onClose }: {
+export function DockSelection({ item, locked = false, onBest, onFront, onMass, onRemove, onClose }: {
   item: CargoItem;
+  /** Uppdragsläge: vikten får inte ändras, bästa plats kostar poäng */
+  locked?: boolean;
   onBest: () => void;
   onFront: () => void;
   onMass: (kg: number) => void;
@@ -85,11 +87,13 @@ export function DockSelection({ item, onBest, onFront, onMass, onRemove, onClose
       </div>
       <div className="selrow">
         <button className="btn primary" onClick={onBest} title="Placera där marginalen till alla gränser blir störst">
-          ★ Bästa plats
+          ★ Bästa plats <kbd>B</kbd>
+          {locked && <span className="small">(−100 p)</span>}
         </button>
         <button className="btn" onClick={onFront}>
-          Längst fram
+          Längst fram <kbd>F</kbd>
         </button>
+        {!locked && (
         <div className="massctl" role="group" aria-label="Vikt">
           <button className="btn" onClick={() => onMass(item.mass - 50)}>
             −50
@@ -101,9 +105,12 @@ export function DockSelection({ item, onBest, onFront, onMass, onRemove, onClose
             +50
           </button>
         </div>
+        )}
+        {!locked && (
         <button className="btn danger" onClick={onRemove}>
           Ta bort
         </button>
+        )}
       </div>
     </div>
   );
