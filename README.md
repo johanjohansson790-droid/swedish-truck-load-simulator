@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
-lastbilar. Version **0.7.0** har standardfordonet **CMO123** (Volvo FM 62TR 6×2) med 18 EUR-pallar, och även EAO533 (Scania R520 6×2*4).
+lastbilar. Version **0.8.0** har standardfordonet **CMO123** (Volvo FM 62TR 6×2) med 18 EUR-pallar, och även EAO533 (Scania R520 6×2*4).
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och
 > EAO533 är kontrollerade mot Transportstyrelsen, men boggins fördelning och flera mått är uppskattade eller antagna
@@ -34,6 +34,8 @@ hemskärmen" på Android eller iPad) och fungerar sedan utan nät.
    hjulen och uppdragskortet ger beskedet (✔ / ! / ✖) och en åtgärd. Detaljer finns i de utfällbara sektionerna.
    Tryck på en pall på kajen och välj **★ Bästa plats** så placeras den där marginalen blir störst.
    **Dubbeltryck** roterar en pall, och **Delete** lossar den markerade pallen.
+   Knappen **2D/3D** byter till en **3D-vy** med samma dra-och-släpp, axeltryck vid hjulen och flera
+   kameravinklar. Se [docs/SPEL_3D.md](docs/SPEL_3D.md).
    Raden överst visar alltid axeltryck, boggitryck och bruttovikt mot gräns. Dra pallar i vyn
    ovanifrån med mus eller finger. Markera en pall för att finjustera den med pilknappar (1, 5 eller 10 cm) eller
    piltangenter (Shift ger 10 cm), ändra vikten ±50 kg, rotera, kopiera, lossa eller ta bort den. Positionen fästs på 1 cm, och en magnet på
@@ -86,7 +88,7 @@ ingenting från övriga moduler. För att lägga till ett fordon (till exempel C
 `src/vehicles/profiles/` och registrerar den i `registry.ts`, eller importerar profilen som JSON i gränssnittet.
 Fysikmotorn behöver inte ändras.
 
-Val av teknik: React 18 + TypeScript (strict) + SVG för skalenliga, pekvänliga vyer. Vite bygger och
+Val av teknik: React 18 + TypeScript (strict) + SVG för skalenliga, pekvänliga vyer och three.js för 3D-läget (laddas vid behov). Vite bygger och
 vite-plugin-pwa (Workbox) ger offlinestöd. Vitest kör testerna.
 
 ## Dokumentation
@@ -95,5 +97,6 @@ vite-plugin-pwa (Workbox) ger offlinestöd. Vitest kör testerna.
 * [docs/REGLER.md](docs/REGLER.md): implementerade regler, källor och verifieringsstatus
 * [docs/FORDON_CMO123.md](docs/FORDON_CMO123.md): CMO123, vägningar, härledning och antaganden
 * [docs/FORDON_EAO533.md](docs/FORDON_EAO533.md): fordonsparametrar, proveniens och mätplan
+* [docs/SPEL_3D.md](docs/SPEL_3D.md): 3D-läget och spelplanen
 * [docs/TESTRESULTAT.md](docs/TESTRESULTAT.md): testöversikt
 * [CHANGELOG.md](CHANGELOG.md): versionshistorik

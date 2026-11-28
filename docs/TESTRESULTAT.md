@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-28, v0.7.0 (`npm test`, Vitest 2.1.9, Node 22): **630 tester, 630 godkända, 0 underkända.**
+Körning 2026-11-28, v0.8.0 (`npm test`, Vitest 2.1.9, Node 22): **630 tester, 630 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -40,6 +40,8 @@ Följande gick igenom:
 * Ingen horisontell scroll på emulerad iPad.
 * Lyft stödaxel gav "ÖVERLAST".
 * Optimeraren utvärderade 272 kandidater och visade 4 planer.
+* 3D-läget (v0.8, Chromium med SwiftShader): pekdragning från kajen till flaket gav 0 → 1 pall på flaket,
+  och HUD:en uppdaterades. Dragning tillbaka gav 1 → 0. Kameravyerna renderades.
 * Inga JavaScript-fel i konsolen.
 
 ## Saknas

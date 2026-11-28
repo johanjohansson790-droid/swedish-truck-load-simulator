@@ -1,5 +1,19 @@
 # Versionshistorik
 
+## 0.8.0 – 2026-11-28
+
+Början på 3D-spelet.
+
+* **3D-läge** (three.js 0.170) som alternativ till 2D: lastbil, flak, hjul och lastkaj. Välj med knappen
+  2D/3D. Valet sparas.
+* **Dra och släpp i 3D** med mus och finger, från kajen till flaket och tillbaka. Samma magnet, kollisionskontroll
+  och fysik som 2D. Dubbeltryck roterar.
+* **Axeltryck vid hjulen** i 3D med statusfärg. Flaket sjunker synligt med lasten. Det är en visuell överdrift och
+  ingen beräknad fjädring.
+* **Kameror:** snett, sida, bak, ovanifrån, plus fri orbit och zoom.
+* 3D-koden laddas först vid behov, så 2D startar lika snabbt.
+* Spelplan i [docs/SPEL_3D.md](docs/SPEL_3D.md).
+
 ## 0.7.0 – 2026-11-28
 
 Förfinad och optimerad.

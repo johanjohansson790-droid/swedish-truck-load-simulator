@@ -296,3 +296,10 @@ body { background: radial-gradient(1200px 600px at 30% -10%, #142033 0%, var(--b
 
 /* v0.7: uppskjutna beräkningar */
 .stale { opacity: .55; transition: opacity .15s; }
+
+/* ---------- v0.8: 3D-läge ---------- */
+.scene3d { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #0b0f14; }
+.scene3d-canvas { width: 100%; }
+.scene3d-cams { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
+.scene3d-cams .btn { min-height: 34px; padding: 4px 10px; background: rgba(18,24,32,.85); backdrop-filter: blur(4px); }
+.scene3d-help { padding: 6px 10px; border-top: 1px solid var(--line); }

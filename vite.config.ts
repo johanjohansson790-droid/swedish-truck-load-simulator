@@ -28,6 +28,11 @@ export default defineConfig({
       workbox: { globPatterns: ['**/*.{js,css,html,svg,json}'] },
     }),
   ],
+  build: {
+    // Enfilsbygget (STLS_NO_PWA) måste ha all kod i en fil – även det lata 3D-läget.
+    rollupOptions: { output: { inlineDynamicImports: !!process.env.STLS_NO_PWA } },
+    chunkSizeWarningLimit: 900,
+  },
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],

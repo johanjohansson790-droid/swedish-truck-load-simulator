@@ -1,4 +1,7 @@
-import { useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+
+// 3D-läget (three.js) laddas först när det väljs.
+const Scene3D = lazy(() => import('./three/Scene3D'));
 import { analyze } from '../analysis';
 import { capacityProfile } from '../capacity';
 import { footprint } from '../cargo/types';
@@ -92,6 +95,8 @@ export function App() {
   const [qs, setQs] = useState({ gradePct: 0, ax: 0 });
   const [showCog, setShowCog] = useState(true);
   const [showCap, setShowCap] = useState(true);
+  const [mode, setMode] = useState<'2d' | '3d'>(() => (readJson<string>('stls.view.v1', '2d') === '3d' ? '3d' : '2d'));
+  useEffect(() => void writeJson('stls.view.v1', mode), [mode]);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const scenario = hist.present;
@@ -212,7 +217,7 @@ export function App() {
       <div className="sticky">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.7.0</small>
+          Lastsimulator<small>v0.8.0</small>
         </div>
         <select
           value={vehicle.id}
@@ -347,13 +352,55 @@ export function App() {
                 {scenario.items.filter((i) => !i.loaded).length} på kajen
               </span>
               <span className="spacer" />
-              <label className="toggle">
-                <input type="checkbox" checked={showCog} onChange={(e) => setShowCog(e.target.checked)} /> Tyngdpunkt
-              </label>
-              <label className="toggle">
-                <input type="checkbox" checked={showCap} onChange={(e) => setShowCap(e.target.checked)} /> Kapacitetskurva
-              </label>
+              <div className="seg" role="radiogroup" aria-label="Vy">
+                <button role="radio" aria-checked={mode === '2d'} className={`btn ${mode === '2d' ? 'sel' : ''}`} onClick={() => setMode('2d')}>
+                  2D
+                </button>
+                <button role="radio" aria-checked={mode === '3d'} className={`btn ${mode === '3d' ? 'sel' : ''}`} onClick={() => setMode('3d')}>
+                  3D
+                </button>
+              </div>
+              {mode === '2d' && (
+                <>
+                  <label className="toggle">
+                    <input type="checkbox" checked={showCog} onChange={(e) => setShowCog(e.target.checked)} /> Tyngdpunkt
+                  </label>
+                  <label className="toggle">
+                    <input type="checkbox" checked={showCap} onChange={(e) => setShowCap(e.target.checked)} /> Kapacitetskurva
+                  </label>
+                </>
+              )}
             </div>
+            {mode === '3d' ? (
+              <Suspense fallback={<div className="small muted" style={{ padding: 24 }}>Laddar 3D…</div>}>
+                <Scene3D
+                  vehicle={vehicle}
+                  items={items}
+                  selectedId={hist.selectedId}
+                  analysis={analysis}
+                  onSelect={(id) => dispatch({ type: 'select', id })}
+                  onPreview={(id, u, v) => setPreview({ id, u, v })}
+                  onCommit={(id, u, v) => {
+                    setPreview(null);
+                    const it = scenario.items.find((i) => i.id === id);
+                    if (it && (it.u !== u || it.v !== v || !it.loaded)) dispatch({ type: 'updateItem', id, patch: { u, v, loaded: true } });
+                  }}
+                  onUnload={(id) => {
+                    setPreview(null);
+                    dispatch({ type: 'updateItem', id, patch: { loaded: false } });
+                  }}
+                  onCancel={() => setPreview(null)}
+                  onRotate={(id) => {
+                    const it = scenario.items.find((i) => i.id === id);
+                    if (!it) return;
+                    const r = rotate(it, scenario.items, vehicle);
+                    if (r) dispatch({ type: 'updateItem', id, patch: r });
+                    else setNotice(`${it.name} kan inte roteras här – ingen plats.`);
+                  }}
+                />
+              </Suspense>
+            ) : (
+            <>
             <SideView vehicle={vehicle} items={items} analysis={analysis} showCog={showCog} />
             <TopView
               vehicle={vehicle}
@@ -385,6 +432,8 @@ export function App() {
               <div className={stale ? 'stale' : undefined}>
                 <CapacityChart vehicle={vehicle} cap={capacity} selectedU={selectedU} />
               </div>
+            )}
+            </>
             )}
             {selected && selected.loaded ? (
               <SelectionBar
