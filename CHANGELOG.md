@@ -1,5 +1,39 @@
 # Versionshistorik
 
+## 0.11.0 – 2026-11-28
+
+Bättre fysik och grafik.
+
+**Fysik**
+* **Längsdynamik vid körning till vågen** (`src/physics/longitudinal.ts`):
+  * Accelerationen begränsas av motoreffekten ur registret (CMO123 345 kW, EAO533 382 kW) och av friktionen på
+    drivaxeln, med lastens verkliga drivaxeltryck.
+  * Rullmotståndet räknas in. Tyngre last ger långsammare acceleration.
+  * Bilen bromsar in och stannar exakt med varje axel på vågen.
+  * Verkningsgrad, friktionstal och rullmotstånd är *uppskattade* typvärden och används bara för körningen,
+    aldrig för laglighetsbedömningen.
+* **Lastöverföring vid acceleration och inbromsning:** fysikmotorns kvasistatiska fall ger axeltrycket under
+  körningen. En ruta visar fart, acceleration och *dynamiskt* axeltryck. Exempel: framaxeln ökar från 8 420 till
+  9 560 kg vid inbromsning med 1,8 m/s². Gränserna gäller statisk last, och det står i rutan.
+* **Fjädringen** är en dämpad svängning, så den ger efterfjädring när lasten ändras och nigning vid inbromsning.
+* **Krängning** i sidled kommer ur fysikmotorns vänster- och högerlaster.
+* Fjädringsvägarna är fortfarande illustrativa.
+
+**Grafik**
+* **Atmosfärisk himmel** (Rayleigh- och Mie-spridning). Solen står i samma riktning som solljuset, och
+  miljöreflektionerna i lack, glas och metall kommer från samma himmel.
+* **Grafiknivå** (Hjälp → Inställningar):
+  * *Hög:* skuggkarta 4096, ambient occlusion (GTAO), svag glöd i lampor och kantutjämning med MSAA.
+  * *Medel:* skuggor.
+  * *Låg:* utan skuggor.
+* Datorer utan grafikkort (programvarurendering) får automatiskt högst medelnivå.
+* Skyltar och markörer ritas efter efterbehandlingen, så att de är skarpa.
+
+**Uppdrag:** godset i "Fullt flak" står nu blandat på kajen, så det går inte att lasta i tur och ordning.
+
+**Tester:** 687 (+6) för längsdynamiken: effekt- och friktionsbegränsning mot handräkning, att bilen stannar exakt
+vid målet, och en triangelprofil mot analytisk lösning.
+
 ## 0.10.0 – 2026-11-28
 
 Mer realism: lastning bakifrån vid kaj, kontrollvägning och överlastavgift enligt lag.

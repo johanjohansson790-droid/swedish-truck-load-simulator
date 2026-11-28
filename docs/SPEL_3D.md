@@ -73,6 +73,29 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
   * Den orange kulan visar tyngdpunkten.
   * Skyltar med *beräknade* axeltryck vid hjulen.
 
+### Fysik under körningen (v0.11)
+
+* **Längsdynamik** (`src/physics/longitudinal.ts`), med bekväm acceleration högst 1,0 m/s², högsta fart 18 km/h på
+  gården och inbromsning med 1,8 m/s²:
+  * drivkraft min(η·P/v, μ·N_driv), där effekten P kommer ur registret och N_driv är lastens drivaxeltryck
+  * minus rullmotståndet C_rr·m·g
+  * η = 0,9, μ = 0,8 och C_rr = 0,007 är *uppskattade* typvärden
+* **Lastöverföring:** fysikmotorns kvasistatiska fall (`quasiStatic.ax`) ger axeltrycken under acceleration och
+  inbromsning. De visas live som *dynamiskt* axeltryck. Lagens gränser gäller statisk last.
+* **Fjädring och krängning:** dämpad svängning med nigning vid inbromsning och efterfjädring vid lastförändring,
+  plus krängning ur vänster- och högerlasterna. Rörelserna är illustrativa.
+
+### Grafiknivå
+
+Välj under Hjälp → Inställningar:
+
+* *Hög:* ambient occlusion (GTAO), glöd, MSAA och skuggkarta 4096.
+* *Medel:* skuggor.
+* *Låg:* utan skuggor.
+
+Himlen är atmosfärisk med Rayleigh- och Mie-spridning, och miljöreflektionerna kommer från samma himmel. Vid
+programvarurendering används högst medelnivå.
+
 **Kamera:** Översikt, Från kajen (in i skåpet genom bakdörrarna), Sida och Ovanifrån (1–4). Q/E roterar och +/−
 zoomar. Med musen kan du rotera, panorera och zooma.
 
@@ -94,7 +117,7 @@ optimerarens kandidater.
 | 3 | Tungt och lätt | Medel | 6 × 1 100 + 8 × 300 kg | Allt lastat, minst 8 % marginal till varje gräns |
 | 4 | Två stopp | Medel | 6 + 6 × 800 kg, stopp 1/2, båda med kaj | Stopp 1 kan lossas bakifrån utan att annat flyttas, laglig efter varje stopp |
 | 5 | Kund utan kaj | Medel | 6 + 6 × 700 kg, blandat på kajen | Stopp 1 lossas med truck från vänster sida, stopp 2 bakifrån |
-| 6 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar) | Allt lastat, ingen överlast (bara ordningen avgör) |
+| 6 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar), blandat på kajen | Allt lastat, ingen överlast (bara ordningen avgör) |
 | 7 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
 
 **Alla uppdrag avslutas med kontrollvägning.** Tabellen visar risken för överlast vid vägning för optimerarens

@@ -10,7 +10,7 @@ import type { CargoItem } from '../cargo/types';
 import { MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { weigh, type Weighing } from '../game/weighing';
-import type { DepartPlan } from './three/Scene3D';
+import type { DepartPlan, Quality } from './three/Scene3D';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
@@ -35,7 +35,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -105,6 +105,7 @@ export function App() {
   const [depart, setDepart] = useState<DepartPlan | null>(null);
   const [freeWeighing, setFreeWeighing] = useState<Weighing | null>(null);
   const [accessMode, setAccessMode] = useState<AccessMode>(() => readJson<AccessMode>('stls.access.v1', 'rear'));
+  const [quality, setQuality] = useState<Quality>(() => readJson<Quality>('stls.quality.v1', 'high'));
   const [sideOpen, setSideOpen] = useState<boolean>(() => readJson('stls.side.v1', typeof window === 'undefined' || window.innerWidth > 1100));
   const [muted, setMutedState] = useState(isMuted());
   const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
@@ -140,6 +141,7 @@ export function App() {
   useEffect(() => void writeJson(KEYS.measurements, measurements), [measurements]);
   useEffect(() => void writeJson('stls.side.v1', sideOpen), [sideOpen]);
   useEffect(() => void writeJson('stls.access.v1', accessMode), [accessMode]);
+  useEffect(() => void writeJson('stls.quality.v1', quality), [quality]);
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(null), 9000);
@@ -439,6 +441,8 @@ export function App() {
     <div className="game3d">
       <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
         <Scene3D
+          key={quality}
+          quality={quality}
           vehicle={vehicle}
           items={scenario.items}
           preview={preview}
@@ -916,6 +920,17 @@ export function App() {
       {menu === 'info' && (
         <Overlay title="Hjälp och information" wide onClose={() => setMenu(null)}>
           <div className="col">
+            <div className="panel">
+              <h2>Inställningar</h2>
+              <label className="field" style={{ maxWidth: 360 }}>
+                <span>Grafiknivå</span>
+                <select value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
+                  <option value="high">Hög – skarpa skuggor, ambient occlusion, glöd, kantutjämning</option>
+                  <option value="medium">Medel – skuggor, utan efterbehandling</option>
+                  <option value="low">Låg – utan skuggor (äldre datorer)</option>
+                </select>
+              </label>
+            </div>
             <ControlsHelp />
             <InfoPanel />
           </div>

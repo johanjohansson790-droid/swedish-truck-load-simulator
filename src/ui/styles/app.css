@@ -399,3 +399,11 @@ td > kbd { margin-left: 0; }
 .fee-total { font-size: 16px; }
 
 [hidden] { display: none !important; }
+
+/* ---------- v0.11: kör-HUD ---------- */
+.drive-hud {
+  position: absolute; right: 16px; top: 158px; z-index: 5; pointer-events: none; width: 250px;
+  background: rgba(11,15,20,.86); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 3px; font-size: 13.5px;
+}
+.drive-hud strong { float: right; }

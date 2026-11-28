@@ -13,8 +13,14 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { Analysis } from '../../analysis';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { analyze, type Analysis } from '../../analysis';
+import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
 import { capacityProfile, type CapacityResult } from '../../capacity';
 import { canPlace, clampToSpace, snapCm } from '../../cargo/collision';
 import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
@@ -25,7 +31,10 @@ import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
 import { sfx } from '../sound';
 import { buildDock, buildPallet, buildPalletJack, buildTruck, buildYard, Cache, palletKey, setDoors, truckGeometry, updateCutaway, type DockModel, type TruckModel, type YardModel } from './models';
-import { asphaltTexture, ledCanvas, skyTexture } from './textures';
+import { asphaltTexture, ledCanvas } from './textures';
+
+/** Grafiknivå: låg (ingen skugga), medel (skuggor), hög (skarpa skuggor, ambient occlusion, glöd, kantutjämning) */
+export type Quality = 'low' | 'medium' | 'high';
 
 /** Vad vågen ska visa när bilen kör iväg (null = kör bara iväg) */
 export interface DepartPlan {
@@ -48,6 +57,7 @@ export interface Scene3DProps {
   access: AccessSide[] | null;
   depart: DepartPlan | null;
   keysEnabled: boolean;
+  quality?: Quality;
   camSlot?: HTMLElement | null;
   onSelect: (id: string | null) => void;
   onPreview: (id: string, u: number, v: number) => void;
@@ -75,6 +85,11 @@ const DOUBLE_TAP_MS = 320;
 const SAG_FRONT_AT_LIMIT = 0.05;
 const TYRE_AT_LIMIT = 0.012;
 const AIR_DIP_PER_KG = 4e-6;
+/** Dynamisk nigning: sviktning per (Δ axellast / gräns) vid acceleration/inbromsning (illustrativ) */
+const SAG_DYN = 0.1;
+/** Fjädringens egenfrekvens [rad/s] och dämpning (illustrativa – ger en liten efterfjädring) */
+const SPRING_W = 8;
+const SPRING_Z = 0.32;
 
 interface Drag {
   id: string;
@@ -151,6 +166,32 @@ function spriteFrom(cache: Cache, key: string, make: () => HTMLCanvasElement): T
   return s;
 }
 
+interface Sequence {
+  start: number;
+  stops: { x: number; label: string; kg: number }[];
+  gross: number | null;
+  shown: number;
+  done: boolean;
+  x: number;
+  phase: 'doors' | 'drive' | 'dwell' | 'end';
+  profile: MotionSample[] | null;
+  segStart: number;
+  x0: number;
+  arrived: number;
+  endAt: number;
+  a: number;
+  v: number;
+  drive: DriveParams;
+  /** Axellastförändring per m/s² (ur fysikmotorns kvasistatiska fall) [kg/(m/s²)] och gränser [kg] */
+  kF: number;
+  kR: number;
+  limF: number;
+  limR: number;
+  a1: number;
+  rear: number;
+  hudAt: number;
+}
+
 interface Three {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
@@ -180,7 +221,13 @@ interface Three {
     dip: number;
     cam: { p0: THREE.Vector3; p1: THREE.Vector3; t0: THREE.Vector3; t1: THREE.Vector3; start: number; dur: number } | null;
     moves: Anim[];
-    seq: null | { start: number; stops: { x: number; label: string; kg: number }[]; gross: number | null; shown: number; done: boolean; lastT: number; x: number };
+    /** Fjädringens hastigheter (dämpad svängning) och krängning */
+    vF: number;
+    vR: number;
+    roll: number;
+    vRoll: number;
+    tRoll: number;
+    seq: null | Sequence;
     last: number;
   };
 }
@@ -192,6 +239,20 @@ export default function Scene3D(props: Scene3DProps) {
   const [webglError, setWebglError] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [tip, setTip] = useState<{ text: string; bad: boolean } | null>(null);
+  const [driveHud, setDriveHud] = useState<{ v: number; a: number; a1: number; rear: number } | null>(null);
+  // Programvarurendering (dator utan grafikkort/drivrutin): hög nivå blir för tung – använd högst medel.
+  const [softwareGL] = useState(() => {
+    try {
+      if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('hq')) return false;
+      const gl = document.createElement('canvas').getContext('webgl2') ?? document.createElement('canvas').getContext('webgl');
+      const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+      const name = ext && gl ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+      return /swiftshader|llvmpipe|software|basic render/i.test(name);
+    } catch {
+      return false;
+    }
+  });
+  const quality: Quality = softwareGL && props.quality === 'high' ? 'medium' : (props.quality ?? 'high');
 
   const three = useRef<Three | null>(null);
   const propsRef = useRef(props);
@@ -227,13 +288,13 @@ export default function Scene3D(props: Scene3DProps) {
     const mount = mountRef.current!;
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({ antialias: quality !== 'high', alpha: false, powerPreference: 'high-performance' });
     } catch {
       setWebglError('Spelet kräver WebGL (3D-grafik), som inte är tillgängligt i den här webbläsaren. Uppdatera grafikdrivrutinen eller prova Edge/Chrome.');
       return;
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
+    renderer.setPixelRatio(quality === 'low' ? 1 : Math.min(window.devicePixelRatio, quality === 'high' ? 2 : 1.5));
+    renderer.shadowMap.enabled = quality !== 'low';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.95;
@@ -242,15 +303,41 @@ export default function Scene3D(props: Scene3DProps) {
 
     const cache = new Cache();
     const scene = new THREE.Scene();
-    scene.background = skyTexture();
-    scene.fog = new THREE.Fog(0xc9d2d8, 70, 190);
+    // Atmosfärisk himmel (Rayleigh/Mie-spridning) med solen i samma riktning som solljuset.
+    const sunDir = new THREE.Vector3(-18, 34, 22).normalize();
+    const sky = new Sky();
+    sky.scale.setScalar(350);
+    const su = sky.material.uniforms;
+    su.turbidity!.value = 3.5;
+    su.rayleigh!.value = 1.4;
+    su.mieCoefficient!.value = 0.004;
+    su.mieDirectionalG!.value = 0.82;
+    su.sunPosition!.value.copy(sunDir);
+    scene.add(sky);
+    scene.fog = new THREE.Fog(0xc4d2de, 80, 300);
+    // Miljöreflektioner från samma himmel (lack, glas, metall)
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    const envScene = new THREE.Scene();
+    const envSky = new Sky();
+    envSky.scale.setScalar(100);
+    Object.assign(envSky.material.uniforms.sunPosition!.value, sunDir);
+    for (const k of ['turbidity', 'rayleigh', 'mieCoefficient', 'mieDirectionalG'] as const) envSky.material.uniforms[k]!.value = su[k]!.value;
+    envScene.add(envSky);
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 32), new THREE.MeshBasicMaterial({ color: 0x3a3e44 }));
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -1;
+    envScene.add(ground);
+    const envRT = pmrem.fromScene(envScene, 0.02);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.45;
+    scene.environmentIntensity = 0.55;
     pmrem.dispose();
+    envSky.material.dispose();
+    envSky.geometry.dispose();
+    ground.geometry.dispose();
+    (ground.material as THREE.Material).dispose();
 
     const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
+    camera.layers.enable(OVERLAY);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = false;
     controls.maxPolarAngle = Math.PI / 2 - 0.03;
@@ -260,10 +347,11 @@ export default function Scene3D(props: Scene3DProps) {
 
     // Ljus: dagsljus + kajens belysning + skåpets innerbelysning
     scene.add(new THREE.HemisphereLight(0xdbe8f5, 0x3a3f45, 0.65));
-    const sun = new THREE.DirectionalLight(0xfff1dc, 2.3);
-    sun.position.set(rearEnd - 18, 34, 22);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
+    sun.position.copy(new THREE.Vector3(rearEnd - 2, 0, 0).add(sunDir.clone().multiplyScalar(45)));
+    sun.castShadow = quality !== 'low';
+    const sm = quality === 'high' ? 4096 : 2048;
+    sun.shadow.mapSize.set(sm, sm);
     sun.shadow.bias = -0.0003;
     sun.shadow.normalBias = 0.02;
     Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 22, bottom: -22, near: 1, far: 90 });
@@ -312,12 +400,34 @@ export default function Scene3D(props: Scene3DProps) {
     const info = new THREE.Group();
     scene.add(info);
 
+    // Efterbehandling (hög nivå): kantutjämning (MSAA), ambient occlusion i skrymslen och svag glöd i lampor
+    let composer: EffectComposer | null = null;
+    if (quality === 'high') {
+      const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+      composer = new EffectComposer(renderer, rt);
+      composer.addPass(new RenderPass(scene, camera));
+      const ao = new GTAOPass(scene, camera, 1, 1);
+      ao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1.2, scale: 1.0 });
+      ao.blendIntensity = 0.85;
+      composer.addPass(ao);
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.16, 0.4, 0.95));
+      composer.addPass(new OutputPass());
+    }
     const render = () => {
       updateCutaway(truck.panels, camera, truck.rig.position.x);
       updateCutaway(dock.panels, camera, 0);
-      renderer.render(scene, camera);
+      if (composer) {
+        // Skyltar och markörer (lager 1) ritas efter efterbehandlingen så att de förblir skarpa
+        camera.layers.disable(OVERLAY);
+        composer.render();
+        camera.layers.set(OVERLAY);
+        renderer.autoClear = false;
+        renderer.render(scene, camera);
+        renderer.autoClear = true;
+        camera.layers.enable(0);
+      } else renderer.render(scene, camera);
     };
-    const anim: Three['anim'] = { sagF: 0, sagR: 0, tSagF: 0, tSagR: 0, dip: 0, cam: null, moves: [], seq: null, last: performance.now() };
+    const anim: Three['anim'] = { sagF: 0, sagR: 0, tSagF: 0, tSagR: 0, dip: 0, vF: 0, vR: 0, roll: 0, vRoll: 0, tRoll: 0, cam: null, moves: [], seq: null, last: performance.now() };
     let raf = 0;
     const tick = (now: number) => {
       raf = 0;
@@ -328,17 +438,31 @@ export default function Scene3D(props: Scene3DProps) {
       anim.dip *= Math.exp(-dt / 0.7);
       if (Math.abs(anim.dip) > 1e-4) active = true;
       else anim.dip = 0;
-      for (const key of ['sagF', 'sagR'] as const) {
-        const target = key === 'sagF' ? anim.tSagF : anim.tSagR + anim.dip;
-        const d = target - anim[key];
-        if (Math.abs(d) > 1e-4) {
-          anim[key] += d * Math.min(1, dt * 9);
-          active = true;
-        } else anim[key] = target;
-      }
+      // Dynamisk nigning vid acceleration/inbromsning (axellastöverföring ur fysikmotorn)
+      const sq = anim.seq && !anim.seq.done ? anim.seq : null;
+      const dynF = sq ? ((sq.kF * sq.a) / sq.limF) * SAG_DYN : 0;
+      const dynR = sq ? ((sq.kR * sq.a) / sq.limR) * SAG_DYN : 0;
+      // Dämpad svängning (fjäder + stötdämpare) mot målet
+      const spring = (x: number, v: number, target: number): [number, number] => {
+        const steps = Math.max(1, Math.ceil(dt / 0.008));
+        const h = dt / steps;
+        for (let k = 0; k < steps; k++) {
+          const acc = -SPRING_W * SPRING_W * (x - target) - 2 * SPRING_Z * SPRING_W * v;
+          v += acc * h;
+          x += v * h;
+        }
+        return [x, v];
+      };
+      const tf = anim.tSagF + dynF;
+      const tr = anim.tSagR + anim.dip + dynR;
+      [anim.sagF, anim.vF] = spring(anim.sagF, anim.vF, tf);
+      [anim.sagR, anim.vR] = spring(anim.sagR, anim.vR, tr);
+      [anim.roll, anim.vRoll] = spring(anim.roll, anim.vRoll, anim.tRoll);
+      if (Math.abs(anim.sagF - tf) + Math.abs(anim.vF) + Math.abs(anim.sagR - tr) + Math.abs(anim.vR) + Math.abs(anim.roll - anim.tRoll) + Math.abs(anim.vRoll) > 2e-4) active = true;
       const xRear = (propsRef.current.vehicle.axles.at(-1)!.position_mm || 1) / 1000;
       truck.body.position.y = -anim.sagF;
       truck.body.rotation.z = -Math.atan((anim.sagR - anim.sagF) / xRear);
+      truck.body.rotation.x = anim.roll;
       // Kamera
       if (anim.cam) {
         const t = Math.min(1, (now - anim.cam.start) / anim.cam.dur);
@@ -397,70 +521,79 @@ export default function Scene3D(props: Scene3DProps) {
       }
     };
 
-    /** Avfärd: dörrar stängs (0–0,9 s), körning till vågen, stopp vid varje axel (1,1 s). Returnerar om aktiv. */
+    /**
+     * Avfärd: dörrar stängs (0–0,9 s), sedan körning till vågen enligt längsdynamiken (motoreffekt ur registret,
+     * friktion på drivaxeln, rullmotstånd, inbromsning) och stopp vid varje axel (1,1 s). Returnerar om aktiv.
+     */
+    const startSegment = (s: Sequence, now: number) => {
+      const target = s.stops.length ? s.stops[s.shown]!.x : -45;
+      s.x0 = s.x;
+      s.profile = motionProfile(Math.max(0, s.x - target), s.drive);
+      s.segStart = now;
+      s.phase = 'drive';
+    };
     const runSequence = (now: number): boolean => {
       const s = anim.seq!;
       const t = (now - s.start) / 1000;
-      const doorF = Math.max(0, 1 - t / 0.9);
-      setDoors(truck, doorF);
+      setDoors(truck, Math.max(0, 1 - t / 0.9));
       dock.lip.rotation.z = -Math.min(1, t / 0.9) * (Math.PI / 2);
       if (t < 1.0) return true;
-      const dt = Math.min(0.1, (now - s.lastT) / 1000);
-      s.lastT = now;
-      if (s.stops.length === 0) {
-        s.x -= dt * 7;
+      if (s.phase === 'doors') startSegment(s, now);
+      if (s.phase === 'drive') {
+        const ts = (now - s.segStart) / 1000;
+        const m = sampleAt(s.profile!, ts);
+        s.x = s.x0 - m.x;
+        s.a = m.a;
+        s.v = m.v;
         truck.rig.position.x = s.x;
         spinWheels(-s.x);
-        if (s.x < -40) {
-          s.done = true;
-          propsRef.current.onDepartDone?.();
-          return false;
+        if (now - s.hudAt > 120) {
+          s.hudAt = now;
+          setDriveHud({ v: m.v, a: m.a, a1: s.a1 + s.kF * m.a, rear: s.rear + s.kR * m.a });
+        }
+        if (ts >= s.profile![s.profile!.length - 1]!.t) {
+          s.a = 0;
+          s.v = 0;
+          if (s.stops.length === 0) {
+            s.done = true;
+            setDriveHud(null);
+            propsRef.current.onDepartDone?.();
+            return false;
+          }
+          s.phase = 'dwell';
+          s.arrived = now;
+          const next = s.stops[s.shown]!;
+          setDisplay([
+            { text: 'AXELVÅG', size: 44 },
+            { text: next.label, color: '#ffb23a', size: 50 },
+            { text: `${Math.round(next.kg).toLocaleString('sv-SE')} kg`, size: 76 },
+          ]);
+          setDriveHud({ v: 0, a: 0, a1: s.a1, rear: s.rear });
+          sfx.beep();
         }
         return true;
       }
-      const next = s.stops[s.shown];
-      if (!next) {
-        // Alla axlar vägda – visa brutto en stund
-        if (now - s.start > 1000 * (s as unknown as { endAt?: number }).endAt!) {
-          s.done = true;
-          propsRef.current.onDepartDone?.();
-          return false;
+      if (s.phase === 'dwell') {
+        if (now - s.arrived > 1100) {
+          s.shown++;
+          if (s.shown >= s.stops.length) {
+            if (s.gross !== null)
+              setDisplay([
+                { text: 'BRUTTO', size: 48 },
+                { text: `${Math.round(s.gross).toLocaleString('sv-SE')} kg`, size: 76 },
+                { text: 'VÄGNING KLAR', color: '#6be36b', size: 38 },
+              ]);
+            s.phase = 'end';
+            s.endAt = now + 1400;
+          } else startSegment(s, now);
         }
         return true;
       }
-      const target = next.x;
-      const remaining = s.x - target;
-      if (remaining > 0.005) {
-        // Upp i fart, bromsa in mot vågen (minst 1,5 m/s så att sista biten inte kryper)
-        const v = Math.min(7, Math.max(1.5, remaining * 2.4));
-        s.x = Math.max(target, s.x - v * dt);
-        truck.rig.position.x = s.x;
-        spinWheels(-s.x);
-        (s as unknown as { arrived?: number }).arrived = undefined;
-        return true;
-      }
-      const st = s as unknown as { arrived?: number; endAt?: number };
-      if (st.arrived === undefined) {
-        st.arrived = now;
-        setDisplay([
-          { text: 'AXELVÅG', size: 44 },
-          { text: next.label, color: '#ffb23a', size: 50 },
-          { text: `${Math.round(next.kg).toLocaleString('sv-SE')} kg`, size: 76 },
-        ]);
-        sfx.beep();
-      }
-      if (now - st.arrived > 1100) {
-        s.shown++;
-        st.arrived = undefined;
-        if (s.shown >= s.stops.length) {
-          if (s.gross !== null)
-            setDisplay([
-              { text: 'BRUTTO', size: 48 },
-              { text: `${Math.round(s.gross).toLocaleString('sv-SE')} kg`, size: 76 },
-              { text: 'VÄGNING KLAR', color: '#6be36b', size: 38 },
-            ]);
-          st.endAt = (now - s.start) / 1000 + 1.4;
-        }
+      if (now > s.endAt) {
+        s.done = true;
+        setDriveHud(null);
+        propsRef.current.onDepartDone?.();
+        return false;
       }
       return true;
     };
@@ -472,6 +605,7 @@ export default function Scene3D(props: Scene3DProps) {
       const w = Math.max(1, mount.clientWidth);
       const h = Math.max(1, mount.clientHeight);
       renderer.setSize(w, h, false);
+      composer?.setSize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       render();
@@ -784,6 +918,8 @@ export default function Scene3D(props: Scene3DProps) {
           { text: 'VÄGNING KLAR', color: '#6be36b', size: 38 },
         ]);
       s.done = true;
+      s.a = 0;
+      setDriveHud(null);
       render();
       propsRef.current.onDepartDone?.();
     };
@@ -835,6 +971,7 @@ export default function Scene3D(props: Scene3DProps) {
         else mat?.dispose?.();
       });
       envRT.dispose();
+      composer?.dispose();
       cache.dispose();
       renderer.dispose();
       mount.removeChild(renderer.domElement);
@@ -842,7 +979,7 @@ export default function Scene3D(props: Scene3DProps) {
       committed.current = new Map();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vehicle.id, W, L, front, floorY, rearEnd]);
+  }, [vehicle.id, W, L, front, floorY, rearEnd, quality]);
 
   const setCamera = (v: View) => {
     setView(v);
@@ -908,7 +1045,42 @@ export default function Scene3D(props: Scene3DProps) {
         .map((r) => ({ r, x: (vehicle.axles.find((a) => a.id === r.id)?.position_mm ?? 0) / 1000 }))
         .sort((a, b) => a.x - b.x)
         .map(({ r, x }) => ({ x: scaleX - x, label: r.id, kg: r.kg }));
-      t.anim.seq = { start: performance.now(), stops, gross: dep.gross, shown: 0, done: false, lastT: performance.now(), x: 0 };
+      // Längsdynamik: massa och drivaxellast ur analysen, effekt ur registret
+      const its = propsRef.current.items;
+      const o = { roadClass: propsRef.current.roadClass, lifted: propsRef.current.lifted, samples: 0 };
+      const base = analyze(vehicle, its, o);
+      const acc = analyze(vehicle, its, { ...o, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
+      const loadOf = (a: Analysis, id: string) => a.axles.find((x) => x.id === id)?.load ?? 0;
+      const a1id = vehicle.axles[0]!.id;
+      const rearIds = vehicle.axles.slice(1).map((x) => x.id);
+      const rearOf = (a: Analysis) => rearIds.reduce((sum, id) => sum + loadOf(a, id), 0);
+      const driveLoad = vehicle.axles.filter((x) => x.driven).reduce((sum, x) => sum + loadOf(base, x.id), 0);
+      const limF = vehicle.axles[0]!.technicalMax_kg ?? 10000;
+      const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
+      t.anim.seq = {
+        start: performance.now(),
+        stops,
+        gross: dep.gross,
+        shown: 0,
+        done: false,
+        x: 0,
+        phase: 'doors',
+        profile: null,
+        segStart: 0,
+        x0: 0,
+        arrived: 0,
+        endAt: 0,
+        a: 0,
+        v: 0,
+        drive: { mass_kg: base.gross.nominal, power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW, driveLoad_kg: driveLoad },
+        kF: loadOf(acc, a1id) - loadOf(base, a1id),
+        kR: rearOf(acc) - rearOf(base),
+        limF,
+        limR,
+        a1: loadOf(base, a1id),
+        rear: rearOf(base),
+        hudAt: 0,
+      };
       t.setDisplay?.([{ text: 'AXELVÅG', size: 64 }, { text: 'KÖR UPP', color: '#6be36b', size: 52 }, { text: 'EN AXEL I TAGET', color: '#6be36b', size: 36 }]);
       const p1 = new THREE.Vector3(scaleX - 1.5, 4.6, 14);
       const tg = new THREE.Vector3(scaleX - 1.5, 1.7, 0);
@@ -918,6 +1090,7 @@ export default function Scene3D(props: Scene3DProps) {
       t.kick();
     } else {
       t.anim.seq = null;
+      setDriveHud(null);
       t.labels.visible = true;
       t.truck.rig.position.x = 0;
       for (const a of t.truck.axles) for (const sp of a.spinners) sp.rotation.z = 0;
@@ -1050,12 +1223,12 @@ export default function Scene3D(props: Scene3DProps) {
       sprite.scale.set(1.35, 0.68, 1);
       sprite.position.set(x, geo.boxTop + 0.9 + lift, 0);
       sprite.renderOrder = 10;
-      t.labels.add(sprite);
+      t.labels.add(overlay(sprite));
       const stalkH = 0.5 + lift;
       const stalk = new THREE.Mesh(c.box(0.04, stalkH, 0.04), c.basic(color));
       stalk.position.set(x, geo.boxTop + 0.25 + stalkH / 2 - 0.05, 0);
       stalk.raycast = () => undefined;
-      t.labels.add(stalk);
+      t.labels.add(overlay(stalk));
     });
     // Lastens tyngdpunkt (syns genom pallarna)
     if (analysis.cargoCog && items.some((i) => i.loaded)) {
@@ -1074,7 +1247,7 @@ export default function Scene3D(props: Scene3DProps) {
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(x, floorY + 0.01, z);
       for (const o of [ball, stalk, ring]) o.raycast = () => undefined;
-      t.marker.add(ball, stalk, ring);
+      t.marker.add(overlay(ball), overlay(stalk), ring);
     }
     // Sviktning (illustrativ): fram efter A1; bak nivåregleras av luftfjädringen – bara däcken trycks ihop,
     // men en lastförändring ger en kort dykning innan nivåregleringen hinner ikapp.
@@ -1082,6 +1255,15 @@ export default function Scene3D(props: Scene3DProps) {
     const rearItem = hud.find((h) => h.key.startsWith('legal.group.')) ?? hud.find((h) => h.key === vehicle.axles[1]?.id);
     const util = (h: typeof frontItem) => (h && h.value !== null && h.gov.limit ? Math.min(1.25, h.value / h.gov.limit) : 0);
     const air = vehicle.axles.slice(1).some((a) => a.airSuspension === true);
+    // Krängning (illustrativ): andel av lasten på vänster sida ur fysikmotorns hjullaster
+    let left = 0;
+    let right = 0;
+    for (const x of analysis.axles)
+      if (x.left !== null && x.right !== null) {
+        left += x.left;
+        right += x.right;
+      }
+    t.anim.tRoll = left + right > 0 ? Math.max(-0.03, Math.min(0.03, ((left - right) / (left + right)) * 0.15)) : 0;
     t.anim.tSagF = util(frontItem) * SAG_FRONT_AT_LIMIT;
     t.anim.tSagR = util(rearItem) * (air ? TYRE_AT_LIMIT : SAG_FRONT_AT_LIMIT);
     if (!props.preview && rearItem?.value != null) {
@@ -1116,7 +1298,7 @@ export default function Scene3D(props: Scene3DProps) {
     s.scale.set(1.5, 0.75, 1);
     s.position.set(wp.x, wp.y + it.height + 0.75, wp.z);
     s.renderOrder = 20;
-    t.info.add(s);
+    t.info.add(overlay(s));
     t.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoverId, selectedId, items, props.depart]);
@@ -1144,8 +1326,33 @@ export default function Scene3D(props: Scene3DProps) {
       {props.camSlot ? createPortal(cams, props.camSlot) : cams}
       {tip && <div className={`zone-tip ${tip.bad ? 'bad' : ''}`}>{tip.text}</div>}
       {props.depart && <div className="skip-tip">Enter, mellanslag eller klick: hoppa till resultatet</div>}
+      {props.depart && driveHud && (
+        <div className="drive-hud num" aria-live="off">
+          <div>
+            <span className="muted">Fart</span> <strong>{(driveHud.v * 3.6).toLocaleString('sv-SE', { maximumFractionDigits: 0 })} km/h</strong>
+          </div>
+          <div>
+            <span className="muted">{driveHud.a < -0.05 ? 'Inbromsning' : driveHud.a > 0.05 ? 'Acceleration' : 'Rullar'}</span>{' '}
+            <strong>{Math.abs(driveHud.a).toLocaleString('sv-SE', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} m/s²</strong>
+          </div>
+          <div>
+            <span className="muted">{vehicle.axles[0]!.id} dynamiskt</span> <strong>{fmtKg(driveHud.a1)}</strong>
+          </div>
+          <div>
+            <span className="muted">Bakaxlar dynamiskt</span> <strong>{fmtKg(driveHud.rear)}</strong>
+          </div>
+          <div className="small muted">Beräknat: lastöverföring vid acceleration/inbromsning. Gränserna gäller statisk last.</div>
+        </div>
+      )}
     </div>
   );
+}
+
+/** Lager för skyltar och markörer som ritas ovanpå efterbehandlingen */
+const OVERLAY = 1;
+function overlay<T extends THREE.Object3D>(o: T): T {
+  o.layers.set(OVERLAY);
+  return o;
 }
 
 function setOutline(g: THREE.Group, color: number | null) {

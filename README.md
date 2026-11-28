@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.10.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord.
+Version **0.11.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord.
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -69,7 +69,7 @@ pallyft in den genom bakdörrarna, och den kan bara komma fram där vägen är f
   | Enter | Kör iväg till vågen (hoppa till resultatet under vägningen) |
   | Ctrl+Z / Ctrl+Y | Ångra / gör om |
   | D | Visa eller dölj detaljpanelen |
-  | F1 | Hjälp |
+  | F1 | Hjälp och inställningar (grafiknivå hög/medel/låg) |
   | F11 | Helskärm |
   | Esc | Meny |
 
