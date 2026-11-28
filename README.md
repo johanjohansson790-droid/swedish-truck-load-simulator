@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Detta är ett professionellt hjälpmedel för lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga
-lastbilar. Version **0.3.0** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
+lastbilar. Version **0.4.0** täcker EAO533 (Scania R520 6×2*4) med 13 EUR-pallar.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Alla fordonsuppgifter för EAO533 är
 > preliminära tills de verifierats mot registreringsbeviset och kalibrerats med vågmätning. Viktreglerna är
@@ -40,6 +40,8 @@ hemskärmen" på Android eller iPad) och fungerar sedan utan nät.
    gräns som begränsar. Tryck eller dra i diagrammet för att läsa av, eller öppna tabellvyn.
    Under **Gods → Snabbåtgärder** kan du fylla flaket med N pallar, sätta samma vikt på alla, fördela totalvikten
    från följesedeln eller numrera lossningsstopp. **Lossningsförlopp** visar axeltrycken efter varje stopp.
+   Om en gräns överskrids visar **Status** ett åtgärdsförslag ("flytta hela lasten 59–112 cm bakåt") med en knapp
+   som gör det. Det går att ångra.
 2. **Stödaxel:** knappen "A3 nedsänkt/upplyft" i toppraden. Under axeltrycken visas hur mycket last som flyttas
    vid lyft.
 3. **Bärighetsklass:** BK1–BK4 i toppraden.

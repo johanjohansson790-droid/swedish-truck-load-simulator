@@ -3,6 +3,7 @@ import { analyze } from '../analysis';
 import { capacityProfile } from '../capacity';
 import { footprint } from '../cargo/types';
 import { unloadingPlan } from '../unloading';
+import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
 import type { Measurement } from '../calibration/calibration';
 import { defaultScenarioEAO533, type RoadClass, type Scenario } from '../cargo/scenario';
@@ -13,6 +14,7 @@ import type { VehicleProfile } from '../vehicles/types';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { CapacityChart } from './components/CapacityChart';
 import { UnloadingPanel } from './components/UnloadingPanel';
+import { RemedyBox } from './components/RemedyBox';
 import { CargoPanel } from './components/CargoPanel';
 import { kgs } from './components/format';
 import { nudge } from './components/cargoActions';
@@ -109,6 +111,10 @@ export function App() {
     () => unloadingPlan(vehicle, scenario.items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles }),
     [vehicle, scenario.items, scenario.roadClass, scenario.liftedAxles],
   );
+  const remedy = useMemo(
+    () => shiftRemedy(vehicle, scenario.items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles }),
+    [vehicle, scenario.items, scenario.roadClass, scenario.liftedAxles],
+  );
   const selectedU = selected && selected.loaded ? (footprint(selected).u0 + footprint(selected).u1) / 2 : null;
   const setItems = (next: CargoItem[], message: string) => {
     dispatch({ type: 'setItems', items: next });
@@ -167,7 +173,7 @@ export function App() {
       <div className="sticky">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.3.0</small>
+          Lastsimulator<small>v0.4.0</small>
         </div>
         <select
           value={vehicle.id}
@@ -363,10 +369,15 @@ export function App() {
             <div className="panel o2">
               <h2>Status</h2>
               <StatusBanner analysis={analysis} />
-              {unload && unload.problems.length > 0 && (
+              <RemedyBox remedy={remedy} onApply={(shift, text) => setItems(applyShift(scenario.items, shift), text)} />
+              {unload && unload.problems.some((p) => p.label !== 'Avgång') && (
                 <div className="notice err" style={{ marginTop: 6 }}>
                   Under lossningen:{' '}
-                  {unload.problems.map((p) => `${p.label.toLowerCase()} ${p.status === 'over' ? 'överlast' : 'kan inte fastställas'} (${p.checks.join(', ')})`).join('; ')}. Se Lossningsförlopp.
+                  {unload.problems
+                    .filter((p) => p.label !== 'Avgång')
+                    .map((p) => `${p.label.toLowerCase()} ${p.category === 'technical' ? 'teknisk överlast' : p.status === 'over' ? 'överlast' : 'kan inte fastställas'} (${p.checks.join(', ')})`)
+                    .join('; ')}
+                  . Se Lossningsförlopp.
                 </div>
               )}
             </div>

@@ -140,7 +140,7 @@ describe('Bruttovikt', () => {
 
 describe('Juridiskt vs tekniskt', () => {
   it('saknade tekniska axellaster → teknisk status kan inte fastställas', () => {
-    const e = run([8000, 9000, 7000]);
+    const e = run([8000, 9000, 7000], 'BK1', { techMax: null });
     expect(e.technical).toBe('indeterminate');
   });
   it('kända tekniska axellaster → teknisk status OK; juridisk status separat', () => {
@@ -155,6 +155,29 @@ describe('Juridiskt vs tekniskt', () => {
   });
   it('regeldata är verifierade mot författningstext (primärkälla)', () => {
     expect(run([8000, 9000, 7000]).legalRulesVerified).toBe(true);
+  });
+});
+
+describe('Verifierade tekniska gränser för EAO533', () => {
+  it('framaxel 8 000 kg (registret): 9 296 kg är teknisk överlast men juridiskt inom 10 t', () => {
+    const e = run([9296, 9294, 6196]);
+    const t = check(e, 'tech.axle.A1');
+    expect(t.limit).toBe(8000);
+    expect(t.status).toBe('over');
+    expect(check(e, 'legal.axle.A1').status).not.toBe('over');
+    expect(e.technical).toBe('over');
+  });
+  it('bakboggi 19 000 kg (registret) kontrolleras som grupp', () => {
+    const t = check(run([6000, 11000, 8100]), 'tech.group.bogie');
+    expect(t.limit).toBe(19000);
+    expect(t.status).toBe('over');
+  });
+  it('modellvärden från Scanias chassiblad markeras som preliminära gränser', () => {
+    const t = check(run([7000, 9000, 6000]), 'tech.axle.A3');
+    expect(t.limit).toBe(7500);
+    expect(String(t.source)).toMatch(/PRELIMINÄR/);
+    expect(t.message).toMatch(/inte kontrollerad mot registret/);
+    expect(String(check(run([7000, 9000, 6000]), 'tech.axle.A1').source)).not.toMatch(/PRELIMINÄR/);
   });
 });
 

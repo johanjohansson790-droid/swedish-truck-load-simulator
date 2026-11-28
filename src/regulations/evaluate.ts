@@ -242,6 +242,19 @@ export function evaluate(inp: EvalInput): Evaluation {
   }
 
   // --- Tekniskt ---
+  // Ursprung för en teknisk gräns: verifierad/uppmätt anges som registeruppgift, annat flaggas som preliminärt.
+  const limitSource = (key: string, fallback: string): string => {
+    const p = v.provenance[key];
+    if (!p) return fallback;
+    const where = p.source ?? p.note ?? fallback;
+    return p.status === 'verified' || p.status === 'measured' ? where : `PRELIMINÄR gräns – ${where}`;
+  };
+  const limitNote = (key: string): string => {
+    const p = v.provenance[key];
+    return p && p.status !== 'verified' && p.status !== 'measured' && p.status !== 'unknown'
+      ? 'Gränsen är inte kontrollerad mot registret för just detta fordon.'
+      : '';
+  };
   for (const a of active) {
     const val = inp.axleLoads[a.id]!;
     const s = statusFor(val, a.technicalMax_kg, wf);
@@ -252,8 +265,11 @@ export function evaluate(inp: EvalInput): Evaluation {
       value: val,
       limit: a.technicalMax_kg,
       ...s,
-      message: a.technicalMax_kg === null ? 'Tekniskt tillåtet axeltryck saknas i profilen (se registreringsbevis) – kan inte fastställas.' : '',
-      source: 'Fordonsprofil',
+      message:
+        a.technicalMax_kg === null
+          ? 'Tekniskt tillåtet axeltryck saknas i profilen (se registreringsbevis) – kan inte fastställas.'
+          : limitNote(`axles.${a.id}.technicalMax_kg`),
+      source: limitSource(`axles.${a.id}.technicalMax_kg`, 'Fordonsprofil'),
     });
   }
   for (const g of v.groups) {
@@ -266,8 +282,8 @@ export function evaluate(inp: EvalInput): Evaluation {
       value: val,
       limit: g.technicalMax_kg,
       ...statusFor(val, g.technicalMax_kg, wf),
-      message: '',
-      source: 'Fordonsprofil',
+      message: limitNote(`groups.${g.id}.technicalMax_kg`),
+      source: limitSource(`groups.${g.id}.technicalMax_kg`, 'Fordonsprofil'),
     });
   }
   checks.push({
@@ -277,8 +293,8 @@ export function evaluate(inp: EvalInput): Evaluation {
     value: inp.gross,
     limit: v.weights.grossTechnical_kg,
     ...statusFor(inp.gross, v.weights.grossTechnical_kg, wf),
-    message: v.weights.grossTechnical_kg === null ? 'Totalvikt saknas – kan inte fastställas.' : '',
-    source: 'Fordonsprofil',
+    message: v.weights.grossTechnical_kg === null ? 'Totalvikt saknas – kan inte fastställas.' : limitNote('weights.grossTechnical_kg'),
+    source: limitSource('weights.grossTechnical_kg', 'Fordonsprofil'),
   });
 
   // --- Vägledande ---

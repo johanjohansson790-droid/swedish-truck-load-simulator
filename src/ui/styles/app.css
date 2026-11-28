@@ -224,3 +224,10 @@ a { color: var(--accent); }
 .stopval { min-width: 28px; text-align: center; font-weight: 700; }
 .checks.unload td { white-space: nowrap; }
 .checks.unload td:first-child { white-space: normal; min-width: 150px; }
+
+/* ---------- v0.4: åtgärdsförslag, registeruppgifter ---------- */
+.remedy { margin-top: 8px; border: 1px solid #1f6feb; background: rgba(31,111,235,.10); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.remedy.err { border-color: var(--over); background: rgba(248,81,73,.08); }
+.reg { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; font-size: 13.5px; margin: 0; }
+.reg dt { color: var(--muted); }
+.reg dd { margin: 0; }

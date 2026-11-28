@@ -1,5 +1,28 @@
 # Versionshistorik
 
+## 0.4.0 – 2026-11-28
+
+Verifierade fordonsuppgifter och åtgärdsförslag.
+
+* **EAO533:** vikter, tekniska gränser (framaxel **8 000 kg**, bakboggi 19 000 kg), axelavstånd, mått och
+  kopplingsvikter är verifierade mot Transportstyrelsen (kontrollerade av användaren 2026-11-27). Scanias
+  modellvärden A2 11 500 kg och A3 7 500 kg är markerade som preliminära gränser. Chassinummer, påbyggnad och
+  drivlina är tillagda.
+* **Konsekvens:** pallarna mot framstammen ger 1 296 kg teknisk överlast på framaxeln. Simulatorn visar detta
+  tydligt.
+* **Åtgärdsförslag:** visar hur långt hela lasten måste eller kan flyttas (t.ex. 59–112 cm bakåt), rekommenderar
+  läget med störst marginal och flyttar lasten med ett tryck. Det visar också vad som krävs om framstammen sitter
+  längre fram än antaget, och föreslår avlastning när bruttovikten är problemet.
+* **Systematisk osäkerhet:** felet i framstammens läge flyttar hela lasten i Monte Carlo-analysen (tidigare
+  hanterades bara oberoende fel per kolli).
+* Axeltrycksraden visar den gräns som gäller (lägsta av juridisk och känd teknisk), till exempel "av 8 t (tekn.)",
+  och "Teknisk överlast".
+* Lossningsförloppet rapporterar även teknisk överlast.
+* Optimeraren visar bara planer utan överlast när sådana finns. Den hittar till exempel planen med den ensamma
+  pallen mot framstammen (A1 7 648 kg).
+* Kontrolltabellen visar källan för tekniska gränser och flaggar gränser som inte kommer från registret.
+* 12 nya tester (618 totalt).
+
 ## 0.3.0 – 2026-11-28
 
 Planering inför och under körning.

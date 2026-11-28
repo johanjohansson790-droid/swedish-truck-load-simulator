@@ -174,6 +174,28 @@ punktlast mitt i bredd, och tar inte hänsyn till om golvytan är ledig.
 | 2,53–7,26 m | 27 000 − 24 785 = **2 215 kg** | totalvikt 27 t (teknisk) |
 | 7,4 (bakkant, x = 8,445) | 3 510,8 / (8,445/5,242) = **2 179 kg** | boggi 19 t |
 
+## Åtgärdsförslag: flytta hela lasten (`src/remedy.ts`)
+
+Alla lastade, olåsta kollin flyttas lika mycket, Δ, inom det lediga utrymmet (från −främre lucka till +bakre
+lucka). Varje Δ i hela cm utvärderas med fysikmotor och regelverk på nominella värden. Ett Δ är tillåtet om ingen
+juridisk gräns och ingen känd teknisk gräns överskrids eller är "kan inte fastställas". Resultatet anger:
+
+* **minsta förflyttning**: närmaste tillåtna Δ, och det sammanhängande tillåtna intervallet runt det,
+* **rekommenderat läge**: Δ i intervallet med störst minsta relativa marginal till axel- och gruppgränser
+  (bruttovikt ingår inte, den påverkas inte av placering),
+* **konservativt krav**: minsta Δ om framstammen sitter `u_front` längre fram (lasten u_front närmare A1),
+* **avlastning**: när en bruttoviktsgräns är överskriden hjälper ingen förflyttning. Då anges antal kg att lasta av.
+
+Exempel, handräknat: A1 ≤ 8 000 kg kräver `x_last ≥ x_eff · (1 − (8 000 − 5 800)/11 700) = 4,2563 m`. Från
+3,6758 m blir det Δ ≥ 0,5806 m, alltså **59 cm**. Juridisk boggi ≤ 18 000 kg kräver A1 ≥ 6 785 kg, vilket ger
+Δ ≤ 1,1249 m, alltså **112 cm**.
+
+## Systematisk och slumpmässig lägesosäkerhet
+
+Monte Carlo-analysen varierar varje kollis läge oberoende (±30 mm). Dessutom varieras lastutrymmets läge
+(framaxel → framstam, ±u_front) **en gång per stickprov för alla kollin**. Ett fel i framstammens läge flyttar ju
+hela lasten. För 11,7 t ger ±100 mm ungefär ±223 kg på A1, betydligt mer än oberoende fel per pall.
+
 ## Lossningsförlopp (`src/unloading.ts`)
 
 För varje lossningsstopp k (stigande) analyseras lasten som är kvar: kollin utan stopp, och kollin med stopp

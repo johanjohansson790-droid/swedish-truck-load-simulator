@@ -298,6 +298,7 @@ export function ChecksTable({ checks }: { checks: Check[] }) {
                           Källa: {(c.source as RuleSource).ref} [{verText[(c.source as RuleSource).verification]}]
                         </div>
                       )}
+                      {typeof c.source === 'string' && c.category === 'technical' && c.limit !== null && <div className="msg">Källa: {c.source}</div>}
                     </td>
                     <td className="r num">
                       {kgs(c.value.nominal)}

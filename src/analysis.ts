@@ -149,10 +149,12 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
           shareOverride[g.id] = { kind: 'fixed', shares: { [a]: s, [b]: 1 - s } };
         }
       }
+      // Systematisk osäkerhet: lastutrymmets läge (framaxel → framstam) flyttar ALLA kollin lika mycket.
+      const sysOffset = (sym(rng) * (v.provenance['cargoSpace.front_mm']?.uncertainty ?? 0)) / 1000;
       const pl = loads.map((l) => ({
         ...l,
         forceN: l.forceN * (1 + sym(rng) * u.cargoMassFraction),
-        x: l.x + (sym(rng) * u.cargoPosition_mm) / 1000,
+        x: l.x + sysOffset + (sym(rng) * u.cargoPosition_mm) / 1000,
       }));
       const r = solveSafe(v, pl, o, { ...o.overrides, tareDelta_kg: tareDelta, axleOffset_mm: axleOffset, shareOverride });
       if (r instanceof PhysicsInputError || !r.valid) return null;

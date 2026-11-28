@@ -1,23 +1,39 @@
 import type { VehicleProfile } from '../types';
 
 /**
- * EAO533 – Scania R520 6×2*4, 2014 (PRELIMINÄRT, se provenance).
+ * EAO533 – Scania R520 V8 6×2*4, tillverkad mars 2014, NTM-skåp med öppningsbar sida och Zepro bakgavellyft.
  *
- * Uppgifterna kommer från användarens preliminära specifikation 2026-11-27.
- * Verifierat (car.info): Scania R-Series, lastbil, en drivande axel. Transportstyrelsens
- * fordonsuppslag kräver CAPTCHA och har inte gjorts automatiskt.
- * Verifiera mot registreringsbeviset (del 1) och kalibrera med vågmätningar.
+ * Registeruppgifter kontrollerade av användaren mot Transportstyrelsens fordonsuppgifter 2026-11-27:
+ * vikter, tekniska gränser för framaxel och bakboggi, axelavstånd, mått och kopplingsvikter.
+ * Tomvikt per axel och avståndet framaxel → framstam är fortfarande inte uppmätta.
  */
+const TS = 'Transportstyrelsen, fordonsuppgifter för EAO533 (kontrollerat av användaren 2026-11-27)';
+const SCANIA_SHEET = 'Scanias chassiblad – modellvärde, inte registeruppgift för just EAO533';
+
 export const EAO533: VehicleProfile = {
   schemaVersion: 1,
   id: 'EAO533',
   registration: 'EAO533',
   category: 'rigid_truck',
   make: 'Scania',
-  model: 'R520',
+  model: 'R520 V8',
   modelYear: 2014,
+  manufactured: '2014-03',
+  vin: 'YS2R6X20002097541',
   axleConfiguration: '6x2*4',
-  bodyType: null,
+  bodyType: 'Skåp (NTM), öppningsbar sida, aluminiumgolv, skenor och stöttor för dubbla lastplan, Zepro bakgavellyft',
+  dimensions: { length_mm: 9900, width_mm: 2600, height_mm: 4490 },
+  powertrain: {
+    engine: 'Scania 16,35 l V8 diesel, Euro VI',
+    power_kW: 382,
+    torque_Nm: 2700,
+    engineBrake_kW: 320,
+    gearbox: 'GRSO925R (överväxel)',
+    rearAxle: 'R780',
+    rearAxleRatio: 3.27,
+    fuelTank_l: 600,
+    adBlueTank_l: 126,
+  },
   axles: [
     {
       id: 'A1',
@@ -31,7 +47,7 @@ export const EAO533: VehicleProfile = {
       airSuspension: null,
       trackWidth_mm: 2050,
       tare_kg: 5800,
-      technicalMax_kg: null,
+      technicalMax_kg: 8000,
       tyre: { size: null, loadIndex: null },
     },
     {
@@ -46,22 +62,22 @@ export const EAO533: VehicleProfile = {
       airSuspension: null,
       trackWidth_mm: 1830,
       tare_kg: 4371,
-      technicalMax_kg: null,
+      technicalMax_kg: 11500,
       tyre: { size: null, loadIndex: null },
     },
     {
       id: 'A3',
-      label: 'Stödaxel (boggiaxel)',
+      label: 'Stödaxel (styrd, lyftbar)',
       position_mm: 6055,
       role: 'tag',
       driven: false,
-      steered: null,
+      steered: true,
       liftable: true,
       twinTyres: null,
       airSuspension: null,
       trackWidth_mm: 2050,
       tare_kg: 2914,
-      technicalMax_kg: null,
+      technicalMax_kg: 7500,
       tyre: { size: null, loadIndex: null },
     },
   ],
@@ -84,7 +100,7 @@ export const EAO533: VehicleProfile = {
       share: { kind: 'fixed', shares: { A2: 0.6, A3: 0.4 } },
       shareBasis: 'increment',
       shareUncertainty: 0.08,
-      technicalMax_kg: null,
+      technicalMax_kg: 19000,
     },
   ],
   weights: {
@@ -103,7 +119,16 @@ export const EAO533: VehicleProfile = {
     height_mm: null,
     floorHeight_mm: null,
   },
-  coupling: null,
+  coupling: {
+    kind: 'unknown',
+    position_mm: null,
+    dValue_kN: null,
+    dcValue_kN: null,
+    vValue_kN: null,
+    maxVertical_kg: null,
+    maxTrailer_kg: 44000,
+    maxTrain_kg: 70000,
+  },
   uncertainty: {
     tarePerAxle_kg: 150,
     axlePosition_mm: 10,
@@ -111,68 +136,31 @@ export const EAO533: VehicleProfile = {
     cargoPosition_mm: 30,
   },
   provenance: {
-    make: {
-      status: 'verified',
-      source: 'car.info (öppen del), hämtad 2026-11-27: "Scania R-Series", kaross Lastbil, automatlåda, tvåhjulsdrift',
-    },
-    model: {
-      status: 'preliminary',
-      source: 'Användarens specifikation 2026-11-27',
-      note: 'R-Series bekräftad (car.info); motorvarianten 520 ej verifierad.',
-    },
-    modelYear: { status: 'preliminary', source: 'Användarens specifikation 2026-11-27' },
+    make: { status: 'verified', source: TS },
+    model: { status: 'verified', source: TS, note: 'R520 V8, 382 kW. Även bekräftat "Scania R-Series, lastbil, tvåhjulsdrift" via car.info.' },
+    modelYear: { status: 'verified', source: TS, note: 'Tillverkad mars 2014.' },
+    vin: { status: 'verified', source: 'Användarens uppslag 2026-11-27' },
     axleConfiguration: {
-      status: 'preliminary',
-      source: 'Användarens specifikation 2026-11-27',
-      note:
-        'Scanias beteckning med * respektive / skiljer mellan stödaxel bakom och framför drivaxeln. ' +
-        'Modellen antar ordningen A1 fram – A2 drivaxel – A3 stödaxel. Kontrollera fysiskt vilken axel som driver och vilken som kan lyftas.',
+      status: 'verified',
+      source: TS,
+      note: '6×2*4: A1 styraxel, A2 drivaxel, A3 styrd och lyftbar stödaxel bakom drivaxeln.',
     },
-    'axles.A2.position_mm': {
-      status: 'preliminary',
-      source: 'Användarens specifikation: axelavstånd A1–A2 4 700 mm',
-      uncertainty: 10,
-    },
-    'axles.A3.position_mm': {
-      status: 'calculated',
-      note: '4 700 + 1 355 = 6 055 mm (A2–A3 1 355 mm preliminärt)',
-      uncertainty: 10,
-    },
-    'axles.A1.tare_kg': {
-      status: 'preliminary',
-      note: 'Preliminär utvecklingsvikt – INTE en verklig mätning. Ersätt med vågmätning.',
-      uncertainty: 300,
-    },
-    'axles.A2.tare_kg': {
-      status: 'preliminary',
-      note: 'Preliminär utvecklingsvikt – INTE en verklig mätning. Ersätt med vågmätning.',
-      uncertainty: 300,
-    },
-    'axles.A3.tare_kg': {
-      status: 'preliminary',
-      note: 'Preliminär utvecklingsvikt – INTE en verklig mätning. Ersätt med vågmätning.',
-      uncertainty: 300,
-    },
-    'axles.A1.trackWidth_mm': {
-      status: 'estimated',
-      note: 'Typvärde för framaxel med singelhjul på tung lastbil. Mät avståndet mellan däckens mittlinjer.',
-      uncertainty: 60,
-    },
-    'axles.A2.trackWidth_mm': {
-      status: 'estimated',
-      note: 'Typvärde för drivaxel med tvillingmontage (avstånd mellan hjulparens mitt). Mät.',
-      uncertainty: 60,
-    },
-    'axles.A3.trackWidth_mm': {
-      status: 'estimated',
-      note: 'Typvärde för stödaxel med singelhjul. Mät.',
-      uncertainty: 60,
-    },
+    'axles.A2.position_mm': { status: 'verified', source: `${TS}: axelavstånd framaxel–drivaxel 4 700 mm`, uncertainty: 10 },
+    'axles.A3.position_mm': { status: 'verified', source: `${TS}: axelavstånd drivaxel–stödaxel 1 355 mm (4 700 + 1 355 = 6 055)`, uncertainty: 10 },
+    'axles.A3.steered': { status: 'verified', source: TS },
+    'axles.A3.liftable': { status: 'verified', source: TS },
+    'axles.A1.tare_kg': { status: 'preliminary', note: 'Preliminär utvecklingsvikt – INTE en verklig mätning. Ersätt med vågmätning.', uncertainty: 300 },
+    'axles.A2.tare_kg': { status: 'preliminary', note: 'Preliminär utvecklingsvikt – INTE en verklig mätning. Ersätt med vågmätning.', uncertainty: 300 },
+    'axles.A3.tare_kg': { status: 'preliminary', note: 'Preliminär utvecklingsvikt – INTE en verklig mätning. Ersätt med vågmätning.', uncertainty: 300 },
+    'axles.A1.technicalMax_kg': { status: 'verified', source: `${TS}: teknisk gräns framaxel 8 000 kg` },
+    'axles.A2.technicalMax_kg': { status: 'preliminary', source: SCANIA_SHEET, note: 'Registret anger bara en gemensam gräns för bakboggin (19 000 kg).' },
+    'axles.A3.technicalMax_kg': { status: 'preliminary', source: SCANIA_SHEET, note: 'Registret anger bara en gemensam gräns för bakboggin (19 000 kg).' },
+    'groups.bogie.technicalMax_kg': { status: 'verified', source: `${TS}: teknisk gräns bakboggi A2 + A3 19 000 kg` },
+    'axles.A1.trackWidth_mm': { status: 'estimated', note: 'Typvärde för framaxel med singelhjul på tung lastbil. Mät avståndet mellan däckens mittlinjer.', uncertainty: 60 },
+    'axles.A2.trackWidth_mm': { status: 'estimated', note: 'Typvärde för drivaxel med tvillingmontage (avstånd mellan hjulparens mitt). Mät.', uncertainty: 60 },
+    'axles.A3.trackWidth_mm': { status: 'estimated', note: 'Typvärde för stödaxel med singelhjul. Mät.', uncertainty: 60 },
     'axles.A2.twinTyres': { status: 'unknown', note: 'Avgör 19 t boggitryck och 28 t bruttovikt (TrF 4 kap. 12 § 2 d, bilaga 1 d).' },
     'axles.A2.airSuspension': { status: 'unknown', note: 'Avgör 19 t boggitryck och 28 t bruttovikt (TrF 4 kap. 12 § 2 d, bilaga 1 d).' },
-    'axles.A1.technicalMax_kg': { status: 'unknown', note: 'Se registreringsbevis/typintyg (tekniskt tillåten axellast).' },
-    'axles.A2.technicalMax_kg': { status: 'unknown', note: 'Se registreringsbevis/typintyg.' },
-    'axles.A3.technicalMax_kg': { status: 'unknown', note: 'Se registreringsbevis/typintyg.' },
     'groups.bogie.share': {
       status: 'preliminary',
       note:
@@ -180,31 +168,43 @@ export const EAO533: VehicleProfile = {
         'inte en verifierad egenskap. Osäkerheten ±8 procentenheter redovisas i resultaten. Kalibrera med vågmätningar.',
       uncertainty: 0.08,
     },
-    'weights.kerb_kg': { status: 'preliminary', source: 'Användarens specifikation: tjänstevikt 13 085 kg', uncertainty: 0 },
-    'weights.grossTechnical_kg': { status: 'preliminary', source: 'Användarens specifikation: totalvikt 27 000 kg' },
-    'weights.payloadMax_kg': {
-      status: 'calculated',
-      note: '27 000 − 13 085 = 13 915 kg (överensstämmer med användarens uppgift)',
+    'weights.kerb_kg': {
+      status: 'verified',
+      source: `${TS}: tjänstevikt 13 085 kg`,
+      note: 'Tjänstevikt avser körklart fordon (bl.a. förare och bränsle). Verklig vikt varierar med bränslenivå: 600 l diesel ≈ 500 kg.',
     },
+    'weights.grossTechnical_kg': { status: 'verified', source: `${TS}: totalvikt 27 000 kg` },
+    'weights.payloadMax_kg': { status: 'verified', source: `${TS}: maxlast 13 915 kg (= 27 000 − 13 085)` },
     'weights.tareCogHeight_mm': {
       status: 'estimated',
       note: 'Används endast i kvasistatiska fall (bromsning/lutning). Påverkar inte statiska axeltryck.',
       uncertainty: 300,
     },
     'weights.tareCogLateral_mm': { status: 'estimated', note: 'Antas symmetrisk.', uncertainty: 30 },
-    rearOverhang_mm: { status: 'preliminary', source: 'Användarens specifikation: bakre överhäng 2 390 mm' },
-    'cargoSpace.length_mm': { status: 'preliminary', source: 'Användarens specifikation: lastutrymme 7 400 mm' },
-    'cargoSpace.width_mm': { status: 'estimated', source: 'Användarens uppskattning: invändig bredd 2 500 mm' },
+    rearOverhang_mm: { status: 'verified', source: `${TS}: bakre överhäng 2 390 mm` },
+    dimensions: { status: 'verified', source: `${TS}: längd 9 900, ytterbredd 2 600, höjd 4 490 mm`, note: 'Främre överhäng beräknat: 9 900 − 6 055 − 2 390 = 1 455 mm.' },
+    'cargoSpace.length_mm': { status: 'verified', source: `${TS}: lastutrymmets längd 7 400 mm` },
+    'cargoSpace.width_mm': { status: 'estimated', note: 'Ytterbredd 2 600 mm (verifierad) minus sidoväggar ≈ 2 × 50 mm. Mät invändigt.', uncertainty: 30 },
     'cargoSpace.front_mm': {
       status: 'calculated',
       note:
-        'Användarens uppskattning 1 045 mm. Konsistent med 4 700 + 1 355 + 2 390 − 7 400 = 1 045 mm, ' +
-        'dvs. om lastutrymmet slutar exakt vid fordonets bakkant. Mät avståndet framaxelns centrum → framstam.',
-      uncertainty: 30,
+        '1 045 = 4 700 + 1 355 + 2 390 − 7 400, dvs. om lastutrymmets invändiga bakkant ligger exakt vid fordonets bakkant. ' +
+        'Bakportal/bakgavellyft och väggtjocklek gör sannolikt verkligt värde 50–150 mm MINDRE (lasten står längre fram, framaxeln blir tyngre). ' +
+        'Osäkerheten ±100 mm verkar på hela lasten samtidigt. Mät framaxelns centrum → invändig framstam.',
+      uncertainty: 100,
+    },
+    coupling: { status: 'verified', source: `${TS}: max släpvagnsvikt 44 000 kg, max tågvikt 70 000 kg`, note: 'Kopplingstyp och D-/V-värden ej kontrollerade.' },
+    powertrain: {
+      status: 'preliminary',
+      source: 'Användarens uppslag 2026-11-27 (fordonsuppgifter, Scania-data och chassinummeruppslag)',
+      note: 'Växellåda GRSO925R och bakaxel R780 3,27:1 kommer från chassinummeruppslag. Retarderutförande obekräftat.',
     },
   },
   notes: [
-    'Alla uppgifter är preliminära tills de verifierats mot registreringsbevis och vågmätning.',
-    'Tjänstevikt enligt vägtrafikregistret inkluderar förare (75 kg) och bränsle – kontrollera vad tomvikterna per axel omfattar.',
+    'Registeruppgifter (vikter, tekniska gränser för framaxel 8 000 kg och bakboggi 19 000 kg, axelavstånd, mått) är kontrollerade mot Transportstyrelsen.',
+    'Tekniska gränser per bakaxel (A2 11 500 kg, A3 7 500 kg) är Scanias modellvärden – registret anger bara boggin gemensamt.',
+    'Tomvikt per axel och avståndet framaxel → framstam är inte uppmätta. Båda påverkar framaxeln direkt.',
+    'Tjänstevikten avser körklart fordon. Bränslenivån ändrar verklig vikt med upp till ≈ 500 kg (600 l diesel).',
+    'Skåpet har öppningsbar sida: lossning behöver inte ske bakifrån.',
   ],
 };

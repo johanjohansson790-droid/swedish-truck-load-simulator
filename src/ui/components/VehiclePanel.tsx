@@ -58,10 +58,70 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
           Fordonsprofil {vehicle.registration} – {vehicle.make} {vehicle.model} {vehicle.axleConfiguration} {vehicle.modelYear ?? ''}
         </h2>
         <div className="notice">
-          Alla värden för {vehicle.registration} är preliminära tills de verifierats mot registreringsbevis och vågmätning. Ändringar här
-          markeras som "preliminär – manuellt inmatat". Använd kalibreringsfliken för uppmätta värden.
+          Varje uppgift har ett ursprung (se listan längst ned): <strong>Verifierad</strong> = kontrollerad mot Transportstyrelsen,
+          övriga är preliminära, beräknade eller uppskattade. Ändringar här markeras som "preliminär – manuellt inmatat". Använd
+          kalibreringsfliken för uppmätta värden.
         </div>
         {errors.length > 0 && <div className="notice err">{errors.join(' ')}</div>}
+        <h3>Registeruppgifter och utrustning</h3>
+        <dl className="reg">
+          {vehicle.manufactured && (
+            <>
+              <dt>Tillverkad</dt>
+              <dd>{vehicle.manufactured}</dd>
+            </>
+          )}
+          {vehicle.vin && (
+            <>
+              <dt>Chassinummer</dt>
+              <dd className="num">{vehicle.vin}</dd>
+            </>
+          )}
+          {vehicle.bodyType && (
+            <>
+              <dt>Påbyggnad</dt>
+              <dd>{vehicle.bodyType}</dd>
+            </>
+          )}
+          {vehicle.dimensions && (
+            <>
+              <dt>Längd × bredd × höjd</dt>
+              <dd className="num">
+                {[vehicle.dimensions.length_mm, vehicle.dimensions.width_mm, vehicle.dimensions.height_mm].map((x) => (x === null ? '?' : x.toLocaleString('sv-SE'))).join(' × ')} mm
+              </dd>
+            </>
+          )}
+          {vehicle.coupling && (vehicle.coupling.maxTrailer_kg !== null || vehicle.coupling.maxTrain_kg) && (
+            <>
+              <dt>Släp / tågvikt</dt>
+              <dd className="num">
+                max släpvagnsvikt {vehicle.coupling.maxTrailer_kg?.toLocaleString('sv-SE') ?? '?'} kg · max tågvikt{' '}
+                {vehicle.coupling.maxTrain_kg?.toLocaleString('sv-SE') ?? '?'} kg
+              </dd>
+            </>
+          )}
+          {vehicle.powertrain && (
+            <>
+              <dt>Drivlina</dt>
+              <dd>
+                {[
+                  vehicle.powertrain.engine,
+                  vehicle.powertrain.power_kW ? `${vehicle.powertrain.power_kW} kW` : null,
+                  vehicle.powertrain.torque_Nm ? `${vehicle.powertrain.torque_Nm.toLocaleString('sv-SE')} Nm` : null,
+                  vehicle.powertrain.engineBrake_kW ? `motorbroms ${vehicle.powertrain.engineBrake_kW} kW` : null,
+                  vehicle.powertrain.gearbox,
+                  vehicle.powertrain.rearAxle && vehicle.powertrain.rearAxleRatio
+                    ? `${vehicle.powertrain.rearAxle} ${vehicle.powertrain.rearAxleRatio.toLocaleString('sv-SE')}:1`
+                    : null,
+                  vehicle.powertrain.fuelTank_l ? `diesel ${vehicle.powertrain.fuelTank_l} l` : null,
+                  vehicle.powertrain.adBlueTank_l ? `AdBlue ${vehicle.powertrain.adBlueTank_l} l` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </dd>
+            </>
+          )}
+        </dl>
         <h3>Axlar</h3>
         <div className="table-scroll">
           <table className="checks">

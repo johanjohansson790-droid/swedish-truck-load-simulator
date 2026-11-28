@@ -77,7 +77,7 @@ export interface AxleGroupProfile {
 }
 
 export interface CouplingProfile {
-  kind: 'none' | 'drawbar_hitch' | 'fifth_wheel' | 'kingpin' | 'drawbar_eye';
+  kind: 'none' | 'unknown' | 'drawbar_hitch' | 'fifth_wheel' | 'kingpin' | 'drawbar_eye';
   position_mm: number | null;
   /** D-värde [kN] */
   dValue_kN: number | null;
@@ -89,6 +89,21 @@ export interface CouplingProfile {
   maxVertical_kg: number | null;
   /** Max släpvagnsvikt [kg] */
   maxTrailer_kg: number | null;
+  /** Max tågvikt (bruttovikt för fordonståg) [kg] */
+  maxTrain_kg?: number | null;
+}
+
+/** Drivlina – lagras för information och framtida dynamiska beräkningar (acceleration, bromsning, lutning). */
+export interface PowertrainProfile {
+  engine: string | null;
+  power_kW: number | null;
+  torque_Nm: number | null;
+  engineBrake_kW: number | null;
+  gearbox: string | null;
+  rearAxle: string | null;
+  rearAxleRatio: number | null;
+  fuelTank_l: number | null;
+  adBlueTank_l: number | null;
 }
 
 export interface CargoSpaceProfile {
@@ -111,6 +126,13 @@ export interface VehicleProfile {
   modelYear: number | null;
   axleConfiguration: string;
   bodyType: string | null;
+  /** Chassinummer (VIN) */
+  vin?: string | null;
+  /** Tillverkningsmånad, t.ex. "2014-03" */
+  manufactured?: string | null;
+  /** Fordonets yttermått [mm] */
+  dimensions?: { length_mm: number | null; width_mm: number | null; height_mm: number | null } | null;
+  powertrain?: PowertrainProfile | null;
   axles: VehicleAxleProfile[];
   /** Exakt två grupper (främre, bakre) för 'groups'-modellen */
   groups: [AxleGroupProfile, AxleGroupProfile];

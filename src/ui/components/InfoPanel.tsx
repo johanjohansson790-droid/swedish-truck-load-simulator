@@ -9,9 +9,9 @@ export function InfoPanel() {
         </div>
         <ul className="small">
           <li>
-            <strong>Fordonsuppgifter för EAO533</strong> är preliminära (från användarens specifikation). Endast "Scania
-            R-Series, lastbil, en drivande axel" är bekräftat (car.info). Transportstyrelsens uppslag kräver CAPTCHA och
-            måste göras manuellt. Tomvikterna per axel är utvecklingsvärden, inte mätningar.
+            <strong>Fordonsuppgifter för EAO533:</strong> vikter, tekniska gränser (framaxel 8 000 kg, bakboggi 19 000 kg),
+            axelavstånd och mått är kontrollerade mot Transportstyrelsen (2026-11-27). Gränserna per bakaxel (11 500 / 7 500
+            kg) är Scanias modellvärden. Tomvikterna per axel och avståndet framaxel → framstam är <em>inte</em> uppmätta.
           </li>
           <li>
             <strong>Boggins fördelning</strong> mellan drivaxel och stödaxel kan inte bestämmas med statisk jämvikt. Simulatorn

@@ -71,7 +71,7 @@ export function CapacityChart({ vehicle, cap, selectedU }: { vehicle: VehiclePro
   if (!cap.baseAllowed)
     return (
       <div className="notice err" style={{ marginTop: 8 }}>
-        Ingen ledig lastkapacitet – lastfallet är redan otillåtet: {cap.baseProblems.join(', ')}.
+        Ingen ledig lastkapacitet – lastfallet är redan otillåtet: {cap.baseProblems.join(', ')}. Se åtgärdsförslaget under Status.
       </div>
     );
   if (!pts.length) return null;

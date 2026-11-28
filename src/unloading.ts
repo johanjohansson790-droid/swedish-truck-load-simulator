@@ -28,8 +28,10 @@ export interface UnloadPlan {
   steps: UnloadStep[];
   /** Sämsta juridiska status under hela rundan */
   worstLegal: CheckStatus;
-  /** Steg där status är sämre än "nära gräns" */
-  problems: { label: string; status: CheckStatus; checks: string[] }[];
+  /** Sämsta tekniska status under rundan (okända tekniska gränser räknas inte) */
+  worstTechnical: CheckStatus;
+  /** Steg med överlast eller obestämd laglighet (juridiskt), eller teknisk överlast */
+  problems: { label: string; status: CheckStatus; category: 'legal' | 'technical'; checks: string[] }[];
 }
 
 export function unloadingPlan(v: VehicleProfile, items: CargoItem[], o: { roadClass: RoadClass; lifted: string[] }): UnloadPlan | null {
@@ -54,18 +56,23 @@ export function unloadingPlan(v: VehicleProfile, items: CargoItem[], o: { roadCl
     steps.push(step(s, `Efter stopp ${s}`, remaining, now));
   }
   let worstLegal: CheckStatus = 'ok';
+  let worstTechnical: CheckStatus = 'ok';
   const problems: UnloadPlan['problems'] = [];
   for (const st of steps) {
+    const checks = st.analysis.evaluation?.checks ?? [];
     const legal = st.analysis.evaluation?.legal ?? 'indeterminate';
     worstLegal = worst(worstLegal, legal);
     if (legal === 'over' || legal === 'indeterminate')
       problems.push({
         label: st.label,
         status: legal,
-        checks: (st.analysis.evaluation?.checks ?? [])
-          .filter((c) => c.category === 'legal' && c.status === legal)
-          .map((c) => c.label.split(' (')[0]!),
+        category: 'legal',
+        checks: checks.filter((c) => c.category === 'legal' && c.status === legal).map((c) => c.label.split(' (')[0]!),
       });
+    const techOver = checks.filter((c) => c.category === 'technical' && c.limit !== null && c.status === 'over');
+    for (const c of checks) if (c.category === 'technical' && c.limit !== null) worstTechnical = worst(worstTechnical, c.status);
+    if (techOver.length)
+      problems.push({ label: st.label, status: 'over', category: 'technical', checks: techOver.map((c) => c.label) });
   }
-  return { steps, worstLegal, problems };
+  return { steps, worstLegal, worstTechnical, problems };
 }

@@ -209,14 +209,28 @@ export function optimize(inp: OptimizeInput): { plans: Plan[]; evaluated: number
     const best = pool.reduce((a, b) => (score(b) > score(a) ? b : a));
     return { ...describe(best, minSteer, minDrive), title };
   };
+  // Finns planer utan överlast (juridisk eller känd teknisk gräns) visas bara sådana.
   const legal = (p: Plan) => p.metrics.overloadKg === 0;
+  const nLegal = cands.filter(legal).length;
+  const base = nLegal > 0 ? legal : () => true;
+  const both = (f: (p: Plan) => boolean) => (p: Plan) => base(p) && f(p);
+  const minGap = Math.min(...cands.filter(base).map((p) => p.metrics.frontGapMm));
+  const balanced = (p: Plan) => balancedScore(p.metrics, minSteer, minDrive);
   const out = [
-    pick('Balanserad (största minsta marginal)', (p) => balancedScore(p.metrics, minSteer, minDrive)),
-    pick('Mot framstammen (enklast lastsäkring)', (p) => balancedScore(p.metrics, minSteer, minDrive), (p) => p.metrics.frontGapMm < 1),
-    pick('Max drivaxellast (dragförmåga)', (p) => p.metrics.driveShare * 100 + p.metrics.minRelMargin * 10, legal),
-    pick('Max styraxellast (styrförmåga)', (p) => p.metrics.steerShare * 100 + p.metrics.minRelMargin * 10, legal),
+    pick('Balanserad (största minsta marginal)', balanced, base),
+    pick(
+      minGap < 1 ? 'Mot framstammen (enklast lastsäkring)' : 'Närmast framstammen (minst lucka att blockera)',
+      balanced,
+      both((p) => p.metrics.frontGapMm <= minGap + 1),
+    ),
+    pick('Max drivaxellast (dragförmåga)', (p) => p.metrics.driveShare * 100 + p.metrics.minRelMargin * 10, base),
+    pick('Max styraxellast (styrförmåga)', (p) => p.metrics.steerShare * 100 + p.metrics.minRelMargin * 10, base),
   ].filter((p): p is Plan => p !== null);
   const uniq: Plan[] = [];
   for (const p of out) if (!uniq.some((q) => q.id === p.id)) uniq.push(p);
-  return { plans: uniq, evaluated: cands.length, message: `${cands.length} kandidatplaner utvärderade.` };
+  const message =
+    nLegal > 0
+      ? `${cands.length} kandidatplaner utvärderade, ${nLegal} utan överlast.`
+      : `${cands.length} kandidatplaner utvärderade. Ingen placering klarar alla kända gränser – planerna nedan har överlast.`;
+  return { plans: uniq, evaluated: cands.length, message };
 }

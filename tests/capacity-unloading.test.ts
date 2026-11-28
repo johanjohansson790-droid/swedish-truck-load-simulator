@@ -9,23 +9,31 @@ import { distributeTotal, fillPallets, setAllMass, stopsByRowFromRear } from '..
 import { checkPlacement } from '../src/cargo/collision';
 import { cargoSpaceOf, defaultScenarioEAO533, itemsToLoads, makePallet } from '../src/cargo/scenario';
 import { unloadingPlan } from '../src/unloading';
+import { applyShift } from '../src/remedy';
 import { cloneProfile } from '../src/vehicles/registry';
 import { EAO533 } from '../src/vehicles/profiles/EAO533';
 
-const twinAir = () => {
+/** Metodtester: profil UTAN tekniska axel-/gruppgränser (bara juridiska gränser + totalvikt). */
+const legalOnly = () => {
   const v = cloneProfile(EAO533);
+  v.axles.forEach((a) => (a.technicalMax_kg = null));
+  v.groups.forEach((g) => (g.technicalMax_kg = null));
+  return v;
+};
+const withTwinAir = (v: ReturnType<typeof cloneProfile>) => {
   const a2 = v.axles.find((a) => a.id === 'A2')!;
   a2.twinTyres = true;
   a2.airSuspension = true;
   return v;
 };
+const twinAir = () => withTwinAir(legalOnly());
 const at = (r: ReturnType<typeof capacityProfile>, u: number) => r.points.find((p) => Math.abs(p.u - u) < 1e-9)!;
 
 describe('Lastkapacitet längs lastutrymmet', () => {
   const items = defaultScenarioEAO533().items;
 
   it('villkor okänt: bruttovikten (25 t) begränsar överallt – 215 kg', () => {
-    const r = capacityProfile(EAO533, items, { roadClass: 'BK1', lifted: [] });
+    const r = capacityProfile(legalOnly(), items, { roadClass: 'BK1', lifted: [] });
     expect(r.baseAllowed).toBe(true);
     for (const p of r.points) {
       expect(p.kg).toBeGreaterThanOrEqual(214);
@@ -80,10 +88,37 @@ describe('Lastkapacitet längs lastutrymmet', () => {
   });
 
   it('tom lastbil: kapaciteten vid framstammen begränsas av framaxeln', () => {
-    // Tom: A1 = 5 800 kg, marginal 4 200 kg; andel på A1 vid u = 0: 1 − 1,045/5,242 = 0,80065 → 5 245,8 kg
-    const r = capacityProfile(EAO533, [], { roadClass: 'BK1', lifted: [] });
+    // Juridiskt 10 t: marginal 4 200 kg; andel på A1 vid u = 0: 1 − 1,045/5,242 = 0,80065 → 5 245,8 kg
+    const r = capacityProfile(legalOnly(), [], { roadClass: 'BK1', lifted: [] });
     expect(at(r, 0).kg).toBe(5245);
     expect(at(r, 0).limitedBy?.id).toBe('legal.axle.A1');
+    // Verifierad teknisk gräns 8 t: marginal 2 200 kg → 2 200/0,80065 = 2 747,8 kg
+    const v = capacityProfile(EAO533, [], { roadClass: 'BK1', lifted: [] });
+    expect(at(v, 0).kg).toBe(2747);
+    expect(at(v, 0).limitedBy?.id).toBe('tech.axle.A1');
+  });
+
+  it('verifierad profil: pallar mot framstammen ger teknisk överlast på A1 → ingen kapacitet', () => {
+    const r = capacityProfile(EAO533, items, { roadClass: 'BK1', lifted: [] });
+    expect(r.baseAllowed).toBe(false);
+    expect(r.baseProblems.join()).toMatch(/A1 tekniskt axeltryck/);
+  });
+
+  it('verifierad profil, lasten 75 cm bakåt, dubbelmontage + luftfjädring: A1 8 t fram, A3 7,5 t bak (handberäknat)', () => {
+    // Efter förskjutning: A1 7 621,8 · A2 10 297,9 · A3 6 865,3 · boggi 17 163,2 kg
+    const r = capacityProfile(withTwinAir(cloneProfile(EAO533)), applyShift(items, 0.75), { roadClass: 'BK1', lifted: [] });
+    expect(r.baseAllowed).toBe(true);
+    // u = 0: (8 000 − 7 621,8)/0,80065 = 472,4 kg (A1 tekniskt)
+    expect(at(r, 0).kg).toBe(472);
+    expect(at(r, 0).limitedBy?.id).toBe('tech.axle.A1');
+    // u = 4,2: (7 500 − 6 865,3)/(0,4·5,245/5,242) = 1 585,9 kg (A3 tekniskt, modellvärde)
+    expect(at(r, 4.2).kg).toBe(1585);
+    expect(at(r, 4.2).limitedBy?.id).toBe('tech.axle.A3');
+    // u = 7,4: 634,7/(0,4·8,445/5,242) = 984,97 kg
+    expect(at(r, 7.4).kg).toBe(984);
+    // Zongräns A1 → A3 vid u ≈ 3,188 m
+    expect(at(r, 3.1).limitedBy?.id).toBe('tech.axle.A1');
+    expect(at(r, 3.2).limitedBy?.id).toBe('tech.axle.A3');
   });
 });
 
@@ -110,6 +145,8 @@ describe('Lossningsförlopp', () => {
     expect(a1[5]).toBeCloseTo(5800, 6);
     expect(plan.steps[1]!.unloaded).toEqual(['Pall 13']);
     expect(plan.worstLegal).not.toBe('over');
+    // Teknisk gräns A1 8 000 kg överskrids redan vid avgång (9 296 kg)
+    expect(plan.worstTechnical).toBe('over');
   });
 
   it('stödaxeln kan lyftas när bilen är tom men inte vid avgång', () => {
@@ -134,9 +171,12 @@ describe('Lossningsförlopp', () => {
     // Efter stopp 1: A1 = 5 800 + 6 300 − 6 300·1,645/5,242 = 10 123,1 kg > 10 000 kg
     expect(a1[1]).toBeCloseTo(10123.1, 0);
     expect(plan.worstLegal).toBe('over');
-    expect(plan.problems).toHaveLength(1);
-    expect(plan.problems[0]!.label).toBe('Efter stopp 1');
-    expect(plan.problems[0]!.checks.join()).toMatch(/Axeltryck A1/);
+    const legal = plan.problems.filter((p) => p.category === 'legal');
+    expect(legal).toHaveLength(1);
+    expect(legal[0]!.label).toBe('Efter stopp 1');
+    expect(legal[0]!.checks.join()).toMatch(/Axeltryck A1/);
+    // Verifierad teknisk gräns 8 t: redan avgången (8 633 kg) är teknisk överlast
+    expect(plan.problems.some((p) => p.category === 'technical' && p.label === 'Avgång')).toBe(true);
   });
 });
 

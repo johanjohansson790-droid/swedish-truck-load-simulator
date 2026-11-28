@@ -32,10 +32,21 @@ describe('Optimering', () => {
     );
     expect(res.plans[0]!.metrics.minRelMargin).toBeGreaterThanOrEqual(baseMin - 1e-9);
   });
-  it('plan "mot framstammen" har ingen främre lucka', () => {
-    const p = res.plans.find((x) => x.title.startsWith('Mot framstammen'));
-    expect(p?.metrics.frontGapMm ?? 0).toBeLessThan(1);
+  it('A1 tekniskt 8 t: laglig plan mot framstammen finns – den ensamma pallen längst fram (handberäknat)', () => {
+    // Ensam pall i första raden, fyra fulla rader bakom: x_last = 1,045 + (0,6 + 3·(1,8+3,0+4,2+5,4))/13 = 4,41423 m
+    // A1 = 5 800 + 11 700·(1 − 4,41423/5,242) = 7 647,7 kg ≤ 8 000 kg
+    // (Planen kan sammanfalla med "Balanserad" och visas då under den rubriken.)
+    const p = res.plans.find((x) => x.metrics.frontGapMm < 1)!;
+    expect(p).toBeDefined();
+    expect(p.analysis.axles.find((a) => a.id === 'A1')!.load).toBeCloseTo(7647.7, 0);
+    expect(p.metrics.overloadKg).toBe(0);
+    expect(p.metrics.frontGapMm).toBeLessThan(1);
+    expect(p.analysis.axles.find((a) => a.id === 'A1')!.load).toBeLessThanOrEqual(8000);
+    expect(res.message).toMatch(/utan överlast/);
+    // Alla visade planer klarar framaxelns tekniska gräns
+    for (const q of res.plans) expect(q.analysis.axles.find((a) => a.id === 'A1')!.load).toBeLessThanOrEqual(8000);
   });
+
   it('lyft stödaxel: överlast undviks om möjligt, annars rapporteras', () => {
     const r = optimize({ vehicle: EAO533, items: s.items, roadClass: 'BK1', lifted: ['A3'] });
     // Med 24,8 t på två axlar är drivaxeln ofrånkomligen överlastad

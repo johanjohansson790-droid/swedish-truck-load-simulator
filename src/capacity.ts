@@ -18,10 +18,10 @@
  */
 import { DEFAULT_FLOOR_HEIGHT_M, itemsToLoads, type RoadClass } from './cargo/scenario';
 import type { CargoItem } from './cargo/types';
-import { PhysicsInputError, solveAxleLoads } from './physics/solver';
+import { failingChecks, fastEvaluate, isAllowed, isLimitCheck, type FastEval } from './fastEval';
 import type { PointLoad } from './physics/types';
-import { kgToN, mmToM, nToKg } from './physics/units';
-import { evaluate, type Check } from './regulations/evaluate';
+import { kgToN, mmToM } from './physics/units';
+import type { Check } from './regulations/evaluate';
 import { profileToRigidUnit } from './vehicles/adapter';
 import type { VehicleProfile } from './vehicles/types';
 
@@ -64,25 +64,6 @@ export interface CapacityOptions {
   maxKg?: number;
 }
 
-interface EvalOut {
-  valid: boolean;
-  checks: Check[];
-  axleKg: Record<string, number>;
-}
-
-const relevant = (c: Check, includeTechnical: boolean) =>
-  c.category !== 'advisory' && !c.isMinimum && (includeTechnical || c.category === 'legal');
-
-/** Kontroller som gör lastfallet otillåtet. Okända tekniska gränser räknas inte (redovisas separat). */
-function failing(e: EvalOut, includeTechnical: boolean): Check[] | 'invalid' {
-  if (!e.valid) return 'invalid';
-  return e.checks.filter(
-    (c) =>
-      relevant(c, includeTechnical) &&
-      (c.id === 'physics' || (c.limit === null ? c.category === 'legal' : c.status === 'over' || c.status === 'indeterminate')),
-  );
-}
-
 export function limitRef(c: Check): LimitRef {
   const id = c.id;
   let label = c.label;
@@ -113,39 +94,12 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
     return { ...empty, baseProblems: ['Ogiltiga kollin.'] };
   }
 
-  const ev = (u: number | null, kg: number): EvalOut => {
-    const loads = u === null || kg <= 0 ? baseLoads : [...baseLoads, { id: '__probe__', forceN: kgToN(kg), x: x0 + u, y: 0, z }];
-    let r;
-    try {
-      r = solveAxleLoads(unit, loads, { lifted });
-    } catch (e) {
-      if (e instanceof PhysicsInputError) return { valid: false, checks: [], axleKg: {} };
-      throw e;
-    }
-    const axleLoads: Record<string, { nominal: number; low: number; high: number }> = {};
-    const axleKg: Record<string, number> = {};
-    for (const a of r.axles) {
-      const k = nToKg(a.loadN);
-      axleKg[a.id] = k;
-      axleLoads[a.id] = { nominal: k, low: k, high: k };
-    }
-    const g = nToKg(r.totalN);
-    const c = nToKg(r.cargoN);
-    const e = evaluate({
-      vehicle: v,
+  const ev = (u: number | null, kg: number): FastEval =>
+    fastEvaluate(v, unit, u === null || kg <= 0 ? baseLoads : [...baseLoads, { id: '__probe__', forceN: kgToN(kg), x: x0 + u, y: 0, z }], {
       roadClass: o.roadClass,
       lifted,
-      axleLoads,
-      gross: { nominal: g, low: g, high: g },
-      payload: { nominal: c, low: c, high: c },
-      physicallyValid: r.valid,
     });
-    return { valid: r.valid, checks: e.checks, axleKg };
-  };
-  const ok = (e: EvalOut) => {
-    const f = failing(e, includeTechnical);
-    return f !== 'invalid' && f.length === 0;
-  };
+  const ok = (e: FastEval) => isAllowed(e, includeTechnical);
 
   const base = ev(null, 0);
   const ignored = base.checks.filter((c) => c.category === 'technical' && c.limit === null).map((c) => c.label);
@@ -154,15 +108,15 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
   positions.push(L);
 
   if (!ok(base)) {
-    const f = failing(base, includeTechnical);
+    const f = failingChecks(base, includeTechnical);
     const baseProblems =
       f === 'invalid' ? ['Lastfallet är fysikaliskt orimligt.'] : f.map((c) => `${limitRef(c).label}${c.status === 'indeterminate' ? ' (kan inte fastställas)' : ' (överskriden)'}`);
     return { points: positions.map((u) => ({ u, kg: 0, limitedBy: null })), baseAllowed: false, baseProblems, ignored, best: null };
   }
 
   const PROBE = 1000;
-  const firstFailure = (e: EvalOut): LimitRef | null => {
-    const f = failing(e, includeTechnical);
+  const firstFailure = (e: FastEval): LimitRef | null => {
+    const f = failingChecks(e, includeTechnical);
     if (f === 'invalid') return { id: 'physics', label: 'Axel lyfter (fysikaliskt orimligt)', limit: null };
     if (!f.length) return null;
     // Störst relativ överskridning först
@@ -176,7 +130,7 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
     let mLin = maxKg;
     let arg: LimitRef | null = null;
     for (const c of base.checks) {
-      if (!relevant(c, includeTechnical) || c.limit === null || c.id === 'physics') continue;
+      if (!isLimitCheck(c, includeTechnical) || c.limit === null || c.id === 'physics') continue;
       const pc = p.checks.find((x) => x.id === c.id);
       if (!pc) continue;
       const slope = (pc.value.nominal - c.value.nominal) / PROBE;
