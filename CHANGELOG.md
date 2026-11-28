@@ -29,11 +29,19 @@ Lastsäkringen har blivit en del av spelet. Uppdragen har fått en instruktör.
   resten, titta i åtgärdsförslaget, förstänga mot framstammen eller köra till vågen.
 * Den pekar ut vart du ska titta, men ger inte lösningen.
 
+**Körningen till vågen** (PR #1)
+
+* Inbromsningen startar exakt inom tidssteget, så att bilen stannar precis vid målet. Läge och fart följer samma
+  acceleration hela vägen.
+* Utan drivgrepp står bilen kvar, och Enter hoppar över körningen.
+* Bromsljusen lyser vid inbromsning och under vägningen.
+* Hjulen på en upplyft axel snurrar inte.
+
 **Övrigt**
 
 * Säkringsfliken räknar surrade kollin som säkrade i sammanfattningen.
 
-**Tester:** 752 (+9): Säkrad last (förutsättningar, tre giltiga eller ogiltiga uppställningar med handräknat antal
+**Tester:** 756 (+13): rörelseprofilen vid kort sträcka, farttak och bromsstart mellan bildrutor, och utebliven drivkraft (PR #1), samt Säkrad last (förutsättningar, tre giltiga eller ogiltiga uppställningar med handräknat antal
 band, okänd klass ger inte godkänt), instruktören och spärrbalken (förstängning bakåt, kapacitet 2 × 800 daN räcker,
 1 × 800 räcker inte, okänd kapacitet).
 
