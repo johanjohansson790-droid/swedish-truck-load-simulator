@@ -26,6 +26,8 @@ const PATHS: Record<string, string> = {
   stop: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM15 9l-6 6M9 9l6 6',
   unload: 'M4 17h16M7 13l5-5 5 5M12 8v12',
   brake: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2',
+  curve: 'M4 21v-6a9 9 0 0 1 9-9h7M16 2l4 4-4 4',
+  road: 'M8 3 4 21M16 3l4 18M12 4v3M12 11v3M12 18v3',
 };
 
 export type IconName = keyof typeof PATHS;

@@ -1,43 +1,104 @@
 import type { Analysis } from '../../analysis';
 import type { Rollover } from '../../physics/stability';
-import { SECURING_REQ, type Dir, type SecuringResult } from '../../physics/securing';
+import {
+  BLOCKING_MAX_FREE,
+  FRICTION_TABLE,
+  frictionOption,
+  SECURING_REQ,
+  WALL_SOURCE,
+  type BodyStrength,
+  type Dir,
+  type SecuringResult,
+} from '../../physics/securing';
+import { LASHING, type LashingPlan } from '../../physics/lashing';
+import { ROAD, ROAD_DEFAULTS, ROAD_NOTE, type CurveLimit, type RoadSurface, type StoppingDistance, type TractionComparison } from '../../physics/road';
 import { G } from '../../physics/units';
 import { kgs } from './format';
 import { Icon } from './Icon';
 
 const DIR_NAME: Record<Dir, string> = { forward: 'Framåt', backward: 'Bakåt', left: 'Vänster', right: 'Höger' };
+const DIR_SHORT: Record<Dir | 'tipping', string> = { forward: 'fram', backward: 'bak', left: 'sida', right: 'sida', tipping: 'tipp' };
 const DIR_REQ: Record<Dir, number> = { forward: SECURING_REQ.forward, backward: SECURING_REQ.backward, left: SECURING_REQ.sideways, right: SECURING_REQ.sideways };
+const WALL_NAME: Record<Dir, string> = { forward: 'framstam', backward: 'bakdörrar', left: 'vänster sida', right: 'höger sida' };
 const nf = (x: number, d = 2) => x.toLocaleString('sv-SE', { minimumFractionDigits: d, maximumFractionDigits: d });
+const int = (x: number) => Math.round(x).toLocaleString('sv-SE');
+const daN = (n: number) => `${int(n / 10)} daN`;
+const DIRS: Dir[] = ['forward', 'backward', 'left', 'right'];
 
-/** Lastsäkring (förenklad): blockering, friktion och tippning per riktning, med provbromsning. */
-export function SecuringPanel({ result, mu, onMu, show3d, onShow3d, onBrakeTest, busy }: {
+export interface SecuringSettings {
+  frictionId: string;
+  body: BodyStrength;
+  stf: number;
+  deformable: boolean;
+  lashOn: boolean;
+}
+
+/** Lastsäkring enligt TSFS 2017:25 med surrning enligt EN 12195-1. */
+export function SecuringPanel({
+  result,
+  plan,
+  settings,
+  onSettings,
+  show3d,
+  onShow3d,
+  onBrakeTest,
+  onCurveTest,
+  busy,
+  payload,
+}: {
   result: SecuringResult;
-  mu: number;
-  onMu: (mu: number) => void;
+  plan: LashingPlan;
+  settings: SecuringSettings;
+  onSettings: (patch: Partial<SecuringSettings>) => void;
   show3d: boolean;
   onShow3d: (v: boolean) => void;
   onBrakeTest: () => void;
+  onCurveTest: () => void;
   busy: boolean;
+  payload: number | null;
 }) {
   const total = result.items.length;
-  const dirs: Dir[] = ['forward', 'backward', 'left', 'right'];
-  const worst = result.items.filter((r) => dirs.some((d) => r.status[d] === 'needs') || dirs.some((d) => r.tips[d]));
+  const fr = frictionOption(settings.frictionId);
+  const groups = [...new Set(FRICTION_TABLE.map((f) => f.group))];
+  const worst = result.items.filter((r) => DIRS.some((d) => r.status[d] === 'needs') || DIRS.some((d) => r.tips[d]));
+  const wallIssues = DIRS.filter((d) => result.walls[d].ok !== true);
   return (
     <div className="phys">
       <div className="phys-lead small">
-        Krav: lastsäkringen ska klara <strong>0,8 × lastens vikt framåt</strong> och <strong>0,5 bakåt och åt sidorna</strong> ({SECURING_REQ.source}).
+        Lastsäkringen ska klara <strong>0,8 × lastens vikt framåt</strong> och <strong>0,5 bakåt och i sidled</strong> (TSFS 2017:25 7 §), och 0,6 i
+        sidled om lasten kan tippa (8 §, allmänt råd).
       </div>
-      <label className="field">
-        <span>Friktionstal pall–golv (antagande)</span>
-        <div className="row">
-          <select value={mu} onChange={(e) => onMu(Number(e.target.value))} aria-label="Friktionstal">
-            <option value={0.2}>0,20 – vått/halt golv</option>
-            <option value={0.3}>0,30 – utan halkskydd</option>
-            <option value={0.45}>0,45</option>
-            <option value={0.6}>0,60 – med halkskyddsmatta</option>
+      <div className="phys-grid">
+        <label className="field">
+          <span>Friktion lastbärare–golv (bilaga 1)</span>
+          <select value={settings.frictionId} onChange={(e) => onSettings({ frictionId: e.target.value })} aria-label="Friktionsfaktor">
+            {groups.map((g) => (
+              <optgroup key={g} label={g}>
+                {FRICTION_TABLE.filter((f) => f.group === g).map((f) => (
+                  <option key={f.id} value={f.id}>
+                    μ {nf(f.mu)} – {f.label}
+                    {f.needsCertificate ? ' (kräver intyg)' : ''}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
           </select>
+        </label>
+        <label className="field">
+          <span>Karossens hållfasthet (EN 12642)</span>
+          <select value={settings.body} onChange={(e) => onSettings({ body: e.target.value as BodyStrength })} aria-label="Karossens hållfasthet">
+            <option value="unknown">Okänd – ej styrkt</option>
+            <option value="L">Kod L (märkt/certifikat)</option>
+            <option value="XL">Kod XL (märkt/certifikat)</option>
+          </select>
+        </label>
+      </div>
+      {fr.needsCertificate && (
+        <div className="notice small">
+          μ = {nf(fr.mu)} kräver intyg, till exempel från friktionsprov. Utan intyg gäller 0,20. Ytorna ska vara rena och fria från olja, fett,
+          frost, is och snö.
         </div>
-      </label>
+      )}
       {total === 0 ? (
         <div className="small muted">Inget lastat.</div>
       ) : (
@@ -47,24 +108,40 @@ export function SecuringPanel({ result, mu, onMu, show3d, onShow3d, onBrakeTest,
               <tr>
                 <td>Riktning</td>
                 <td className="r">Krav</td>
-                <td className="r">Blockerade</td>
-                <td className="r">Friktion räcker</td>
-                <td className="r">Kräver säkring</td>
+                <td className="r" title={`Förstängt, högst ${nf(BLOCKING_MAX_FREE * 100, 0)} cm fritt sammanlagt (16 §)`}>
+                  Förstängda
+                </td>
+                <td className="r">Friktion</td>
+                <td className="r">Kräver</td>
+                <td className="r">Vägglast</td>
               </tr>
             </thead>
             <tbody>
-              {dirs.map((d) => {
+              {DIRS.map((d) => {
                 const blocked = result.items.filter((r) => r.status[d] === 'blocked').length;
                 const fric = result.items.filter((r) => r.status[d] === 'friction').length;
                 const needs = result.needs[d];
+                const w = result.walls[d];
                 return (
-                  <tr key={d} className={needs ? 'over' : ''}>
+                  <tr key={d} className={needs || w.ok === false ? 'over' : ''}>
                     <td>{DIR_NAME[d]}</td>
                     <td className="r num">{nf(DIR_REQ[d], 1)} g</td>
                     <td className="r num">{blocked}</td>
                     <td className="r num">{fric}</td>
                     <td className="r num">
                       <strong>{needs}</strong>
+                    </td>
+                    <td className="r num" title={`Mot ${WALL_NAME[d]}: ${kgs(w.mass)} förstängt`}>
+                      {w.load_N <= 0 ? (
+                        '–'
+                      ) : (
+                        <>
+                          {daN(w.load_N)}
+                          <div className={`small ${w.ok === false ? '' : 'muted'}`}>
+                            {w.capacity_N === null ? 'hållfasthet okänd' : `${w.ok ? '✓' : '✗'} av ${daN(w.capacity_N)}`}
+                          </div>
+                        </>
+                      )}
                     </td>
                   </tr>
                 );
@@ -73,20 +150,121 @@ export function SecuringPanel({ result, mu, onMu, show3d, onShow3d, onBrakeTest,
           </table>
           {worst.length > 0 ? (
             <div className="notice small">
-              <strong>{worst.length} av {total} kollin</strong> behöver spännband, spärrbalk eller fyllnad i minst en riktning
-              {result.tipping ? `, varav ${result.tipping} med tipprisk (hög tyngdpunkt)` : ''}. Exempel:{' '}
+              <strong>
+                {worst.length} av {total} kollin
+              </strong>{' '}
+              behöver surrning, spärrbalk eller fyllnad i minst en riktning
+              {result.tipping ? `, varav ${result.tipping} med tipprisk` : ''}. Exempel:{' '}
               {worst
                 .slice(0, 4)
-                .map((r) => `${r.name} (${dirs.filter((d) => r.status[d] === 'needs' || r.tips[d]).map((d) => DIR_NAME[d].toLowerCase()).join(', ')})`)
+                .map((r) => `${r.name} (${DIRS.filter((d) => r.status[d] === 'needs' || r.tips[d]).map((d) => DIR_NAME[d].toLowerCase()).join(', ')})`)
                 .join('; ')}
               .
             </div>
           ) : (
-            <div className="notice info small">Alla kollin är blockerade eller hålls av friktionen i alla riktningar.</div>
+            <div className="notice info small">Alla kollin är förstängda eller hålls av friktionen i alla riktningar.</div>
+          )}
+          {wallIssues.length > 0 && (
+            <div className={`notice small ${wallIssues.some((d) => result.walls[d].ok === false) ? 'err' : ''}`}>
+              {wallIssues.some((d) => result.walls[d].ok === false) && (
+                <>
+                  <strong>Väggen klarar inte kraften:</strong>{' '}
+                  {wallIssues
+                    .filter((d) => result.walls[d].ok === false)
+                    .map((d) => `${WALL_NAME[d]} ${daN(result.walls[d].load_N)} av ${daN(result.walls[d].capacity_N!)}`)
+                    .join(', ')}
+                  . Minska lasten mot väggen eller komplettera med surrning.{' '}
+                </>
+              )}
+              {wallIssues.some((d) => result.walls[d].ok === null) && (
+                <>
+                  <strong>Kan inte fastställas:</strong> karossens hållfasthet är okänd, så kraften mot{' '}
+                  {wallIssues
+                    .filter((d) => result.walls[d].ok === null)
+                    .map((d) => WALL_NAME[d])
+                    .join(', ')}{' '}
+                  kan inte jämföras med något provkrav. Välj EN 12642-klass om karossen är märkt eller har certifikat.{' '}
+                </>
+              )}
+              Fordonsdelar som används vid lastsäkringen ska klara påfrestningarna (15 §).
+            </div>
+          )}
+
+          <h3>Överfallssurrning</h3>
+          <div className="phys-grid">
+            <label className="field">
+              <span>Förspänning STF (enligt etiketten)</span>
+              <select value={settings.stf} onChange={(e) => onSettings({ stf: Number(e.target.value) })} aria-label="STF">
+                {[250, 300, 350, 400, 450, 500].map((s) => (
+                  <option key={s} value={s}>
+                    {s} daN
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={settings.deformable} onChange={(e) => onSettings({ deformable: e.target.checked })} /> Deformerbart gods (F
+              <sub>T</sub> × 0,5)
+            </label>
+          </div>
+          {!plan.feasible ? (
+            <div className="notice err small">Med μ = 0 ger överfallssurrning ingen friktion. Använd förstängning eller direktsurrning.</div>
+          ) : plan.total === 0 ? (
+            <div className="notice info small">Inga band behövs: allt gods är förstängt eller hålls av friktionen.</div>
+          ) : (
+            <>
+              <table className="checks phys-table">
+                <thead>
+                  <tr>
+                    <td>Rad</td>
+                    <td className="r">Massa</td>
+                    <td className="r">Vinkel α</td>
+                    <td className="r">Fram</td>
+                    <td className="r">Sida</td>
+                    <td className="r">Bak</td>
+                    <td className="r">Band</td>
+                  </tr>
+                </thead>
+                <tbody>
+                  {plan.rows
+                    .filter((r) => r.total > 0)
+                    .map((r) => (
+                      <tr key={r.index} className={r.governing === 'forward' && r.total >= 3 ? 'over' : ''}>
+                        <td>{r.index}</td>
+                        <td className="r num">{kgs(r.mass)}</td>
+                        <td className="r num">{int((r.alpha * 180) / Math.PI)}°</td>
+                        <td className="r num">{r.sliding.forward || '–'}</td>
+                        <td className="r num">{Math.max(r.sliding.left, r.sliding.right, r.tipping) || '–'}</td>
+                        <td className="r num">{r.sliding.backward || '–'}</td>
+                        <td className="r num">
+                          <strong>{Number.isFinite(r.total) ? r.total : '∞'}</strong>
+                          {r.governing && <div className="small muted">{DIR_SHORT[r.governing]}</div>}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+              <div className="small">
+                Totalt <strong>{Number.isFinite(plan.total) ? plan.total : '∞'} band</strong> med STF {settings.stf} daN
+                {settings.deformable ? ' (halverad förspänning)' : ''} och μ {nf(plan.mu)}.
+              </div>
+              {plan.forwardHeavy > 0 && (
+                <div className="notice small">
+                  Överfallssurrning är ineffektiv framåt (c 0,8, f<sub>s</sub> 1,25). {plan.forwardHeavy === 1 ? 'En rad kräver' : `${plan.forwardHeavy} rader kräver`} många
+                  band – förstäng mot framstammen eller med spärrbalk i stället, eller surra med grimma.
+                </div>
+              )}
+              <label className="check">
+                <input type="checkbox" checked={settings.lashOn} onChange={(e) => onSettings({ lashOn: e.target.checked })} /> Banden är monterade enligt planen
+              </label>
+            </>
           )}
           <div className="row">
             <button className="btn" onClick={onBrakeTest} disabled={busy}>
               <Icon name="brake" /> Provbromsa 0,8 g
+            </button>
+            <button className="btn" onClick={onCurveTest} disabled={busy}>
+              <Icon name="curve" /> Provsväng 0,5 g
             </button>
             <label className="check">
               <input type="checkbox" checked={show3d} onChange={(e) => onShow3d(e.target.checked)} /> Visa i 3D <kbd>L</kbd>
@@ -95,17 +273,41 @@ export function SecuringPanel({ result, mu, onMu, show3d, onShow3d, onBrakeTest,
         </>
       )}
       <div className="small muted">
-        Blockering räknas när pallen står mot väggen eller mot en annan blockerad pall med högst 3 cm glipa. Väggarnas och
-        bakdörrarnas hållfasthet beror på karossens certifiering, som inte är känd. Antalet spännband dimensioneras inte.
-        Provbromsningen är en illustration: osäkrade pallar glider fram till närmaste stöd.
+        Förstängning räknas genom en kontaktkedja till väggen med högst 15 cm fritt utrymme sammanlagt (16 §). Bakdörrarna räknas som avgränsning om de
+        är konstruerade för det (16 §, allmänt råd). Väggarnas provkrav enligt EN 12642 ({WALL_SOURCE}); nyttolast P{' '}
+        {payload ? kgs(payload) : 'okänd'}. Banden räknas med ekv. 10 och 16 ur EN 12195-1, med surrningspunkter antagna vid golvkanten. Typisk STF är{' '}
+        {LASHING.typicalStf_daN[0]}–{LASHING.typicalStf_daN[1]} daN. Provbromsning och provsväng är illustrationer.
       </div>
     </div>
   );
 }
 
-/** Fordonsdynamik: tyngdpunkt, tippgräns i kurva och axeltryck vid inbromsning. */
-export function DynamicsPanel({ analysis, rollover, braking }: { analysis: Analysis; rollover: Rollover | null; braking: { decel: number; analysis: Analysis }[] }) {
+/** Fordonsdynamik: tyngdpunkt, väglag, startförmåga, stoppsträcka, kurvgränser och axeltryck vid inbromsning. */
+export function DynamicsPanel({
+  analysis,
+  rollover,
+  braking,
+  road,
+  onRoad,
+  traction,
+  curves,
+  stopping,
+  cargoAy,
+}: {
+  analysis: Analysis;
+  rollover: Rollover | null;
+  braking: { decel: number; analysis: Analysis }[];
+  road: RoadSurface;
+  onRoad: (r: RoadSurface) => void;
+  traction: TractionComparison | null;
+  curves: CurveLimit[];
+  stopping: StoppingDistance[];
+  cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
+}) {
   const g = (a: number | null) => (a === null ? '–' : `${nf(a, 1)} m/s² (${nf(a / G, 2)} g)`);
+  const pct = (x: number | null) => (x === null ? 'kan inte fastställas' : `${nf(x, 1)} %`);
+  const lim = (l: 'grip' | 'wheelLift' | null) => (l === 'wheelLift' ? ' · en axel avlastas helt' : l === null ? ' · över 84 %' : '');
+  const LIMIT_NAME = { skid: 'sladd', rollover: 'tippning', cargo: 'godset' } as const;
   return (
     <div className="phys">
       <div className="kpis">
@@ -118,6 +320,110 @@ export function DynamicsPanel({ analysis, rollover, braking }: { analysis: Analy
           <div className="v num">{analysis.cargoCog ? `${nf(analysis.cargoCog.z / 1000, 2)} m` : '–'}</div>
         </div>
       </div>
+
+      <h3>Väglag</h3>
+      <div className="seg" role="radiogroup" aria-label="Väglag">
+        {(Object.keys(ROAD) as RoadSurface[]).map((r) => (
+          <button key={r} role="radio" aria-checked={road === r} className={`btn ${road === r ? 'sel' : ''}`} onClick={() => onRoad(r)}>
+            {ROAD[r].label}
+          </button>
+        ))}
+      </div>
+      <div className="small muted">
+        μ ≈ {nf(ROAD[road].mu)} – {ROAD_NOTE}
+      </div>
+
+      <h3>Start i uppförsbacke</h3>
+      {traction ? (
+        <table className="checks phys-table">
+          <tbody>
+            <tr>
+              <td>Alla axlar nere</td>
+              <td className="r num">{pct(traction.normal.maxGradePct)}</td>
+              <td className="r small muted">
+                drivaxel {nf(traction.normal.driveShare * 100, 0)} %{traction.normal.maxGradePct !== null ? lim(traction.normal.limitedBy) : ''}
+              </td>
+            </tr>
+            {traction.tagLifted && (
+              <tr className={traction.tagLifted.legal === 'over' ? 'over' : ''}>
+                <td>{traction.tagLifted.axle} upplyft (dragkraftshjälp)</td>
+                <td className="r num">{pct(traction.tagLifted.maxGradePct)}</td>
+                <td className="r small muted">
+                  drivaxel {nf(traction.tagLifted.driveShare * 100, 0)} %{traction.tagLifted.maxGradePct !== null ? lim(traction.tagLifted.limitedBy) : ''}
+                  {traction.tagLifted.legal === 'over' ? ' · överlast' : ''}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      ) : (
+        <div className="small muted">–</div>
+      )}
+      <div className="small muted">
+        Största lutning där drivhjulens grepp räcker för att starta, med lastöverföringen i backen ur fysikmotorn. Effekten antas räcka.
+      </div>
+
+      <h3>Stoppsträcka</h3>
+      <table className="checks phys-table">
+        <thead>
+          <tr>
+            <td>Fart</td>
+            <td className="r">Reaktion</td>
+            <td className="r">Bromsning</td>
+            <td className="r">Totalt</td>
+          </tr>
+        </thead>
+        <tbody>
+          {stopping.map((s) => (
+            <tr key={s.speed_kmh}>
+              <td className="num">{s.speed_kmh} km/h</td>
+              <td className="r num">{int(s.reaction_m)} m</td>
+              <td className="r num">{int(s.braking_m)} m</td>
+              <td className="r num">
+                <strong>{int(s.total_m)} m</strong>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="small muted">
+        Reaktionstid {nf(ROAD_DEFAULTS.reaction_s, 1)} s (uppskattad). Bromsning med μ·g och ideala bromsar – verklig sträcka är längre.
+      </div>
+
+      <h3>Högsta fart i kurva</h3>
+      <table className="checks phys-table">
+        <thead>
+          <tr>
+            <td>Radie</td>
+            <td className="r">Sladd</td>
+            <td className="r">Tippning</td>
+            <td className="r">Godset</td>
+            <td className="r">Gräns</td>
+          </tr>
+        </thead>
+        <tbody>
+          {curves.map((c) => (
+            <tr key={c.radius} className={c.limitedBy === 'cargo' ? 'over' : ''}>
+              <td className="num">{c.radius} m</td>
+              <td className="r num">{int(c.skid_kmh)}</td>
+              <td className="r num">{c.rollover_kmh === null ? '–' : int(c.rollover_kmh)}</td>
+              <td className="r num">{c.cargo_kmh === null ? '–' : int(c.cargo_kmh)}</td>
+              <td className="r num">
+                <strong>{c.limit_kmh === null ? '?' : `${int(c.limit_kmh)} km/h`}</strong>
+                {c.limitedBy && <div className="small muted">{LIMIT_NAME[c.limitedBy]}</div>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="small muted">
+        v = √(a·R). Tippning: stel kropp, en övre gräns.{' '}
+        {cargoAy
+          ? `Godset: osäkrat gods ${cargoAy.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAy.ay / G, 2)} g.`
+          : 'Godset: allt är förstängt eller surrat i sidled.'}{' '}
+        Skyltad hastighet gäller alltid.
+      </div>
+
       <h3>Tippgräns i kurva (stel kropp)</h3>
       <table className="checks phys-table">
         <tbody>
@@ -134,8 +440,8 @@ export function DynamicsPanel({ analysis, rollover, braking }: { analysis: Analy
         </tbody>
       </table>
       <div className="small muted">
-        Sidoacceleration då första hjulsidan avlastas helt, ur fysikmotorns hjullaster. Fjädring, däck och ramens vridning gör den
-        verkliga tippgränsen <strong>lägre</strong> – värdet är en övre gräns. Tomviktens tyngdpunktshöjd är uppskattad.
+        Sidoacceleration då första hjulsidan avlastas helt, ur fysikmotorns hjullaster. Fjädring, däck och ramens vridning gör den verkliga tippgränsen{' '}
+        <strong>lägre</strong> – värdet är en övre gräns. Tomviktens tyngdpunktshöjd är uppskattad.
       </div>
       <h3>Axeltryck vid inbromsning</h3>
       <table className="checks phys-table">

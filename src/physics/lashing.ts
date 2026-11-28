@@ -1,0 +1,187 @@
+/**
+ * Dimensionering av surrning enligt EN 12195-1, så som formlerna återges i Europeiska kommissionens riktlinjer
+ * för bästa praxis – lastsäkring för vägtransport (2014), kapitel 6 (docs/sources/eu_bpg_lastsakring_2014_utdrag_2026-11-28.txt).
+ *
+ *  Ekv. 10  Överfallssurrning mot glidning:  m = n·2·μ·sinα·F_T / (g·(c_x,y − μ·c_z)·f_s)
+ *  Ekv. 16  Överfallssurrning mot tippning i sidled (en rad, tyngdpunkt i mitten):
+ *                                            m = 2·n·F_T·sinα / (g·(c_y·h/w − c_z)·f_s)
+ *  Ekv. 35  Surrning med grimma framåt:      m = 2·n·F_R·(μ·f_μ·sinα + cosα·cosβ) / (g·(c_x − μ·f_μ·c_z))
+ *  f_s = 1,25 framåt och 1,1 åt sidorna och bakåt, f_μ = 0,75, c_z = 1,0.
+ *
+ * F_T är den faktiska förspänningen, normalt bandets STF enligt etiketten. Riktlinjerna anger typiska STF 250–500
+ * daN och LC 1 600–2 000 daN för 50 mm polyesterband.
+ *
+ * Tippning: riktlinjerna räknar med c_y = 0,5 och F_T = STF, eller c_y = 0,6 och F_T = 0,5·LC, och tar det
+ * lägsta. Här används c_y = 0,6 (TSFS 2017:25 8 § allmänt råd) med F_T = STF, vilket aldrig ger färre band.
+ *
+ * Surrningsvinkeln α räknas ur geometrin med ANTAGANDET att surrningspunkterna sitter vid golvkanten mot
+ * sidoväggarna. Verkliga surrningspunkter, kantskydd och deformerbart gods påverkar resultatet.
+ */
+import type { Space } from '../cargo/collision';
+import { footprint, type CargoItem } from '../cargo/types';
+import { DIRS, req, SECURING_REQ, tipArm, type Dir, type SecuringResult } from './securing';
+import { G } from './units';
+
+export const LASHING = {
+  fs: { forward: 1.25, backward: 1.1, left: 1.1, right: 1.1 } as Record<Dir, number>,
+  fMu: 0.75,
+  cz: 1,
+  /** Typiska värden för 50 mm polyesterband enligt riktlinjerna avsnitt 4.1.1 */
+  typicalStf_daN: [250, 500] as const,
+  typicalLc_daN: [1600, 2000] as const,
+  source: 'EN 12195-1 ekv. 10, 16 och 35 enligt EU:s riktlinjer för bästa praxis – lastsäkring (2014)',
+} as const;
+
+const daN = (x: number) => x * 10;
+
+/** Ekv. 10: lastvikt [kg] som n överfallssurrningar hindrar från att glida. Infinity om friktionen räcker. */
+export function topOverSliding(p: { n: number; mu: number; alphaRad: number; ft_N: number; c: number; fs: number }): number {
+  const den = G * (p.c - p.mu * LASHING.cz) * p.fs;
+  if (den <= 1e-12) return Infinity;
+  return (p.n * 2 * p.mu * Math.sin(p.alphaRad) * p.ft_N) / den;
+}
+
+/** Ekv. 16: lastvikt [kg] som n överfallssurrningar hindrar från att tippa i sidled. Infinity om stabil. */
+export function topOverTipping(p: { n: number; ft_N: number; alphaRad: number; cy: number; hOverW: number; fs: number }): number {
+  const den = G * (p.cy * p.hOverW - LASHING.cz) * p.fs;
+  if (den <= 1e-12) return Infinity;
+  return (2 * p.n * p.ft_N * Math.sin(p.alphaRad)) / den;
+}
+
+/** Ekv. 35: lastvikt [kg] som n surrningar med grimma hindrar från att glida framåt. */
+export function loopLashingForward(p: { n: number; fr_N: number; mu: number; alphaRad: number; betaRad: number; cx?: number }): number {
+  const cx = p.cx ?? SECURING_REQ.forward;
+  const den = G * (cx - p.mu * LASHING.fMu * LASHING.cz);
+  if (den <= 1e-12) return Infinity;
+  return (2 * p.n * p.fr_N * (p.mu * LASHING.fMu * Math.sin(p.alphaRad) + Math.cos(p.alphaRad) * Math.cos(p.betaRad))) / den;
+}
+
+/** Antal band som krävs för massan m när ett band klarar `perLashing` kg. */
+export const lashingsFor = (m: number, perLashing: number): number => (m <= 1e-9 || perLashing === Infinity ? 0 : perLashing <= 1e-9 ? Infinity : Math.ceil(m / perLashing - 1e-9));
+
+export interface LashingRow {
+  index: number;
+  ids: string[];
+  /** Längs lastutrymmet [m] */
+  u0: number;
+  u1: number;
+  v0: number;
+  v1: number;
+  /** Lastens höjd i raden (överkant) [m] */
+  height: number;
+  /** Total massa i raden [kg] */
+  mass: number;
+  /** Surrningsvinkel [rad] */
+  alpha: number;
+  /** Massa som behöver surras per riktning (kollin som varken är blockerade eller hålls av friktionen) [kg] */
+  massNeeding: Record<Dir, number>;
+  /** Band som krävs mot glidning per riktning (ekv. 10) */
+  sliding: Record<Dir, number>;
+  /** Band som krävs mot tippning i sidled (ekv. 16) */
+  tipping: number;
+  /** Band som krävs för raden (största av ovanstående; samma band verkar i alla riktningar) */
+  total: number;
+  /** Riktning som kräver flest band */
+  governing: Dir | 'tipping' | null;
+}
+
+export interface LashingPlan {
+  rows: LashingRow[];
+  total: number;
+  /** Raderna där överfallssurrning framåt kräver orimligt många band jämfört med blockering */
+  forwardHeavy: number;
+  ft_N: number;
+  mu: number;
+  /** false om μ = 0 (överfallssurrning ger ingen friktion) */
+  feasible: boolean;
+}
+
+/** Grupperar golvkollin i tvärgående rader (överlapp längs u minst halva det kortare kollit). Staplat gods följer kollit under. */
+export function crossRows(items: CargoItem[]): CargoItem[][] {
+  const loaded = items.filter((i) => i.loaded);
+  const floor = loaded.filter((i) => i.w <= 1e-6).sort((a, b) => a.u - b.u);
+  const rows: { u0: number; u1: number; items: CargoItem[] }[] = [];
+  for (const it of floor) {
+    const f = footprint(it);
+    const len = f.u1 - f.u0;
+    const row = rows.find((r) => Math.min(r.u1, f.u1) - Math.max(r.u0, f.u0) >= Math.min(len, r.u1 - r.u0) / 2 - 1e-9);
+    if (row) {
+      row.items.push(it);
+      row.u0 = Math.min(row.u0, f.u0);
+      row.u1 = Math.max(row.u1, f.u1);
+    } else rows.push({ u0: f.u0, u1: f.u1, items: [it] });
+  }
+  for (const it of loaded.filter((i) => i.w > 1e-6)) {
+    const f = footprint(it);
+    const c = (f.u0 + f.u1) / 2;
+    const row = rows.find((r) => c >= r.u0 - 1e-9 && c <= r.u1 + 1e-9) ?? rows[rows.length - 1];
+    if (row) row.items.push(it);
+    else rows.push({ u0: f.u0, u1: f.u1, items: [it] });
+  }
+  return rows.sort((a, b) => a.u0 - b.u0).map((r) => r.items);
+}
+
+/**
+ * Antal överfallssurrningar per tvärgående rad. Massan som räknas per riktning är bara de kollin som varken
+ * är blockerade (16 §) eller hålls av friktionen. Tippning räknas för kollin med tipprisk i sidled.
+ */
+export function lashingPlan(items: CargoItem[], space: Space, sec: SecuringResult, o: { stf_daN: number; deformable?: boolean }): LashingPlan {
+  const ft_N = daN(o.stf_daN) * (o.deformable ? 0.5 : 1);
+  const mu = sec.mu;
+  const byId = new Map(sec.items.map((r) => [r.id, r] as const));
+  const rows: LashingRow[] = crossRows(items).map((list, index) => {
+    const fps = list.map((i) => footprint(i));
+    const u0 = Math.min(...fps.map((f) => f.u0));
+    const u1 = Math.max(...fps.map((f) => f.u1));
+    const v0 = Math.min(...fps.map((f) => f.v0));
+    const v1 = Math.max(...fps.map((f) => f.v1));
+    const height = Math.max(...list.map((i) => i.w + i.height));
+    const dx = Math.max(v0, space.width - v1, 0);
+    const alpha = Math.atan2(height, dx);
+    const massNeeding = { forward: 0, backward: 0, left: 0, right: 0 } as Record<Dir, number>;
+    for (const it of list) {
+      const r = byId.get(it.id);
+      if (!r) continue;
+      for (const d of DIRS) if (r.status[d] === 'needs') massNeeding[d] += it.mass;
+    }
+    const sliding = {} as Record<Dir, number>;
+    for (const d of DIRS) {
+      const per = topOverSliding({ n: 1, mu, alphaRad: alpha, ft_N, c: req(d), fs: LASHING.fs[d] });
+      sliding[d] = lashingsFor(massNeeding[d], per);
+    }
+    let tipping = 0;
+    for (const it of list) {
+      const r = byId.get(it.id);
+      if (!r || !(r.tips.left || r.tips.right)) continue;
+      const f = footprint(it);
+      // h/w ur tyngdpunktens höjd och kortaste hävarm till tippkanten (= h/w för tyngdpunkt i mitten)
+      const b = Math.min(tipArm(it, f, 'left'), tipArm(it, f, 'right'));
+      const per = topOverTipping({ n: 1, ft_N, alphaRad: alpha, cy: SECURING_REQ.sidewaysTipping, hOverW: it.cogHeight / Math.max(b, 1e-6), fs: LASHING.fs.left });
+      tipping = Math.max(tipping, lashingsFor(it.mass, per));
+    }
+    let total = tipping;
+    let governing: LashingRow['governing'] = tipping > 0 ? 'tipping' : null;
+    for (const d of DIRS)
+      if (sliding[d] > total) {
+        total = sliding[d];
+        governing = d;
+      }
+    return { index: index + 1, ids: list.map((i) => i.id), u0, u1, v0, v1, height, mass: list.reduce((s, i) => s + i.mass, 0), alpha, massNeeding, sliding, tipping, total, governing };
+  });
+  const total = rows.reduce((s, r) => s + r.total, 0);
+  return {
+    rows,
+    total,
+    forwardHeavy: rows.filter((r) => r.sliding.forward > Math.max(r.sliding.left, r.sliding.right, r.sliding.backward, r.tipping, 0) && r.sliding.forward >= 3).length,
+    ft_N,
+    mu,
+    feasible: mu > 1e-9,
+  };
+}
+
+/** Kollin som täcks av en surrningsplan (alla kollin i rader där banden räcker, dvs. ändliga antal). */
+export function lashedIds(plan: LashingPlan): Set<string> {
+  const s = new Set<string>();
+  for (const r of plan.rows) if (Number.isFinite(r.total) && r.total > 0) for (const id of r.ids) s.add(id);
+  return s;
+}

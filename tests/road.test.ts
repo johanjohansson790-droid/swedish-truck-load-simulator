@@ -1,0 +1,119 @@
+/**
+ * Väglag: stoppsträcka, startförmåga i backe (med lastöverföring ur fysikmotorn), stödaxelns dragkraftshjälp och
+ * kurvgränser – mot handräkning.
+ */
+import { describe, expect, it } from 'vitest';
+import { analyze } from '../src/analysis';
+import { defaultScenarioFor, makePallet } from '../src/cargo/scenario';
+import type { CargoItem } from '../src/cargo/types';
+import { cargoLateralLimit, curveLimit, ROAD, startability, stoppingDistance, tractionComparison } from '../src/physics/road';
+import { securingAnalysis } from '../src/physics/securing';
+import { CMO123 } from '../src/vehicles/profiles/CMO123';
+
+const g = 9.80665;
+const o = { roadClass: 'BK1' as const, lifted: [] as string[] };
+const P = (id: string, u: number, v: number, extra: Partial<CargoItem> = {}): CargoItem => ({ ...makePallet('EUR', 700, u, v, id), id, ...extra });
+
+describe('Stoppsträcka', () => {
+  it('80 km/h på torr asfalt (μ 0,8), reaktionstid 1,0 s: 22,2 + 31,5 = 53,7 m', () => {
+    const s = stoppingDistance(80, ROAD.dry.mu);
+    const v = 80 / 3.6;
+    expect(s.reaction_m).toBeCloseTo(v, 9);
+    expect(s.braking_m).toBeCloseTo((v * v) / (2 * 0.8 * g), 9);
+    expect(s.total_m).toBeCloseTo(53.7, 1);
+  });
+  it('bromssträckan växer med 1/μ: is (0,1) ger 8 gånger torr asfalt', () => {
+    expect(stoppingDistance(50, ROAD.ice.mu).braking_m / stoppingDistance(50, ROAD.dry.mu).braking_m).toBeCloseTo(8, 9);
+  });
+});
+
+describe('Startförmåga i backe', () => {
+  it('vid den beräknade lutningen är drivkraften lika med backmotståndet (residual ≈ 0)', () => {
+    const items = Array.from({ length: 6 }, (_, k) => P(`P${k}`, k * 1.2, 0.025 + (k % 3) * 0.8));
+    const mu = ROAD.snow.mu;
+    const s = startability(CMO123, items, o, mu);
+    const theta = Math.atan(s.maxGradePct! / 100);
+    const a = analyze(CMO123, items, { ...o, samples: 0, quasiStatic: { gradeRad: theta, ax: 0, ay: 0 } });
+    const drive = a.axles.find((x) => x.id === 'A2')!.load;
+    const m = analyze(CMO123, items, { ...o, samples: 0 }).gross.nominal;
+    expect(mu * drive - m * (Math.sin(theta) + 0.007 * Math.cos(theta))).toBeCloseTo(0, 0);
+  });
+
+  it('utan lastöverföring vore sin θ ≈ μ·andel − C_rr; med den är lutningen något större (drivaxeln bakom tyngdpunkten)', () => {
+    const s = startability(CMO123, [], o, ROAD.ice.mu);
+    const approx = Math.asin(ROAD.ice.mu * s.driveShare - 0.007);
+    expect(s.maxGradePct!).toBeGreaterThan(100 * Math.tan(approx) - 1e-6);
+    expect(s.maxGradePct!).toBeLessThan(100 * Math.tan(approx) + 1.5);
+  });
+
+  it('halare väg → mindre backe; stödaxeln upplyft ger mer drivaxeltryck och större backe', () => {
+    const items = Array.from({ length: 8 }, (_, k) => P(`P${k}`, Math.floor(k / 2) * 1.2 + 2.4, 0.425 + (k % 2) * 0.8));
+    const dry = startability(CMO123, items, o, ROAD.dry.mu);
+    const ice = startability(CMO123, items, o, ROAD.ice.mu);
+    expect(ice.maxGradePct!).toBeLessThan(dry.maxGradePct!);
+    const t = tractionComparison(CMO123, items, o, ROAD.ice.mu);
+    expect(t.tagLifted).not.toBeNull();
+    expect(t.tagLifted!.axle).toBe('A3');
+    expect(t.tagLifted!.driveLoad).toBeGreaterThan(t.normal.driveLoad);
+    expect(t.tagLifted!.maxGradePct!).toBeGreaterThan(t.normal.maxGradePct!);
+  });
+
+  it('fullt lastad CMO123 med stödaxeln uppe på torr asfalt: framaxeln avlastas helt innan greppet tar slut', () => {
+    const items = defaultScenarioFor(CMO123.id).items;
+    const t = tractionComparison(CMO123, items, o, ROAD.dry.mu);
+    expect(t.normal.limitedBy).toBe('grip');
+    expect(t.tagLifted!.limitedBy).toBe('wheelLift');
+    expect(t.tagLifted!.legal).toBe('over'); // A2 får över 22 t – dragkraftshjälpen är inte laglig här
+    // Precis under gränsen har A1 kvar last, en bit över är lösningen ogiltig
+    const theta = Math.atan(t.tagLifted!.maxGradePct! / 100);
+    const a = analyze(CMO123, items, { ...o, lifted: ['A3'], samples: 0, quasiStatic: { gradeRad: theta * 0.98, ax: 0, ay: 0 } });
+    expect(a.axles.find((x) => x.id === 'A1')!.load).toBeGreaterThan(0);
+  });
+
+  it('stödaxeln redan låst uppe → ingen jämförelse', () => {
+    expect(tractionComparison(CMO123, [], { ...o, lifted: ['A3'] }, 0.5).tagLifted).toBeNull();
+  });
+});
+
+describe('Kurvgräns v = √(a·R)', () => {
+  it('R 50 m, torr asfalt: sladd vid √(0,8·g·50) = 19,8 m/s = 71,3 km/h; tippning 0,4 g styr om den är lägre', () => {
+    const c = curveLimit(50, { roadMu: 0.8, rolloverAy: 0.4 * g, cargoAy: null });
+    expect(c.skid_kmh).toBeCloseTo(Math.sqrt(0.8 * g * 50) * 3.6, 9);
+    expect(c.rollover_kmh!).toBeCloseTo(Math.sqrt(0.4 * g * 50) * 3.6, 9);
+    expect(c.limitedBy).toBe('rollover');
+    expect(c.limit_kmh).toBe(c.rollover_kmh);
+  });
+  it('osäkrat gods (μ 0,2) styr före tippning och sladd', () => {
+    const c = curveLimit(100, { roadMu: 0.8, rolloverAy: 0.6 * g, cargoAy: 0.2 * g });
+    expect(c.limitedBy).toBe('cargo');
+    expect(c.limit_kmh!).toBeCloseTo(Math.sqrt(0.2 * g * 100) * 3.6, 9);
+  });
+  it('på is styr sladden', () => {
+    expect(curveLimit(100, { roadMu: 0.1, rolloverAy: 0.6 * g, cargoAy: 0.2 * g }).limitedBy).toBe('skid');
+  });
+  it('okänd tippgräns → kan inte fastställas', () => {
+    const c = curveLimit(100, { roadMu: 0.8, rolloverAy: null, cargoAy: null });
+    expect(c.limit_kmh).toBeNull();
+    expect(c.limitedBy).toBeNull();
+  });
+});
+
+describe('Godsets sidogräns', () => {
+  const space = { length: 7.35, width: 2.45, height: null };
+  it('pall utan stöd i sidled glider vid μ·g; blockerade rader räknas inte', () => {
+    const items = [P('L', 0, 0.025), P('M', 0, 0.825), P('R', 0, 1.625), P('X', 3, 0.8)];
+    const sec = securingAnalysis(items, space, { mu: 0.3 });
+    const c = cargoLateralLimit(items, sec)!;
+    expect(c.id).toBe('X');
+    expect(c.reason).toBe('slide');
+    expect(c.ay).toBeCloseTo(0.3 * 9.80665, 6);
+    expect(cargoLateralLimit(items, sec, new Set(['X']))).toBeNull();
+  });
+  it('hög last tippar före den glider: g·b/d = g·0,4/1,0 < 0,6·g', () => {
+    const items = [P('X', 3, 0.8, { height: 2.0, cogHeight: 1.0 })];
+    const sec = securingAnalysis(items, space, { mu: 0.6 });
+    const c = cargoLateralLimit(items, sec)!;
+    expect(c.reason).toBe('tip');
+    expect(c.ay).toBeCloseTo((9.80665 * 0.4) / 1.0, 6);
+  });
+});

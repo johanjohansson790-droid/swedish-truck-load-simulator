@@ -1,46 +1,119 @@
 /**
- * Förenklad lastsäkringskontroll.
+ * Lastsäkringskontroll enligt Transportstyrelsens föreskrifter TSFS 2017:25 (docs/sources/tsfs_2017_25_lastsakring_utdrag_2026-11-28.txt)
+ * och Europeiska kommissionens riktlinjer för bästa praxis – lastsäkring för vägtransport (2014)
+ * (docs/sources/eu_bpg_lastsakring_2014_utdrag_2026-11-28.txt).
  *
- * Krav (Transportstyrelsen, Lasta lagligt 2026, med hänvisning till TSFS 2017:25): lastsäkringen ska klara en
- * kraft framåt på minst 80 % av lastens vikt och bakåt och åt sidorna minst 50 % (docs/sources/lasta_lagligt_2026_utdrag.txt).
+ *  7 §   Lastsäkringen ska motstå 0,8 × lastens vikt framåt, 0,5 i sidled och 0,5 bakåt.
+ *  8 §   Allmänt råd: vid risk för tippning bör lasten i sidled säkras med 0,6 × lastvikten.
+ *  16 §  Förstängning (blockering): det SAMMANLAGDA fria utrymmet mellan lastenheter eller mellan lastenheter
+ *        och fordonsdel får vara högst 15 cm. Allmänt råd: dörrar som är konstruerade för ett bestämt
+ *        förstängningsmotstånd räknas som hållfast avgränsning.
+ *  Bilaga 1  Friktionsfaktorer ur EN 12195-1 bilaga B. μ = 0,2 ska användas om ytorna inte är rena eller om
+ *        materialkombinationen inte finns i tabellen. Högre värde än 0,2 kräver intyg.
  *
  * För varje kolli och riktning:
- *  - BLOCKERAD om kollit står mot väggen i den riktningen, eller mot ett annat blockerat kolli, med högst `gap`
- *    meters glipa och minst 5 cm överlapp (formlåsning). Väggarnas och bakdörrarnas hållfasthet beror på
- *    karossens certifiering, som inte är känd – det redovisas separat.
- *  - FRIKTION RÄCKER om μ ≥ kravet (μ är ett ANTAGANDE som användaren anger; friktionstal är inte verifierade).
- *  - KRÄVER LASTSÄKRING annars (spännband, spärrbalk, fyllnad m.m. – dimensioneras inte här).
- * Tippning: ett fritt stående kolli tippar om kravet × tyngdpunktshöjden > halva fotavtrycket i riktningen
- * (moment kring kanten, stel kropp).
+ *  - BLOCKERAD om en kontaktkedja (minst 5 cm överlapp) når väggen i riktningen och det sammanlagda fria
+ *    utrymmet längs kedjan är högst 15 cm.
+ *  - FRIKTION RÄCKER om μ ≥ kravet i riktningen.
+ *  - KRÄVER LASTSÄKRING annars (surrning, spärrbalk, fyllnad). Antalet överfallssurrningar räknas i lashing.ts.
+ * Tippning (EN 12195-1 ekv. 3, stel kropp): kollit är stabilt om b > (c/c_z)·d, där b är halva fotavtrycket i
+ * riktningen och d tyngdpunktens höjd. I sidled används 0,6 (8 § allmänt råd), framåt 0,8 och bakåt 0,5.
+ *
+ * Väggarnas hållfasthet (EN 12642, enligt riktlinjerna avsnitt 2.1–2.3): kraften från blockerat gods,
+ * Σ m·(c − μ)·g, jämförs med väggens provkrav s·P·g (P = nyttolast). Okänd klass ger "kan inte fastställas".
  */
 import type { Space } from '../cargo/collision';
 import { footprint, type CargoItem, type Footprint } from '../cargo/types';
+import { G } from './units';
 
 export const SECURING_REQ = {
   forward: 0.8,
   backward: 0.5,
   sideways: 0.5,
-  source: 'Transportstyrelsen, Lasta lagligt (2026) – TSFS 2017:25',
+  /** 8 § allmänt råd: i sidled vid tipprisk */
+  sidewaysTipping: 0.6,
+  source: 'TSFS 2017:25 7 § och 8 §',
 } as const;
 
+/** 16 §: högsta sammanlagda fria utrymme vid förstängning [m] */
+export const BLOCKING_MAX_FREE = 0.15;
+
 export const SECURING_DEFAULTS = {
-  /** Friktionstal lastbärare–golv (ANTAGANDE, kan ändras) */
-  mu: 0.3,
-  /** Största glipa som räknas som kontakt [m] */
-  gap: 0.03,
-  /** Minsta överlapp för att två kollin ska stötta varandra [m] */
+  /** Friktionsfaktor utan intyg (TSFS 2017:25 bilaga 1) */
+  mu: 0.2,
+  maxFree: BLOCKING_MAX_FREE,
+  /** Minsta överlapp för att två kollin ska stötta varandra [m] (modellval) */
   overlap: 0.05,
 } as const;
 
+export interface FrictionOption {
+  id: string;
+  group: string;
+  label: string;
+  mu: number;
+  /** Värde över 0,2 kräver intyg enligt bilaga 1 */
+  needsCertificate: boolean;
+}
+
+/** TSFS 2017:25 bilaga 1 (utdrag ur EN 12195-1:2010 bilaga B). */
+export const FRICTION_TABLE: FrictionOption[] = [
+  { id: 'none', group: 'Utan intyg', label: 'Ej styrkt kombination eller ej rena ytor', mu: 0.2, needsCertificate: false },
+  { id: 'sawn-ply', group: 'Sågat trä', label: 'Sågat trä – plyfa/plywood/trä', mu: 0.45, needsCertificate: true },
+  { id: 'sawn-alu', group: 'Sågat trä', label: 'Sågat trä – räfflat aluminium', mu: 0.4, needsCertificate: true },
+  { id: 'sawn-film', group: 'Sågat trä', label: 'Sågat trä – krympfilm', mu: 0.3, needsCertificate: true },
+  { id: 'sawn-steel', group: 'Sågat trä', label: 'Sågat trä – rostfri stålplåt', mu: 0.3, needsCertificate: true },
+  { id: 'planed-ply', group: 'Hyvlat trä', label: 'Hyvlat virke – plyfa/plywood/trä', mu: 0.3, needsCertificate: true },
+  { id: 'planed-alu', group: 'Hyvlat trä', label: 'Hyvlat virke – räfflat aluminium', mu: 0.25, needsCertificate: true },
+  { id: 'planed-steel', group: 'Hyvlat trä', label: 'Hyvlat virke – rostfri stålplåt', mu: 0.2, needsCertificate: false },
+  { id: 'plastic-ply', group: 'Plastpall', label: 'Plastpall – plyfa/plywood/trä', mu: 0.2, needsCertificate: false },
+  { id: 'plastic-alu', group: 'Plastpall', label: 'Plastpall – räfflat aluminium', mu: 0.15, needsCertificate: false },
+  { id: 'plastic-steel', group: 'Plastpall', label: 'Plastpall – rostfri stålplåt', mu: 0.15, needsCertificate: false },
+  { id: 'steel-ply', group: 'Stål och annan metall', label: 'Stålhäck – plyfa/plywood/trä', mu: 0.45, needsCertificate: true },
+  { id: 'steel-alu', group: 'Stål och annan metall', label: 'Stålhäck – räfflat aluminium', mu: 0.3, needsCertificate: true },
+  { id: 'steel-steel', group: 'Stål och annan metall', label: 'Stålhäck – rostfri stålplåt', mu: 0.2, needsCertificate: false },
+  { id: 'rubber', group: 'Friktionsmatta', label: 'Friktionsmatta av gummi', mu: 0.6, needsCertificate: true },
+];
+
+export const frictionOption = (id: string): FrictionOption => FRICTION_TABLE.find((f) => f.id === id) ?? FRICTION_TABLE[0]!;
+
+/** Karossens hållfasthetsklass enligt EN 12642 (okänd om den inte är styrkt med märkning eller certifikat). */
+export type BodyStrength = 'unknown' | 'L' | 'XL';
+
+/**
+ * Väggarnas provkrav som andel s av nyttolasten P, med eventuellt tak [N]. Riktlinjerna avsnitt 2.1–2.3:
+ *  sidoväggar L 0,3 P (skåp; gardinsidor L räknas bara som väderskydd), XL 0,4 P;
+ *  framstam L 0,4 P högst 5 000 daN, XL 0,5 P; bakre vägg L 0,25 P högst 3 100 daN, XL 0,3 P.
+ */
+export const WALL_STRENGTH: Record<Exclude<BodyStrength, 'unknown'>, Record<'front' | 'rear' | 'side', { s: number; cap_N: number | null }>> = {
+  L: { front: { s: 0.4, cap_N: 50000 }, rear: { s: 0.25, cap_N: 31000 }, side: { s: 0.3, cap_N: null } },
+  XL: { front: { s: 0.5, cap_N: null }, rear: { s: 0.3, cap_N: null }, side: { s: 0.4, cap_N: null } },
+};
+export const WALL_SOURCE = 'EU:s riktlinjer för bästa praxis – lastsäkring (2014) avsnitt 2.1–2.3, EN 12642';
+
 export type Dir = 'forward' | 'backward' | 'left' | 'right';
 export type DirStatus = 'blocked' | 'friction' | 'needs';
+export const DIRS: Dir[] = ['forward', 'backward', 'left', 'right'];
 
 export interface ItemSecuring {
   id: string;
   name: string;
+  mass: number;
   status: Record<Dir, DirStatus>;
-  /** Risk att tippa i riktningen om kollit inte stöttas (stel kropp) */
+  /** Sammanlagt fritt utrymme längs blockeringskedjan [m], null om inte blockerad */
+  free: Record<Dir, number | null>;
+  /** Risk att tippa i riktningen om kollit inte stöttas (stel kropp, EN 12195-1 ekv. 3) */
   tips: Record<Dir, boolean>;
+}
+
+export interface WallLoad {
+  /** Massa som blockeras mot väggen (genom kedjan) [kg] */
+  mass: number;
+  /** Kraft på väggen Σ m·max(0, c − μ)·g [N] */
+  load_N: number;
+  /** Väggens provkrav [N], null = okänt */
+  capacity_N: number | null;
+  /** true = klarar, false = överskrids, null = kan inte fastställas */
+  ok: boolean | null;
 }
 
 export interface SecuringResult {
@@ -50,95 +123,159 @@ export interface SecuringResult {
   /** Antal kollin med tipprisk utan stöd i minst en riktning */
   tipping: number;
   mu: number;
+  walls: Record<Dir, WallLoad>;
+  body: BodyStrength;
 }
 
-const DIRS: Dir[] = ['forward', 'backward', 'left', 'right'];
-const req = (d: Dir) => (d === 'forward' ? SECURING_REQ.forward : d === 'backward' ? SECURING_REQ.backward : SECURING_REQ.sideways);
+export const req = (d: Dir) => (d === 'forward' ? SECURING_REQ.forward : d === 'backward' ? SECURING_REQ.backward : SECURING_REQ.sideways);
+/** Kravet vid tippkontroll: 0,6 i sidled enligt 8 § allmänt råd */
+export const tipReq = (d: Dir) => (d === 'left' || d === 'right' ? SECURING_REQ.sidewaysTipping : req(d));
 
 const vOverlap = (a: Footprint, b: Footprint) => Math.min(a.v1, b.v1) - Math.max(a.v0, b.v0);
 const uOverlap = (a: Footprint, b: Footprint) => Math.min(a.u1, b.u1) - Math.max(a.u0, b.u0);
 const hOverlap = (a: CargoItem, b: CargoItem) => Math.min(a.w + a.height, b.w + b.height) - Math.max(a.w, b.w);
 
-/** Står `a` direkt bakom/bredvid `b` i riktningen d (b ligger åt d-hållet från a), inom glipan? */
-function touches(a: CargoItem, b: CargoItem, d: Dir, gap: number, minOverlap: number): boolean {
-  const fa = footprint(a);
-  const fb = footprint(b);
-  if (hOverlap(a, b) < minOverlap) return false;
+/** Fritt avstånd från `a` till `b` i riktningen d om b ligger åt d-hållet med tillräckligt överlapp, annars null. */
+function gapTo(a: CargoItem, fa: Footprint, b: CargoItem, fb: Footprint, d: Dir, minOverlap: number): number | null {
+  if (hOverlap(a, b) < minOverlap) return null;
+  let g: number;
   switch (d) {
     case 'forward':
-      return vOverlap(fa, fb) >= minOverlap && fa.u0 - fb.u1 >= -1e-6 && fa.u0 - fb.u1 <= gap;
+      if (vOverlap(fa, fb) < minOverlap) return null;
+      g = fa.u0 - fb.u1;
+      break;
     case 'backward':
-      return vOverlap(fa, fb) >= minOverlap && fb.u0 - fa.u1 >= -1e-6 && fb.u0 - fa.u1 <= gap;
+      if (vOverlap(fa, fb) < minOverlap) return null;
+      g = fb.u0 - fa.u1;
+      break;
     case 'left':
-      return uOverlap(fa, fb) >= minOverlap && fa.v0 - fb.v1 >= -1e-6 && fa.v0 - fb.v1 <= gap;
+      if (uOverlap(fa, fb) < minOverlap) return null;
+      g = fa.v0 - fb.v1;
+      break;
     case 'right':
-      return uOverlap(fa, fb) >= minOverlap && fb.v0 - fa.v1 >= -1e-6 && fb.v0 - fa.v1 <= gap;
+      if (uOverlap(fa, fb) < minOverlap) return null;
+      g = fb.v0 - fa.v1;
+      break;
+  }
+  return g >= -1e-6 ? Math.max(0, g) : null;
+}
+
+/** Fritt avstånd till väggen i riktningen d, null för staplat gods (når inte väggens fot – kräver egen säkring). */
+function wallGap(it: CargoItem, f: Footprint, d: Dir, space: Space): number | null {
+  if (it.w > 1e-6) return null;
+  switch (d) {
+    case 'forward':
+      return Math.max(0, f.u0);
+    case 'backward':
+      return Math.max(0, space.length - f.u1);
+    case 'left':
+      return Math.max(0, f.v0);
+    case 'right':
+      return Math.max(0, space.width - f.v1);
   }
 }
 
-function atWall(it: CargoItem, d: Dir, space: Space, gap: number): boolean {
-  const f = footprint(it);
-  if (it.w > 1e-6) return false; // staplat gods når inte väggens fot – kräver egen säkring
+/** Horisontellt avstånd b från tyngdpunkten till tippkanten i riktningen d [m] (EN 12195-1 ekv. 3). */
+export function tipArm(it: CargoItem, f: Footprint, d: Dir): number {
+  const cu = (f.u0 + f.u1) / 2 + it.cogOffsetU;
+  const cv = (f.v0 + f.v1) / 2 + it.cogOffsetV;
   switch (d) {
     case 'forward':
-      return f.u0 <= gap;
+      return cu - f.u0;
     case 'backward':
-      return space.length - f.u1 <= gap;
+      return f.u1 - cu;
     case 'left':
-      return f.v0 <= gap;
+      return cv - f.v0;
     case 'right':
-      return space.width - f.v1 <= gap;
+      return f.v1 - cv;
   }
+}
+
+/** Väggens provkrav [N] för riktningen, null om klassen eller nyttolasten är okänd. */
+export function wallCapacity(body: BodyStrength, d: Dir, payload_kg: number | null): number | null {
+  if (body === 'unknown' || payload_kg === null || !(payload_kg > 0)) return null;
+  const w = WALL_STRENGTH[body][d === 'forward' ? 'front' : d === 'backward' ? 'rear' : 'side'];
+  const f = w.s * payload_kg * G;
+  return w.cap_N === null ? f : Math.min(f, w.cap_N);
 }
 
 export function securingAnalysis(
   items: CargoItem[],
   space: Space,
-  o: { mu?: number; gap?: number; overlap?: number } = {},
+  o: { mu?: number; maxFree?: number; overlap?: number; body?: BodyStrength; payload_kg?: number | null } = {},
 ): SecuringResult {
   const mu = o.mu ?? SECURING_DEFAULTS.mu;
-  const gap = o.gap ?? SECURING_DEFAULTS.gap;
+  const maxFree = o.maxFree ?? SECURING_DEFAULTS.maxFree;
   const minOverlap = o.overlap ?? SECURING_DEFAULTS.overlap;
+  const body = o.body ?? 'unknown';
   const loaded = items.filter((i) => i.loaded);
-  // Blockering per riktning: fixpunkt från väggen och utåt genom kontaktkedjan
-  const blocked: Record<Dir, Set<string>> = { forward: new Set(), backward: new Set(), left: new Set(), right: new Set() };
+  const fps = new Map(loaded.map((i) => [i.id, footprint(i)] as const));
+  // Minsta sammanlagda fria utrymme till väggen per riktning (kortaste väg, Bellman–Ford över kontaktgrafen)
+  const free: Record<Dir, Map<string, number>> = { forward: new Map(), backward: new Map(), left: new Map(), right: new Map() };
   for (const d of DIRS) {
-    const set = blocked[d];
-    for (const it of loaded) if (atWall(it, d, space, gap)) set.add(it.id);
-    let changed = true;
-    while (changed) {
+    const best = free[d];
+    for (const it of loaded) {
+      const g = wallGap(it, fps.get(it.id)!, d, space);
+      if (g !== null && g <= maxFree + 1e-9) best.set(it.id, g);
+    }
+    for (let pass = 0, changed = true; changed && pass < loaded.length + 1; pass++) {
       changed = false;
-      for (const it of loaded) {
-        if (set.has(it.id)) continue;
-        if (loaded.some((b) => b.id !== it.id && set.has(b.id) && touches(it, b, d, gap, minOverlap))) {
-          set.add(it.id);
-          changed = true;
+      for (const a of loaded) {
+        const fa = fps.get(a.id)!;
+        for (const b of loaded) {
+          if (b.id === a.id) continue;
+          const fb = best.get(b.id);
+          if (fb === undefined) continue;
+          const g = gapTo(a, fa, b, fps.get(b.id)!, d, minOverlap);
+          if (g === null) continue;
+          const cand = fb + g;
+          if (cand <= maxFree + 1e-9 && cand < (best.get(a.id) ?? Infinity) - 1e-12) {
+            best.set(a.id, cand);
+            changed = true;
+          }
         }
       }
     }
   }
   const out: ItemSecuring[] = loaded.map((it) => {
-    const f = footprint(it);
+    const f = fps.get(it.id)!;
     const status = {} as Record<Dir, DirStatus>;
     const tips = {} as Record<Dir, boolean>;
+    const fr = {} as Record<Dir, number | null>;
     for (const d of DIRS) {
-      status[d] = blocked[d].has(it.id) ? 'blocked' : mu >= req(d) - 1e-9 ? 'friction' : 'needs';
-      const half = d === 'forward' || d === 'backward' ? (f.u1 - f.u0) / 2 : (f.v1 - f.v0) / 2;
-      tips[d] = !blocked[d].has(it.id) && req(d) * it.cogHeight > half + 1e-9;
+      const b = free[d].get(it.id);
+      fr[d] = b ?? null;
+      status[d] = b !== undefined ? 'blocked' : mu >= req(d) - 1e-9 ? 'friction' : 'needs';
+      tips[d] = b === undefined && tipReq(d) * it.cogHeight > tipArm(it, f, d) + 1e-9;
     }
-    return { id: it.id, name: it.name, status, tips };
+    return { id: it.id, name: it.name, mass: it.mass, status, free: fr, tips };
   });
   const needs = { forward: 0, backward: 0, left: 0, right: 0 } as Record<Dir, number>;
   for (const r of out) for (const d of DIRS) if (r.status[d] === 'needs') needs[d]++;
-  return { items: out, needs, tipping: out.filter((r) => DIRS.some((d) => r.tips[d])).length, mu };
+  const walls = {} as Record<Dir, WallLoad>;
+  for (const d of DIRS) {
+    const blockedItems = out.filter((r) => r.status[d] === 'blocked');
+    const mass = blockedItems.reduce((s, r) => s + r.mass, 0);
+    const load_N = mass * Math.max(0, req(d) - mu) * G;
+    const capacity_N = wallCapacity(body, d, o.payload_kg ?? null);
+    const ok = load_N <= 1e-9 ? true : capacity_N === null ? null : load_N <= capacity_N + 1e-6;
+    walls[d] = { mass, load_N, capacity_N, ok };
+  }
+  return { items: out, needs, tipping: out.filter((r) => DIRS.some((d) => r.tips[d])).length, mu, walls, body };
+}
+
+/** Lastvikt som får blockeras mot en vägg med kapaciteten F [N] vid kravet c och friktionen μ (riktlinjerna, tabell 1). */
+export function blockableMass(capacity_N: number, c: number, mu: number): number {
+  return c - mu <= 1e-12 ? Infinity : capacity_N / ((c - mu) * G);
 }
 
 /**
  * Provbromsning (illustration): kollin som inte är blockerade framåt och där friktionen inte räcker glider fram
  * tills de tar emot ett kolli eller framstammen. Returnerar nytt u per kolli (oförändrat för de som står kvar).
+ * Kollin som säkras med spännband (`lashed`) står kvar.
  */
-export function slideForward(items: CargoItem[], space: Space, sec: SecuringResult): Map<string, number> {
-  const moving = new Set(sec.items.filter((r) => r.status.forward === 'needs').map((r) => r.id));
+export function slideForward(items: CargoItem[], space: Space, sec: SecuringResult, lashed: Set<string> = new Set()): Map<string, number> {
+  const moving = new Set(sec.items.filter((r) => r.status.forward === 'needs' && !lashed.has(r.id)).map((r) => r.id));
   const loaded = items.filter((i) => i.loaded).sort((a, b) => a.u - b.u);
   const newU = new Map<string, number>();
   const placed: { it: CargoItem; f: Footprint }[] = [];
@@ -149,7 +286,6 @@ export function slideForward(items: CargoItem[], space: Space, sec: SecuringResu
       placed.push({ it, f });
       continue;
     }
-    // Glid fram till närmaste hinder (redan placerade kollin framför med sidoöverlapp, i samma höjd)
     let stop = 0;
     for (const p of placed) if (vOverlap(f, p.f) > 1e-6 && hOverlap(it, p.it) > 1e-6 && p.f.u1 <= f.u0 + 1e-6) stop = Math.max(stop, p.f.u1);
     const u = Math.min(it.u, stop);
@@ -158,4 +294,42 @@ export function slideForward(items: CargoItem[], space: Space, sec: SecuringResu
   }
   void space;
   return newU;
+}
+
+/**
+ * Provsväng (illustration): i en högerkurva verkar tröghetskraften åt vänster. Kollin som kräver säkring åt
+ * vänster (och inte surras) glider tills de tar emot ett kolli eller vänsterväggen. side = 'left' eller 'right'
+ * anger åt vilket håll lasten glider. Returnerar nytt v per kolli.
+ */
+export function slideSideways(items: CargoItem[], space: Space, sec: SecuringResult, side: 'left' | 'right', lashed: Set<string> = new Set()): Map<string, number> {
+  const moving = new Set(sec.items.filter((r) => r.status[side] === 'needs' && !lashed.has(r.id)).map((r) => r.id));
+  const loaded = items.filter((i) => i.loaded);
+  const sign = side === 'left' ? 1 : -1;
+  // Bearbeta från väggen och inåt
+  loaded.sort((a, b) => sign * (footprint(a).v0 - footprint(b).v0));
+  const newV = new Map<string, number>();
+  const placed: { it: CargoItem; f: Footprint }[] = [];
+  for (const it of loaded) {
+    const f = footprint(it);
+    const wv = f.v1 - f.v0;
+    if (!moving.has(it.id)) {
+      newV.set(it.id, it.v);
+      placed.push({ it, f });
+      continue;
+    }
+    let nv0: number;
+    if (side === 'left') {
+      let stop = 0;
+      for (const p of placed) if (uOverlap(f, p.f) > 1e-6 && hOverlap(it, p.it) > 1e-6 && p.f.v1 <= f.v0 + 1e-6) stop = Math.max(stop, p.f.v1);
+      nv0 = Math.min(f.v0, stop);
+    } else {
+      let stop = space.width;
+      for (const p of placed) if (uOverlap(f, p.f) > 1e-6 && hOverlap(it, p.it) > 1e-6 && p.f.v0 >= f.v1 - 1e-6) stop = Math.min(stop, p.f.v0);
+      nv0 = Math.max(f.v0, stop - wv);
+    }
+    const nv = it.v + (nv0 - f.v0);
+    newV.set(it.id, nv);
+    placed.push({ it, f: { ...f, v0: nv0, v1: nv0 + wv } });
+  }
+  return newV;
 }

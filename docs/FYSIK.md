@@ -216,3 +216,53 @@ större än k. När bakre rader lossas flyttas lastens tyngdpunkt framåt. Frama
 och A1 kan bli tyngre trots att bruttovikten minskar. Exempel (13 pallar, stopp rad för rad bakifrån):
 A1 = 9 296 kg vid avgång, 9 502 kg efter stopp 1 och 9 504 kg efter stopp 2. För varje steg prövas också om
 lyftbara axlar kan lyftas lagligt.
+
+## Väglag, start i backe, stoppsträcka och kurvgräns (`src/physics/road.ts`, v0.13)
+
+Friktionstalen för vägbanan är **uppskattade typvärden**: torr asfalt 0,8, våt 0,5, packad snö 0,25 och is 0,1.
+Verkligt grepp varierar med däck, mönsterdjup, temperatur, fart och vattenfilm. Värdena påverkar aldrig
+laglighetsbedömningen.
+
+**Start i uppförsbacke.** Den största lutningen θ där drivhjulens grepp räcker för att starta:
+
+```
+μ_väg · N_driv(θ) ≥ m · (sin θ + C_rr · cos θ)
+```
+
+* N_driv(θ) tas från fysikmotorns kvasistatiska fall med lutningen θ. Där ingår cos θ och lastöverföringen bakåt från
+  tyngdpunktens höjd.
+* Lutningen söks med bisektion. Effekten och utväxlingen antas räcka (krypfart).
+* Om fysikmotorn inte hittar någon giltig lösning, till exempel för att framaxeln avlastas helt i en brant backe,
+  redovisas det som gräns: "en axel avlastas helt".
+* Jämförelsen med stödaxeln upplyft visar dragkraftshjälpen och om drivaxeln då blir överlastad.
+
+Kontroll: på is med tom CMO123 ger formeln utan lastöverföring sin θ ≈ μ·andel − C_rr. Med lastöverföringen blir
+lutningen något större, eftersom drivaxeln sitter bakom tyngdpunkten. Vid den beräknade lutningen är drivkraft minus
+backmotstånd ≈ 0.
+
+**Stoppsträcka.** `s = v·t_r + v²/(2·μ·g)`, med reaktionstiden 1,0 s (uppskattad). Ideala bromsar (alla hjul vid
+friktionsgränsen) ger en **nedre** gräns för stoppsträckan. Exempel: 80 km/h på torr asfalt ger 22,2 + 31,5 = 53,7 m.
+
+**Högsta fart i kurva.** `v = √(a·R)` för tre gränser. Den lägsta styr:
+
+* sladd, med a = μ_väg·g
+* tippning, med stel kropp ur `stability.ts` (en övre gräns)
+* osäkrat gods på flaket: det glider vid μ·g, eller tippar vid g·b/d. Gods som är förstängt i sidled eller surrat
+  räknas inte.
+
+## Lastsäkring och surrning (`src/physics/securing.ts`, `src/physics/lashing.ts`, v0.13)
+
+Reglerna och källorna beskrivs i [REGLER.md](REGLER.md#lastsäkring-tsfs-201725-v013).
+
+* **Förstängning:** blockeringskedjan räknas som kortaste väg i en kontaktgraf. Kanterna är fria avstånd mellan
+  kollin med minst 5 cm överlapp, och startvärdet är avståndet till väggen. Ett kolli är förstängt om summan är
+  högst 0,15 m.
+* **Rader för surrning:** golvkollin vars längder längs flaket överlappar minst halva det kortare kollit bildar en
+  tvärgående rad. Staplat gods följer raden under.
+* **Band per rad:** för varje riktning räknas massan av kollin som varken är förstängda eller hålls av friktionen.
+  Antalet band tas ur ekv. 10 och avrundas uppåt. Samma band verkar i alla riktningar, så raden får det största
+  antalet.
+* **Tippning i sidled:** räknas per kolli med ekv. 16. Här är h/w = d/b, det vill säga tyngdpunktens höjd delad med
+  kortaste hävarmen till tippkanten. För en tyngdpunkt i mitten är det samma sak som h/w.
+* **Provbromsning och provsväng** (`slideForward`, `slideSideways`) är illustrationer. Kollin som kräver säkring och
+  inte är surrade glider tills de tar emot ett annat kolli eller väggen.

@@ -1,0 +1,105 @@
+/**
+ * Surrning enligt EN 12195-1, kontrollerad mot räkneexemplen i EU:s riktlinjer för bästa praxis – lastsäkring
+ * för vägtransport (2014), avsnitt 6.2 (docs/sources/eu_bpg_lastsakring_2014_utdrag_2026-11-28.txt).
+ */
+import { describe, expect, it } from 'vitest';
+import { makePallet } from '../src/cargo/scenario';
+import type { CargoItem } from '../src/cargo/types';
+import { crossRows, lashedIds, LASHING, lashingPlan, lashingsFor, loopLashingForward, topOverSliding, topOverTipping } from '../src/physics/lashing';
+import { securingAnalysis } from '../src/physics/securing';
+
+const deg = (d: number) => (d * Math.PI) / 180;
+const t = (kg: number) => Math.round(kg / 100) / 10; // ton med en decimal
+
+describe('Riktlinjernas exempel 2 (låda på plywoodgolv, två överfallssurrningar)', () => {
+  const base = { n: 2, mu: 0.45, alphaRad: deg(74), ft_N: 5000 };
+  it('ekv. 10: 16,0 t åt sidorna, 2,0 t framåt, 16,0 t bakåt', () => {
+    expect(t(topOverSliding({ ...base, c: 0.5, fs: LASHING.fs.left }))).toBe(16.0);
+    expect(t(topOverSliding({ ...base, c: 0.8, fs: LASHING.fs.forward }))).toBe(2.0);
+    expect(t(topOverSliding({ ...base, c: 0.5, fs: LASHING.fs.backward }))).toBe(16.0);
+  });
+  it('ekv. 35: en surrning med grimma (LC 2 000 daN, α 43°, β 16°) håller 8,2 t framåt', () => {
+    expect(t(loopLashingForward({ n: 1, fr_N: 20000, mu: 0.45, alphaRad: deg(43), betaRad: deg(16) }))).toBe(8.2);
+  });
+  it('ekv. 16: tippning i sidled (h 2,4, w 1,0, α 74°): 8,9 t med STF och c_y 0,5; 8,1 t med 0,5·LC och c_y 0,6', () => {
+    expect(t(topOverTipping({ n: 2, ft_N: 5000, alphaRad: deg(74), cy: 0.5, hOverW: 2.4, fs: 1.1 }))).toBe(8.9);
+    expect(t(topOverTipping({ n: 2, ft_N: 10000, alphaRad: deg(74), cy: 0.6, hOverW: 2.4, fs: 1.1 }))).toBe(8.1);
+  });
+  it('friktionen räcker ensam när μ ≥ c → oändlig kapacitet; stabil last tippar inte', () => {
+    expect(topOverSliding({ ...base, mu: 0.6, c: 0.5, fs: 1.1 })).toBe(Infinity);
+    expect(topOverTipping({ n: 1, ft_N: 5000, alphaRad: deg(80), cy: 0.6, hOverW: 1.5, fs: 1.1 })).toBe(Infinity);
+  });
+});
+
+describe('Antal band', () => {
+  it('avrundas uppåt; ingen massa → 0; noll kapacitet → oändligt', () => {
+    expect(lashingsFor(1000, 400)).toBe(3);
+    expect(lashingsFor(800, 400)).toBe(2);
+    expect(lashingsFor(0, 400)).toBe(0);
+    expect(lashingsFor(500, Infinity)).toBe(0);
+    expect(lashingsFor(500, 0)).toBe(Infinity);
+  });
+});
+
+const space = { length: 7.35, width: 2.45, height: null };
+const P = (id: string, u: number, v: number, extra: Partial<CargoItem> = {}): CargoItem => ({ ...makePallet('EUR', 700, u, v, id), id, ...extra });
+
+describe('Rader och plan', () => {
+  it('tre pallar i bredd bildar en rad, nästa rad bakom blir en egen', () => {
+    const rows = crossRows([P('a', 0, 0), P('b', 0, 0.8), P('c', 0, 1.6), P('d', 1.2, 0)]);
+    expect(rows.map((r) => r.map((i) => i.id).sort())).toEqual([['a', 'b', 'c'], ['d']]);
+  });
+
+  it('rad med 2 × 700 kg mitt i skåpet utan stöd, μ 0,2, STF 400 daN: band per riktning ur ekv. 10', () => {
+    const items = [P('L', 3, 0.425), P('R', 3, 1.225)];
+    const sec = securingAnalysis(items, space, { mu: 0.2 });
+    const plan = lashingPlan(items, space, sec, { stf_daN: 400 });
+    const row = plan.rows[0]!;
+    // α = atan(1,2 / 0,425)
+    expect(row.alpha).toBeCloseTo(Math.atan2(1.2, 0.425), 9);
+    const per = (c: number, fs: number) => topOverSliding({ n: 1, mu: 0.2, alphaRad: row.alpha, ft_N: 4000, c, fs });
+    expect(row.sliding.left).toBe(Math.ceil(1400 / per(0.5, 1.1)));
+    expect(row.sliding.forward).toBe(Math.ceil(1400 / per(0.8, 1.25)));
+    expect(row.total).toBe(row.sliding.forward);
+    expect(row.governing).toBe('forward');
+    // Handräknat: ett band klarar 2·0,2·sinα·4 000 / (9,81·0,6·1,25) ≈ 205 kg framåt → 7 band
+    expect(row.sliding.forward).toBe(7);
+    expect(plan.forwardHeavy).toBe(1);
+  });
+
+  it('blockerad rad mot framstammen behöver inga band framåt; friktionsmatta tar sidled och bakåt', () => {
+    const items = [P('L', 0, 0.425), P('R', 0, 1.225)];
+    const sec = securingAnalysis(items, space, { mu: 0.6 });
+    const plan = lashingPlan(items, space, sec, { stf_daN: 400 });
+    expect(plan.rows[0]!.sliding).toEqual({ forward: 0, backward: 0, left: 0, right: 0 });
+    expect(plan.total).toBe(0);
+  });
+
+  it('deformerbart gods halverar förspänningen och ger fler band', () => {
+    const items = [P('L', 3, 0.425), P('R', 3, 1.225)];
+    const sec = securingAnalysis(items, space, { mu: 0.3 });
+    const a = lashingPlan(items, space, sec, { stf_daN: 400 });
+    const b = lashingPlan(items, space, sec, { stf_daN: 400, deformable: true });
+    expect(b.ft_N).toBe(2000);
+    expect(b.total).toBeGreaterThan(a.total);
+  });
+
+  it('hög last med tipprisk i sidled räknas med ekv. 16 och c_y 0,6', () => {
+    const items = [P('X', 3, 0.825, { height: 2.0, cogHeight: 1.0, mass: 500 })];
+    const sec = securingAnalysis(items, space, { mu: 0.6 });
+    const plan = lashingPlan(items, space, sec, { stf_daN: 250 });
+    const row = plan.rows[0]!;
+    const per = topOverTipping({ n: 1, ft_N: 2500, alphaRad: row.alpha, cy: 0.6, hOverW: 1.0 / 0.4, fs: 1.1 });
+    expect(row.tipping).toBe(Math.ceil(500 / per));
+    expect(row.tipping).toBeGreaterThan(0);
+    expect(lashedIds(plan).has('X')).toBe(true);
+  });
+
+  it('μ = 0: överfallssurrning ger ingen friktion och planen är inte genomförbar', () => {
+    const items = [P('X', 3, 0.8)];
+    const sec = securingAnalysis(items, space, { mu: 0 });
+    const plan = lashingPlan(items, space, sec, { stf_daN: 500 });
+    expect(plan.feasible).toBe(false);
+    expect(plan.rows[0]!.total).toBe(Infinity);
+  });
+});

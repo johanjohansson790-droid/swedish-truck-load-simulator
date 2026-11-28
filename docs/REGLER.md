@@ -136,19 +136,68 @@ som för analysens osäkerhetsband, och implementationen är gemensam (`perturbe
 Analysen redovisar också **risken för överlast vid vägning**, det vill säga andelen Monte Carlo-stickprov där någon
 känd gräns överskrids. Vågens upplösning antas vara 10 kg (spelantagande).
 
-## Lastsäkring – förenklad kontroll (v0.12)
+## Lastsäkring (TSFS 2017:25, v0.13)
 
-Transportstyrelsens *Lasta lagligt* (2026) anger att lastsäkringen ska klara en kraft framåt på minst 80 % av lastens
-vikt, och bakåt och åt sidorna minst halva lastens vikt. Reglerna finns i TSFS 2017:25.
+Källor, sparade i `docs/sources/`:
 
-`src/physics/securing.ts` kontrollerar för varje pall och riktning:
+* Transportstyrelsens föreskrifter och allmänna råd **TSFS 2017:25** om lastsäkring
+  (`tsfs_2017_25_lastsakring_utdrag_2026-11-28.txt`).
+* Europeiska kommissionens **riktlinjer för bästa praxis – lastsäkring för vägtransport (2014)**, som 7 § allmänt råd
+  hänvisar till (`eu_bpg_lastsakring_2014_utdrag_2026-11-28.txt`). Riktlinjerna återger formlerna ur EN 12195-1 och
+  provkraven ur EN 12642.
 
-* **Blockering:** en kontaktkedja mot vägg eller framstam, med högst 3 cm glipa och minst 5 cm överlapp.
-* **Friktion:** ett *antaget* friktionstal som användaren väljer. Friktionstal är inte verifierade.
-* **Tippning:** för stel kropp tippar pallen om kravet × tyngdpunktshöjden är större än halva fotavtrycket.
+Siffrorna i koden jämförs med källtexterna i `tests/securing-source.test.ts`.
 
-Kontrollen ingår inte i laglighetsbedömningen. Väggarnas hållfasthet beror på karossens certifiering, som är okänd.
-Föreskriftens metoder för att dimensionera spännband är inte implementerade.
+| Regel | Källa | I appen |
+| --- | --- | --- |
+| 0,8 × lastens vikt framåt, 0,5 i sidled, 0,5 bakåt | TSFS 2017:25 7 § | `SECURING_REQ` |
+| 0,6 i sidled vid risk för tippning | 8 § allmänt råd | tippkontroll och tippsurrning i sidled |
+| Förstängning: sammanlagt fritt utrymme högst 15 cm | 16 § | blockeringskedjan mot väggen |
+| Dörrar konstruerade för förstängning räknas som avgränsning | 16 § allmänt råd | bakdörrarna räknas som vägg, med okänd hållfasthet |
+| Fordonsdelar som används ska klara påfrestningarna | 15 § | vägglasten jämförs med EN 12642-provkravet |
+| Friktionsfaktorer; μ = 0,2 utan intyg | bilaga 1 (EN 12195-1 bilaga B) | friktionsväljaren, standard 0,2 |
+
+**Förstängning (16 §).** Ett kolli är förstängt i en riktning om en kontaktkedja når väggen och det sammanlagda fria
+utrymmet längs kedjan är högst 15 cm. Två kollin stöttar varandra om de överlappar minst 5 cm (modellval). Den kedja
+som ger minst fritt utrymme används. Staplat gods räknas inte som förstängt av väggen.
+
+**Friktion (bilaga 1).** Värdet 0,2 ska användas om ytorna inte är rena eller om materialkombinationen inte finns i
+tabellen. Högre värden kräver intyg, till exempel från friktionsprov. Appen märker dem "kräver intyg".
+
+**Tippning.** Enligt EN 12195-1 ekv. 3 är kollit stabilt om b > c·d. Här är b avståndet från tyngdpunkten till
+tippkanten och d tyngdpunktens höjd. I sidled används c = 0,6 enligt 8 § allmänt råd, framåt 0,8 och bakåt 0,5.
+
+**Väggarnas hållfasthet (EN 12642, riktlinjerna avsnitt 2.1–2.3).** Kraften från förstängt gods, Σ m·(c − μ)·g,
+jämförs med väggens provkrav s·P·g, där P är nyttolasten (för CMO123 verifierade 14 797 kg).
+
+| Vägg | Kod L | Kod XL |
+| --- | --- | --- |
+| Sidoväggar | 0,3 P (skåp; gardinsidor L räknas bara som väderskydd) | 0,4 P |
+| Framstam | 0,4 P, högst 5 000 daN | 0,5 P |
+| Bakre vägg och dörrar | 0,25 P, högst 3 100 daN | 0,3 P |
+
+Klassen är **okänd** som standard: CMO123:s registeruppgifter anger inte EN 12642. Då redovisas kraften med
+"kan inte fastställas". Hela riktlinjernas tabell 1 (lastvikt mot en L-framstam på 5 000 daN, μ 0,15–0,60) räknas
+om i testerna.
+
+**Överfallssurrning (EN 12195-1 ekv. 10 och 16 enligt riktlinjerna kapitel 6).**
+
+```
+glidning:          m = n·2·μ·sin α·F_T / (g·(c − μ)·f_s)        f_s = 1,25 framåt, 1,1 i sidled och bakåt
+tippning i sidled: m = 2·n·F_T·sin α / (g·(c_y·h/w − 1)·f_s)
+```
+
+* F_T är bandets förspänning (STF enligt etiketten). Riktlinjerna anger 250–500 daN som vanligt för 50 mm band.
+  Appen använder 250 daN som standard.
+* För deformerbart gods halveras F_T.
+* Vinkeln α räknas ur lastens höjd och avståndet till surrningspunkterna, som *antas* sitta vid golvkanten.
+* Tippning räknas med c_y = 0,6 och F_T = STF. Riktlinjerna räknar med c_y 0,5 och STF, eller c_y 0,6 och 0,5·LC.
+  Appens val ger aldrig färre band än något av dem.
+* Formlerna är kontrollerade mot riktlinjernas räkneexempel: 16,0 t i sidled och 2,0 t framåt med två band
+  (ekv. 10), 8,9 och 8,1 t mot tippning (ekv. 16) och 8,2 t med grimma (ekv. 35).
+
+Kontrollen ingår inte i laglighetsbedömningen av vikterna. Den ersätter inte lastsäkringsprotokoll eller intyg enligt
+11–13 §§.
 
 ## Inte implementerat
 
@@ -157,4 +206,4 @@ Föreskriftens metoder för att dimensionera spännband är inte implementerade.
 * Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga
   begränsningar (tjäle) och krav på däckens bärförmåga.
-* Beräkning av lastsäkring (se ovan).
+* Direktsurrning, surrning med grimma i planen (formeln finns, ekv. 35), spärrbalkar och lastsäkringsprotokoll.

@@ -1,0 +1,402 @@
+Utdrag ur Europeiska kommissionen: Lastsäkring för vägtransport – Europeiska riktlinjer för bästa praxis 2014 (svensk version, slutlig version 8 maj 2014).
+TSFS 2017:25 7 § allmänt råd hänvisar till denna publikation. Hämtat 2026-11-28 (PDF från EU:s publikationsbyrå), konverterat med pdftotext. Endast delar som används i appen.
+================================================================================
+--- Avsnitt 2.1–2.3: väggarnas hållfasthet (EN 12642) ---
+av ribbor stämmer överens med provningsintyget. Ribborna ska vara placerade så att lastvikten
+fördelas på de lastbärande delarna av sidoväggarna: stolpar, takbalk och golv.
+
+
+2.1. Sidoväggar
+
+Fordonen grupperas i följande kategorier beroende på sidoväggarnas hållfasthet:
+
+•    EN 12642 XL med en hållfasthet som motsvarar 40 % av nyttolasten (0,4 P).
+
+•    EN 12642 L med en hållfasthet som motsvarar 30 % av nyttolasten (0,3 P).
+
+•    Ingen hållfasthet alls, 0 % av nyttolasten.
+
+Sidoväggar – EN 12642 XL
+Om sidoväggarna är byggda enligt EN 12642 XL är de provade att ta upp en kraft som motsvarar
+40 % av nyttolasten (0,4 P), jämnt fördelat över väggens längd och över minst 75 % av väggens inre
+höjd. Referensaccelerationen i sidled är 0,5 g. Det innebär att om friktionsfaktorn är minst 0,1 är
+sidoväggarna starka nog att klara sidokrafterna för full nyttolast.
+
+Sidoväggar – EN 12642 L
+Om sidoväggarna är byggda enligt EN 12642 L är de, i en påhängsvagn med skåp, provade att ta
+upp en kraft som motsvarar 30 % av nyttolasten (0,3 P), jämnt fördelat över väggens längd och
+höjd. Referensaccelerationen i sidled är 0,5 g. Det innebär att om friktionsfaktorn är minst 0,2 är
+sidoväggarna starka nog att klara sidokrafterna för full nyttolast.
+
+Observera: Sidoväggarna på ett fordon med gardinsidor som byggts enligt EN 12642 L ska endast
+betraktas som väderskydd.
+
+Sidoväggar – ingen hållfasthet
+När last transporteras i en godstransportenhet utan hållfasta sidor måste hela lastvikten säkras mot
+rörelser i sidled genom surrning, enligt snabbguiden för surrning.
+
+
+2.2. Framstam
+
+Framstammens hållfasthet kan vara enligt följande:
+
+•    EN 12642 XL med en hållfasthet som motsvarar 50 % av nyttolasten (0,5 P).
+
+•    EN 12642 L med en hållfasthet som motsvarar 40 % av nyttolasten (0,4 P), maximalt 5 000 daN.
+
+•    Omärkta godstransportenheter eller när lasten inte ligger direkt mot framstammen, 0 % av
+     nyttolasten.
+
+Friktionsfaktorer enligt EN 12195-1:2010.
+
+Framstam – EN 12642 XL
+Om framstammen är byggd enligt EN 12642 XL kan den ta upp en kraft som motsvarar 50 % av
+nyttolasten (0,5 P). Referensaccelerationen framåt är 0,8 g. Det innebär att om friktionsfaktorn är
+minst 0,3 är framstammen stark nog att klara de framåtriktade krafterna för full nyttolast.
+
+
+
+
+16
+Framstam – EN 12642 L
+Framstammar byggda enligt EN 12642 L klarar att motstå en kraft som motsvarar 40 % av fordonets
+nyttolast (0,4 P). För fordon med en nyttolast på mer än 12,5 ton är dock hållfasthetskravet begrän-
+sat till en kraft på 5 000 daN. I tabell 1 visas, som en följd av denna gräns, lastvikten i ton som får
+blockeras mot en framstam med en begränsad hållfasthet på 5 000 daN för olika friktionsfaktorer.
+Om lastens vikt är högre än de relevanta tabellvärdena krävs ytterligare lastsäkringsarrangemang.
+
+                   Friktionsfaktor    Lastvikt som kan blockeras mot framstammen i framlänges
+                          µ                                 riktning (ton)
+
+                        0,15                                    7,8
+                        0,20                                    8,4
+                        0,25                                    9,2
+                        0,30                                   10,1
+                        0,35                                   11,3
+                        0,40                                   12,7
+                        0,45                                   14,5
+                        0,50                                   16,9
+                        0,55                                   20,3
+                        0,60                                   25,4
+
+                                                Tabell 1
+
+Framstam – ingen hållfasthet
+När lasten transporteras i en godstransportenhet med en framstam utan hållfasthet eller när den
+inte ligger direkt mot framstammen, måste hela lastvikten säkras mot framåtriktad rörelse, t.ex.
+genom surrning enligt snabbguiden för surrning.
+
+
+2.3. Bakre vägg
+
+Den bakre väggens hållfasthet kan vara enligt följande:
+
+•   EN 12642 XL med en hållfasthet som motsvarar 30 % av nyttolasten (0,3 P).
+
+•   EN 12642 L med en hållfasthet som motsvarar 25 % av nyttolasten (0,25 P), maximalt 3 100 daN.
+
+•   Omärkta godstransportenheter eller när lasten inte ligger direkt mot den bakre väggen, 0 % av
+    nyttolasten.
+
+Friktionsfaktorer enligt EN 12195-1:2010.
+
+Bakre vägg – EN 12642 XL
+Om den bakre väggen är byggd enligt EN 12642 XL kan den ta upp en kraft som motsvarar 30 %
+av nyttolasten (0,3 P). Referensaccelerationen bakåt är 0,5 g. Det innebär att om friktionsfaktorn är
+minst 0,2 är den bakre väggen stark nog att klara de bakåtriktade krafterna för full nyttolast.
+
+Bakre vägg – EN 12642 L
+Bakre väggar byggda enligt EN 12642 L klarar att motstå en kraft som motsvarar 25 % av fordonets
+nyttolast (0,25 P). För fordon med en nyttolast på mer än 12,5 ton är dock hållfasthetskravet begrän-
+sat till en kraft på 3 100 daN. I tabell 2 visas, som en följd av denna gräns, lastvikten i ton som får
+blockeras mot en bakre vägg med en begränsad hållfasthet på 3 100 daN för olika friktionsfaktorer.
+Om lastens vikt är högre än de relevanta tabellvärdena krävs ytterligare lastsäkringsarrangemang.
+
+
+                                                                                                    17
+                    Friktionsfaktor               Lastvikt som kan blockeras mot
+                           µ                 den bakre väggen i baklänges riktning (ton)
+
+                         0,15                                   9,0
+[...]
+--- Avsnitt 4.1.1: syntetfiberband (STF, LC) ---
+                                             Syntetfiberbandets material står på etiketten. En annan
+                                             viktig märkning är STF-värdet, som står för Standard
+                                             Tension Force (förspänningskraft). Det är spännings-
+                                             kraften i bandet efter åtdragning av spärrhandtaget med
+                                             handkraften SHF 50 daN, när syntetfiberbandet är spänt
+Figur 20: Spärrhandtag för                   linjärt mellan två punkter. Den verkliga spänningskraf-
+syntetfiberband                              ten kan avvika från STF-värdet och vara högre eller
+                                             lägre.
+
+Annan information som bör finnas på etiketten anges i figur 21.
+
+Många tillverkare anger två LC-värden. Det är bara det lägre värdet
+som är definierat i standarden och som ska användas i beräkningsfor-
+meln i kapitel 6. Det är nästan omöjligt att bedöma STF- och LC-vär-
+det för ett syntetfiberband okulärt. Därför är etiketten mycket viktig.
+
+Vissa syntetfiberband är konstruerade för att spännas med en vinsch
+som sitter på fordonet, oftast under flaket.
+
+Var noga med att inte skada själva syntetfiberbandet eller etiketten.
+Ett spänt syntetfiberband kan lätt kapas av vassa kanter på fordonet
+eller lasten. Kanter på stålprofiler eller stålplåtar, vassa betongkanter
+                                                                             Figur 21: Etikett för
+och till och med kanter på vissa hårda plastlådor etc. får inte komma
+                                                                             syntetfiberband
+i direkt kontakt med syntetfiberbandet. Skyddshylsor som kan träs
+
+
+
+30
+över syntetfiberbandet och placeras över vassa kanter finns att köpa. Som alternativ kan kantskydd
+användas.
+
+Den faktiska spänningskraften (FT) för ett syntetfiberband kan mätas. Vissa syntetfiberband säljs
+med en inbyggd spänningsindikator som ger en grov uppskattning av den faktiska spänningskraf-
+ten. Det finns även generella, manuellt manövrerade mätanordningar för syntetfiberband med en
+bredd på minst 50 mm. Med dessa går det att mäta den faktiska spänningskraften med en nog-
+grannhet som är bättre än 50 daN (figur 23). De kan monteras på ett spänt syntetfiberband för mät-
+ning. Dessutom finns elektroniska versioner av dessa mätanordningar med högre noggrannhet.
+Vanliga belastningsmätare kan också användas för att kontrollera de faktiska spänningskrafterna,
+men de måste monteras samtidigt med syntetfiberbandet.
+
+
+
+
+Figur 22: Skydd vid vassa kanter.          Figur 23: Anordning för att mäta spänningskraften
+
+Transportföretag använder oftast syntetfiberband av polyester (PES) med en bredd på 50 mm,
+STF-värden mellan 250 och 500 daN och LC-värden mellan 1 600 och 2 000 daN. Den faktiska
+spänningen i ett syntetfiberband som har spänts med spärrhandtaget varierar mellan 0 och 600
+daN. Syntetfiberband med STF-värden på 1 000 daN och LC-värden på 10 000 daN finns att köpa,
+men används inte särskilt ofta.
+
+För beräkningar ska den faktiska spänningen (FT) mätas på åtdragningsanordningens sida.
+
+
+4.1.2. Kedjor
+[...]
+--- Avsnitt 6.2: räkneexempel (ekv. 10, 35, 3 och 16 ur EN 12195-1) ---
+
+
+6.2.1. Glidning
+
+Friktionsfaktorn µ mellan lådan av sågat trä och påhängsvagnens plywoodgolv är 0,45 enligt bilaga
+B till standarden.
+
+
+6.2.2. Lastvikt som hindras från att glida av de båda överfallssurrningarna
+
+Lastvikten m som hindras från att glida av de båda överfallssurrningarna beräknas genom ekvation
+10 i standarden.
+
+     n ⋅ 2 ⋅ µ ⋅ sin α ⋅ FT
+m=                           , med följande värden och parametrar:
+     g(c x , y − µ ⋅ c Z )fs
+
+
+
+
+                                                                                                  47
+m = lastens vikt. Vikten uttrycks i kg om FT anges i newton (N) och i ton om FT anges i kilonewton
+(kN). 1 daN = 10 N och 0,01 kN.
+n = 2; antalet överfallssurrningar.
+µ = 0,45; friktionsfaktorn.
+α = 74°; den vertikala surrningsvinkeln i grader.
+FT = 500 daN = 5 kN.
+g = 9,81 m/s2, tyngdaccelerationen.
+cx,y = 0,5 åt sidorna, 0,8 framåt och 0,5 bakåt; den horisontella accelerationskoefficienten.
+cz = 1,0; den vertikala accelerationskoefficienten.
+fs = 1,25 framåt och 1,1 åt sidorna och bakåt; säkerhetsfaktorn.
+
+Genom användning av dessa värden blir lastvikten m i ton som hindras från att glida i de olika
+riktningarna genom två överfallssurrningar följande:
+
+Åt sidorna: 16,0 ton.
+Framåt: 2,0 ton.
+Bakåt: 16,0 ton.
+
+
+6.2.3. Lastvikt som hindras från att glida framåt av surrningen med grimma
+
+Lastvikten m som hindras från att glida framåt av surrningen med grimma beräknas genom ekva-
+tion 35 i standarden. Ingen hänsyn tas till denna surrnings inverkan för att förhindra glidning i
+sidled.
+
+     2 ⋅ n ⋅ FR ⋅ (µ ⋅ fµ ⋅ sin α + cos α ⋅ cos β)
+m=                                                   , med följande värden och parametrar:
+                g ⋅ (c x − µ ⋅ fµ ⋅ c z )
+
+m = lastens vikt. Vikten uttrycks i kg om FT anges i newton (N) och i ton om FT anges i kilonewton
+(kN). 1 daN = 10 N och 0,01 kN.
+n = 1; antalet surrningar med grimma.
+FR = LC = 2 000 daN = 20 kN.
+µ = 0,45; friktionsfaktorn.
+fµ = 0,75; säkerhetsfaktorn.
+α = 43°; den vertikala surrningsvinkeln i grader.
+β = 16°; den horisontella surrningsvinkeln i grader.
+g = 9,81 m/s2, tyngdaccelerationen.
+cx = 0,8; den horisontella accelerationskoefficienten framåt.
+cz = 1,0; den vertikala accelerationskoefficienten.
+
+Genom användning av dessa värden blir lastvikten m i ton som hindras från att glida framåt genom
+surrningen med grimma 8,2 ton.
+
+
+6.2.4. Lastvikt som hindras från att glida av de båda överfallssurrningarna och surrningen med
+grimma
+
+Ovanstående beräkningar visar att de båda överfallssurrningarna och surrningen med grimma kan
+hindra följande lastvikt från att glida:
+
+
+
+
+48
+Åt sidorna: 16,0 ton.
+Framåt: 2,0 + 8,2 = 10,2 ton.
+Bakåt: 16,0 ton.
+
+Den högsta lastvikt som hindras från att glida genom det använda lastsäkringsarrangemanget är
+alltså 10,2 ton.
+
+
+6.2.5. Tippning
+
+Lådans stabilitet kontrolleras genom ekvation 3 i standarden.
+
+          c x,y
+b x,y >           d , med följande värden och parametrar:
+          cZ
+
+bx,y = 0,5 åt sidorna, 3,9 framåt och 3,9 bakåt; det horisontella avståndet mellan tyngdpunkten och
+tippunkten i varje riktning.
+cx,y = 0,5 åt sidorna, 0,8 framåt och 0,5 bakåt; den horisontella accelerationskoefficienten.
+cz = 1,0; den vertikala accelerationskoefficienten.
+d = 1,2; det vertikala avståndet mellan tyngdpunkten och tippunkten.
+
+Genom användning av dessa värden kan det fastställas att lådan är stabil framåt och bakåt, men
+inte åt sidorna.
+
+
+6.2.6. Lastvikt som hindras från att tippa åt sidan av de båda överfallssurrningarna
+
+Ingen hänsyn tas till eventuell inverkan från surrningen med grimma för att förhindra tippning åt
+sidorna. Lastvikten m som hindras från att tippa av de båda överfallssurrningarna beräknas genom
+ekvation 16 i standarden. För en rad och med tyngdpunkten placerad i den geometriska mittpunk-
+ten, kan lastvikten beräknas med följande formel:
+
+        2 ⋅ n ⋅ FT ⋅ sin α
+m=                           , med följande värden och parametrar:
+                h
+     g ⋅ (c y ⋅ − c z ) ⋅ fs
+                w
+m = lastens vikt. Vikten uttrycks i kg om FT anges i newton (N) och i ton om FT anges i kilonewton
+(kN). 1 daN = 10 N och 0,01 kN.
+n = 2; antalet överfallssurrningar.
+FT = STF = 500 daN = 5 kN eller = 0,5 × LC = 1 000 daN = 10 kN
+α = 74°; den vertikala surrningsvinkeln i grader.
+g = 9,81 m/s2, tyngdaccelerationen.
+cy =      0,5 beräknat med FT = STF eller 0,6 beräknat med FT = 0,5 × LC; den horisontella accelera-
+tionskoefficienten i sidled.
+h = 2,4 m; lådans höjd.
+w = 1,0 m; lådans bredd.
+cz = 1,0; den vertikala accelerationskoefficienten.
+fs = 1,1; säkerhetsfaktorn i sidled.
+
+Vid användning av dessa värden är lastvikten m i ton som hindras från att tippa i sidled det lägsta
+värdet av 8,9 och 8,1 ton. Följaktligen kan de båda överfallssurrningarna hindra 8,1 ton från att
+tippa i sidled.
+
+
+
+[...]
+--- Avsnitt 6.3: pallar mot fordonets väggar ---
+Många varor på lastpall, till exempel konsumentvaror, lastas från fordonets bakände med gaffel-
+truckar eller palltruckar. Om förpackningen inte är stabil och deformeras ifall en kraft appliceras,
+kan inte surrningar användas för att säkra lasten.
+
+Om den totala vikten på lasten håller sig
+under ett visst värde är fordonets egna
+avgränsande ytor (t.ex. fasta väggar eller
+presenning) tillräckliga för att se till att
+lasten inte kan röra sig, förutsatt att föl-
+jande förhållanden råder:
+
+•    Varje pallast är ett enhetligt block.
+     Glipor som orsakas av att pallarna
+     inte är fyllda ända till kanterna måste
+     fyllas igen med fyllnadsmaterial.
+     Över fordonets bredd får det sam-
+     manlagda tomma utrymmet inte
+     överstiga 15 cm.
+                                                Figur 44: Exempel 3
+•    Transportförpackningens         kvalitet
+     säkerställer att pallasten klarar en acceleration på 0,5 g i alla riktningar och att enskilda konsu-
+     mentvaror inte kan ta sig igenom sträckfilmen.
+
+Den högsta tillåtna totalvikten för lasten, utan ytterligare lastsäkring, kan beräknas med hjälp av
+en balansberäkning för krafterna.
+
+Balansberäkning för krafterna
+
+Det finns tre huvudsakliga krafter som verkar på en stapel med två pallar:
+
+1. Accelerationskraften FA i längsgående riktning och i sidled.
+
+2. Friktionskraften FF mellan den nedre pallen och lastbilens golv, samt mellan den övre och den
+   nedre pallen.
+
+3. Den övergripande blockeringskraften FB hos fordonets väggar (fasta väggar eller presenning)
+
+Accelerationskraften FA verkar på tyngdpunkterna i den övre och den nedre pallen.
+
+FA = mp * a       mp: pallens vikt, a: accelerationen (antingen 0,5 g eller 0,8 g, och g = 9,81 m/s2)
+
+Friktionskraften kan beräknas som en andel av lastens lodräta gravitationskraft mot lastbilens golv,
+med friktionsfaktorn µ hämtad från EN 12195-1.
+
+FF = m * m * g µ: friktionsfaktor, m: lastens vikt, g = 9,81 m/s2
+
+
+
+50
+Den övergripande blockeringskraften hos fordonets avgränsande ytor (fasta väggar eller presen-
+ning) beror på fordonstypen och karosskonstruktionen och är en funktion av fordonets nyttolast
+P. I EN 12642 finns riktlinjer för kod L- och kod XL-lastbilar och de tre huvudsakliga karosskon-
+struktionerna kaross med gardinsidor, kaross med fällbara sidor och kaross med skåp. EN 283 kan
+användas för att fastställa de fasthållande krafterna för växelflak.
+
+FB = s * P * g   s: statiskt provkrav enligt EN 12642, P: nyttolast i kg, g = 9,81 m/s2
+
+För att beräkna den högsta tillåtna lastvikten t, utan ytterligare lastsäkringsåtgärder, måste summan
+av accelerationskraften, friktionskraften och den kvarhållande kraften vara noll. Om summan av
+alla krafterna är noll rör sig inte lasten. FF och FB är negativa eftersom de verkar i motsatt riktning
+mot accelerationskraften.
+
+FA – FF – FB = mt * a – m * mt * g – s * p * g = mt * (a – mg) – s * p * g = 0
+
+Den totala lastvikten mt kan lösas ut ur ovanstående ekvation, med följande resulterande ekvation:
+
+mt = (s * p * g)/(a – mg)
+
+Den högsta tillåtna lastvikten måste beräknas i riktningarna framåt, bakåt och åt sidorna. Det
+lägsta värdet bland dessa uträkningar av t anger den säkra totalvikt som kan transporteras utan
+ytterligare lastsäkringsåtgärder.
+
+För att beräkna den högsta tillåtna pallvikten mp, om alla pallar har samma vikt, måste värdet mt
+delas med antalet pallplatser N i lastutrymmet. Vid denna beräkning förutsätts även en jämn för-
+delning av krafterna längs lastbilens avgränsande ytor, enligt kraven i EN 12642. Ekvationen blir
+följande:
+
+mp = (s * p * g)/((a – μg) * N * k)	N: antalet pallplatser i lastbilen/påhängsvagnen/växelfla-
+                                     ket.
+                                     k: antalet pallager i beräkningen.
+
+För att beräkna den högsta tillåtna vikten för en pallstapel (dvs. två pallar ovanpå varandra) måste
+beräkningen utföras två gånger, en gång för det övre lagret (med s för den övre delen av fordonet
+och µ som friktionsfaktorn mellan den övre och den nedre pallen) och en gång för pallstapeln (med
+s för hela väggen och µ som friktionsfaktorn mellan den nedre pallen och lastbilens golv).
+

@@ -600,11 +600,14 @@ export interface YardModel {
   scaleX: number;
   /** Displayens material (texturen byts vid avläsning) */
   display: THREE.MeshBasicMaterial;
+  /** Gårdens markmaterial (väglaget ändrar textur, färg och glans) */
+  groundMat: THREE.MeshStandardMaterial;
 }
 
 export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Texture): YardModel {
   const g = new THREE.Group();
-  const ground = mesh(new THREE.PlaneGeometry(220, 220), new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.97 }), 0, 0, 0);
+  const groundMat = new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.97 });
+  const ground = mesh(new THREE.PlaneGeometry(220, 220), groundMat, 0, 0, 0);
   ground.rotation.x = -Math.PI / 2;
   ground.castShadow = false;
   g.add(ground);
@@ -647,5 +650,5 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
   ] as [number, number, number, number, number][])
     g.add(mesh(cache.box(w, h, d), cache.std(0x58606a, { roughness: 0.9 }), x, h / 2, z, false));
   noPick(g);
-  return { group: g, scaleX, display };
+  return { group: g, scaleX, display, groundMat };
 }

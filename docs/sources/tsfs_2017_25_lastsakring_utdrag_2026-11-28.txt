@@ -1,0 +1,132 @@
+Utdrag ur Transportstyrelsens föreskrifter och allmänna råd TSFS 2017:25 om lastsäkring och kontroll av lastsäkring på och i fordon.
+Hämtat 2026-11-28 från Transportstyrelsens författningssamling (PDF), konverterat till text med pdftotext. Endast de delar som används i appen.
+================================================================================
+Transportstyrelsens föreskrifter och allmänna råd                                      TSFS 2017:25
+om lastsäkring och kontroll av lastsäkring på och                                      Utkom från trycket
+                                                                                       den 17 maj 2017
+i fordon;
+beslutade den 9 maj 2017.                                                              VÄGTRAFIK
+
+   Transportstyrelsen föreskriver1 följande med stöd av 13 kap. 7 § trafik-
+förordningen (1998:1276) och 8 kap. 16 § fordonsförordningen (2009:211)
+samt beslutar följande allmänna råd.
+
+
+Inledande bestämmelser
+[...]
+
+Allmänna krav för lastsäkring
+7 § Lastsäkringen ska kunna motstå följande belastningar till följd av
+accelerationer av fordonet:
+   1. I färdriktning (framåt): 0,8 gånger lastens vikt.
+   2. I sidled: 0,5 gånger lastens vikt.
+   3. Mot färdriktning (bakåt): 0,5 gånger lastens vikt.
+       Allmänna råd
+       För råd om lastsäkring och lastsäkringsmetoder, se senaste utgåvan
+       av Europeiska kommissionens publikation Europeiska riktlinjer för
+       bästa praxis Lastsäkring för vägtransport.
+8 § Lastsäkringen ska förhindra att lasten eller delar av den förflyttas på
+fordonet under transport.
+       Allmänna råd
+       Med förflyttning bör anses att lasten eller delar av den glider, tippar,
+       vandrar eller rullar.
+          Lasten bör vara säkrad genom låsning, förstängning eller surr-
+       ning eller genom en kombination av dessa metoder.
+          Vid risk för att lasten tippar bör lasten i sidled säkras med
+       0,6 gånger lastvikten.
+          För att förhindra att lasten vandrar på grund av vibrationer bör
+       lasten förstängas eller surras.
+          Rullande gods bör vara säkrat med klossar eller annan lämplig
+       utrustning för att förhindra rullning.
+9 § Lastbärare och lastsäkringsutrustning ska vara lämpad för lasten och
+[...]
+               15 § Används fordonsdelar såsom framstam, sidolämmar, sidoväggar,
+               bakgavel, stöttor eller surrningspunkter vid lastsäkringen ska de klara av de
+
+
+4
+                                                                                TSFS 2017:25
+
+
+påfrestningar som uppstår av lasten och den lastsäkringsutrustning som
+används.
+       Allmänna råd
+       Fordonsdelars hållfasthet bör visas genom märkning enligt de stan-
+       darder som anges i 11 §, eller genom certifikat.
+16 § Används förstängning som lastsäkringsmetod ska det sammanlagda
+fria utrymmet mellan lastenheter eller mellan lastenheter och fordonsdel
+vara högst 15 cm. Vid förstängning av tungt stumt gods ska fritt utrymme
+minimeras.
+       Allmänna råd
+       När dörrar är konstruerade för att ge ett bestämt förstängningsmot-
+       stånd bör de räknas som en hållfast avgränsande yta för last-
+       utrymmet, förutsatt att lasten är lastad så att den inte faller ut när
+       dörrarna öppnas.
+
+
+Lastsäkringskontroll
+[...]
+                                                                                      Bilaga 1
+
+Bilaga 1. Friktionsfaktorer
+Utdrag ur EN 12195-1:2010, normativ bilaga B
+ Nedanstående friktionsfaktorer får användas vid lastsäkring. Det måste
+    dock kontrolleras att de använda friktionsfaktorerna är tillämpliga för
+    den faktiska transporten.
+ Ytorna får vara torra eller våta, men de ska vara rena samt fria från olja,
+    fett, frost, is och snö.
+ Friktionsfaktor μ = 0,2 ska användas om
+          o kontaktytorna inte är rensopade och fria från olja, fett frost, is
+               och snö.
+          o en aktuell materialkombination inte finns i friktionstabellen
+               nedan och den inte på annat sätt kan styrkas
+    Används högre värde än 0,2 för friktionsfaktorn μ krävs intyg, t.ex. från
+    genomfört friktionsprov
+  Särskilda försiktighetsåtgärder bör vidtas vid oljiga eller feta ytor.
+
+Kombination av material i kontaktytan                  Friktionsfaktor µ
+                                     Sågat trä
+Sågat trä – plyfa/plywood/trä                                    0,45
+Sågat trä – räfflat aluminium                                    0,4
+Sågat trä – krympfilm                                            0,3
+Sågat trä – rostfri stålplåt                                     0,3
+                                    Hyvlat trä
+Hyvlat virke – plyfa/plywood/trä                                 0,3
+Hyvlat virke – räfflat aluminium                                 0,25
+Hyvlat virke – rostfri stålplåt                                  0,2
+                                     Plastpall
+Plastpall – plyfa/plywood/trä                                    0,2
+Plastpall – räfflat aluminium                                    0,15
+Plastpall – rostfri stålplåt                                     0,15
+                               Stål och annan metall
+Stålhäck – plyfa/plywood/trä                                     0,45
+Stålhäck – räfflat aluminium                                     0,3
+Stålhäck – rostfri stålplåt                                      0,2
+                                     Betong
+Grov betongyta – sågade träreglar                                0,7
+Slät betongyta – sågade träreglar                                0,55
+                                  Friktionsmatta
+Gummi                                                            0,6
+Andra material                                               Enligt intyg
+
+[...] Bilaga 3 (utdrag)
+
+20.1.1.1    Avståndet framåt till främre                     X
+            väggen är för stort om denna
+            används för direkt säkring av
+            last
+            Mer än 15 cm, med fara för                                  X
+            att väggen penetreras
+20.1.1.2.   Avståndet i sidled till inner-                   X
+            väggen är för stort om denna
+            används för direkt säkring av
+            last
+            Mer än 15 cm, med fara för                                  X
+            att väggen penetreras
+20.1.1.3.   Avståndet bakåt till bakre                       X
+            innerväggen är för stort om
+            denna används för direkt
+            säkring av last
+            Mer än 15 cm, med fara för                                  X
+            att väggen penetreras
+20.1.2.     Säkringsanordningar som fästskenor, balkar, ramper och kanter

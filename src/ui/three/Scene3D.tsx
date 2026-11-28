@@ -27,12 +27,15 @@ import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
 import { footprint, type CargoItem } from '../../cargo/types';
 import { canReachPlace, canTakeOut, corridor, type AccessSide } from '../../game/access';
 import type { SecuringResult } from '../../physics/securing';
+import type { LashingPlan } from '../../physics/lashing';
+import { ROAD, type RoadSurface } from '../../physics/road';
+import { G } from '../../physics/units';
 import type { VehicleProfile } from '../../vehicles/types';
 import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
 import { sfx } from '../sound';
 import { buildDock, buildPallet, buildPalletJack, buildTruck, buildYard, Cache, palletKey, setDoors, truckGeometry, updateCutaway, type DockModel, type TruckModel, type YardModel } from './models';
-import { asphaltTexture, ledCanvas } from './textures';
+import { asphaltTexture, ledCanvas, snowTexture } from './textures';
 
 /** Grafiknivå: låg (ingen skugga), medel (skuggor), hög (skarpa skuggor, ambient occlusion, glöd, kantutjämning) */
 export type Quality = 'low' | 'medium' | 'high';
@@ -63,6 +66,14 @@ export interface Scene3DProps {
   securing?: SecuringResult | null;
   /** Provbromsning: nytt u per kolli (glider fram och tillbaka) */
   brakeTest?: { id: number; newU: Record<string, number> } | null;
+  /** Provsväng: nytt v per kolli; side = åt vilket håll godset glider */
+  curveTest?: { id: number; side: 'left' | 'right'; newV: Record<string, number> } | null;
+  /** Surrningsplan som ritas som spännband (null = dolda) */
+  lashing?: LashingPlan | null;
+  /** Kollin som säkras av monterade band */
+  lashed?: Set<string>;
+  /** Väglag: markens utseende, nederbörd och greppet vid körningen till vågen */
+  road?: RoadSurface;
   camSlot?: HTMLElement | null;
   onSelect: (id: string | null) => void;
   onPreview: (id: string, u: number, v: number) => void;
@@ -216,6 +227,11 @@ interface Three {
   path: THREE.Group;
   ghost: THREE.Group;
   info: THREE.Group;
+  straps: THREE.Group;
+  /** Nederbörd (regn/snö) som animeras i varje bildruta, null = uppehåll */
+  weather: { obj: THREE.Object3D; update: (dt: number) => void } | null;
+  asphalt: THREE.Texture;
+  snow: THREE.Texture | null;
   render: () => void;
   kick: () => void;
   anim: {
@@ -378,7 +394,8 @@ export default function Scene3D(props: Scene3DProps) {
       l.position.set(x, floorY + 4.2, 1);
       scene.add(l);
     }
-    const yard = buildYard(geo, cache, asphaltTexture());
+    const asphalt = asphaltTexture();
+    const yard = buildYard(geo, cache, asphalt);
     scene.add(yard.group);
     const setDisplay = (lines: { text: string; color?: string; size?: number }[]) => {
       const old = yard.display.map;
@@ -404,6 +421,8 @@ export default function Scene3D(props: Scene3DProps) {
     truck.body.add(ghost);
     const info = new THREE.Group();
     scene.add(info);
+    const straps = new THREE.Group();
+    truck.body.add(straps);
 
     // Efterbehandling (hög nivå): kantutjämning (MSAA), ambient occlusion i skrymslen och svag glöd i lampor
     let composer: EffectComposer | null = null;
@@ -512,6 +531,12 @@ export default function Scene3D(props: Scene3DProps) {
           }
         } else active = true;
       }
+      // Nederbörd
+      const wx = three.current?.weather;
+      if (wx) {
+        wx.update(dt);
+        active = true;
+      }
       // Avfärd och vägning
       if (anim.seq && !anim.seq.done) {
         active = runSequence(now) || active;
@@ -619,7 +644,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, render, kick, anim };
+    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, weather: null, asphalt, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -956,6 +981,8 @@ export default function Scene3D(props: Scene3DProps) {
         },
         floorPoint: (u: number, v: number) => project(truck.body.localToWorld(new THREE.Vector3(front + u, floorY + 0.4, W / 2 - v))),
         busy: () => anim.moves.length > 0 || (anim.seq !== null && !anim.seq.done),
+        straps: () => three.current?.straps.children.length ?? 0,
+        weather: () => (three.current?.weather ? three.current.weather.obj.type : null),
       };
     }
 
@@ -1077,7 +1104,14 @@ export default function Scene3D(props: Scene3DProps) {
         endAt: 0,
         a: 0,
         v: 0,
-        drive: { mass_kg: base.gross.nominal, power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW, driveLoad_kg: driveLoad },
+        drive: {
+          mass_kg: base.gross.nominal,
+          power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW,
+          driveLoad_kg: driveLoad,
+          // Väglaget begränsar greppet vid start och inbromsning (uppskattade friktionstal)
+          mu: ROAD[propsRef.current.road ?? 'dry'].mu,
+          brake: Math.min(DRIVE_DEFAULTS.brake, ROAD[propsRef.current.road ?? 'dry'].mu * G),
+        },
         kF: loadOf(acc, a1id) - loadOf(base, a1id),
         kR: rearOf(acc) - rearOf(base),
         limF,
@@ -1302,8 +1336,9 @@ export default function Scene3D(props: Scene3DProps) {
         if (!g || !it) continue;
         const dirs = ['forward', 'backward', 'left', 'right'] as const;
         const needs = dirs.filter((d) => r.status[d] === 'needs' || r.tips[d]);
-        const color = needs.length ? '#f85149' : dirs.some((d) => r.status[d] === 'friction') ? '#d29922' : '#3fb950';
-        const label = needs.length ? `! ${needs.map((d) => ({ forward: 'fram', backward: 'bak', left: 'vä', right: 'hö' })[d]).join(' ')}` : '✔';
+        const isLashed = needs.length > 0 && !!props.lashed?.has(r.id);
+        const color = isLashed ? '#58a6ff' : needs.length ? '#f85149' : dirs.some((d) => r.status[d] === 'friction') ? '#d29922' : '#3fb950';
+        const label = isLashed ? 'surrad' : needs.length ? `! ${needs.map((d) => ({ forward: 'fram', backward: 'bak', left: 'vä', right: 'hö' })[d]).join(' ')}` : '✔';
         const sp = spriteFrom(t.cache, `sec|${label}|${color}`, () => labelCanvas([{ text: label, color, size: needs.length ? 64 : 96, weight: 800 }], color, 320, 160));
         sp.scale.set(0.62, 0.31, 1);
         sp.position.set(0, it.height + 0.32, 0);
@@ -1314,7 +1349,208 @@ export default function Scene3D(props: Scene3DProps) {
     }
     t.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.securing, items]);
+  }, [props.securing, props.lashed, items]);
+
+  // ---------- Spännband: överfallssurrning över varje rad som behöver band ----------
+  useEffect(() => {
+    const t = three.current;
+    if (!t) return;
+    t.straps.clear();
+    const plan = props.lashing;
+    if (plan) {
+      // Blå band (syns mot kartong och asfalt; samma färg som markeringen "surrad")
+      const mat = t.cache.std(0x2f6fde, { roughness: 0.6, emissive: 0x0b2a66 });
+      const metal = t.cache.std(0x9aa3ad, { metalness: 0.8, roughness: 0.35 });
+      // Orientering i kroppens lokala koordinater (Object3D.lookAt tar en världspunkt, så den används inte här)
+      const Z = new THREE.Vector3(0, 0, 1);
+      const orient = (m: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3) => m.quaternion.setFromUnitVectors(Z, b.clone().sub(a).normalize());
+      const seg = (a: THREE.Vector3, b: THREE.Vector3, width: number) => {
+        const len = a.distanceTo(b);
+        const m = new THREE.Mesh(t.cache.box(width, 0.01, len), mat);
+        m.position.copy(a).add(b).multiplyScalar(0.5);
+        orient(m, a, b);
+        m.castShadow = true;
+        t.straps.add(m);
+      };
+      for (const r of plan.rows) {
+        if (!(r.total > 0) || !Number.isFinite(r.total)) continue;
+        const n = Math.min(r.total, 8);
+        const top = floorY + r.height + 0.008;
+        const zl = W / 2 - r.v0 + 0.004;
+        const zr = W / 2 - r.v1 - 0.004;
+        for (let k = 0; k < n; k++) {
+          const x = front + r.u0 + ((k + 0.5) * (r.u1 - r.u0)) / n;
+          const pts = [
+            new THREE.Vector3(x, floorY + 0.01, W / 2 - 0.02),
+            new THREE.Vector3(x, top, zl),
+            new THREE.Vector3(x, top, zr),
+            new THREE.Vector3(x, floorY + 0.01, -W / 2 + 0.02),
+          ];
+          for (let j = 0; j < 3; j++) seg(pts[j]!, pts[j + 1]!, 0.05);
+          // Spärrhandtag på högersidan
+          const ratchet = new THREE.Mesh(t.cache.box(0.07, 0.05, 0.16), metal);
+          ratchet.position.copy(pts[2]!).lerp(pts[3]!, 0.6);
+          orient(ratchet, pts[2]!, pts[3]!);
+          t.straps.add(ratchet);
+        }
+      }
+    }
+    t.render();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.lashing]);
+
+  // ---------- Provsväng: osäkrade pallar glider i sidled, skåpet kränger ----------
+  useEffect(() => {
+    const t = three.current;
+    const ct = props.curveTest;
+    if (!t || !ct) return;
+    const moves: { g: THREE.Group; z0: number; z1: number }[] = [];
+    for (const it of items) {
+      if (!it.loaded) continue;
+      const g = t.pallets.get(it.id);
+      const nv = ct.newV[it.id];
+      if (!g || nv === undefined || Math.abs(nv - it.v) < 0.005 || g.parent !== t.truck.body) continue;
+      moves.push({ g, z0: g.position.z, z1: g.position.z - (nv - it.v) });
+    }
+    // Godset glider åt vänster (+Z) i en högerkurva: skåpet kränger utåt åt samma håll
+    const sign = ct.side === 'left' ? 1 : -1;
+    const baseRoll = t.anim.tRoll;
+    t.anim.tRoll = baseRoll + sign * 0.035;
+    t.anim.vRoll += sign * 0.12;
+    t.kick();
+    if (moves.length) sfx.error();
+    const start = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const s = (now - start) / 1000;
+      const f = s < 0.6 ? (s / 0.6) ** 2 : s < 1.8 ? 1 : s < 2.6 ? 1 - ((s - 1.8) / 0.8) ** 2 : 0;
+      for (const m of moves) m.g.position.z = m.z0 + (m.z1 - m.z0) * f;
+      if (s >= 1.8 && t.anim.tRoll !== baseRoll) {
+        t.anim.tRoll = baseRoll;
+        t.kick();
+      }
+      t.render();
+      if (s < 2.6) raf = requestAnimationFrame(step);
+      else for (const m of moves) m.g.position.z = m.z0;
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      t.anim.tRoll = baseRoll;
+      for (const m of moves) m.g.position.z = m.z0;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.curveTest]);
+
+  // ---------- Väglag: markens textur och glans, regn eller snöfall ----------
+  useEffect(() => {
+    const t = three.current;
+    if (!t) return;
+    const road = props.road ?? 'dry';
+    const gm = t.yard.groundMat;
+    if (road === 'snow') {
+      t.snow ??= snowTexture();
+      gm.map = t.snow;
+    } else gm.map = t.asphalt;
+    const look: Record<RoadSurface, { color: number; rough: number; metal: number; fog: number }> = {
+      dry: { color: 0xffffff, rough: 0.97, metal: 0, fog: 0xc4d2de },
+      wet: { color: 0x9a9fa6, rough: 0.28, metal: 0.15, fog: 0xa9b4bf },
+      snow: { color: 0xffffff, rough: 0.85, metal: 0, fog: 0xd4dce4 },
+      ice: { color: 0xb9c9d8, rough: 0.1, metal: 0.25, fog: 0xc8d6e2 },
+    };
+    const l = look[road];
+    gm.color.setHex(l.color);
+    gm.roughness = l.rough;
+    gm.metalness = l.metal;
+    gm.needsUpdate = true;
+    if (t.scene.fog instanceof THREE.Fog) {
+      t.scene.fog.color.setHex(l.fog);
+      t.scene.fog.near = road === 'wet' || road === 'snow' ? 45 : 80;
+    }
+    // Nederbörd (inte på låg grafiknivå)
+    if (t.weather) {
+      t.scene.remove(t.weather.obj);
+      t.weather.obj.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        (m.material as THREE.Material | undefined)?.dispose?.();
+      });
+      t.weather = null;
+    }
+    if ((road === 'wet' || road === 'snow') && quality !== 'low') {
+      const x0 = front - 14;
+      const x1 = rearEnd + 26;
+      const zH = 16;
+      const yH = 16;
+      const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+      if (road === 'wet') {
+        const N = quality === 'high' ? 2400 : 1400;
+        const pos = new Float32Array(N * 6);
+        const len = 0.45;
+        for (let i = 0; i < N; i++) {
+          const x = rnd(x0, x1);
+          const y = rnd(0, yH);
+          const z = rnd(-zH, zH);
+          pos.set([x, y, z, x + 0.04, y + len, z], i * 6);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xc8d4e0, transparent: true, opacity: 0.38, depthWrite: false }));
+        lines.frustumCulled = false;
+        t.scene.add(lines);
+        const attr = geo.getAttribute('position') as THREE.BufferAttribute;
+        t.weather = {
+          obj: lines,
+          update: (dt) => {
+            const a = attr.array as Float32Array;
+            const dy = 13 * dt;
+            for (let i = 0; i < N; i++) {
+              const k = i * 6;
+              a[k + 1]! -= dy;
+              a[k + 4]! -= dy;
+              if (a[k + 1]! < 0) {
+                a[k + 1]! += yH;
+                a[k + 4]! += yH;
+              }
+            }
+            attr.needsUpdate = true;
+          },
+        };
+      } else {
+        const N = quality === 'high' ? 3000 : 1800;
+        const pos = new Float32Array(N * 3);
+        const phase = new Float32Array(N);
+        for (let i = 0; i < N; i++) {
+          pos.set([rnd(x0, x1), rnd(0, yH), rnd(-zH, zH)], i * 3);
+          phase[i] = Math.random() * Math.PI * 2;
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.07, transparent: true, opacity: 0.9, depthWrite: false }));
+        pts.frustumCulled = false;
+        t.scene.add(pts);
+        const attr = geo.getAttribute('position') as THREE.BufferAttribute;
+        let time = 0;
+        t.weather = {
+          obj: pts,
+          update: (dt) => {
+            time += dt;
+            const a = attr.array as Float32Array;
+            for (let i = 0; i < N; i++) {
+              const k = i * 3;
+              a[k + 1]! -= 1.1 * dt;
+              a[k + 2]! += Math.sin(time * 1.3 + phase[i]!) * 0.35 * dt;
+              if (a[k + 1]! < 0) a[k + 1]! += yH;
+            }
+            attr.needsUpdate = true;
+          },
+        };
+      }
+    }
+    t.kick();
+    t.render();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.road]);
 
   // ---------- Provbromsning: osäkrade pallar glider fram och tillbaka ----------
   useEffect(() => {

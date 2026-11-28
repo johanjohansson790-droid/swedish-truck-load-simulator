@@ -51,6 +51,20 @@ export function asphaltTexture(): THREE.CanvasTexture {
   return tex(c, [28, 28]);
 }
 
+/** Packad snö på gården: ljus, svagt blåaktig, med fläckar där asfalten skymtar. */
+export function snowTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  noise(g, 512, 512, [214, 222, 230], 10, 41, 1400, 18);
+  const rnd = mulberry32(43);
+  for (let k = 0; k < 40; k++) {
+    g.fillStyle = `rgba(150,158,168,${0.05 + rnd() * 0.08})`;
+    g.beginPath();
+    g.ellipse(rnd() * 512, rnd() * 512, 10 + rnd() * 40, 4 + rnd() * 14, rnd() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  return tex(c, [28, 28]);
+}
+
 export function concreteTexture(): THREE.CanvasTexture {
   const [c, g] = canvas(512, 512);
   noise(g, 512, 512, [128, 131, 134], 7, 23, 900, 14);

@@ -85,17 +85,40 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
 * **Fjädring och krängning:** dämpad svängning med nigning vid inbromsning och efterfjädring vid lastförändring,
   plus krängning ur vänster- och högerlasterna. Rörelserna är illustrativa.
 
-### Lastsäkring och stabilitet (v0.12)
+### Lastsäkring, surrning och väglag (v0.13)
 
-* **Säkring:** kontrollen görs per pall och riktning mot kraven 0,8 g framåt och 0,5 g bakåt och åt sidorna
-  (Transportstyrelsen, *Lasta lagligt* 2026, TSFS 2017:25).
-  * Blockering räknas genom en kontaktkedja mot vägg eller framstam, med högst 3 cm glipa.
-  * Friktionen räknas med ett *antaget*, valbart friktionstal.
-  * Tippning räknas som stel kropp.
-  * Tangent L visar resultatet i 3D, och **Provbromsa 0,8 g** låter osäkrade pallar glida fram.
-  * Antalet spännband dimensioneras inte. Karossens hållfasthet är okänd.
-* **Dynamik:** tippgräns i kurva (stel kropp, övre gräns) med kritisk axel, tyngdpunktens höjd och axeltryck vid
-  inbromsning 0,3/0,5/0,8 g.
+**Säkringsfliken (D, Säkring)** följer TSFS 2017:25. Se [REGLER.md](REGLER.md#lastsäkring-tsfs-201725-v013).
+
+* **Krav:** 0,8 g framåt, och 0,5 g bakåt och i sidled. Vid tipprisk gäller 0,6 g i sidled.
+* **Förstängning:** en pall är förstängd om kedjan till väggen har högst 15 cm fritt utrymme sammanlagt.
+* **Friktion:** tabellen i bilaga 1 finns att välja. Standard är 0,2 (utan intyg).
+* **Vägglast per riktning:** jämförs med karossens provkrav enligt EN 12642. Klassen är okänd som standard, och då
+  visas "kan inte fastställas".
+* **Bandplan:** antal överfallssurrningar per rad enligt EN 12195-1 ekv. 10 och 16. Bocka i *Banden är monterade
+  enligt planen* så syns blå spännband i 3D och pallarna märks "surrad".
+* **L** visar säkringen i 3D:
+  * grönt ✔ = förstängd
+  * gult = friktionen räcker
+  * rött ! = kräver säkring
+  * blått = surrad
+* **Provbromsa 0,8 g** och **Provsväng 0,5 g** (K) låter osäkrade pallar glida i 3D. Vid provsvängen kränger skåpet.
+
+**Dynamikfliken** visar:
+
+* väglag (V byter även vädret i scenen)
+* start i uppförsbacke, med stödaxeln nere och uppe
+* stoppsträcka
+* högsta fart i kurva, begränsad av sladd, tippning eller osäkrat gods
+* tippgräns (stel kropp, övre gräns)
+* axeltryck vid inbromsning
+
+Väglagets grepp används också när bilen kör till vågen. Friktionstalen för vägbanan är uppskattade.
+
+**Väder:**
+
+* Våt asfalt är mörk och blank, och det regnar.
+* Packad snö ger snötäckt gård och snöfall.
+* Is är blank.
 
 ### Grafiknivå
 
@@ -175,7 +198,7 @@ lastbilen iväg och resultatet visas.
 
 | Steg | Innehåll |
 | --- | --- |
-| Spännband | Dimensionering av spännband (överfalls- och direktsurrning) enligt TSFS 2017:25, verifierad mot föreskriften. Blockering och friktion finns sedan v0.12. |
+| Mer surrning | Direktsurrning, surrning med grimma (formeln finns) och spärrbalkar. Överfallssurrning finns sedan v0.13. |
 | Kör pallyften själv | Styr pallyften eller trucken med tangentbordet. Kollisionskontrollen och åtkomstregeln är desamma. |
 | Lossning vid stopp | Animerad lossning bakifrån och från sidan, med lossningsförloppets axeltryck efter varje stopp. |
 | Introduktion | En guidad första nivå om axeltryck, boggi, stödaxel, BK-klass och vägning. |

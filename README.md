@@ -3,13 +3,15 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.12.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord.
+Version **0.13.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord.
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
 * Varje uppdrag avslutas med kontrollvägning på en axelvåg. Vid överlast räknas överlastavgiften ut enligt lag
   (1972:435).
 * Det finns sju uppdrag med poäng och stjärnor, och ett fritt läge med alla planeringsverktyg.
+* Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas hållfasthet och antal
+  spännband enligt EN 12195-1. Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka, kurvgräns och vädret i scenen.
 * Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). EAO533 (Scania R520 6×2*4) finns också.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och

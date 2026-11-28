@@ -330,7 +330,9 @@ const KEYS: [string, string][] = [
   ['Enter', 'Kör iväg till vågen (lämna in uppdraget). Under vägningen: hoppa till resultatet'],
   ['Ctrl+Z / Ctrl+Y', 'Ångra / gör om'],
   ['D', 'Visa/dölj detaljpanelen (flikar: Status, Axlar, Säkring, Dynamik, Lossning, Gods, Regler)'],
-  ['L', 'Visa lastsäkring i 3D (grön ✔ = blockerad, röd ! = kräver säkring)'],
+  ['L', 'Visa lastsäkring i 3D (grön ✔ = förstängd, gul = friktion, röd ! = kräver säkring, blå = surrad, blå band = spännband)'],
+  ['K', 'Provsväng 0,5 g – osäkrat gods glider i sidled'],
+  ['V', 'Byt väglag: torrt, vått, snö, is (påverkar grepp, stoppsträcka, kurvgräns och vädret)'],
   ['F11', 'Helskärm'],
   ['Esc', 'Avmarkera / meny'],
 ];

@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-28, v0.12.0 (`npm test`, Vitest 2.1.9, Node 22): **700 tester, 700 godkända, 0 underkända.**
+Körning 2026-11-28, v0.13.0 (`npm test`, Vitest 2.1.9, Node 22): **743 tester, 743 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -18,7 +18,10 @@ Körning 2026-11-28, v0.12.0 (`npm test`, Vitest 2.1.9, Node 22): **700 tester, 
 | `tests/weighing.test.ts` | 17 | Överlastavgift handräknad enligt lag (1972:435): taxans trappsteg, axel 3 050 kg → 10 000 kr, boggi 3 250 kg → 6 800 kr (2 000 kg avdrag), inom avdraget → 0 kr, bruttovikt 3 000 kg/3 axlar → 8 000 kr, högsta beloppet (5 §), flera enheter; ur regelutvärdering för CMO123 (A1 mot registrets 9 000 kg; boggi med A2 inom avdraget → 3 200 kr). Vägning: reproducerbar, utan osäkerhet = beräknat, riskskattning stämmer med andelen överlastade vägningar (±0,12), samlad dom med känd teknisk gräns nära |
 | `tests/longitudinal.test.ts` | 6 | Längsdynamik: effektbegränsad (0,9·345 kW/5 m/s − rullmotstånd) och friktionsbegränsad (0,8·N_driv·g) acceleration mot handräkning, tyngre bil accelererar långsammare, profilen stannar exakt vid målet inom 0–5 m/s, triangelprofil mot analytisk topphastighet och tid |
 | `tests/stability.test.ts` | 4 | Tippgräns stel kropp: tom CMO123 g·T/(2h) = 0,915 g med A2 (1,83 m) först, A1 g·2,05/2; ensidig last gör högerkurvan kritisk; inre hjulsidan ≈ 0 vid gränsen; lastöverföring vid inbromsning ΔA1·L = m·a·h |
-| `tests/securing.test.ts` | 9 | Lastsäkring: krav 0,8/0,5/0,5, blockeringskedja mot framstam, glipa 2 cm räknas som kontakt (10 cm inte), stöd kräver överlapp, tre pallar i bredd blockerade i sidled, friktion 0,6 räcker åt sidorna men inte framåt, tippning (0,8·0,6 < 0,6; hög last tippar), provbromsning glider till närmaste stöd |
+| `tests/securing.test.ts` | 23 | Lastsäkring enligt TSFS 2017:25: krav 0,8/0,5/0,5 och 0,6 vid tipprisk, μ 0,2 utan intyg; förstängning med sammanlagt fritt utrymme ≤ 15 cm (10 cm ok, 16 cm inte, 14/16 cm mot framstammen), kortaste kedjan väljs, stöd kräver överlapp, staplat gods ej förstängt; friktion 0,6 räcker i sidled men inte framåt, 0,2 räcker ingenstans; tippning b > c·d (0,6·0,7 > 0,40; förskjuten tyngdpunkt); väggar EN 12642: hela riktlinjernas tabell 1 (7,8–25,4 t), 0,4 P, sidoväggar L med μ 0,2 = full nyttolast, bakvägg 3 100 daN, okänd klass → kan inte fastställas, vägglast summerad över kedjan, för tung last mot L-framstam; provbromsning och provsväng |
+| `tests/lashing.test.ts` | 11 | Surrning EN 12195-1 mot riktlinjernas exempel: ekv. 10 → 16,0 t sida, 2,0 t fram, 16,0 t bak; ekv. 35 → 8,2 t; ekv. 16 → 8,9 och 8,1 t; avrundning av antal band; rader; handräknat 7 band framåt (205 kg/band); förstängd rad med friktionsmatta → 0 band; deformerbart gods; tippning med c_y 0,6; μ = 0 ej genomförbart |
+| `tests/road.test.ts` | 13 | Väglag: stoppsträcka 80 km/h torrt = 53,7 m, is 8 × torr; start i backe (residual ≈ 0 vid gränsen, jämförelse med formel utan lastöverföring, halare väg → mindre backe, stödaxel uppe → större backe, fullt lastad med A3 uppe: framaxeln avlastas först och A2 överlastad); kurvgräns √(a·R) (sladd, tippning, gods, okänd tippgräns); godsets sidogräns (glider vid μ·g, tippar vid g·b/d) |
+| `tests/securing-source.test.ts` | 5 | Lastsäkringens siffror jämförs med sparade källtexter: TSFS 7 §, 8 §, 16 §, varje rad i bilaga 1, väggarnas provkrav L/XL med tak, säkerhetsfaktorer och typiska STF/LC |
 | `tests/models.test.ts` | 5 | 3D-modellens mått: däckdiameter 385/55 R22,5 = 995 mm, 315/70 R22,5 = 1 012,5 mm; CMO123 bakkant 8 676 mm, främre överhäng 1 225 mm; EAO533 främre överhäng 1 455 mm |
 | `tests/missions.test.ts` | 17 | Uppdrag: alla 6 lösbara (lösning bland optimerarens kandidater), tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; poäng handräknade (980 p/3★, 650 p/1★, tak för drag, aldrig negativ), rekord |
 | `tests/regulations-source.test.ts` | 9 | Varje rad i bilaga 1–4 (och släpvagnstabellen) jämförs automatiskt med den sparade författningstexten |
@@ -69,6 +72,15 @@ Följande gick igenom:
 * v0.11: körningen till vågen i "Fullt flak" visade inbromsning 1,8 m/s² med A1 dynamiskt 9 560 kg (statiskt 8 420 kg;
   handkontroll m·a·h/L ≈ 25 340·1,8·1,3/5,3/9,81 ≈ 1 140 kg). Hög grafiknivå (GTAO, glöd, MSAA, 4096-skuggor)
   renderade utan fel. Renderingsloopen står still när inget händer.
+* v0.13 (Chromium med SwiftShader, 1600×900):
+  * Säkringsfliken med grundscenariot: alla 18 pallar förstängda i alla riktningar. Vägglasten framåt är
+    7 649 daN, och "kan inte fastställas" visas eftersom karossklassen är okänd.
+  * Sju pallar längst fram gav bandplanen 8 + 8 + 4 band (bakåt styr, μ 0,2, STF 250 daN). Med *monterade* ritas
+    80 banddelar i 3D och pallarna märks "surrad".
+  * Provsväng (K): en osäkrad pall gled åt höger.
+  * Väglaget byttes med V: regn vid vått, snöfall vid snö, inget nederbörd vid is.
+  * Körningen till vågen på is bromsade med 1,0 m/s² (μ·g).
+  * Uppdrag 1 klarades med 961 p och tre stjärnor.
 * Inga JavaScript-fel i konsolen.
 
 ## Saknas

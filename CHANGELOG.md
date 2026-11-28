@@ -1,5 +1,65 @@
 # Versionshistorik
 
+## 0.13.0 – 2026-11-28
+
+Mer avancerad fysik med lastsäkring enligt föreskrifterna, surrning, väglag och kurvgränser. Spelet har nu väder.
+
+**Lastsäkring enligt TSFS 2017:25** (`src/physics/securing.ts`)
+
+Källorna är sparade i `docs/sources/` och jämförs med koden rad för rad.
+
+* **Förstängning enligt 16 §.** Det *sammanlagda* fria utrymmet längs kedjan till väggen får vara högst 15 cm. Det
+  ersätter v0.12:s regel om 3 cm per glipa. Kedjan räknas som kortaste väg.
+* **0,6 i sidled vid tipprisk** (8 § allmänt råd).
+* Tippningen räknar nu med förskjuten tyngdpunkt, enligt EN 12195-1 ekv. 3.
+* **Friktion enligt bilaga 1.**
+  * Hela tabellen ur EN 12195-1 finns att välja.
+  * Standard är μ = 0,2, som gäller utan intyg.
+  * Högre värden märks "kräver intyg".
+* **Väggarnas hållfasthet (EN 12642 L/XL, riktlinjerna avsnitt 2.1–2.3).**
+  * Kraften från förstängt gods jämförs med väggens provkrav: framstam L 0,4 P upp till 5 000 daN, bakdörrar L
+    0,25 P upp till 3 100 daN, och så vidare.
+  * Okänd klass, som är standard för CMO123, ger "kan inte fastställas".
+
+**Surrning enligt EN 12195-1** (`src/physics/lashing.ts`)
+
+* Antal överfallssurrningar per tvärgående rad. Glidning räknas med ekv. 10 och tippning med ekv. 16.
+* Säkerhetsfaktorer 1,25/1,1. STF väljs mellan 250 och 500 daN, och deformerbart gods ger halverad förspänning.
+* Vinkeln räknas ur lastens höjd.
+* Kontrollerat mot riktlinjernas räkneexempel: 16,0 t och 2,0 t (ekv. 10), 8,9 t och 8,1 t (ekv. 16) samt 8,2 t
+  (ekv. 35).
+* Appen förklarar varför överfallssurrning framåt kräver många band, och föreslår förstängning i stället.
+* **Banden är monterade enligt planen:**
+  * Banden ritas i 3D.
+  * Pallarna märks "surrad".
+  * Provtesterna och kurvgränsen räknar med banden.
+
+**Väglag och körgränser** (`src/physics/road.ts`)
+
+* Väglagen torr asfalt, våt asfalt, packad snö och is har uppskattade friktionstal.
+* **Start i uppförsbacke:** greppet räknas med lastöverföringen ur fysikmotorn.
+  * Med stödaxeln nere och uppe, så att dragkraftshjälpen syns. Appen visar om drivaxeln då blir överlastad.
+  * Om framaxeln avlastas helt i en brant backe redovisas det som gräns.
+* **Stoppsträcka** vid 30–80 km/h.
+* **Högsta fart i kurva** för R 25–200 m. Den styrs av sladd, tippning eller osäkrat gods.
+* Körningen till vågen använder väglagets grepp för start och inbromsning.
+
+**Spelet och 3D**
+
+* **Provsväng 0,5 g** (tangent K): osäkrade pallar glider i sidled och skåpet kränger.
+* **Spännband i 3D:** blå band över varje rad, med spärrhandtag.
+* **Väder efter väglaget** (tangent V):
+  * Våt asfalt blir mörk och blank, och det regnar.
+  * Packad snö ger snötäckt gård och snöfall.
+  * Is blir blankt.
+  * Ingen nederbörd på låg grafiknivå.
+* Säkringsfliken visar vägglasten per riktning, friktionen enligt bilaga 1, karossklass och bandplan.
+  Dynamikfliken visar väglag, start i backe, stoppsträcka och kurvgränser.
+
+**Tester:** 743 (+43): lastsäkring mot TSFS (förstängning 15 cm, kortaste kedja, tippning 0,6, förskjuten
+tyngdpunkt, väggarnas provkrav och hela tabell 1), surrning mot riktlinjernas exempel, väglag och kurvgränser mot
+handräkning samt källtextkontroll.
+
 ## 0.12.0 – 2026-11-28
 
 Förfinat gränssnitt och mer avancerad fysik.

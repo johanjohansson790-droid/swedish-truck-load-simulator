@@ -464,6 +464,12 @@ td > kbd { margin-left: 0; }
 .phys-lead { color: #c9d4df; }
 .phys-table thead td { color: var(--muted); font-size: 12px; border-top: 0; }
 .phys-table tr.over td { color: #ffb3ad; }
+.phys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; align-items: end; }
+.phys-grid select { width: 100%; min-width: 0; }
+.phys-grid label.field > span { white-space: normal; }
+.phys .seg { flex-wrap: wrap; }
+.phys .seg .btn { flex: 1 1 auto; justify-content: center; }
+.phys-table td.num { white-space: nowrap; }
 
 .loading3d { flex-direction: column; gap: 14px; font-size: 14px; letter-spacing: .04em; }
 .loading3d::before {

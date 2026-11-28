@@ -33,8 +33,10 @@ import { VehiclePanel } from './components/VehiclePanel';
 import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog, WeighingReport } from './components/GameMenus';
 import { Icon } from './components/Icon';
 import { MenuButton, type MenuItem } from './components/MenuButton';
-import { DynamicsPanel, SecuringPanel } from './components/PhysicsPanels';
-import { securingAnalysis, slideForward, SECURING_DEFAULTS } from '../physics/securing';
+import { DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
+import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
+import { lashedIds, lashingPlan } from '../physics/lashing';
+import { cargoLateralLimit, curveLimit, ROAD, stoppingDistance, tractionComparison, type RoadSurface } from '../physics/road';
 import { brakingLoads, rolloverThreshold } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
@@ -42,7 +44,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -176,9 +178,18 @@ export function App() {
     setToasts((ts) => [...ts.filter((x) => x.text !== text).slice(-2), { id: ++toastSeq, text, kind }]);
   };
   const [sideTab, setSideTab] = useState<SideTab>(() => readJson<SideTab>('stls.sidetab.v1', 'status'));
-  const [mu, setMu] = useState<number>(() => readJson<number>('stls.mu.v1', SECURING_DEFAULTS.mu));
+  const [secSettings, setSecSettings] = useState<SecuringSettings>(() => ({
+    frictionId: 'none',
+    body: 'unknown',
+    stf: 250,
+    deformable: false,
+    lashOn: false,
+    ...readJson<Partial<SecuringSettings>>('stls.securing.v2', {}),
+  }));
+  const [road, setRoad] = useState<RoadSurface>(() => readJson<RoadSurface>('stls.road.v1', 'dry'));
   const [showSecuring, setShowSecuring] = useState(false);
   const [brakeTest, setBrakeTest] = useState<{ id: number; newU: Record<string, number> } | null>(null);
+  const [curveTest, setCurveTest] = useState<{ id: number; side: 'left' | 'right'; newV: Record<string, number> } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [camSlot, setCamSlot] = useState<HTMLDivElement | null>(null);
 
@@ -197,7 +208,8 @@ export function App() {
   useEffect(() => void writeJson('stls.access.v1', accessMode), [accessMode]);
   useEffect(() => void writeJson('stls.quality.v1', quality), [quality]);
   useEffect(() => void writeJson('stls.sidetab.v1', sideTab), [sideTab]);
-  useEffect(() => void writeJson('stls.mu.v1', mu), [mu]);
+  useEffect(() => void writeJson('stls.securing.v2', secSettings), [secSettings]);
+  useEffect(() => void writeJson('stls.road.v1', road), [road]);
 
   // Uppdragsklockan går bara när ingen meny är öppen.
   useEffect(() => {
@@ -265,14 +277,53 @@ export function App() {
     });
   }, [vehicle, deferredItems, heavyOpts, liftable]);
   // Fysik: lastsäkring, tippgräns och inbromsning (på bekräftat läge, låg prioritet)
-  const securing = useMemo(() => securingAnalysis(deferredItems, space, { mu }), [deferredItems, space, mu]);
+  const mu = frictionOption(secSettings.frictionId).mu;
+  const payload = vehicle.weights.payloadMax_kg;
+  const securing = useMemo(
+    () => securingAnalysis(deferredItems, space, { mu, body: secSettings.body, payload_kg: payload }),
+    [deferredItems, space, mu, secSettings.body, payload],
+  );
+  const lashing = useMemo(
+    () => lashingPlan(deferredItems, space, securing, { stf_daN: secSettings.stf, deformable: secSettings.deformable }),
+    [deferredItems, space, securing, secSettings.stf, secSettings.deformable],
+  );
+  const lashed = useMemo(() => (secSettings.lashOn ? lashedIds(lashing) : new Set<string>()), [secSettings.lashOn, lashing]);
+  const roadMu = ROAD[road].mu;
+  const traction = useMemo(() => tractionComparison(vehicle, deferredItems, heavyOpts, roadMu), [vehicle, deferredItems, heavyOpts, roadMu]);
+  const stopping = useMemo(() => [30, 50, 70, 80].map((s) => stoppingDistance(s, roadMu)), [roadMu]);
+  const cargoAy = useMemo(() => cargoLateralLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
+  const curves = useMemo(() => {
+    const roll = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
+    return [25, 50, 100, 200].map((R) => curveLimit(R, { roadMu, rolloverAy: roll, cargoAy: cargoAy?.ay ?? null }));
+  }, [rollover, roadMu, cargoAy]);
   const brakeTestRun = () => {
-    const newU = Object.fromEntries(slideForward(scenario.items, space, securing));
+    const newU = Object.fromEntries(slideForward(scenario.items, space, securing, lashed));
     const moving = Object.entries(newU).filter(([id, u]) => Math.abs((scenario.items.find((i) => i.id === id)?.u ?? u) - u) > 0.01).length;
+    setCurveTest(null);
     setBrakeTest({ id: Date.now(), newU });
-    setNotice(moving ? `Provbromsning 0,8 g: ${moving} pall${moving > 1 ? 'ar' : ''} glider fram – de behöver lastsäkring framåt.` : 'Provbromsning 0,8 g: inga pallar glider (blockerade eller tillräcklig friktion).', moving ? 'warn' : 'ok');
+    setNotice(
+      moving
+        ? `Provbromsning 0,8 g: ${moving} pall${moving > 1 ? 'ar' : ''} glider fram – de behöver lastsäkring framåt.`
+        : `Provbromsning 0,8 g: inga pallar glider (förstängda${lashed.size ? ', surrade' : ''} eller tillräcklig friktion).`,
+      moving ? 'warn' : 'ok',
+    );
+  };
+  /** Provsväng 0,5 g: kurvan väljs så att tröghetskraften trycker godset åt den sida där flest kollin saknar stöd. */
+  const curveTestRun = () => {
+    const side: 'left' | 'right' = securing.needs.right > securing.needs.left ? 'right' : 'left';
+    const newV = Object.fromEntries(slideSideways(scenario.items, space, securing, side, lashed));
+    const moving = Object.entries(newV).filter(([id, v]) => Math.abs((scenario.items.find((i) => i.id === id)?.v ?? v) - v) > 0.01).length;
+    setBrakeTest(null);
+    setCurveTest({ id: Date.now(), side, newV });
+    const turn = side === 'left' ? 'högerkurva' : 'vänsterkurva';
+    setNotice(
+      moving
+        ? `Provsväng 0,5 g (${turn}): ${moving} pall${moving > 1 ? 'ar' : ''} glider åt ${side === 'left' ? 'vänster' : 'höger'} – de behöver lastsäkring i sidled.`
+        : `Provsväng 0,5 g (${turn}): inga pallar glider.`,
+      moving ? 'warn' : 'ok',
+    );
   };
 
   // ---------- Åtgärder ----------
@@ -483,6 +534,13 @@ export function App() {
         setSideOpen((o) => !o);
       } else if (e.key.toLowerCase() === 'l') {
         setShowSecuring((v) => !v);
+      } else if (e.key.toLowerCase() === 'k' && !depart) {
+        curveTestRun();
+      } else if (e.key.toLowerCase() === 'v') {
+        const order: RoadSurface[] = ['dry', 'wet', 'snow', 'ice'];
+        const next = order[(order.indexOf(road) + 1) % order.length]!;
+        setRoad(next);
+        setNotice(`Väglag: ${ROAD[next].label} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}, uppskattat).`);
       } else if (e.key === 'F1' || e.key.toLowerCase() === 'h') {
         e.preventDefault();
         setMenu('info');
@@ -512,7 +570,11 @@ export function App() {
           access={accessSides}
           depart={depart}
           securing={showSecuring ? securing : null}
+          lashing={showSecuring && secSettings.lashOn ? lashing : null}
+          lashed={lashed}
           brakeTest={brakeTest}
+          curveTest={curveTest}
+          road={road}
           keysEnabled={menu === null && !depart}
           onSelect={(id) => dispatch({ type: 'select', id })}
           onPreview={(id, u, v) => setPreview({ id, u, v })}
@@ -621,6 +683,7 @@ export function App() {
                       { label: 'Fordon, vägning och kalibrering', icon: 'truck', onSelect: () => setMenu('veh') },
                       { label: 'Kör till vågen (simulerad)', icon: 'scale', disabled: !!depart, onSelect: weighFree },
                       { label: 'Provbromsa 0,8 g', icon: 'brake', disabled: !!depart, onSelect: brakeTestRun },
+                      { label: 'Provsväng 0,5 g', icon: 'curve', disabled: !!depart, onSelect: curveTestRun },
                     ]}
                   />
                   <MenuButton
@@ -754,8 +817,10 @@ export function App() {
                   const badge =
                     id === 'status'
                       ? statusColor(overallStatus(analysis.evaluation).status)
-                      : id === 'sakring' && securing.items.length && Object.values(securing.needs).some((n) => n > 0)
-                        ? statusColor('near')
+                      : id === 'sakring' && securing.items.length && Object.values(securing.walls).some((w) => w.ok === false)
+                        ? statusColor('over')
+                        : id === 'sakring' && securing.items.length && Object.values(securing.needs).some((n) => n > 0) && !(secSettings.lashOn && lashing.total > 0)
+                          ? statusColor('near')
                         : id === 'lossning' && unload && unload.problems.length
                           ? statusColor('over')
                           : null;
@@ -808,14 +873,35 @@ export function App() {
                 )}
                 {sideTab === 'sakring' && (
                   <div className="panel">
-                    <h2>Lastsäkring (förenklad)</h2>
-                    <SecuringPanel result={securing} mu={mu} onMu={setMu} show3d={showSecuring} onShow3d={setShowSecuring} onBrakeTest={brakeTestRun} busy={!!depart} />
+                    <h2>Lastsäkring</h2>
+                    <SecuringPanel
+                      result={securing}
+                      plan={lashing}
+                      settings={secSettings}
+                      onSettings={(p) => setSecSettings((s) => ({ ...s, ...p }))}
+                      show3d={showSecuring}
+                      onShow3d={setShowSecuring}
+                      onBrakeTest={brakeTestRun}
+                      onCurveTest={curveTestRun}
+                      busy={!!depart}
+                      payload={payload}
+                    />
                   </div>
                 )}
                 {sideTab === 'dynamik' && (
                   <div className="panel">
                     <h2>Fordonsdynamik</h2>
-                    <DynamicsPanel analysis={analysis} rollover={rollover} braking={braking} />
+                    <DynamicsPanel
+                      analysis={analysis}
+                      rollover={rollover}
+                      braking={braking}
+                      road={road}
+                      onRoad={setRoad}
+                      traction={traction}
+                      curves={curves}
+                      stopping={stopping}
+                      cargoAy={cargoAy}
+                    />
                   </div>
                 )}
                 {sideTab === 'lossning' && (
