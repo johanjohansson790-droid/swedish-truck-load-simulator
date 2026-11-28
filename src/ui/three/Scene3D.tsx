@@ -191,7 +191,7 @@ interface Sequence {
   shown: number;
   done: boolean;
   x: number;
-  phase: 'doors' | 'drive' | 'dwell' | 'end';
+  phase: 'doors' | 'drive' | 'dwell' | 'end' | 'stalled';
   profile: MotionSample[] | null;
   segStart: number;
   x0: number;
@@ -574,6 +574,7 @@ export default function Scene3D(props: Scene3DProps) {
       dock.lip.rotation.z = -Math.min(1, t / 0.9) * (Math.PI / 2);
       if (t < 1.0) return true;
       if (s.phase === 'doors') startSegment(s, now);
+      if (s.phase === 'stalled') return false;
       if (s.phase === 'drive') {
         const ts = (now - s.segStart) / 1000;
         const m = sampleAt(s.profile!, ts);
@@ -582,6 +583,7 @@ export default function Scene3D(props: Scene3DProps) {
         s.v = m.v;
         truck.rig.position.x = s.x;
         spinWheels(-s.x);
+        truck.rearLamp.emissiveIntensity = m.a < 0 ? 2.5 : 0.35;
         if (now - s.hudAt > 120) {
           s.hudAt = now;
           setDriveHud({ v: m.v, a: m.a, a1: s.a1 + s.kF * m.a, rear: s.rear + s.kR * m.a });
@@ -589,6 +591,13 @@ export default function Scene3D(props: Scene3DProps) {
         if (ts >= s.profile![s.profile!.length - 1]!.t) {
           s.a = 0;
           s.v = 0;
+          truck.rearLamp.emissiveIntensity = 2.5;
+          const target = s.stops[s.shown]?.x ?? -45;
+          if (s.x > target + 1e-6) {
+            s.phase = 'stalled';
+            propsRef.current.onBlocked?.('Bilen nådde inte vågen. Tryck Enter för att hoppa över körningen.');
+            return false;
+          }
           if (s.stops.length === 0) {
             s.done = true;
             setDriveHud(null);
@@ -633,7 +642,10 @@ export default function Scene3D(props: Scene3DProps) {
       return true;
     };
     const spinWheels = (dist: number) => {
-      for (const a of truck.axles) for (const sp of a.spinners) sp.rotation.z = dist / a.R;
+      for (const axle of truck.axles) {
+        if (propsRef.current.lifted.includes(axle.id)) continue;
+        for (const wheel of axle.spinners) wheel.rotation.z = dist / axle.R;
+      }
     };
 
     const resize = () => {
@@ -944,6 +956,8 @@ export default function Scene3D(props: Scene3DProps) {
       const lastStop = s.stops.at(-1);
       s.x = lastStop ? lastStop.x : -40;
       truck.rig.position.x = s.x;
+      spinWheels(-s.x);
+      truck.rearLamp.emissiveIntensity = 2.5;
       setDoors(truck, 0);
       dock.lip.rotation.z = -Math.PI / 2;
       if (s.gross !== null)
@@ -1137,6 +1151,7 @@ export default function Scene3D(props: Scene3DProps) {
       setDriveHud(null);
       t.labels.visible = true;
       t.truck.rig.position.x = 0;
+      t.truck.rearLamp.emissiveIntensity = 0.35;
       for (const a of t.truck.axles) for (const sp of a.spinners) sp.rotation.z = 0;
       setDoors(t.truck, 1);
       t.dock.lip.rotation.z = 0;

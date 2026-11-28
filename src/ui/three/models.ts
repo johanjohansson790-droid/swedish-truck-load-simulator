@@ -163,6 +163,7 @@ export interface TruckModel {
   body: THREE.Group;
   /** Hjulpar per axel: grupp för lyft, spinner för rotation */
   axles: { id: string; group: THREE.Group; spinners: THREE.Object3D[]; R: number; x: number }[];
+  rearLamp: THREE.MeshStandardMaterial;
   doors: { left: THREE.Object3D; right: THREE.Object3D };
   panels: CutPanel[];
 }
@@ -287,11 +288,12 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
     for (const s of [-1, 1])
       for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), cache.std(0x8a939c, { metalness: 0.6 }), (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
   }
+  const rearLamp = cache.std(0xd01818, { emissive: 0xb00000, emissiveIntensity: 0.35 });
   // Bakre underkörningsskydd och baklyktor
   body.add(mesh(cache.box(0.12, 0.12, EW - 0.25), cache.std(0x30363d, { metalness: 0.5 }), rearEnd - 0.25, 0.5, 0));
   for (const s of [-1, 1]) {
     body.add(mesh(cache.box(0.1, 0.5, 0.08), frameMat, rearEnd - 0.3, 0.75, s * 0.5));
-    body.add(mesh(cache.box(0.06, 0.18, 0.42), cache.std(0xd01818, { emissive: 0xb00000, emissiveIntensity: 0.9 }), rearEnd - 0.18, 0.72, s * (EW / 2 - 0.35), false));
+    body.add(mesh(cache.box(0.06, 0.18, 0.42), rearLamp, rearEnd - 0.18, 0.72, s * (EW / 2 - 0.35), false));
     body.add(mesh(cache.box(0.06, 0.1, 0.12), cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.8 }), rearEnd - 0.18, 0.72, s * (EW / 2 - 0.62), false));
   }
 
@@ -388,7 +390,7 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   const last = geo.wheels.at(-1)!;
   for (const s of [-1, 1]) body.add(mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false));
 
-  return { rig, body, axles, doors, panels };
+  return { rig, body, axles, doors, panels, rearLamp };
 }
 
 /** Dörrarna: 0 = stängda, 1 = helt öppna (270°, mot skåpets sidor). */
