@@ -3,9 +3,14 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.9.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord. Den har sex uppdrag med poäng och
-stjärnor, och ett fritt läge med alla planeringsverktyg. Standardfordonet är **CMO123** (Volvo FM 62TR 6×2).
-EAO533 (Scania R520 6×2*4) finns också.
+Version **0.10.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord.
+
+* Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
+  framifrån och bakåt.
+* Varje uppdrag avslutas med kontrollvägning på en axelvåg. Vid överlast räknas överlastavgiften ut enligt lag
+  (1972:435).
+* Det finns sju uppdrag med poäng och stjärnor, och ett fritt läge med alla planeringsverktyg.
+* Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). EAO533 (Scania R520 6×2*4) finns också.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och
 > EAO533 är kontrollerade mot Transportstyrelsen, men boggins fördelning och flera mått är uppskattade eller antagna
@@ -16,8 +21,8 @@ EAO533 (Scania R520 6×2*4) finns också.
 
 Ladda ned från **Releases** (eller från senaste körningen av arbetsflödet *Windows-app* under Actions):
 
-* `Lastsimulator-0.9.0-portabel.exe`: dubbelklicka, ingen installation.
-* `Lastsimulator-0.9.0-installation.exe`: installerar med genväg på skrivbordet och i Start-menyn.
+* `Lastsimulator-<version>-portabel.exe`: dubbelklicka, ingen installation.
+* `Lastsimulator-<version>-installation.exe`: installerar med genväg på skrivbordet och i Start-menyn.
 
 Programmet är inte kodsignerat. Windows SmartScreen kan därför visa "Windows skyddade datorn". Välj
 **Mer information → Kör ändå**. Allt körs lokalt utan nät. Sparade scenarier och resultat ligger i
@@ -45,7 +50,8 @@ hemskärmen" på Android eller iPad) och fungerar sedan utan nät.
 
 ## Användning
 
-Spelet visar lastbilen vid en lastkaj i 3D. Kajen ligger i flakhöjd, så pallarna flyttas vågrätt mellan kaj och flak.
+Spelet visar lastbilen backad mot en lastkaj i 3D. Kajen ligger i flakhöjd. När du släpper en pall i skåpet kör en
+pallyft in den genom bakdörrarna, och den kan bara komma fram där vägen är fri. Lasta därför framifrån och bakåt.
 
 * **Mus:** dra en pall med vänster knapp. Släpp den på flaket eller tillbaka på kajen. Dubbelklick roterar pallen.
   Vänster knapp i tomrum roterar kameran, höger knapp panorerar och hjulet zoomar.
@@ -53,14 +59,14 @@ Spelet visar lastbilen vid en lastkaj i 3D. Kajen ligger i flakhöjd, så pallar
 
   | Tangent | Funktion |
   | --- | --- |
-  | 1–4 | Kameravinkel |
+  | 1–4 | Kameravinkel: översikt, från kajen (in i skåpet), sida, ovanifrån |
   | Q / E | Rotera kameran |
   | Piltangenter | Finjustera vald pall |
   | R | Rotera vald pall |
   | Delete | Lossa vald pall |
   | Tab | Välj nästa pall på kajen |
   | F / B | Ställ pallen längst fram / på bästa plats |
-  | Enter | Kör iväg |
+  | Enter | Kör iväg till vågen (hoppa till resultatet under vägningen) |
   | Ctrl+Z / Ctrl+Y | Ångra / gör om |
   | D | Visa eller dölj detaljpanelen |
   | F1 | Hjälp |
@@ -71,12 +77,18 @@ Spelet visar lastbilen vid en lastkaj i 3D. Kajen ligger i flakhöjd, så pallar
   överskrids, rött att den inte kan det. Lila betyder att det inte kan fastställas.
 * **Den orange kulan** är lastens tyngdpunkt. **Siffrorna vid hjulen** är axeltrycken mot styrande gräns.
   Vikten står på varje pall. Flakets sviktning är överdriven för att synas och är inte beräknad.
-* **Uppdrag:** sex nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, följa
-  lossningsordningen eller uppfylla BK2. Tryck **Kör iväg** när du är klar. Poängen räknas från marginal, tid och
-  antal drag. Hjälp, som ★ Bästa plats eller ett åtgärdsförslag, kostar poäng. Uppdragen använder alltid den
-  inbyggda fordonsprofilen. Se [docs/SPEL_3D.md](docs/SPEL_3D.md).
+* **Uppdrag:** sju nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
+  varje stopp utan att flytta annat gods (bakifrån, eller från vänster sida med truck) eller uppfylla BK2.
+  * Tryck **Kör iväg** när du är klar. Bilen kör till **axelvågen**, och vid överlast underkänns uppdraget med
+    överlastavgift enligt lag (1972:435).
+  * **Risk vid vägning** visar hur troligt det är att vågen visar överlast, givet osäkerheten i fordonsdata.
+  * Poängen räknas från marginal, tid och antal drag. Hjälp, som ★ Bästa plats eller ett åtgärdsförslag, kostar
+    poäng.
+  * Uppdragen använder alltid den inbyggda fordonsprofilen. Se [docs/SPEL_3D.md](docs/SPEL_3D.md).
 * **Fritt läge** har allt från planeringsverktyget:
   * egna pallar och vikter på kajen
+  * lastning: pallyft bakifrån, bak + öppningsbar sida, eller fri placering
+  * **Till vågen** (simulerad kontrollvägning)
   * Planer (optimering)
   * Fordon & vägning (kalibrering och egna profiler)
   * spara, öppna, exportera och importera
@@ -98,11 +110,12 @@ src/
   vehicles/      Fordonsdatabas: schema, profiler (profiles/EAO533.ts), adapter → fysik, register
   cargo/         Godsmodell, palltyper, kollisionskontroll, scenarier
   optimizer/     Lastplaneringsalgoritm
-  game/          Uppdrag, mål och poäng (ren logik, testad)
+  game/          Uppdrag, poäng, åtkomstregler (access.ts), kontrollvägning och överlastavgift (weighing.ts) – ren logik, testad
   calibration/   Mätningar, jämförelse, parameterförslag
   analysis.ts    Kopplar gods → fysik → osäkerhet → regler (enda kopplingspunkten)
   state/         Reducer med ångra/gör om, lagring
-  ui/            React-HUD och menyer; ui/three/Scene3D.tsx är 3D-scenen (three.js)
+  ui/            React-HUD och menyer; ui/three/: Scene3D.tsx (scen, pekare, animationer), models.ts (lastbil ur
+                 registermått, pallar, pallyft, kaj, våg), textures.ts (procedurtexturer)
 tests/           Vitest: fysik, regler, gods, optimering, kalibrering, tillstånd, uppdrag
 desktop/         Windows-app (Electron) som laddar enfilsbygget
 docs/            FYSIK.md, REGLER.md, FORDON_EAO533.md, TESTRESULTAT.md

@@ -7,11 +7,20 @@ import { cargoSpaceOf } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
 import type { VehicleProfile } from '../../vehicles/types';
 
-/** Första lediga plats (framifrån, vänster→höger) på 5 cm raster. */
-export function findFree(item: CargoItem, items: CargoItem[], v: VehicleProfile): { u: number; v: number } | null {
+/**
+ * Första lediga plats (framifrån, vänster→höger) på 5 cm raster. `accept` kan ställa extra krav,
+ * t.ex. att kollit kan föras in genom en öppning (spelets åtkomstregel).
+ */
+export function findFree(item: CargoItem, items: CargoItem[], v: VehicleProfile, accept?: (u: number, v: number) => boolean): { u: number; v: number } | null {
   const sp = cargoSpaceOf(v);
   for (let u = 0; u <= sp.length; u += 0.05)
-    for (let w = 0; w <= sp.width; w += 0.05) if (canPlace(item, u, w, items, sp)) return { u: snapCm(u), v: snapCm(w) };
+    for (let w = 0; w <= sp.width; w += 0.05) {
+      if (!canPlace(item, u, w, items, sp)) continue;
+      const pu = snapCm(u);
+      const pv = snapCm(w);
+      if (accept && !accept(pu, pv)) continue;
+      return { u: pu, v: pv };
+    }
   return null;
 }
 

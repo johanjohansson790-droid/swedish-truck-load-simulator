@@ -52,11 +52,17 @@ export function hudItems(a: Analysis): HudItem[] {
   return out;
 }
 
-/** Samlad status: teknisk överlast (känd gräns) räknas som överlast; annars juridisk status. */
+/**
+ * Samlad status: teknisk överlast (känd gräns) räknas som överlast. Annars juridisk status, men "nära gräns" även
+ * om en KÄND teknisk gräns är nära (t.ex. registrets 9 000 kg på framaxeln) – annars kunde beskedet vara grönt trots
+ * stor risk vid vägning. Okända tekniska gränser påverkar inte (de redovisas separat).
+ */
 export function overallStatus(ev: Evaluation | null): { status: CheckStatus; techOver: boolean } {
   if (!ev) return { status: 'indeterminate', techOver: false };
-  const techOver = ev.checks.some((c) => c.category === 'technical' && c.limit !== null && c.status === 'over');
-  return { status: techOver ? 'over' : ev.legal, techOver };
+  const known = ev.checks.filter((c) => c.category === 'technical' && c.limit !== null);
+  const techOver = known.some((c) => c.status === 'over');
+  const techNear = known.some((c) => c.status === 'near');
+  return { status: techOver ? 'over' : techNear ? worst(ev.legal, 'near') : ev.legal, techOver };
 }
 
 /** Minsta relativa marginal till någon känd gräns (juridisk eller teknisk), och vilken kontroll. */

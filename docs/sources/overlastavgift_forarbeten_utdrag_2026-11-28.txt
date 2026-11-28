@@ -1,0 +1,34 @@
+Utdrag ur förarbeten till lag (1972:435) om överlastavgift – tolkning av "dras för varje axel av ... kilogram".
+Hämtade 2026-11-28.
+
+1) Prop. 1989/90:17 (riksdagen.se, dokument GD0317), avsnitt 3.2 och 4.4:
+https://www.riksdagen.se/sv/dokument-och-lagar/dokument/proposition/om-andring-i-lagen-1972-435-om-overlastavgift_gd0317/html/
+
+en utgångspunkt för överlaster från den nya högre nivån. I promemorian föreslås en fördubbling av själva överlastavgiften. När det gäller viktavdragen föreslås ett enhetligt avdrag för varje axel om 300 kg. För en boggi skulle alltså få dras av 600 kg och för en trippdaxel 900 kg. Sammantaget skulle detta motsvara drygt en tredubbling av de nuvaran
+
+4.4 Viktavdragets storlek och beräkning av avgiften Mitt förslag: Om högsta tillåtna axel-, boggi- eller trippelaxehryck har överskridits, görs avdrag med 500 kg per axel med överiast innan överlastavgiften beräknas. Om den för vägen, fordonet eller fordonståget tillåtna bruttovikten har överskridits, fördelas överlas­ten lika på fordonets eller fordonstågets axlar. Härefter görs avdrag med 300 kg per axel. Om högsta tillåtna bruttovikt har överskridits såväl för ett fordonståg som för ett eller flera fordon som in
+
+2) Prop. 1994/95:23 (gav nuvarande lydelse, SFS 1994:1420), författningskommentar 13.12:
+https://filedn.com/ljdBas5OJsrLJOq6KhtBYC4/forarbeten/prop/1994-95/prop-1994-95-23.pdf (även lagen.nu/prop/1994/95:23)
+
+13 .12     Förslaget till lag om ändring i lagen (1972 :435)
+om överlastavgift
+2 och 3 §§
+Beloppen och viktavdragen för uttagande av överlastavgift har ändrats för
+att åstadkomma en ordning där endast de allvarligare fallen av överlast
+blir föremål för avgiftsbeläggning. För att åstadkomma detta har de
+avdrag som sker vid beräkning av överlastavgifterna höjts. Samtidigt har
+en höjning skett av avgiften i de fall avgift skall utgå.
+  Systemet har utformats så att ett grundbelopp på 2 000 kr skall utgå när
+gränsen för avgiftspliktig överlast överskridits och att avgiften därutöver
+ökas progressivt i förhållande till överlastens storlek. Viktavdragen före-
+slås höjda till I 000 kg för varje axel vid för högt axeltryck och till 500
+kg för varje axel vid för hög bruttovikt. På detta sätt bör avgifterna vid
+fall av kraftig överlast kunna bli ungefär av samma storleksordning som
+de som idag utgår, samtidigt som länsstyrelsen befrias från hanteringen
+av avgifter i de lägre intervallen.
+
+
+
+Slutsats för simulatorn: avdraget görs per axel. En boggi (två axlar) får 2 × 1 000 kg = 2 000 kg avdrag,
+en trippelaxel 3 000 kg. Vid för hög bruttovikt fördelas överlasten lika på axlarna och 500 kg dras per axel.

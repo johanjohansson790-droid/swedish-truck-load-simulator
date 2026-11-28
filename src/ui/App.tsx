@@ -1,13 +1,16 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { analyze } from '../analysis';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
 import type { Measurement } from '../calibration/calibration';
-import { defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
+import { cargoSpaceOf, defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
 import { MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
+import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
+import { weigh, type Weighing } from '../game/weighing';
+import type { DepartPlan } from './three/Scene3D';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
@@ -26,15 +29,17 @@ import { MissionCard } from './components/MissionCard';
 import { Section } from './components/Section';
 import { DockBar, DockSelection } from './components/DockBar';
 import { VehiclePanel } from './components/VehiclePanel';
-import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog } from './components/GameMenus';
+import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog, WeighingReport } from './components/GameMenus';
 import { isMuted, setMuted, sfx } from './sound';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.9.0';
+const VERSION = '0.10.0';
 
-type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result';
+type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
+/** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
+type AccessMode = 'rear' | 'rearSide' | 'free';
 
 type Game =
   | { kind: 'free' }
@@ -49,6 +54,8 @@ type Game =
       hints: number;
       ended: boolean;
       score: Score | null;
+      /** Kontrollvägningen efter avfärd */
+      weighing: Weighing | null;
     };
 
 /** Ladda fordon: inbyggda profiler + användarens sparade. Äldre sparade revisioner migreras (se migrateProfile). */
@@ -95,7 +102,9 @@ export function App() {
   const [game, setGame] = useState<Game>({ kind: 'free' });
   const [menu, setMenu] = useState<Menu>('start');
   const [records, setRecords] = useState<Record<string, MissionRecord>>(() => readJson(KEYS.missions, {}));
-  const [departing, setDeparting] = useState(false);
+  const [depart, setDepart] = useState<DepartPlan | null>(null);
+  const [freeWeighing, setFreeWeighing] = useState<Weighing | null>(null);
+  const [accessMode, setAccessMode] = useState<AccessMode>(() => readJson<AccessMode>('stls.access.v1', 'rear'));
   const [sideOpen, setSideOpen] = useState<boolean>(() => readJson('stls.side.v1', typeof window === 'undefined' || window.innerWidth > 1100));
   const [muted, setMutedState] = useState(isMuted());
   const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
@@ -130,6 +139,7 @@ export function App() {
   }, [scenario, game.kind]);
   useEffect(() => void writeJson(KEYS.measurements, measurements), [measurements]);
   useEffect(() => void writeJson('stls.side.v1', sideOpen), [sideOpen]);
+  useEffect(() => void writeJson('stls.access.v1', accessMode), [accessMode]);
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(null), 9000);
@@ -154,6 +164,16 @@ export function App() {
   }, [clockRunning]);
   const seconds = game.kind === 'mission' ? (game.elapsed + (game.runningSince !== null ? Math.max(0, now - game.runningSince) : 0)) / 1000 : 0;
 
+  // Öppningar som pallarna får föras in/ut genom. Uppdrag: alltid bakifrån vid kajen.
+  const space = useMemo(() => cargoSpaceOf(vehicle), [vehicle]);
+  const accessSides: AccessSide[] | null = useMemo(() => {
+    const open = openSides(vehicle);
+    const sides = mission ? open.filter((s) => s === 'rear') : accessMode === 'free' ? null : accessMode === 'rearSide' ? open : open.filter((s) => s === 'rear');
+    return sides && sides.length ? sides : null;
+  }, [vehicle, mission, accessMode]);
+  const reachFilter = (it: CargoItem) =>
+    accessSides ? (u: number, v: number, rotated: boolean = it.rotated) => canReachPlace(it, u, v, scenario.items, space, accessSides, rotated).ok : undefined;
+
   const items: CargoItem[] = useMemo(
     () => (preview ? scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i)) : scenario.items),
     [scenario.items, preview],
@@ -164,13 +184,17 @@ export function App() {
     [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview],
   );
   const selected = items.find((i) => i.id === hist.selectedId) ?? null;
+  // Senaste riskskattning (Monte Carlo körs inte under dragning)
+  const riskRef = useRef<number | null>(null);
+  if (analysis.overRisk !== null) riskRef.current = analysis.overRisk;
+  const risk = riskRef.current;
   const deferredItems = useDeferredValue(scenario.items);
   const stale = deferredItems !== scenario.items;
   const heavyOpts = useMemo(() => ({ roadClass: scenario.roadClass, lifted: scenario.liftedAxles }), [scenario.roadClass, scenario.liftedAxles]);
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const mState = useMemo(
-    () => (mission ? missionState(mission, scenario.items, analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 }), unloadingPlan(vehicle, scenario.items, heavyOpts)) : null),
+    () => (mission ? missionState(mission, vehicle, scenario.items, analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 }), unloadingPlan(vehicle, scenario.items, heavyOpts)) : null),
     [mission, vehicle, scenario.items, heavyOpts],
   );
   const liftable = useMemo(() => vehicle.axles.filter((a) => a.liftable), [vehicle]);
@@ -203,19 +227,35 @@ export function App() {
     dispatch({ type: 'updateItem', id, patch });
     if (move) countMove();
   };
+  /** Lossa till kajen – bara om kollit har fri väg till en öppning. */
+  const unloadItem = (id: string) => {
+    const it = scenario.items.find((i) => i.id === id);
+    if (!it || !it.loaded) return;
+    if (accessSides) {
+      const r = canTakeOut(it, scenario.items, space, accessSides);
+      if (!r.ok) {
+        sfx.error();
+        setNotice(`${it.name} kan inte tas ut – ${r.blockedBy.slice(0, 3).map((b) => b.name).join(', ')} står i vägen.`);
+        return;
+      }
+    }
+    update(id, { loaded: false });
+    sfx.lift();
+  };
 
   const startMission = (id: string) => {
     const m = MISSIONS.find((x) => x.id === id)!;
     setPreview(null);
-    setDeparting(false);
+    setDepart(null);
     dispatch({ type: 'reset', scenario: missionScenario(m) });
-    setGame({ kind: 'mission', id, elapsed: 0, runningSince: null, moves: 0, hints: 0, ended: false, score: null });
+    setGame({ kind: 'mission', id, elapsed: 0, runningSince: null, moves: 0, hints: 0, ended: false, score: null, weighing: null });
     setMenu(null);
     setNotice(null);
   };
   const toFree = () => {
     setPreview(null);
-    setDeparting(false);
+    setDepart(null);
+    setFreeWeighing(null);
     if (game.kind !== 'free') dispatch({ type: 'reset', scenario: freeScenario() });
     setGame({ kind: 'free' });
     setMenu(null);
@@ -230,23 +270,40 @@ export function App() {
       return;
     }
     const secs = seconds;
-    const score = scoreMission(mission, { passed: true, margin: mState.margin, seconds: secs, moves: game.moves, hints: game.hints });
-    setGame({ ...game, ended: true, elapsed: secs * 1000, runningSince: null, score });
-    const rec = recordResult(records, mission.id, score);
-    setRecords(rec);
-    writeJson(KEYS.missions, rec);
+    // Kontrollvägning: verkligheten är ett stickprov inom fordonsdatans osäkerhet (nytt frö varje försök).
+    const w = weigh(vehicle, scenario.items, heavyOpts, (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
+    const weighedOk = !!w && w.over.length === 0;
+    const score: Score = weighedOk
+      ? scoreMission(mission, { passed: true, margin: mState.margin, seconds: secs, moves: game.moves, hints: game.hints })
+      : { total: 0, stars: 0, parts: [{ label: 'Överlast vid kontrollvägningen', points: 0 }] };
+    setGame({ ...game, ended: true, elapsed: secs * 1000, runningSince: null, score, weighing: w });
+    if (weighedOk) {
+      const rec = recordResult(records, mission.id, score);
+      setRecords(rec);
+      writeJson(KEYS.missions, rec);
+    }
     dispatch({ type: 'select', id: null });
-    setDeparting(true);
-    sfx.engine();
+    setDepart({ readings: w ? w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })) : null, gross: w?.gross.kg ?? null });
   };
-  const onDepartDone = useCallback(() => {
-    sfx.success();
-    setMenu('result');
-  }, []);
+  /** Fritt läge: kör till vågen (simulerad vägning med samma osäkerhetsmodell). */
+  const weighFree = () => {
+    if (!scenario.items.some((i) => i.loaded)) return setNotice('Lasta något först.');
+    const w = weigh(vehicle, scenario.items, heavyOpts, (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
+    if (!w) return setNotice('Lastfallet kan inte vägas (fysikaliskt orimligt).');
+    dispatch({ type: 'select', id: null });
+    setFreeWeighing(w);
+    setDepart({ readings: w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })), gross: w.gross.kg });
+  };
+  const onDepartDone = () => {
+    const w = game.kind === 'mission' ? game.weighing : freeWeighing;
+    if (w && w.over.length === 0) sfx.success();
+    else sfx.fail();
+    setMenu(game.kind === 'mission' ? 'result' : 'weigh');
+  };
 
   const bestFor = (it: CargoItem) => {
-    const p = bestPlacement(vehicle, scenario.items, it.id, heavyOpts);
-    if (!p) return setNotice(`${it.name} får inte plats på flaket.`);
+    const p = bestPlacement(vehicle, scenario.items, it.id, heavyOpts, reachFilter(it));
+    if (!p) return setNotice(accessSides ? `${it.name} får inte plats – eller pallyften kommer inte fram. Lasta framifrån och bakåt.` : `${it.name} får inte plats på flaket.`);
     update(it.id, { u: p.u, v: p.v, rotated: p.rotated, loaded: true });
     if (mission) countHint();
     sfx.place();
@@ -257,10 +314,10 @@ export function App() {
     );
   };
   const frontFor = (it: CargoItem) => {
-    const pos = findFree(it, scenario.items, vehicle);
+    const pos = findFree(it, scenario.items, vehicle, reachFilter(it));
     if (!pos) {
       sfx.error();
-      return setNotice(`${it.name} får inte plats på flaket.`);
+      return setNotice(accessSides ? `${it.name} får inte plats där pallyften kommer fram.` : `${it.name} får inte plats på flaket.`);
     }
     update(it.id, { ...pos, loaded: true });
     sfx.place();
@@ -316,12 +373,16 @@ export function App() {
       if (e.key === 'Escape') {
         if (saveName !== null) setSaveName(null);
         else if (mn === 'result') return;
-        else if (mn) setMenu(null);
+        else if (mn === 'weigh') {
+          setMenu(null);
+          setDepart(null);
+          setFreeWeighing(null);
+        } else if (mn) setMenu(null);
         else if (h.selectedId) dispatch({ type: 'select', id: null });
         else setMenu('start');
         return;
       }
-      if (mn || field) return;
+      if (mn || field || depart) return;
       if (ctrl && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
@@ -343,7 +404,7 @@ export function App() {
         if (p) dispatch({ type: 'updateItem', id: it.id, patch: p });
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && it?.loaded) {
         e.preventDefault();
-        update(it.id, { loaded: false });
+        unloadItem(it.id);
       } else if (e.key.toLowerCase() === 'r' && it) {
         rotateItem(it.id);
       } else if (e.key.toLowerCase() === 'b' && it && !it.loaded) {
@@ -379,27 +440,25 @@ export function App() {
       <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
         <Scene3D
           vehicle={vehicle}
-          items={items}
+          items={scenario.items}
+          preview={preview}
           selectedId={hist.selectedId}
           analysis={analysis}
           roadClass={scenario.roadClass}
           lifted={scenario.liftedAxles}
-          departing={departing}
-          keysEnabled={menu === null}
+          access={accessSides}
+          depart={depart}
+          keysEnabled={menu === null && !depart}
           onSelect={(id) => dispatch({ type: 'select', id })}
           onPreview={(id, u, v) => setPreview({ id, u, v })}
           onCommit={(id, u, v) => {
             setPreview(null);
             const it = scenario.items.find((i) => i.id === id);
-            if (it && (it.u !== u || it.v !== v || !it.loaded)) {
-              update(id, { u, v, loaded: true });
-              sfx.place();
-            }
+            if (it && (it.u !== u || it.v !== v || !it.loaded)) update(id, { u, v, loaded: true });
           }}
           onUnload={(id) => {
             setPreview(null);
-            update(id, { loaded: false });
-            sfx.lift();
+            unloadItem(id);
           }}
           onCancel={() => setPreview(null)}
           onRotate={rotateItem}
@@ -447,6 +506,16 @@ export function App() {
                     <option key={b}>{b}</option>
                   ))}
                 </select>
+                <select
+                  value={accessMode}
+                  aria-label="Lastning"
+                  title="Hur pallarna kommer in i lastutrymmet"
+                  onChange={(e) => setAccessMode(e.target.value as AccessMode)}
+                >
+                  <option value="rear">Pallyft bakifrån</option>
+                  {openSides(vehicle).some((x) => x !== 'rear') && <option value="rearSide">Bak + öppningsbar sida</option>}
+                  <option value="free">Fri placering</option>
+                </select>
               </>
             )}
             {liftable.map((a) => (
@@ -480,6 +549,9 @@ export function App() {
                 </button>
                 <button className="btn" onClick={() => setMenu('veh')} title="Fordon, vägning och kalibrering">
                   Fordon
+                </button>
+                <button className="btn" onClick={weighFree} disabled={!!depart} title="Kör till axelvågen (simulerad vägning inom fordonsdatans osäkerhet)">
+                  Till vågen
                 </button>
                 <button className="btn" onClick={() => setSaveName(scenario.name)}>
                   Spara
@@ -597,13 +669,15 @@ export function App() {
               seconds={seconds}
               moves={game.moves}
               hints={game.hints}
+              risk={risk}
+              busy={game.ended}
               onFinish={finishMission}
               onRestart={() => startMission(mission.id)}
             />
           </aside>
         )}
 
-        <aside className={`hud-right ${sideOpen ? 'open' : 'closed'}`}>
+        <aside className={`hud-right ${sideOpen && !depart ? 'open' : 'closed'}`} hidden={!!depart}>
           <button className="btn side-toggle" onClick={() => setSideOpen(!sideOpen)} title="Detaljpanel (D)" aria-expanded={sideOpen}>
             {sideOpen ? 'Dölj ▸' : '◂ Detaljer'}
           </button>
@@ -613,6 +687,7 @@ export function App() {
                 analysis={analysis}
                 remedy={stale || preview ? null : remedy}
                 unload={unload}
+                risk={risk}
                 onApplyShift={(shift, text) => {
                   setItems(applyShift(scenario.items, shift), text);
                   if (inMission) {
@@ -706,7 +781,7 @@ export function App() {
               items={scenario.items}
               item={selected}
               locked={inMission}
-              onUpdate={(id, patch) => update(id, patch, patch.loaded === false || patch.rotated !== undefined)}
+              onUpdate={(id, patch) => (patch.loaded === false ? unloadItem(id) : update(id, patch, patch.rotated !== undefined))}
               onAdd={(item) => dispatch({ type: 'addItem', item })}
               onRemove={(id) => dispatch({ type: 'removeItem', id })}
               onClose={() => dispatch({ type: 'select', id: null })}
@@ -725,6 +800,7 @@ export function App() {
           ) : (
             <div className="hintbar small">
               <span>
+                {accessSides ? 'Pallyften kör in bakifrån – lasta framifrån och bakåt. ' : ''}
                 <kbd>Vänsterklick</kbd> dra pall · <kbd>Dubbelklick</kbd> rotera · <kbd>Höger</kbd> panorera · <kbd>Hjul</kbd> zooma ·{' '}
                 <kbd>Tab</kbd> nästa pall på kajen
                 {inMission ? (
@@ -736,7 +812,14 @@ export function App() {
               </span>
             </div>
           )}
-          {!inMission && <DockBar vehicle={vehicle} items={scenario.items} onSetItems={setItems} />}
+          {!inMission && !depart && (
+            <DockBar
+              vehicle={vehicle}
+              items={scenario.items}
+              onSetItems={setItems}
+              accept={accessSides ? (it, its, u, v) => canReachPlace(it, u, v, its, space, accessSides).ok : undefined}
+            />
+          )}
         </div>
       </div>
 
@@ -754,11 +837,37 @@ export function App() {
             seconds={game.elapsed / 1000}
             moves={game.moves}
             margin={mState?.margin ?? null}
+            weighing={game.weighing}
             hasNext={missionIndex < MISSIONS.length - 1}
             onNext={() => startMission(MISSIONS[missionIndex + 1]!.id)}
             onRetry={() => startMission(mission.id)}
             onMenu={() => setMenu('start')}
           />
+        </Overlay>
+      )}
+      {menu === 'weigh' && freeWeighing && (
+        <Overlay
+          title="Kontrollvägning (simulerad)"
+          onClose={() => {
+            setMenu(null);
+            setDepart(null);
+            setFreeWeighing(null);
+          }}
+        >
+          <WeighingReport weighing={freeWeighing} />
+          <div className="row result-actions">
+            <button
+              className="btn primary"
+              autoFocus
+              onClick={() => {
+                setMenu(null);
+                setDepart(null);
+                setFreeWeighing(null);
+              }}
+            >
+              Tillbaka till kajen
+            </button>
+          </div>
         </Overlay>
       )}
       {menu === 'opt' && (

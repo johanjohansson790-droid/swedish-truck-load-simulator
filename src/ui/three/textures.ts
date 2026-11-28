@@ -1,0 +1,232 @@
+/**
+ * Procedurgenererade texturer (canvas). Inga bildfiler behövs, vilket håller enfilsbygget och Windows-appen
+ * fristående. Brus är deterministiskt (fast frö) så att scenen ser likadan ut varje gång.
+ */
+import * as THREE from 'three';
+import { mulberry32 } from '../../physics/uncertainty';
+
+function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return [c, c.getContext('2d')!];
+}
+
+function tex(c: HTMLCanvasElement, repeat?: [number, number], srgb = true): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(c);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  if (repeat) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeat[0], repeat[1]);
+  }
+  return t;
+}
+
+/** Fyll med brus kring en grundfärg (ljusvariation ±amp). */
+function noise(g: CanvasRenderingContext2D, w: number, h: number, base: [number, number, number], amp: number, seed: number, dots = 0, dotAmp = 0) {
+  const rnd = mulberry32(seed);
+  const img = g.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const d = (rnd() - 0.5) * 2 * amp;
+    img.data[i * 4] = base[0] + d;
+    img.data[i * 4 + 1] = base[1] + d;
+    img.data[i * 4 + 2] = base[2] + d;
+    img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  for (let k = 0; k < dots; k++) {
+    const v = (rnd() - 0.5) * 2 * dotAmp;
+    g.fillStyle = `rgba(${base[0] + v},${base[1] + v},${base[2] + v},0.9)`;
+    const r = 0.6 + rnd() * 1.6;
+    g.beginPath();
+    g.arc(rnd() * w, rnd() * h, r, 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
+export function asphaltTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  noise(g, 512, 512, [44, 47, 52], 9, 11, 2600, 26);
+  return tex(c, [28, 28]);
+}
+
+export function concreteTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  noise(g, 512, 512, [128, 131, 134], 7, 23, 900, 14);
+  // Fogar mellan gjutna plattor
+  g.strokeStyle = 'rgba(70,72,76,0.55)';
+  g.lineWidth = 2;
+  g.strokeRect(1, 1, 510, 510);
+  // Svaga hjulspår/fläckar
+  const rnd = mulberry32(5);
+  for (let k = 0; k < 14; k++) {
+    g.fillStyle = `rgba(60,62,66,${0.04 + rnd() * 0.06})`;
+    g.beginPath();
+    g.ellipse(rnd() * 512, rnd() * 512, 30 + rnd() * 90, 10 + rnd() * 40, rnd() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  return tex(c, [6, 6]);
+}
+
+/** Furu för pallbrädor (ådring längs brädan). */
+export function woodTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 64);
+  noise(g, 256, 64, [196, 160, 112], 8, 31);
+  const rnd = mulberry32(7);
+  for (let k = 0; k < 22; k++) {
+    g.strokeStyle = `rgba(140,100,60,${0.12 + rnd() * 0.18})`;
+    g.lineWidth = 0.6 + rnd() * 1.4;
+    g.beginPath();
+    const y = rnd() * 64;
+    g.moveTo(0, y);
+    for (let x = 0; x <= 256; x += 32) g.lineTo(x, y + Math.sin(x / 40 + k) * 2.5);
+    g.stroke();
+  }
+  // Kvist
+  g.fillStyle = 'rgba(120,80,40,0.5)';
+  g.beginPath();
+  g.ellipse(170, 30, 5, 3, 0, 0, Math.PI * 2);
+  g.fill();
+  return tex(c);
+}
+
+/**
+ * Kartonger staplade på pall, inplastade: rutnät av kartonger med tejp. w×h i meter styr antalet kartonger.
+ * `tint` = kartongens färg (godset blir mörkare ju tyngre det är).
+ */
+export function cartonTexture(wM: number, hM: number, tint: string): THREE.CanvasTexture {
+  const s = 180;
+  const [c, g] = canvas(Math.max(64, Math.round(wM * s)), Math.max(64, Math.round(hM * s)));
+  g.fillStyle = tint;
+  g.fillRect(0, 0, c.width, c.height);
+  const cols = Math.max(1, Math.round(wM / 0.4));
+  const rows = Math.max(1, Math.round(hM / 0.3));
+  const cw = c.width / cols;
+  const rh = c.height / rows;
+  for (let r = 0; r < rows; r++)
+    for (let k = 0; k < cols; k++) {
+      const x = k * cw + (r % 2 ? cw / 2 : 0);
+      g.strokeStyle = 'rgba(70,45,20,0.45)';
+      g.lineWidth = 2;
+      g.strokeRect(x % c.width, r * rh, cw, rh);
+      // Tejp
+      g.fillStyle = 'rgba(214,190,140,0.55)';
+      g.fillRect((x % c.width) + cw * 0.44, r * rh, cw * 0.12, rh * 0.22);
+    }
+  // Plastfilmens glans
+  const grad = g.createLinearGradient(0, 0, c.width, c.height);
+  grad.addColorStop(0, 'rgba(255,255,255,0.10)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0)');
+  grad.addColorStop(1, 'rgba(255,255,255,0.08)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, c.width, c.height);
+  return tex(c);
+}
+
+/** Fraktsedel/pallettikett: vit etikett med svart text och färgad stopprand. */
+export function palletLabel(name: string, mass: number, stop: number | null, stopColor: string | null): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 180);
+  g.fillStyle = '#f7f7f2';
+  g.fillRect(0, 0, 256, 180);
+  g.strokeStyle = '#222';
+  g.lineWidth = 4;
+  g.strokeRect(2, 2, 252, 176);
+  let y = 10;
+  if (stop !== null && stopColor) {
+    g.fillStyle = stopColor;
+    g.fillRect(4, 4, 248, 44);
+    g.fillStyle = '#0b0f14';
+    g.font = `800 34px system-ui, 'Segoe UI', sans-serif`;
+    g.textAlign = 'center';
+    g.fillText(`STOPP ${stop}`, 128, 38);
+    y = 52;
+  }
+  g.fillStyle = '#111';
+  g.textAlign = 'center';
+  g.font = `800 ${stop !== null ? 58 : 66}px system-ui, 'Segoe UI', sans-serif`;
+  g.fillText(`${Math.round(mass).toLocaleString('sv-SE')}`, 128, y + (stop !== null ? 62 : 82));
+  g.font = `600 22px system-ui, 'Segoe UI', sans-serif`;
+  g.fillText(`kg · ${name}`.slice(0, 24), 128, y + (stop !== null ? 96 : 120), 236);
+  // Streckkod
+  const rnd = mulberry32(Math.round(mass) + (stop ?? 0) * 7919);
+  for (let x = 20; x < 236; x += 3) if (rnd() > 0.45) g.fillRect(x, 160, 2, 14);
+  return tex(c);
+}
+
+/** Gul-svarta varningsränder. */
+export function hazardTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(128, 32);
+  g.fillStyle = '#e0a800';
+  g.fillRect(0, 0, 128, 32);
+  g.fillStyle = '#111';
+  for (let x = -32; x < 160; x += 32) {
+    g.beginPath();
+    g.moveTo(x, 32);
+    g.lineTo(x + 16, 32);
+    g.lineTo(x + 48, 0);
+    g.lineTo(x + 32, 0);
+    g.closePath();
+    g.fill();
+  }
+  return tex(c, [6, 1]);
+}
+
+/** Durkplåt (rutmönstrad stålplåt) för lastbryggan. */
+export function checkerPlateTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(128, 128);
+  noise(g, 128, 128, [118, 124, 130], 6, 41);
+  g.fillStyle = 'rgba(200,206,212,0.55)';
+  for (let y = 0; y < 128; y += 16)
+    for (let x = 0; x < 128; x += 16) {
+      g.save();
+      g.translate(x + 8 + (y % 32 ? 8 : 0), y + 8);
+      g.rotate((y % 32 ? 1 : -1) * 0.785);
+      g.fillRect(-5, -1.5, 10, 3);
+      g.restore();
+    }
+  return tex(c, [3, 3]);
+}
+
+/** Lackad plåt med svag struktur (hytt). */
+export function paintTexture(base: [number, number, number]): THREE.CanvasTexture {
+  const [c, g] = canvas(128, 128);
+  noise(g, 128, 128, base, 3, 51);
+  return tex(c);
+}
+
+/** LED-display (vågens avläsningstavla). */
+export function ledCanvas(lines: { text: string; color?: string; size?: number }[]): HTMLCanvasElement {
+  const [c, g] = canvas(512, 256);
+  g.fillStyle = '#050607';
+  g.fillRect(0, 0, 512, 256);
+  g.strokeStyle = '#2a2f35';
+  g.lineWidth = 10;
+  g.strokeRect(5, 5, 502, 246);
+  let y = 22;
+  for (const l of lines) {
+    const size = l.size ?? 56;
+    y += size;
+    g.font = `700 ${size}px ui-monospace, 'Cascadia Mono', Consolas, monospace`;
+    g.textAlign = 'center';
+    g.shadowColor = l.color ?? '#ff5a2a';
+    g.shadowBlur = 14;
+    g.fillStyle = l.color ?? '#ff7a3a';
+    g.fillText(l.text, 256, y, 480);
+    y += 10;
+  }
+  return c;
+}
+
+/** Himmel som vertikal gradient (används som scenens bakgrund). */
+export function skyTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(16, 512);
+  const grad = g.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, '#5f8fc4');
+  grad.addColorStop(0.55, '#a9c6e2');
+  grad.addColorStop(0.8, '#d9e4ec');
+  grad.addColorStop(1, '#c9d2d8');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 16, 512);
+  return tex(c);
+}

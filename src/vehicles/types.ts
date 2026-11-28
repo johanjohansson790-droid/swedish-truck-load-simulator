@@ -116,6 +116,21 @@ export interface CargoSpaceProfile {
   floorHeight_mm: number | null;
 }
 
+/**
+ * Var lastutrymmet kan nås vid lastning och lossning. null = okänt.
+ * Används av spelets åtkomstregler (pallar förs in genom en öppning och kan inte passera andra pallar).
+ */
+export interface BodyAccess {
+  /** Bakdörrar/bakport */
+  rear: boolean | null;
+  /** Öppningsbar vänstersida (förarsidan) */
+  left: boolean | null;
+  /** Öppningsbar högersida */
+  right: boolean | null;
+  /** Bakgavellyft */
+  tailLift: boolean | null;
+}
+
 export interface VehicleProfile {
   schemaVersion: 1;
   /** Revision av den inbyggda profilen. Höjs när profilens grunddata ändras (t.ex. verifierade registeruppgifter). */
@@ -132,6 +147,8 @@ export interface VehicleProfile {
   vin?: string | null;
   /** Tillverkningsmånad, t.ex. "2014-03" */
   manufactured?: string | null;
+  /** Lastutrymmets öppningar (se BodyAccess). Saknas = okänt. */
+  bodyAccess?: BodyAccess | null;
   /** Fordonets yttermått [mm] */
   dimensions?: { length_mm: number | null; width_mm: number | null; height_mm: number | null } | null;
   powertrain?: PowertrainProfile | null;

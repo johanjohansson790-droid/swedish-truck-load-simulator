@@ -303,7 +303,8 @@ td > kbd { margin-left: 0; }
 .hintbar { border: 1px solid var(--line); padding: 7px 12px; color: var(--muted); text-align: center; }
 .hud .topbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .hud .topbar > * { flex: none; }
-.hud .topbar select { max-width: 240px; }
+.hud .topbar select { max-width: 210px; }
+.hud .topbar select[aria-label="Lastning"] { max-width: 165px; }
 .hud .topbar .opensel { max-width: 110px; }
 @media (max-width: 900px) {
   .hud-left { width: min(300px, 70vw); }
@@ -375,3 +376,26 @@ td > kbd { margin-left: 0; }
 .result-actions { justify-content: center; margin-top: 6px; }
 .keys td { vertical-align: middle; }
 .keys td:first-child { white-space: nowrap; width: 1%; }
+
+/* ---------- v0.10: realism – korridor, risk, vägning ---------- */
+.zone-tip.bad { border-color: rgba(248,81,73,.75); color: #ffb3ad; }
+.skip-tip {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5; pointer-events: none;
+  background: rgba(11,15,20,.8); border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; font-size: 12.5px; color: var(--muted);
+}
+.mhud .risk { align-self: flex-start; font-size: 12.5px; padding: 3px 10px; }
+.risk-line { margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: rgba(0,0,0,.2); }
+.risk-line.r-ok strong { color: #7ee787; }
+.risk-line.r-near strong { color: #f2cc60; }
+.risk-line.r-over strong { color: #ffa198; }
+.result-total.bad { font-size: 28px; color: #ffa198; }
+.weigh { width: 100%; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.weigh-verdict { font-weight: 800; font-size: 16px; padding: 8px 10px; border-radius: 8px; }
+.weigh-verdict.ok { background: rgba(63,185,80,.14); color: #7ee787; }
+.weigh-verdict.over { background: rgba(248,81,73,.16); color: #ffa198; }
+.weigh-table thead td { color: var(--muted); font-size: 12px; border-top: 0; }
+.weigh-table tr.over td { color: #ffa198; }
+.weigh-fee { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid rgba(248,81,73,.5); border-radius: 8px; background: rgba(248,81,73,.06); font-size: 13px; }
+.fee-total { font-size: 16px; }
+
+[hidden] { display: none !important; }

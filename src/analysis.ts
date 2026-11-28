@@ -43,6 +43,11 @@ export interface Analysis {
   /** Kvarvarande lastkapacitet [kg] till närmaste begränsande gräns (juridisk + teknisk), null om okänd */
   remainingCapacity: { kg: number | null; limitedBy: string | null };
   mcInvalidFraction: number;
+  /**
+   * Andel av Monte Carlo-stickproven där någon känd gräns (juridisk eller teknisk) överskrids – dvs. sannolikheten
+   * att en vägning visar överlast, givet profilens osäkerheter. null om Monte Carlo inte körts.
+   */
+  overRisk: number | null;
 }
 
 export interface AnalyzeOptions {
@@ -85,6 +90,59 @@ function solveSafe(v: VehicleProfile, loads: PointLoad[], o: AnalyzeOptions, ov?
 }
 
 /**
+ * Ett stickprov av "verkligheten" inom profilens osäkerheter: tomvikt per axel, axellägen, boggiandel,
+ * lastutrymmets läge (systematiskt, samma för alla kollin) samt varje kollis massa och läge. Samma fördelningar
+ * (likformiga ±u) som Monte Carlo-banden i analyze(). Används även av spelets kontrollvägning.
+ * Ordningen på slumptalen är fast, så resultatet är reproducerbart för ett givet frö.
+ */
+export function perturbedSolve(v: VehicleProfile, loads: PointLoad[], o: AnalyzeOptions, rng: () => number): SolveResult | null {
+  const u = v.uncertainty;
+  const tareDelta: Record<string, number> = {};
+  const axleOffset: Record<string, number> = {};
+  for (const a of v.axles) {
+    tareDelta[a.id] = sym(rng) * (v.provenance[`axles.${a.id}.tare_kg`]?.uncertainty ?? u.tarePerAxle_kg);
+    axleOffset[a.id] = a.position_mm === 0 ? 0 : sym(rng) * u.axlePosition_mm;
+  }
+  const shareOverride: Record<string, ShareModelProfile> = {};
+  for (const g of v.groups) {
+    if (g.shareUncertainty > 0) {
+      const m = shiftShare(g, sym(rng) * g.shareUncertainty);
+      if (m) shareOverride[g.id] = m;
+    }
+  }
+  // Systematisk osäkerhet: lastutrymmets läge (framaxel → framstam) flyttar ALLA kollin lika mycket.
+  const sysOffset = (sym(rng) * (v.provenance['cargoSpace.front_mm']?.uncertainty ?? 0)) / 1000;
+  const pl = loads.map((l) => ({
+    ...l,
+    forceN: l.forceN * (1 + sym(rng) * u.cargoMassFraction),
+    x: l.x + sysOffset + (sym(rng) * u.cargoPosition_mm) / 1000,
+  }));
+  const r = solveSafe(v, pl, o, { ...o.overrides, tareDelta_kg: tareDelta, axleOffset_mm: axleOffset, shareOverride });
+  return r instanceof PhysicsInputError ? null : r;
+}
+
+/** Överskrider en lösning någon känd juridisk eller teknisk gräns (utan osäkerhetsband)? */
+export function exceedsAnyLimit(v: VehicleProfile, r: SolveResult, o: Pick<AnalyzeOptions, 'roadClass' | 'lifted'>): boolean {
+  const axleLoads: Record<string, Range> = {};
+  for (const a of r.axles) {
+    const kg = nToKg(a.loadN);
+    axleLoads[a.id] = { nominal: kg, low: kg, high: kg };
+  }
+  const g = nToKg(r.totalN);
+  const c = nToKg(r.cargoN);
+  const ev = evaluate({
+    vehicle: v,
+    roadClass: o.roadClass,
+    lifted: o.lifted,
+    axleLoads,
+    gross: { nominal: g, low: g, high: g },
+    payload: { nominal: c, low: c, high: c },
+    physicallyValid: true,
+  });
+  return ev.checks.some((ch) => ch.category !== 'advisory' && !ch.isMinimum && ch.limit !== null && ch.status === 'over');
+}
+
+/**
  * Halva bredden [kg] av 95 %-intervallet för bruttovikten.
  * Varje tomvikt per axel och varje kollis massa antas oberoende och likformigt fördelad inom ±u
  * (varians u²/3). Summan approximeras som normalfördelad: ±1,96·√(Σ u²/3).
@@ -121,6 +179,7 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
     placement,
     remainingCapacity: { kg: null, limitedBy: null },
     mcInvalidFraction: 0,
+    overRisk: null,
   };
   if (res instanceof PhysicsInputError) return { ...empty, issues: res.issues };
 
@@ -143,38 +202,20 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
       }
     }
   let mcInvalidFraction = 0;
+  let overRisk: number | null = null;
   const n = o.samples ?? 200;
   if (n > 0) {
-    const u = v.uncertainty;
     const mc = monteCarlo(n, o.seed ?? 20141, (rng) => {
-      const tareDelta: Record<string, number> = {};
-      const axleOffset: Record<string, number> = {};
-      for (const a of v.axles) {
-        tareDelta[a.id] = sym(rng) * (v.provenance[`axles.${a.id}.tare_kg`]?.uncertainty ?? u.tarePerAxle_kg);
-        axleOffset[a.id] = a.position_mm === 0 ? 0 : sym(rng) * u.axlePosition_mm;
-      }
-      const shareOverride: Record<string, ShareModelProfile> = {};
-      for (const g of v.groups) {
-        if (g.shareUncertainty > 0) {
-          const m = shiftShare(g, sym(rng) * g.shareUncertainty);
-          if (m) shareOverride[g.id] = m;
-        }
-      }
-      // Systematisk osäkerhet: lastutrymmets läge (framaxel → framstam) flyttar ALLA kollin lika mycket.
-      const sysOffset = (sym(rng) * (v.provenance['cargoSpace.front_mm']?.uncertainty ?? 0)) / 1000;
-      const pl = loads.map((l) => ({
-        ...l,
-        forceN: l.forceN * (1 + sym(rng) * u.cargoMassFraction),
-        x: l.x + sysOffset + (sym(rng) * u.cargoPosition_mm) / 1000,
-      }));
-      const r = solveSafe(v, pl, o, { ...o.overrides, tareDelta_kg: tareDelta, axleOffset_mm: axleOffset, shareOverride });
-      if (r instanceof PhysicsInputError || !r.valid) return null;
+      const r = perturbedSolve(v, loads, o, rng);
+      if (!r || !r.valid) return null;
       const out: Record<string, number> = {};
       for (const a of r.axles) out[a.id] = nToKg(a.loadN);
       out.__gross = nToKg(r.totalN);
+      out.__over = exceedsAnyLimit(v, r, o) ? 1 : 0;
       return out;
     });
     mcInvalidFraction = mc.invalid / n;
+    overRisk = mc.stats.__over ? mc.stats.__over.mean : null;
     for (const a of res.axles) {
       const s = mc.stats[a.id];
       if (!s) continue;
@@ -244,5 +285,6 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
     placement,
     remainingCapacity: { kg: remaining, limitedBy },
     mcInvalidFraction,
+    overRisk,
   };
 }

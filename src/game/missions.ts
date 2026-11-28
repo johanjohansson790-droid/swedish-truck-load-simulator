@@ -4,12 +4,13 @@
  * fastställas ger aldrig godkänt eller poäng.
  */
 import type { Analysis } from '../analysis';
-import { makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
+import { cargoSpaceOf, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import type { CargoItem, CargoKind } from '../cargo/types';
-import { unloadOrderOk } from '../optimizer/optimize';
 import type { CheckStatus } from '../regulations/evaluate';
 import type { UnloadPlan } from '../unloading';
 import { overallStatus, tightest } from '../ui/components/limits';
+import type { VehicleProfile } from '../vehicles/types';
+import { openSides, SIDE_NAME, unloadSequence, type AccessSide } from './access';
 
 export type Difficulty = 'Lätt' | 'Medel' | 'Svår';
 
@@ -43,9 +44,13 @@ export interface Mission {
     minPayload_kg?: number;
     /** Minsta relativa marginal till närmaste axel-/boggi-/bruttogräns (t.ex. 0,03 = 3 %) */
     minMargin?: number;
-    /** Lossningsordningen ska följas och lasten vara laglig efter varje stopp */
+    /** Varje stopps gods ska kunna lossas utan att annat gods flyttas, och lasten vara laglig efter varje stopp */
     unloadOrder?: boolean;
   };
+  /** Var godset lossas vid varje stopp (öppning). Saknas = bakifrån. Lastning sker alltid bakifrån vid kajen. */
+  unloadAt?: Record<number, AccessSide[]>;
+  /** Godset står blandat på kajen (följesedelns rader varvas) */
+  mixed?: boolean;
   /** Referenstid [s] och referensantal drag för full tids- och dragpoäng */
   parSeconds: number;
   parMoves: number;
@@ -53,15 +58,19 @@ export interface Mission {
 
 /** Gods i följesedelsform → kollin på kajen (deterministiska id:n). */
 export function missionItems(m: Mission): CargoItem[] {
-  const out: CargoItem[] = [];
-  let n = 1;
-  for (const c of m.cargo)
-    for (let k = 0; k < c.count; k++) {
-      const p = makePallet(c.kind, c.mass, 0, 0, c.name ? `${c.name} ${k + 1}` : `Pall ${n}`);
-      out.push({ ...p, id: `${m.id}-${n}`, loaded: false, stop: c.stop ?? null });
-      n++;
-    }
-  return out;
+  const rows: CargoItem[][] = m.cargo.map((c, ci) =>
+    Array.from({ length: c.count }, (_, k) => {
+      const p = makePallet(c.kind, c.mass, 0, 0, c.name ? `${c.name} ${k + 1}` : '');
+      return { ...p, id: `${ci}:${k}`, loaded: false, stop: c.stop ?? null };
+    }),
+  );
+  // Blandat på kajen: varva följesedelns rader (1:a från varje rad, sedan 2:a ...)
+  const order: CargoItem[] = [];
+  if (m.mixed) {
+    const max = Math.max(...rows.map((r) => r.length));
+    for (let k = 0; k < max; k++) for (const r of rows) if (r[k]) order.push(r[k]!);
+  } else order.push(...rows.flat());
+  return order.map((it, i) => ({ ...it, id: `${m.id}-${i + 1}`, name: it.name || `Pall ${i + 1}` }));
 }
 
 export function missionScenario(m: Mission): Scenario {
@@ -131,8 +140,8 @@ export const MISSIONS: Mission[] = [
     id: 'm4',
     title: 'Två stopp',
     difficulty: 'Medel',
-    briefing: '6 pallar till stopp 1 och 6 till stopp 2, à 800 kg. Stopp 1 lossas först – bakifrån.',
-    tip: 'Gods till stopp 1 ska stå längst bak. När det är lossat flyttas tyngdpunkten framåt – håll koll på framaxeln.',
+    briefing: '6 pallar till stopp 1 och 6 till stopp 2, à 800 kg. Båda kunderna har lastkaj – allt lossas bakifrån.',
+    tip: 'Gods till stopp 1 måste kunna tas ut bakifrån utan att något annat flyttas. När det är lossat flyttas tyngdpunkten framåt – håll koll på framaxeln.',
     vehicleId: 'CMO123',
     roadClass: 'BK1',
     lifted: [],
@@ -142,6 +151,29 @@ export const MISSIONS: Mission[] = [
       { kind: 'EUR', mass: 800, count: 6, stop: 2, name: 'Stopp 2' },
     ],
     goals: { allLoaded: true, unloadOrder: true },
+    unloadAt: { 1: ['rear'], 2: ['rear'] },
+    parSeconds: 240,
+    parMoves: 12,
+  },
+  {
+    id: 'm7',
+    title: 'Kund utan kaj',
+    difficulty: 'Medel',
+    briefing:
+      '6 pallar à 700 kg till en byggfirma utan lastkaj (stopp 1) – de lossas med truck genom den öppningsbara vänstersidan. ' +
+      '6 pallar à 700 kg till terminalen (stopp 2), lossas bakifrån. Godset står blandat på kajen.',
+    tip: 'CMO123 har öppningsbar vänstersida (registeruppgift). Trucken når bara pallar som har fri väg från vänster sida.',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 700, count: 6, stop: 1, name: 'Bygg' },
+      { kind: 'EUR', mass: 700, count: 6, stop: 2, name: 'Terminal' },
+    ],
+    goals: { allLoaded: true, unloadOrder: true },
+    unloadAt: { 1: ['left'], 2: ['rear'] },
+    mixed: true,
     parSeconds: 240,
     parMoves: 12,
   },
@@ -149,15 +181,15 @@ export const MISSIONS: Mission[] = [
     id: 'm5',
     title: 'Fullt flak',
     difficulty: 'Svår',
-    briefing: '18 EUR-pallar – 6 tunga à 1 100 kg och 12 lätta à 500 kg. Flaket blir fullt. Lasta allt utan överlast.',
+    briefing: '18 EUR-pallar – 6 tunga à 1 200 kg och 12 lätta à 400 kg. Skåpet blir fullt. Lasta allt utan överlast.',
     tip: 'När flaket är fullt kan lasten inte flyttas – bara ordningen avgör. Var hamnar de tunga pallarna?',
     vehicleId: 'CMO123',
     roadClass: 'BK1',
     lifted: [],
     liftLocked: false,
     cargo: [
-      { kind: 'EUR', mass: 1100, count: 6, name: 'Tung' },
-      { kind: 'EUR', mass: 500, count: 12, name: 'Lätt' },
+      { kind: 'EUR', mass: 1200, count: 6, name: 'Tung' },
+      { kind: 'EUR', mass: 400, count: 12, name: 'Lätt' },
     ],
     goals: { allLoaded: true },
     parSeconds: 240,
@@ -202,8 +234,15 @@ export interface MissionState {
 const pct = (x: number) => `${(x * 100).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %`;
 const kg = (x: number) => `${Math.round(x).toLocaleString('sv-SE')} kg`;
 
+/** Öppningar som används vid ett stopp: uppdragets val, begränsat till fordonets öppningar. */
+export function unloadSides(m: Mission, v: VehicleProfile, stop: number): AccessSide[] {
+  const open = openSides(v);
+  const want = m.unloadAt?.[stop] ?? ['rear'];
+  return want.filter((s) => open.includes(s));
+}
+
 /** Målen och om de är uppfyllda just nu. */
-export function missionState(m: Mission, items: CargoItem[], a: Analysis, unload: UnloadPlan | null): MissionState {
+export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], a: Analysis, unload: UnloadPlan | null): MissionState {
   const loaded = items.filter((i) => i.loaded);
   const { status, techOver } = overallStatus(a.evaluation);
   const tight = tightest(a.evaluation);
@@ -241,8 +280,24 @@ export function missionState(m: Mission, items: CargoItem[], a: Analysis, unload
     });
   }
   if (m.goals.unloadOrder) {
-    const orderOk = unloadOrderOk(loaded);
-    obj.push({ id: 'order', text: 'Stopp 1 lastat bakom stopp 2', done: orderOk && loaded.length > 0, detail: orderOk ? undefined : 'gods blockeras vid lossning' });
+    const seq = unloadSequence(items, cargoSpaceOf(v), (stop) => unloadSides(m, v, stop));
+    const stops = [...new Set(items.map((i) => i.stop).filter((x): x is number => x !== null))].sort((x, y) => x - y);
+    for (const s of stops.slice(0, -1)) {
+      const st = seq.stops.find((x) => x.stop === s);
+      const sides = unloadSides(m, v, s);
+      const blocked = st?.blocked ?? [];
+      const allIn = items.filter((i) => i.stop === s).every((i) => i.loaded);
+      obj.push({
+        id: `order${s}`,
+        text: `Stopp ${s} kan lossas ${sides.map((x) => SIDE_NAME[x]).join(' eller ') || '(ingen öppning)'} utan att flytta annat gods`,
+        done: allIn && !!st && blocked.length === 0,
+        detail: !allIn
+          ? 'allt gods till stoppet är inte lastat'
+          : blocked.length
+            ? `${blocked.length} pall${blocked.length > 1 ? 'ar' : ''} blockeras${blocked[0]!.blockedBy.length ? ` (bl.a. ${blocked[0]!.name} av ${blocked[0]!.blockedBy.slice(0, 2).join(', ')})` : ''}`
+            : undefined,
+      });
+    }
     const stepsOk = !!unload && unload.problems.length === 0;
     obj.push({
       id: 'steps',

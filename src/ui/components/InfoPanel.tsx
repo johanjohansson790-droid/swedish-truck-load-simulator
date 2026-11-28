@@ -24,7 +24,13 @@ export function InfoPanel() {
             (t.ex. dubbelmontage/luftfjädring) visas "kan inte fastställas".
           </li>
           <li>
-            Lokala begränsningar (vägskyltar, broar, tjälskador, dispenser) och lastsäkringskrav ingår inte.
+            <strong>Kontrollvägningen i spelet</strong> är ett stickprov inom fordonsdatans osäkerhet (samma modell som
+            osäkerhetsbanden). Överlastavgiften räknas enligt lag (1972:435) om överlastavgift, lydelse t.o.m. SFS 2024:1090:
+            1 000 kg avdrag per axel (2 000 kg för boggi), grundbelopp 2 000 kr och 400–1 000 kr per 100 kg. Böter ingår inte.
+          </li>
+          <li>
+            Lokala begränsningar (vägskyltar, broar, tjälskador, dispenser) ingår inte. Lastsäkring (minst 0,8 g framåt,
+            0,5 g bakåt och åt sidorna enligt TSFS 2017:25) beräknas inte ännu.
           </li>
         </ul>
       </div>

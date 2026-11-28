@@ -16,8 +16,10 @@ const VERDICT: Record<CheckStatus, { icon: string; text: string }> = {
 const short = (c: Check) => c.label.split(' (')[0]!.replace('Tekniskt ', 'Tekn. ').replace('Bruttovikt för motorfordon med 3 axlar', 'Bruttovikt');
 
 /** Uppdragskort: ett tydligt besked, varför, marginal till närmaste gräns och åtgärd med ett tryck. */
-export function MissionCard({ analysis, remedy, unload, onApplyShift }: {
+export function MissionCard({ analysis, remedy, unload, risk, onApplyShift }: {
   analysis: Analysis;
+  /** Sannolikhet för överlast vid vägning (osäkerhet i fordonsdata), null = okänd */
+  risk?: number | null;
   remedy: Remedy | null;
   unload: UnloadPlan | null;
   onApplyShift: (shift: number, text: string) => void;
@@ -79,6 +81,13 @@ export function MissionCard({ analysis, remedy, unload, onApplyShift }: {
             <span style={{ width: `${meter * 100}%` }} className={`m-${status}`} />
           </div>
           <div className="small muted">{short(tight.check)}</div>
+        </div>
+      )}
+
+      {risk !== undefined && risk !== null && status !== 'over' && (
+        <div className={`small risk-line r-${risk < 0.02 ? 'ok' : risk < 0.15 ? 'near' : 'over'}`}>
+          Risk för överlast vid vägning: <strong>{(risk * 100).toLocaleString('sv-SE', { maximumFractionDigits: risk < 0.1 ? 1 : 0 })} %</strong>
+          <span className="muted"> – osäkerhet i fordonsdata och godsvikter</span>
         </div>
       )}
 

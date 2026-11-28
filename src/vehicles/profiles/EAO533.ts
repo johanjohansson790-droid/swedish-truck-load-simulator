@@ -12,7 +12,7 @@ const SCANIA_SHEET = 'Scanias chassiblad – modellvärde, inte registeruppgift 
 
 export const EAO533: VehicleProfile = {
   schemaVersion: 1,
-  revision: 2,
+  revision: 3,
   id: 'EAO533',
   registration: 'EAO533',
   category: 'rigid_truck',
@@ -23,6 +23,7 @@ export const EAO533: VehicleProfile = {
   vin: 'YS2R6X20002097541',
   axleConfiguration: '6x2*4',
   bodyType: 'Skåp (NTM), öppningsbar sida, aluminiumgolv, skenor och stöttor för dubbla lastplan, Zepro bakgavellyft',
+  bodyAccess: { rear: true, left: null, right: null, tailLift: true },
   dimensions: { length_mm: 9900, width_mm: 2600, height_mm: 4490 },
   powertrain: {
     engine: 'Scania 16,35 l V8 diesel, Euro VI',
@@ -183,6 +184,10 @@ export const EAO533: VehicleProfile = {
     },
     'weights.tareCogLateral_mm': { status: 'estimated', note: 'Antas symmetrisk.', uncertainty: 30 },
     rearOverhang_mm: { status: 'verified', source: `${TS}: bakre överhäng 2 390 mm` },
+    'bodyAccess.tailLift': { status: 'preliminary', source: 'Karossbeskrivningen i fordonsuppgifterna: NTM-skåp med Zepro bakgavellyft' },
+    'bodyAccess.rear': { status: 'calculated', note: 'Bakgavellyften förutsätter en bakre öppning.' },
+    'bodyAccess.left': { status: 'unknown', note: 'Registret anger "öppningsbar sida" men inte vilken.' },
+    'bodyAccess.right': { status: 'unknown', note: 'Registret anger "öppningsbar sida" men inte vilken.' },
     dimensions: { status: 'verified', source: `${TS}: längd 9 900, ytterbredd 2 600, höjd 4 490 mm`, note: 'Främre överhäng beräknat: 9 900 − 6 055 − 2 390 = 1 455 mm.' },
     'cargoSpace.length_mm': { status: 'verified', source: `${TS}: lastutrymmets längd 7 400 mm` },
     'cargoSpace.width_mm': { status: 'estimated', note: 'Ytterbredd 2 600 mm (verifierad) minus sidoväggar ≈ 2 × 50 mm. Mät invändigt.', uncertainty: 30 },

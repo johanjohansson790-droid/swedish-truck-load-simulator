@@ -1,35 +1,54 @@
 /**
- * 3D-scenen (three.js) – spelets enda vy. Samma data och samma fysik som resten av appen: kollin dras på en
- * plan i flakhöjd, förhandsvisas via onPreview (HUD räknar om live) och bekräftas via onCommit/onUnload.
- * Scenen räknar aldrig själv fram axeltryck; allt den visar kommer från analysen.
+ * 3D-scenen (three.js) – spelets enda vy.
  *
- * Koordinater: three X = fordonets x (bakåt från framaxeln, m), three Y = höjd (m), three Z = v − B/2
- * (positiv mot höger sida, där lastkajen står). Fordonets y (positiv åt vänster) blir −Z.
+ * Lastbilen står backad mot en lastkaj. Pallarna står på kajen och körs in genom bakdörrarna med pallyft:
+ * ett kolli kan bara placeras där det har fri väg från en öppning (src/game/access.ts). Vid avfärd stängs dörrarna,
+ * bilen kör till en axelvåg och avläses axel för axel (src/game/weighing.ts levererar värdena).
+ *
+ * Scenen räknar aldrig själv fram axeltryck – allt den visar kommer från analysen.
+ * Koordinater: X = fordonets x (bakåt från framaxeln, m), Y = höjd, Z = vänster sida (+) / höger (−);
+ * lastutrymmets v (från vänster innervägg) blir Z = B/2 − v.
  */
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { Analysis } from '../../analysis';
 import { capacityProfile, type CapacityResult } from '../../capacity';
 import { canPlace, clampToSpace, snapCm } from '../../cargo/collision';
-import { cargoSpaceOf, DEFAULT_FLOOR_HEIGHT_M, type RoadClass } from '../../cargo/scenario';
+import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
 import { footprint, type CargoItem } from '../../cargo/types';
+import { canReachPlace, canTakeOut, corridor, type AccessSide } from '../../game/access';
 import type { VehicleProfile } from '../../vehicles/types';
 import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
+import { sfx } from '../sound';
+import { buildDock, buildPallet, buildPalletJack, buildTruck, buildYard, Cache, palletKey, setDoors, truckGeometry, updateCutaway, type DockModel, type TruckModel, type YardModel } from './models';
+import { asphaltTexture, ledCanvas, skyTexture } from './textures';
+
+/** Vad vågen ska visa när bilen kör iväg (null = kör bara iväg) */
+export interface DepartPlan {
+  readings: { id: string; kg: number; lifted: boolean }[] | null;
+  gross: number | null;
+}
 
 export interface Scene3DProps {
   vehicle: VehicleProfile;
+  /** Bekräftat läge */
   items: CargoItem[];
+  /** Förhandsvisad plats för kollit som dras */
+  preview: { id: string; u: number; v: number } | null;
   selectedId: string | null;
+  /** Analys inklusive förhandsvisning (skyltar, sviktning) */
   analysis: Analysis;
   roadClass: RoadClass;
   lifted: string[];
-  /** Lastbilen kör iväg (uppdrag klart) */
-  departing: boolean;
-  /** Kamerakortkommandon aktiva (av när en meny är öppen) */
+  /** Öppningar som får användas; null = ingen åtkomstregel (fri placering) */
+  access: AccessSide[] | null;
+  depart: DepartPlan | null;
   keysEnabled: boolean;
+  camSlot?: HTMLElement | null;
   onSelect: (id: string | null) => void;
   onPreview: (id: string, u: number, v: number) => void;
   onCommit: (id: string, u: number, v: number) => void;
@@ -38,91 +57,74 @@ export interface Scene3DProps {
   onRotate: (id: string) => void;
   onBlocked?: (message: string) => void;
   onDepartDone?: () => void;
-  /** Element i HUD:en där kameraknapparna ritas (annars i scenens hörn) */
-  camSlot?: HTMLElement | null;
 }
 
-export type View = 'snett' | 'sida' | 'bak' | 'ovan';
+export type View = 'snett' | 'last' | 'sida' | 'ovan';
 export const VIEWS: [View, string, string][] = [
-  ['snett', 'Snett', '1'],
-  ['sida', 'Sida', '2'],
-  ['bak', 'Bakifrån', '3'],
+  ['snett', 'Översikt', '1'],
+  ['last', 'Från kajen', '2'],
+  ['sida', 'Sida', '3'],
   ['ovan', 'Ovanifrån', '4'],
 ];
 
-const COL = {
-  palletWood: 0x9c7a4c,
-  goodsLight: new THREE.Color(0xd9c49a),
-  goodsHeavy: new THREE.Color(0x8a4b2f),
-  colli: 0x8a78b0,
-  sel: 0xf0b45a,
-  bad: 0xf85149,
-  good: 0x3fb950,
-  cab: 0x31475f,
-  cabDark: 0x1c2733,
-  frame: 0x20272f,
-  tyre: 0x101418,
-  rim: 0x8793a1,
-  asphalt: 0x1b2027,
-  concrete: 0x4a525c,
-  wall: 0x27303b,
-};
-const STOP_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#79c0ff'];
-const SAG_AT_LIMIT = 0.07; // m, illustrativt – ingen beräknad fjädringsväg
+const COL = { good: 0x3fb950, bad: 0xf85149, sel: 0xf0b45a, path: 0x58a6ff };
 const SNAP_TOUCH = 0.12;
 const SNAP_MOUSE = 0.04;
 const DOUBLE_TAP_MS = 320;
-const PALLET_BASE = 0.144;
-const R_WHEEL = 0.52;
+/** Illustrativa värden (ingen beräknad fjädringsväg) */
+const SAG_FRONT_AT_LIMIT = 0.05;
+const TYRE_AT_LIMIT = 0.012;
+const AIR_DIP_PER_KG = 4e-6;
 
-interface DragState {
+interface Drag {
   id: string;
   fromDock: boolean;
   ox: number;
   oz: number;
   moved: boolean;
-  overFloor: boolean;
+  overTruck: boolean;
   overDock: boolean;
-  valid: boolean;
+  fits: boolean;
+  reachable: boolean;
+  blockers: string[];
   u: number | null;
   v: number | null;
   touch: boolean;
 }
 
-const goodsColor = (it: CargoItem) =>
-  it.kind === 'colli' || it.kind === 'custom'
-    ? new THREE.Color(COL.colli)
-    : COL.goodsLight.clone().lerp(COL.goodsHeavy, Math.max(0, Math.min(1, (it.mass - 300) / 900)));
+interface Anim {
+  id: string;
+  path: THREE.Vector3[];
+  lens: number[];
+  total: number;
+  speed: number;
+  start: number;
+  rot0: number;
+  rot1: number;
+  jack: THREE.Group;
+  /** Mål: kroppen (i lastbilen) eller kajen */
+  toTruck: boolean;
+  local: THREE.Vector3;
+}
 
 const fmtKg = (kg: number) => `${Math.round(kg).toLocaleString('sv-SE')} kg`;
 
-function roundRect(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  g.beginPath();
-  g.moveTo(x + r, y);
-  g.arcTo(x + w, y, x + w, y + h, r);
-  g.arcTo(x + w, y + h, x, y + h, r);
-  g.arcTo(x, y + h, x, y, r);
-  g.arcTo(x, y, x + w, y, r);
-  g.closePath();
-}
-
-function canvasTex(c: HTMLCanvasElement): THREE.CanvasTexture {
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
-}
-
-/** Skylt (axeltryck, info) – rader centreras vertikalt utan överlappning. */
 function labelCanvas(lines: { text: string; color: string; size: number; weight?: number }[], border: string, w = 512, h = 256): HTMLCanvasElement {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const g = c.getContext('2d')!;
-  g.fillStyle = 'rgba(11,15,20,0.92)';
+  g.fillStyle = 'rgba(11,15,20,0.9)';
   g.strokeStyle = border;
   g.lineWidth = 12;
-  roundRect(g, 6, 6, w - 12, h - 12, 40);
+  const r = 40;
+  g.beginPath();
+  g.moveTo(r + 6, 6);
+  g.arcTo(w - 6, 6, w - 6, h - 6, r);
+  g.arcTo(w - 6, h - 6, 6, h - 6, r);
+  g.arcTo(6, h - 6, 6, 6, r);
+  g.arcTo(6, 6, w - 6, 6, r);
+  g.closePath();
   g.fill();
   g.stroke();
   g.textAlign = 'center';
@@ -138,118 +140,15 @@ function labelCanvas(lines: { text: string; color: string; size: number; weight?
   return c;
 }
 
-/** Ovansida på ett kolli: vikt (och stopp). Canvasens bredd följer kollits längd längs flaket. */
-function topCanvas(lu: number, lv: number, mass: number, stop: number | null, base: string): HTMLCanvasElement {
-  const c = document.createElement('canvas');
-  const s = 220;
-  c.width = Math.round(lu * s);
-  c.height = Math.round(lv * s);
-  const g = c.getContext('2d')!;
-  g.fillStyle = base;
-  g.fillRect(0, 0, c.width, c.height);
-  if (stop !== null) {
-    g.fillStyle = STOP_COLORS[(stop - 1) % STOP_COLORS.length]!;
-    g.fillRect(0, 0, c.width, Math.round(c.height * 0.24));
-    g.fillStyle = '#0b0f14';
-    g.font = `800 ${Math.round(c.height * 0.17)}px system-ui, 'Segoe UI', sans-serif`;
-    g.textAlign = 'center';
-    g.fillText(`STOPP ${stop}`, c.width / 2, c.height * 0.185);
-  }
-  g.fillStyle = 'rgba(11,15,20,0.85)';
-  g.font = `800 ${Math.round(Math.min(c.height * 0.3, c.width * 0.2))}px system-ui, 'Segoe UI', sans-serif`;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(Math.round(mass).toLocaleString('sv-SE'), c.width / 2, stop !== null ? c.height * 0.6 : c.height * 0.5);
-  g.font = `600 ${Math.round(c.height * 0.13)}px system-ui, 'Segoe UI', sans-serif`;
-  g.fillText('kg', c.width / 2, stop !== null ? c.height * 0.84 : c.height * 0.78);
-  return c;
-}
-
-/** Enkel resurscache så att omritning vid varje drag inte skapar nya geometrier/material/texturer. */
-class Cache {
-  geo = new Map<string, THREE.BufferGeometry>();
-  mat = new Map<string, THREE.Material>();
-  tex = new Map<string, THREE.Texture>();
-  box(w: number, h: number, d: number) {
-    const k = `b${w.toFixed(3)}|${h.toFixed(3)}|${d.toFixed(3)}`;
-    let g = this.geo.get(k);
-    if (!g) this.geo.set(k, (g = new THREE.BoxGeometry(w, h, d)));
-    return g;
-  }
-  edges(w: number, h: number, d: number) {
-    const k = `e${w.toFixed(3)}|${h.toFixed(3)}|${d.toFixed(3)}`;
-    let g = this.geo.get(k);
-    if (!g) this.geo.set(k, (g = new THREE.EdgesGeometry(this.box(w, h, d))));
-    return g;
-  }
-  plane(w: number, h: number) {
-    const k = `p${w.toFixed(3)}|${h.toFixed(3)}`;
-    let g = this.geo.get(k);
-    if (!g) this.geo.set(k, (g = new THREE.PlaneGeometry(w, h)));
-    return g;
-  }
-  std(color: number | THREE.Color, opts: Partial<THREE.MeshStandardMaterialParameters> = {}) {
-    const c = color instanceof THREE.Color ? color.getHex() : color;
-    const k = `s${c}|${JSON.stringify(opts)}`;
-    let m = this.mat.get(k);
-    if (!m) this.mat.set(k, (m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, ...opts })));
-    return m;
-  }
-  cyl(r: number, h: number, seg = 24) {
-    const k = `c${r.toFixed(3)}|${h.toFixed(3)}|${seg}`;
-    let g = this.geo.get(k);
-    if (!g) this.geo.set(k, (g = new THREE.CylinderGeometry(r, r, h, seg)));
-    return g;
-  }
-  sphere(r: number) {
-    const k = `sph${r}`;
-    let g = this.geo.get(k);
-    if (!g) this.geo.set(k, (g = new THREE.SphereGeometry(r, 20, 14)));
-    return g;
-  }
-  ring(r0: number, r1: number) {
-    const k = `ring${r0}|${r1}`;
-    let g = this.geo.get(k);
-    if (!g) this.geo.set(k, (g = new THREE.RingGeometry(r0, r1, 32)));
-    return g;
-  }
-  basic(color: number | string, opts: Partial<THREE.MeshBasicMaterialParameters> = {}) {
-    const k = `bm${color}|${JSON.stringify(opts)}`;
-    let m = this.mat.get(k);
-    if (!m) this.mat.set(k, (m = new THREE.MeshBasicMaterial({ color, ...opts })));
-    return m;
-  }
-  line(color: number) {
-    const k = `l${color}`;
-    let m = this.mat.get(k);
-    if (!m) this.mat.set(k, (m = new THREE.LineBasicMaterial({ color })));
-    return m;
-  }
-  texture(key: string, make: () => HTMLCanvasElement) {
-    let t = this.tex.get(key);
-    if (!t) this.tex.set(key, (t = canvasTex(make())));
-    return t;
-  }
-  spriteMat(key: string, make: () => HTMLCanvasElement): THREE.SpriteMaterial {
-    const k = `sp${key}`;
-    let m = this.mat.get(k) as THREE.SpriteMaterial | undefined;
-    if (!m) this.mat.set(k, (m = new THREE.SpriteMaterial({ map: this.texture(key, make), depthTest: false, transparent: true })));
-    return m;
-  }
-  topMat(key: string, make: () => HTMLCanvasElement) {
-    const k = `tm${key}`;
-    let m = this.mat.get(k);
-    if (!m) this.mat.set(k, (m = new THREE.MeshStandardMaterial({ map: this.texture(key, make), roughness: 0.9 })));
-    return m;
-  }
-  dispose() {
-    this.geo.forEach((g) => g.dispose());
-    this.mat.forEach((m) => m.dispose());
-    this.tex.forEach((t) => t.dispose());
-    this.geo.clear();
-    this.mat.clear();
-    this.tex.clear();
-  }
+function spriteFrom(cache: Cache, key: string, make: () => HTMLCanvasElement): THREE.Sprite {
+  const mat = cache.m(`sprite${key}`, () => {
+    const t = new THREE.CanvasTexture(make());
+    t.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true });
+  });
+  const s = new THREE.Sprite(mat);
+  s.raycast = () => undefined;
+  return s;
 }
 
 interface Three {
@@ -257,28 +156,32 @@ interface Three {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
-  rig: THREE.Group;
-  body: THREE.Group;
-  cargo: THREE.Group;
-  dock: THREE.Group;
-  wheels: THREE.Group;
+  cache: Cache;
+  truck: TruckModel;
+  dock: DockModel;
+  yard: YardModel;
+  /** Kollin på kajen (världskoordinater) och under förflyttning */
+  world: THREE.Group;
+  pallets: Map<string, THREE.Group>;
+  keys: Map<string, string>;
   labels: THREE.Group;
   marker: THREE.Group;
   zones: THREE.Group;
+  path: THREE.Group;
+  ghost: THREE.Group;
   info: THREE.Group;
-  ghost: THREE.Mesh;
-  cache: Cache;
   render: () => void;
   kick: () => void;
   anim: {
     sagF: number;
     sagR: number;
-    pitch: number;
     tSagF: number;
     tSagR: number;
-    tPitch: number;
-    cam: { p0: THREE.Vector3; p1: THREE.Vector3; t0v: THREE.Vector3; t1v: THREE.Vector3; start: number; dur: number } | null;
-    drive: { start: number } | null;
+    dip: number;
+    cam: { p0: THREE.Vector3; p1: THREE.Vector3; t0: THREE.Vector3; t1: THREE.Vector3; start: number; dur: number } | null;
+    moves: Anim[];
+    seq: null | { start: number; stops: { x: number; label: string; kg: number }[]; gross: number | null; shown: number; done: boolean; lastT: number; x: number };
+    last: number;
   };
 }
 
@@ -288,53 +191,35 @@ export default function Scene3D(props: Scene3DProps) {
   const [view, setView] = useState<View>('snett');
   const [webglError, setWebglError] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
-  const [zoneText, setZoneText] = useState<string | null>(null);
+  const [tip, setTip] = useState<{ text: string; bad: boolean } | null>(null);
 
   const three = useRef<Three | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
-  const dragRef = useRef<DragState | null>(null);
+  const dragRef = useRef<Drag | null>(null);
   const lastTap = useRef<{ id: string; t: number } | null>(null);
+  const committed = useRef(new Map<string, { loaded: boolean; u: number; v: number; rotated: boolean }>());
+  const lastRear = useRef<number | null>(null);
 
-  const cs = vehicle.cargoSpace;
-  const W = cs.width_mm / 1000;
-  const L = cs.length_mm / 1000;
-  const front = cs.front_mm / 1000;
-  const floorY = cs.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : cs.floorHeight_mm / 1000;
-  const rearEnd = Math.max(front + L, ((vehicle.axles.at(-1)?.position_mm ?? 0) + (vehicle.rearOverhang_mm ?? 0)) / 1000);
-  /** Kajkanten (kajen är lika hög som flakgolvet, så pallar flyttas vågrätt) */
-  const dockZ0 = W / 2 + 0.4;
-  const cx = (rearEnd - 1.45) / 2;
+  const geo = truckGeometry(vehicle);
+  const { W, L, front, floorY, rearEnd } = geo;
 
-  const dockLayout = (list: CargoItem[]) => {
-    const out: { item: CargoItem; cx: number; cz: number; lu: number; lv: number }[] = [];
-    let x = front;
-    let z = dockZ0 + 0.45;
-    let rowD = 0;
-    for (const it of list) {
-      const f = footprint({ ...it, u: 0, v: 0 });
-      const lu = f.u1 - f.u0;
-      const lv = f.v1 - f.v0;
-      if (x + lu > front + L + 0.01 && x > front) {
-        x = front;
-        z += rowD + 0.3;
-        rowD = 0;
-      }
-      out.push({ item: it, cx: x + lu / 2, cz: z + lv / 2, lu, lv });
-      x += lu + 0.25;
-      rowD = Math.max(rowD, lv);
-    }
-    return out;
+  /** Lokal position i lastbilskroppen för ett lastat kolli (fotavtryckets mitt på golvet). */
+  const localOf = (it: CargoItem, u = it.u, v = it.v) => {
+    const f = footprint({ ...it, u, v });
+    return new THREE.Vector3(front + (f.u0 + f.u1) / 2, floorY + it.w, W / 2 - (f.v0 + f.v1) / 2);
   };
 
-  const camPose = (v: View): { pos: THREE.Vector3; target: THREE.Vector3 } => {
-    const p: Record<View, [number, number, number]> = {
-      snett: [cx + 10, 11, 15.5],
-      sida: [cx, 4.5, 18],
-      bak: [rearEnd + 14, 6.5, 6],
-      ovan: [cx, 19, 3.6],
+  const camPose = (v: View, dockX0: number) => {
+    const cx = (front + dockX0 + 6) / 2;
+    const p: Record<View, [number, number, number, number, number, number]> = {
+      snett: [cx - 7, 13.5, 21, cx - 0.5, floorY, 0.6],
+      last: [dockX0 + 9.5, floorY + 3.4, -0.4, front + 2.5, floorY + 0.5, 0],
+      sida: [cx, 4.5, 20, cx, floorY + 0.5, 0],
+      ovan: [cx, 24, 0.01, cx, floorY, 0],
     };
-    return { pos: new THREE.Vector3(...p[v]), target: new THREE.Vector3(v === 'ovan' ? cx : cx + 0.6, floorY, v === 'ovan' ? 2.6 : 1.6) };
+    const q = p[v];
+    return { pos: new THREE.Vector3(q[0], q[1], q[2]), target: new THREE.Vector3(q[3], q[4], q[5]) };
   };
 
   // ---------- Init (en gång per fordon) ----------
@@ -351,203 +236,236 @@ export default function Scene3D(props: Scene3DProps) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
-    renderer.setClearColor(0x0b0f14);
+    renderer.toneMappingExposure = 0.95;
     mount.appendChild(renderer.domElement);
     Object.assign(renderer.domElement.style, { touchAction: 'none', display: 'block', width: '100%', height: '100%' });
 
     const cache = new Cache();
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b1119);
-    scene.fog = new THREE.Fog(0x0b1119, 30, 75);
-    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 220);
+    scene.background = skyTexture();
+    scene.fog = new THREE.Fog(0xc9d2d8, 70, 190);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.45;
+    pmrem.dispose();
+
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = false;
-    controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minDistance = 4;
-    controls.maxDistance = 45;
+    controls.maxPolarAngle = Math.PI / 2 - 0.03;
+    controls.minDistance = 3;
+    controls.maxDistance = 55;
     controls.screenSpacePanning = false;
 
-    // Ljus: himmel + sol + kajbelysning
-    scene.add(new THREE.HemisphereLight(0xc6d8ff, 0x20262e, 0.85));
-    const sun = new THREE.DirectionalLight(0xfff4e0, 1.6);
-    sun.position.set(cx - 8, 16, -10);
+    // Ljus: dagsljus + kajens belysning + skåpets innerbelysning
+    scene.add(new THREE.HemisphereLight(0xdbe8f5, 0x3a3f45, 0.65));
+    const sun = new THREE.DirectionalLight(0xfff1dc, 2.3);
+    sun.position.set(rearEnd - 18, 34, 22);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.bias = -0.0004;
-    Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 60 });
-    sun.target.position.set(cx, 0, 2);
+    sun.shadow.bias = -0.0003;
+    sun.shadow.normalBias = 0.02;
+    Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 22, bottom: -22, near: 1, far: 90 });
+    sun.target.position.set(rearEnd - 2, 0, 0);
     scene.add(sun, sun.target);
-    for (const lx of [front + L * 0.25, front + L * 0.75]) {
-      const lamp = new THREE.PointLight(0xffe2b0, 18, 14, 1.6);
-      lamp.position.set(lx, floorY + 4.2, dockZ0 + 2.5);
-      scene.add(lamp);
-    }
 
-    // Mark, kaj och lagerbyggnad
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(140, 140), cache.std(COL.asphalt, { roughness: 1 }));
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    scene.add(ground);
-    const lineMat = cache.std(0xb8c2cc, { roughness: 1 });
-    for (const z of [-W / 2 - 1.3, -W / 2 - 4.8]) {
-      const ln = new THREE.Mesh(new THREE.PlaneGeometry(26, 0.12), lineMat);
-      ln.rotation.x = -Math.PI / 2;
-      ln.position.set(cx + 4, 0.004, z);
-      scene.add(ln);
+    const truck = buildTruck(vehicle, geo, cache);
+    scene.add(truck.rig);
+    setDoors(truck, 1);
+    for (const x of [front + L * 0.3, front + L * 0.75]) {
+      const lamp = new THREE.PointLight(0xfff4e0, 6, 6, 1.5);
+      lamp.position.set(x, geo.boxTop - 0.35, 0);
+      truck.body.add(lamp);
     }
-    const dockLen = L + 4;
-    const dockDepth = 7.5;
-    const dockPad = new THREE.Mesh(cache.box(dockLen, floorY, dockDepth), cache.std(COL.concrete, { roughness: 0.95 }));
-    dockPad.position.set(front + L / 2, floorY / 2, dockZ0 + dockDepth / 2);
-    dockPad.receiveShadow = true;
-    dockPad.castShadow = true;
-    scene.add(dockPad);
-    const edge = new THREE.Mesh(cache.box(dockLen, 0.12, 0.14), cache.std(0xd29922, { roughness: 0.6 }));
-    edge.position.set(front + L / 2, floorY - 0.06, dockZ0 + 0.07);
-    scene.add(edge);
-    for (let k = 0; k < 6; k++) {
-      const bumper = new THREE.Mesh(cache.box(0.25, 0.35, 0.12), cache.std(0x111111, { roughness: 1 }));
-      bumper.position.set(front + 0.4 + (k * (L - 0.8)) / 5, floorY - 0.4, dockZ0 - 0.06);
-      scene.add(bumper);
+    const dock = buildDock(geo, cache);
+    scene.add(dock.group);
+    for (const x of [dock.x0 + 2.5, dock.x0 + 7]) {
+      const l = new THREE.PointLight(0xf0f6ff, 14, 16, 1.4);
+      l.position.set(x, floorY + 4.2, 1);
+      scene.add(l);
     }
-    // Ramp till kajen (bryggplåtar) i flakets höjd
-    for (const lx of [front + L * 0.3, front + L * 0.7]) {
-      const plate = new THREE.Mesh(cache.box(2.0, 0.03, dockZ0 - W / 2 + 0.05), cache.std(0x5c6670, { metalness: 0.5, roughness: 0.5 }));
-      plate.position.set(lx, floorY - 0.01, (W / 2 + dockZ0) / 2);
-      plate.receiveShadow = true;
-      scene.add(plate);
-    }
-    // Lagerbyggnad som fond på andra sidan lastbilen (kameran står på kajsidan)
-    const backZ = -W / 2 - 9;
-    const wall = new THREE.Mesh(cache.box(dockLen + 16, 8, 0.5), cache.std(COL.wall, { roughness: 0.9 }));
-    wall.position.set(front + L / 2, 4, backZ);
-    wall.receiveShadow = true;
-    scene.add(wall);
-    const roofEdge = new THREE.Mesh(cache.box(dockLen + 16, 0.4, 0.8), cache.std(0x1a2129));
-    roofEdge.position.set(front + L / 2, 8.1, backZ + 0.2);
-    scene.add(roofEdge);
-    for (const lx of [front - 3, front + L / 2, front + L + 3]) {
-      const door = new THREE.Mesh(cache.box(3.6, 4.2, 0.08), cache.std(0x3b4756, { metalness: 0.3, roughness: 0.6 }));
-      door.position.set(lx, 2.1, backZ + 0.3);
-      scene.add(door);
-      const lampBox = new THREE.Mesh(cache.box(0.7, 0.14, 0.3), cache.std(0xffe2b0, { emissive: 0xffd28a, emissiveIntensity: 1.5 }));
-      lampBox.position.set(lx, 4.8, backZ + 0.4);
-      scene.add(lampBox);
-    }
-    // ---------- Lastbil (originalmodell, ingen förlaga) ----------
-    const rig = new THREE.Group();
-    scene.add(rig);
-    const body = new THREE.Group();
-    rig.add(body);
-    const add = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, shadow = true) => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      m.castShadow = shadow;
-      m.receiveShadow = shadow;
-      parent.add(m);
-      return m;
+    const yard = buildYard(geo, cache, asphaltTexture());
+    scene.add(yard.group);
+    const setDisplay = (lines: { text: string; color?: string; size?: number }[]) => {
+      const old = yard.display.map;
+      const t = new THREE.CanvasTexture(ledCanvas(lines));
+      t.colorSpace = THREE.SRGBColorSpace;
+      yard.display.map = t;
+      yard.display.needsUpdate = true;
+      old?.dispose();
     };
-    const cabX0 = -1.45;
-    const cabLen = Math.max(1.9, front - 0.25 - cabX0);
-    const cabMat = cache.std(COL.cab, { roughness: 0.45, metalness: 0.25 });
-    const darkMat = cache.std(COL.cabDark, { roughness: 0.7 });
-    const glassMat = cache.std(0x2c5d8a, { roughness: 0.08, metalness: 0.6 });
-    add(body, cache.box(cabLen, 2.35, 2.45), cabMat, cabX0 + cabLen / 2, 1.0 + 1.175, 0);
-    add(body, cache.box(cabLen - 0.25, 0.55, 2.3), cabMat, cabX0 + 0.25 + (cabLen - 0.25) / 2, 3.35 + 0.275 - 0.03, 0);
-    add(body, cache.box(0.05, 1.0, 2.15), glassMat, cabX0 - 0.01, 2.75, 0, false);
-    for (const s of [-1, 1]) add(body, cache.box(0.85, 0.75, 0.04), glassMat, cabX0 + 0.55, 2.8, s * 1.235, false);
-    add(body, cache.box(0.06, 0.8, 2.0), darkMat, cabX0 - 0.02, 1.65, 0);
-    add(body, cache.box(0.25, 0.32, 2.5), darkMat, cabX0 - 0.05, 0.85, 0);
-    for (const s of [-1, 1]) {
-      add(body, cache.box(0.05, 0.16, 0.42), cache.std(0xfff7e0, { emissive: 0xfff2c8, emissiveIntensity: 1.2 }), cabX0 - 0.09, 0.98, s * 0.95, false);
-      add(body, cache.box(0.3, 0.55, 0.05), darkMat, cabX0 + 0.2, 2.55, s * 1.42, false);
-      add(body, cache.box(0.55, 0.12, 0.35), darkMat, cabX0 + 0.55, 0.55, s * 1.1);
-    }
-    const frame = add(body, cache.box(rearEnd + 1.2, 0.28, 0.95), cache.std(COL.frame), (rearEnd - 1.2) / 2, floorY - 0.24, 0);
-    frame.receiveShadow = false;
-    add(body, new THREE.CylinderGeometry(0.28, 0.28, 1.1, 20).rotateZ(Math.PI / 2), cache.std(0x9aa5b1, { metalness: 0.7, roughness: 0.35 }), front + 0.9, 0.75, -0.75);
-    add(body, cache.box(L, 0.08, W), cache.std(0x4a3b2c, { roughness: 0.9 }), front + L / 2, floorY - 0.04, 0);
-    add(body, cache.box(0.06, 2.4, W), cache.std(0x3c4d60, { roughness: 0.6, metalness: 0.2 }), front - 0.03, floorY + 1.2, 0);
-    for (const s of [-1, 1])
-      for (const ex of [front, front + L]) add(body, cache.box(0.08, 2.5, 0.08), cache.std(0x6b7a8a, { metalness: 0.4 }), ex, floorY + 1.25, s * (W / 2 + 0.02));
-    const shell = new THREE.Mesh(
-      cache.box(L, 2.5, W + 0.04),
-      new THREE.MeshStandardMaterial({ color: 0x8fb3d9, transparent: true, opacity: 0.06, depthWrite: false, side: THREE.DoubleSide }),
-    );
-    shell.position.set(front + L / 2, floorY + 1.25, 0);
-    shell.raycast = () => undefined;
-    body.add(shell);
-    const shellEdges = new THREE.LineSegments(new THREE.EdgesGeometry(shell.geometry), cache.line(0x3d7fd6));
-    shellEdges.position.copy(shell.position);
-    body.add(shellEdges);
-    // Stänkskärmar över bakaxlarna
-    for (const a of vehicle.axles.slice(1))
-      for (const s of [-1, 1]) add(body, cache.box(1.2, 0.05, 0.62), darkMat, a.position_mm / 1000, R_WHEEL * 2 + 0.2, s * ((a.trackWidth_mm ?? 2000) / 2000));
+    setDisplay([{ text: 'AXELVÅG', size: 64 }, { text: 'KÖR UPP', color: '#6be36b', size: 52 }, { text: 'EN AXEL I TAGET', color: '#6be36b', size: 36 }]);
 
-    const cargo = new THREE.Group();
-    body.add(cargo);
-    const marker = new THREE.Group();
-    body.add(marker);
-    const zones = new THREE.Group();
-    body.add(zones);
-    const wheels = new THREE.Group();
-    rig.add(wheels);
+    const world = new THREE.Group();
+    scene.add(world);
     const labels = new THREE.Group();
-    rig.add(labels);
-    const dock = new THREE.Group();
-    scene.add(dock);
+    truck.rig.add(labels);
+    const marker = new THREE.Group();
+    truck.body.add(marker);
+    const zones = new THREE.Group();
+    truck.body.add(zones);
+    const path = new THREE.Group();
+    truck.body.add(path);
+    const ghost = new THREE.Group();
+    truck.body.add(ghost);
     const info = new THREE.Group();
     scene.add(info);
 
-    const ghost = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: COL.sel, transparent: true, opacity: 0.55 }));
-    ghost.visible = false;
-    scene.add(ghost);
-
-    const render = () => renderer.render(scene, camera);
-    const anim: Three['anim'] = { sagF: 0, sagR: 0, pitch: 0, tSagF: 0, tSagR: 0, tPitch: 0, cam: null, drive: null };
+    const render = () => {
+      updateCutaway(truck.panels, camera, truck.rig.position.x);
+      updateCutaway(dock.panels, camera, 0);
+      renderer.render(scene, camera);
+    };
+    const anim: Three['anim'] = { sagF: 0, sagR: 0, tSagF: 0, tSagR: 0, dip: 0, cam: null, moves: [], seq: null, last: performance.now() };
     let raf = 0;
     const tick = (now: number) => {
       raf = 0;
+      const dt = Math.min(0.1, (now - anim.last) / 1000);
+      anim.last = now;
       let active = false;
-      // Fjädring
-      const k = 0.2;
+      // Fjädring: fram följer lasten, bak nivåregleras (luftfjädring) efter en kort dykning
+      anim.dip *= Math.exp(-dt / 0.7);
+      if (Math.abs(anim.dip) > 1e-4) active = true;
+      else anim.dip = 0;
       for (const key of ['sagF', 'sagR'] as const) {
-        const tk = key === 'sagF' ? 'tSagF' : 'tSagR';
-        const d = anim[tk] - anim[key];
+        const target = key === 'sagF' ? anim.tSagF : anim.tSagR + anim.dip;
+        const d = target - anim[key];
         if (Math.abs(d) > 1e-4) {
-          anim[key] += d * k;
+          anim[key] += d * Math.min(1, dt * 9);
           active = true;
-        } else anim[key] = anim[tk];
+        } else anim[key] = target;
       }
       const xRear = (propsRef.current.vehicle.axles.at(-1)!.position_mm || 1) / 1000;
-      body.position.y = -anim.sagF;
-      body.rotation.z = -Math.atan((anim.sagR - anim.sagF) / xRear);
+      truck.body.position.y = -anim.sagF;
+      truck.body.rotation.z = -Math.atan((anim.sagR - anim.sagF) / xRear);
       // Kamera
       if (anim.cam) {
         const t = Math.min(1, (now - anim.cam.start) / anim.cam.dur);
         const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
         camera.position.lerpVectors(anim.cam.p0, anim.cam.p1, e);
-        controls.target.lerpVectors(anim.cam.t0v, anim.cam.t1v, e);
+        controls.target.lerpVectors(anim.cam.t0, anim.cam.t1, e);
         controls.update();
         if (t >= 1) anim.cam = null;
         else active = true;
       }
-      // Avfärd
-      if (anim.drive) {
-        const t = (now - anim.drive.start) / 1000;
-        rig.position.x = -0.5 * 2.6 * t * t;
-        if (t < 3.2) active = true;
-        else {
-          anim.drive = null;
-          propsRef.current.onDepartDone?.();
+      // Pallyftar
+      for (const m of [...anim.moves]) {
+        const pal = three.current?.pallets.get(m.id);
+        const dist = ((now - m.start) / 1000) * m.speed;
+        const done = dist >= m.total || !pal;
+        if (pal) {
+          let d = Math.min(dist, m.total);
+          let k = 0;
+          while (k < m.lens.length - 1 && d > m.lens[k]!) d -= m.lens[k++]!;
+          const a = m.path[k]!;
+          const b = m.path[k + 1]!;
+          const f = m.lens[k]! > 0 ? Math.min(1, d / m.lens[k]!) : 1;
+          const p = a.clone().lerp(b, f);
+          p.y += 0.03;
+          pal.position.copy(p);
+          pal.rotation.y = m.rot0 + (m.rot1 - m.rot0) * Math.min(1, dist / m.total);
+          m.jack.position.set(p.x + 0.62, a.y + (b.y - a.y) * f, p.z);
         }
+        if (done) {
+          anim.moves = anim.moves.filter((x) => x !== m);
+          world.remove(m.jack);
+          if (pal) {
+            if (m.toTruck) {
+              truck.body.add(pal);
+              pal.position.copy(m.local);
+            } else {
+              world.add(pal);
+              pal.position.copy(m.local);
+            }
+            pal.rotation.y = m.rot1;
+            sfx.place();
+          }
+        } else active = true;
+      }
+      // Avfärd och vägning
+      if (anim.seq && !anim.seq.done) {
+        active = runSequence(now) || active;
       }
       render();
       if (active) raf = requestAnimationFrame(tick);
     };
     const kick = () => {
-      if (!raf) raf = requestAnimationFrame(tick);
+      if (!raf) {
+        anim.last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+
+    /** Avfärd: dörrar stängs (0–0,9 s), körning till vågen, stopp vid varje axel (1,1 s). Returnerar om aktiv. */
+    const runSequence = (now: number): boolean => {
+      const s = anim.seq!;
+      const t = (now - s.start) / 1000;
+      const doorF = Math.max(0, 1 - t / 0.9);
+      setDoors(truck, doorF);
+      dock.lip.rotation.z = -Math.min(1, t / 0.9) * (Math.PI / 2);
+      if (t < 1.0) return true;
+      const dt = Math.min(0.1, (now - s.lastT) / 1000);
+      s.lastT = now;
+      if (s.stops.length === 0) {
+        s.x -= dt * 7;
+        truck.rig.position.x = s.x;
+        spinWheels(-s.x);
+        if (s.x < -40) {
+          s.done = true;
+          propsRef.current.onDepartDone?.();
+          return false;
+        }
+        return true;
+      }
+      const next = s.stops[s.shown];
+      if (!next) {
+        // Alla axlar vägda – visa brutto en stund
+        if (now - s.start > 1000 * (s as unknown as { endAt?: number }).endAt!) {
+          s.done = true;
+          propsRef.current.onDepartDone?.();
+          return false;
+        }
+        return true;
+      }
+      const target = next.x;
+      const remaining = s.x - target;
+      if (remaining > 0.005) {
+        // Upp i fart, bromsa in mot vågen (minst 1,5 m/s så att sista biten inte kryper)
+        const v = Math.min(7, Math.max(1.5, remaining * 2.4));
+        s.x = Math.max(target, s.x - v * dt);
+        truck.rig.position.x = s.x;
+        spinWheels(-s.x);
+        (s as unknown as { arrived?: number }).arrived = undefined;
+        return true;
+      }
+      const st = s as unknown as { arrived?: number; endAt?: number };
+      if (st.arrived === undefined) {
+        st.arrived = now;
+        setDisplay([
+          { text: 'AXELVÅG', size: 44 },
+          { text: next.label, color: '#ffb23a', size: 50 },
+          { text: `${Math.round(next.kg).toLocaleString('sv-SE')} kg`, size: 76 },
+        ]);
+        sfx.beep();
+      }
+      if (now - st.arrived > 1100) {
+        s.shown++;
+        st.arrived = undefined;
+        if (s.shown >= s.stops.length) {
+          if (s.gross !== null)
+            setDisplay([
+              { text: 'BRUTTO', size: 48 },
+              { text: `${Math.round(s.gross).toLocaleString('sv-SE')} kg`, size: 76 },
+              { text: 'VÄGNING KLAR', color: '#6be36b', size: 38 },
+            ]);
+          st.endAt = (now - s.start) / 1000 + 1.4;
+        }
+      }
+      return true;
+    };
+    const spinWheels = (dist: number) => {
+      for (const a of truck.axles) for (const sp of a.spinners) sp.rotation.z = dist / a.R;
     };
 
     const resize = () => {
@@ -562,14 +480,14 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, controls, rig, body, cargo, dock, wheels, labels, marker, zones, info, ghost, cache, render, kick, anim };
-    const start = camPose('snett');
+    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, render, kick, anim };
+    const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
     controls.update();
     resize();
 
-    // ---------- Pekare: välj, lyft och placera ----------
+    // ---------- Pekare ----------
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(floorY + 0.4));
@@ -582,8 +500,9 @@ export default function Scene3D(props: Scene3DProps) {
       const p = new THREE.Vector3();
       return raycaster.ray.intersectPlane(plane, p) ? p : null;
     };
-    const pick = () => {
-      const hits = raycaster.intersectObjects([...cargo.children, ...dock.children], true);
+    const pick = (): THREE.Object3D | null => {
+      const t = three.current!;
+      const hits = raycaster.intersectObjects([...t.pallets.values()], true);
       for (const h of hits) {
         let o: THREE.Object3D | null = h.object;
         while (o && !o.userData.itemId) o = o.parent;
@@ -591,83 +510,146 @@ export default function Scene3D(props: Scene3DProps) {
       }
       return null;
     };
+    const space = () => cargoSpaceOf(propsRef.current.vehicle);
 
     const showZones = (item: CargoItem, cap: CapacityResult) => {
       zones.clear();
       const step = cap.points.length > 1 ? cap.points[1]!.u - cap.points[0]!.u : 0.1;
-      const okMat = cache.basic(COL.good, { transparent: true, opacity: 0.32, depthWrite: false });
-      const badMat = cache.basic(COL.bad, { transparent: true, opacity: 0.26, depthWrite: false });
-      const unkMat = cache.basic(0xa371f7, { transparent: true, opacity: 0.26, depthWrite: false });
+      const ok = cache.basic(COL.good, { transparent: true, opacity: 0.3, depthWrite: false });
+      const bad = cache.basic(COL.bad, { transparent: true, opacity: 0.24, depthWrite: false });
+      const unk = cache.basic(0xa371f7, { transparent: true, opacity: 0.24, depthWrite: false });
       const unknown = !cap.baseAllowed && cap.baseProblems.some((p) => p.includes('kan inte fastställas'));
       for (const pnt of cap.points) {
-        const ok = cap.baseAllowed && pnt.kg >= item.mass;
-        const seg = new THREE.Mesh(cache.plane(step, W), ok ? okMat : unknown ? unkMat : badMat);
+        const good = cap.baseAllowed && pnt.kg >= item.mass;
+        const seg = new THREE.Mesh(cache.plane(step, W), good ? ok : unknown ? unk : bad);
         seg.rotation.x = -Math.PI / 2;
         seg.position.set(front + Math.min(L - step / 2, Math.max(step / 2, pnt.u)), floorY + 0.006, 0);
         seg.raycast = () => undefined;
         zones.add(seg);
       }
-      const okCount = cap.points.filter((p) => cap.baseAllowed && p.kg >= item.mass).length;
-      setZoneText(
-        !cap.baseAllowed
-          ? unknown
-            ? 'Lagligheten kan inte fastställas redan utan pallen.'
-            : 'Lasten är redan över en gräns – ingen plats klarar ytterligare vikt.'
-          : okCount === 0
-            ? `Ingen position klarar ${fmtKg(item.mass)} till.`
-            : `Grönt golv: här kan pallens mitt stå utan att någon gräns överskrids (${fmtKg(item.mass)}).`,
-      );
     };
-    const hideZones = () => {
+
+    /** Rita korridoren från öppningen till målet och markera hinder. */
+    const showPath = (item: CargoItem, u: number, v: number, side: AccessSide | null, blockers: CargoItem[], fits: boolean) => {
+      path.clear();
+      const sides = propsRef.current.access;
+      if (!sides) return;
+      const f = footprint({ ...item, u, v });
+      const s = side ?? sides[0] ?? 'rear';
+      const c = corridor(f, s, space());
+      const ok = fits && blockers.length === 0;
+      const mat = cache.basic(ok ? 0x58a6ff : COL.bad, { transparent: true, opacity: 0.9, depthWrite: false });
+      const fill = cache.basic(ok ? 0x58a6ff : COL.bad, { transparent: true, opacity: 0.12, depthWrite: false });
+      const len = c.u1 - c.u0;
+      const wid = c.v1 - c.v0;
+      const cxl = front + (c.u0 + c.u1) / 2;
+      const czl = W / 2 - (c.v0 + c.v1) / 2;
+      const floorFill = new THREE.Mesh(cache.plane(len, wid), fill);
+      floorFill.rotation.x = -Math.PI / 2;
+      floorFill.position.set(cxl, floorY + 0.012, czl);
+      path.add(floorFill);
+      const lines: [number, number, number, number][] =
+        s === 'rear'
+          ? [
+              [cxl, len, W / 2 - c.v0, 0.03],
+              [cxl, len, W / 2 - c.v1, 0.03],
+            ]
+          : [
+              [front + c.u0, 0.03, czl, wid],
+              [front + c.u1, 0.03, czl, wid],
+            ];
+      for (const [x, lx, z, lz] of lines) {
+        const b = new THREE.Mesh(cache.box(lx, 0.02, lz), mat);
+        b.position.set(x, floorY + 0.015, z);
+        path.add(b);
+      }
+      for (const o of path.children) o.raycast = () => undefined;
+      // Hinder markeras
+      const t = three.current!;
+      for (const [id, g] of t.pallets) setOutline(g, blockers.some((b) => b.id === id) ? COL.bad : null);
+    };
+
+    const clearDragVisuals = () => {
       zones.clear();
-      setZoneText(null);
+      path.clear();
+      ghost.clear();
+      const t = three.current;
+      if (t) for (const g of t.pallets.values()) setOutline(g, null);
+      setTip(null);
     };
 
     const onDown = (e: PointerEvent) => {
+      const P = propsRef.current;
+      if (P.depart) {
+        if (anim.seq && !anim.seq.done) finishSequence();
+        return;
+      }
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       pointer(e);
       const obj = pick();
-      const P = propsRef.current;
-      if (P.departing) return;
       if (!obj) {
         lastTap.current = null;
         return;
       }
       const id = obj.userData.itemId as string;
-      const fromDock = !!obj.userData.dock;
       const it = P.items.find((i) => i.id === id);
       if (!it) return;
+      // Pågående pallyftsanimation för kollit avslutas direkt
+      const mv = anim.moves.find((m) => m.id === id);
+      if (mv) mv.start = -1e9;
       P.onSelect(id);
       const now = performance.now();
-      if (!fromDock && lastTap.current?.id === id && now - lastTap.current.t < DOUBLE_TAP_MS) {
+      if (it.loaded && lastTap.current?.id === id && now - lastTap.current.t < DOUBLE_TAP_MS) {
         lastTap.current = null;
         if (!it.fixed) P.onRotate(id);
         return;
       }
       lastTap.current = { id, t: now };
       if (it.fixed) return;
+      if (it.loaded && P.access) {
+        const r = canTakeOut(it, P.items, space(), P.access);
+        if (!r.ok) {
+          P.onBlocked?.(`${it.name} kan inte tas ut – ${r.blockedBy.slice(0, 3).map((b) => b.name).join(', ')} står i vägen. Flytta det godset först.`);
+          return;
+        }
+      }
       const p = hitPlane();
       if (!p) return;
       controls.enabled = false;
       renderer.domElement.setPointerCapture(e.pointerId);
       renderer.domElement.style.cursor = 'grabbing';
-      const wp = new THREE.Vector3();
-      obj.getWorldPosition(wp);
-      dragRef.current = { id, fromDock, ox: p.x - wp.x, oz: p.z - wp.z, moved: false, overFloor: !fromDock, overDock: fromDock, valid: true, u: null, v: null, touch: e.pointerType !== 'mouse' };
-      // Kapacitetszoner för just det här kollit (övriga lastade kollin oförändrade)
+      // Målmarkeringen följer pekaren (pallen står kvar tills pallyften hämtar den) – ingen greppförskjutning.
+      dragRef.current = {
+        id,
+        fromDock: !it.loaded,
+        ox: 0,
+        oz: 0,
+        moved: false,
+        overTruck: it.loaded,
+        overDock: !it.loaded,
+        fits: true,
+        reachable: true,
+        blockers: [],
+        u: null,
+        v: null,
+        touch: e.pointerType !== 'mouse',
+      };
+      setOutline(obj as THREE.Group, COL.path);
+      sfx.lift();
       try {
         const others = P.items.map((i) => (i.id === id ? { ...i, loaded: false } : i));
         showZones(it, capacityProfile(P.vehicle, others, { roadClass: P.roadClass, lifted: P.lifted }));
       } catch {
-        hideZones();
+        zones.clear();
       }
+      render();
     };
 
     const onMove = (e: PointerEvent) => {
       const d = dragRef.current;
       pointer(e);
       if (!d) {
-        if (e.pointerType === 'mouse') {
+        if (e.pointerType === 'mouse' && !propsRef.current.depart) {
           const o = pick();
           const id = (o?.userData.itemId as string | undefined) ?? null;
           renderer.domElement.style.cursor = id ? 'grab' : '';
@@ -686,16 +668,21 @@ export default function Scene3D(props: Scene3DProps) {
       const lv = f.v1 - f.v0;
       const gx = p.x - d.ox;
       const gz = p.z - d.oz;
-      const overDock = gz > W / 2 + 0.5;
-      const overFloor = !overDock && gx > front - 0.6 && gx < front + L + 0.6 && gz > -W / 2 - 0.6;
+      const t = three.current!;
+      const overDock = gx > t.dock.x0 + 0.5 && gx < t.dock.area.x1 && gz > t.dock.area.z0 && gz < t.dock.area.z1;
+      const overTruck = !overDock && gx > front - 0.6 && gx < rearEnd + 0.4 && Math.abs(gz) < W / 2 + 0.6;
       let u: number | null = null;
       let v: number | null = null;
-      let valid = false;
-      const space = cargoSpaceOf(P.vehicle);
-      if (overFloor) {
-        ({ u, v } = clampToSpace(it, snapCm(gx - front - lu / 2), snapCm(gz + W / 2 - lv / 2), space));
-        const us = [0, space.length - lu];
-        const vs = [0, space.width - lv];
+      let fits = false;
+      let reachable = false;
+      let blockers: CargoItem[] = [];
+      const sp = space();
+      ghost.clear();
+      if (overTruck) {
+        // mitt → hörn: u från framstammen, v från vänster vägg (z = B/2 − v)
+        ({ u, v } = clampToSpace(it, snapCm(gx - front - lu / 2), snapCm(W / 2 - gz - lv / 2), sp));
+        const us = [0, sp.length - lu];
+        const vs = [0, sp.width - lv];
         for (const o of P.items) {
           if (o.id === it.id || !o.loaded) continue;
           const g = footprint(o);
@@ -706,18 +693,54 @@ export default function Scene3D(props: Scene3DProps) {
         const near = (val: number, c: number[]) => c.reduce((b, x) => (Math.abs(x - val) < Math.abs(b - val) && Math.abs(x - val) < snap ? x : b), val);
         u = snapCm(near(u, us));
         v = snapCm(near(v, vs));
-        valid = canPlace({ ...it, loaded: true }, u, v, P.items, space);
-        P.onPreview(it.id, u, v);
-      } else P.onCancel();
-      dragRef.current = { ...d, moved: true, overDock, overFloor, valid, u, v };
-      const t = three.current!;
-      t.ghost.visible = !overFloor;
-      if (!overFloor) {
-        t.ghost.scale.set(lu, it.height, lv);
-        t.ghost.position.set(gx, floorY + 0.25 + it.height / 2, gz);
-        (t.ghost.material as THREE.MeshStandardMaterial).color.setHex(overDock && !d.fromDock ? COL.good : COL.sel);
+        fits = canPlace({ ...it, loaded: true }, u, v, P.items, sp);
+        let side: AccessSide | null = null;
+        if (P.access) {
+          const r = canReachPlace(it, u, v, P.items, sp, P.access);
+          reachable = r.ok;
+          side = r.side;
+          blockers = r.blockedBy;
+        } else reachable = true;
+        // Målmarkering
+        const okAll = fits && reachable;
+        const gm = cache.basic(okAll ? COL.good : COL.bad, { transparent: true, opacity: 0.28, depthWrite: false });
+        const box = new THREE.Mesh(cache.box(lu, it.height, lv), gm);
+        const lp = localOf(it, u, v);
+        box.position.set(lp.x, lp.y + it.height / 2, lp.z);
+        box.raycast = () => undefined;
+        const edges = new THREE.LineSegments(cache.edges(lu, it.height, lv), cache.line(okAll ? COL.good : COL.bad));
+        edges.position.copy(box.position);
+        edges.raycast = () => undefined;
+        ghost.add(box, edges);
+        showPath(it, u, v, side, blockers, fits);
+        if (okAll) P.onPreview(it.id, u, v);
+        else P.onCancel();
+        setTip(
+          !fits
+            ? { text: 'Krockar med en annan pall eller väggen.', bad: true }
+            : !reachable
+              ? { text: `Vägen in är blockerad av ${blockers.slice(0, 2).map((b) => b.name).join(', ')}${blockers.length > 2 ? ' m.fl.' : ''} – lasta framifrån och bakåt.`, bad: true }
+              : { text: 'Grönt golv: här kan pallens mitt stå utan att någon gräns överskrids. Blå korridor: pallyftens väg in.', bad: false },
+        );
+      } else {
+        path.clear();
+        for (const g of t.pallets.values()) if (g.userData.itemId !== it.id) setOutline(g, null);
+        P.onCancel();
+        if (overDock) {
+          const s = t.dock.slot(P.items.findIndex((x) => x.id === it.id));
+          const gm = cache.basic(COL.good, { transparent: true, opacity: 0.25, depthWrite: false });
+          const box = new THREE.Mesh(cache.box(lu, 0.05, lv), gm);
+          // Markeringen ligger i kroppens koordinater – räkna om från världen
+          const wpos = new THREE.Vector3(s.x, floorY + 0.03, s.z);
+          t.truck.body.worldToLocal(wpos);
+          box.position.copy(wpos);
+          box.raycast = () => undefined;
+          ghost.add(box);
+          setTip(d.fromDock ? null : { text: 'Släpp för att ställa tillbaka pallen på kajen.', bad: false });
+        } else setTip(null);
       }
-      t.render();
+      dragRef.current = { ...d, moved: true, overDock, overTruck, fits, reachable, blockers: blockers.map((b) => b.name), u, v };
+      render();
     };
 
     const onUp = () => {
@@ -725,46 +748,47 @@ export default function Scene3D(props: Scene3DProps) {
       dragRef.current = null;
       controls.enabled = true;
       renderer.domElement.style.cursor = '';
-      const t = three.current!;
-      t.ghost.visible = false;
-      hideZones();
       const P = propsRef.current;
+      clearDragVisuals();
       if (!d) return;
+      const t = three.current!;
+      const g = t.pallets.get(d.id);
+      if (g) setOutline(g, null);
       if (d.moved) {
         if (d.overDock) {
           if (!d.fromDock) P.onUnload(d.id);
           P.onCancel();
-        } else if (d.overFloor && d.valid && d.u !== null && d.v !== null) P.onCommit(d.id, d.u, d.v);
+        } else if (d.overTruck && d.fits && d.reachable && d.u !== null && d.v !== null) P.onCommit(d.id, d.u, d.v);
         else {
-          if (d.overFloor) P.onBlocked?.('Pallen får inte plats där – den krockar med en annan pall eller väggen.');
+          if (d.overTruck && !d.fits) P.onBlocked?.('Pallen får inte plats där – den krockar med en annan pall eller väggen.');
+          else if (d.overTruck && !d.reachable) P.onBlocked?.(`Pallyften kommer inte fram – ${d.blockers.slice(0, 2).join(', ')} står i vägen. Lasta framifrån och bakåt.`);
           P.onCancel();
         }
       } else P.onCancel();
-      t.render();
+      render();
     };
     const onLeave = () => setHoverId(null);
 
-    // Testkrok för automatiska gränssnittstester (endast med ?e2e i adressen): skärmposition för ett kolli.
-    if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('e2e')) {
-      (window as unknown as { __stls3d?: unknown }).__stls3d = {
-        screenOf: (id: string) => {
-          const o = [...cargo.children, ...dock.children].find((c) => c.userData.itemId === id);
-          if (!o) return null;
-          const wp = new THREE.Vector3();
-          o.getWorldPosition(wp);
-          wp.y += 0.6;
-          wp.project(camera);
-          const r = renderer.domElement.getBoundingClientRect();
-          return { x: r.left + ((wp.x + 1) / 2) * r.width, y: r.top + ((1 - wp.y) / 2) * r.height };
-        },
-        floorPoint: (u: number, v: number) => {
-          const wp = new THREE.Vector3(front + u, floorY + 0.4, v - W / 2);
-          wp.project(camera);
-          const r = renderer.domElement.getBoundingClientRect();
-          return { x: r.left + ((wp.x + 1) / 2) * r.width, y: r.top + ((1 - wp.y) / 2) * r.height };
-        },
-      };
-    }
+    const finishSequence = () => {
+      const s = anim.seq;
+      if (!s || s.done) return;
+      const lastStop = s.stops.at(-1);
+      s.x = lastStop ? lastStop.x : -40;
+      truck.rig.position.x = s.x;
+      setDoors(truck, 0);
+      dock.lip.rotation.z = -Math.PI / 2;
+      if (s.gross !== null)
+        setDisplay([
+          { text: 'BRUTTO', size: 48 },
+          { text: `${Math.round(s.gross).toLocaleString('sv-SE')} kg`, size: 76 },
+          { text: 'VÄGNING KLAR', color: '#6be36b', size: 38 },
+        ]);
+      s.done = true;
+      render();
+      propsRef.current.onDepartDone?.();
+    };
+    (three.current as Three & { finish?: () => void; setDisplay?: typeof setDisplay }).finish = finishSequence;
+    (three.current as Three & { setDisplay?: typeof setDisplay }).setDisplay = setDisplay;
 
     const el = renderer.domElement;
     el.addEventListener('pointerdown', onDown);
@@ -772,6 +796,27 @@ export default function Scene3D(props: Scene3DProps) {
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
     el.addEventListener('pointerleave', onLeave);
+
+    // Testkrok för automatiska gränssnittstester (endast med ?e2e i adressen).
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('e2e')) {
+      const project = (wp: THREE.Vector3) => {
+        wp.project(camera);
+        const r = renderer.domElement.getBoundingClientRect();
+        return { x: r.left + ((wp.x + 1) / 2) * r.width, y: r.top + ((1 - wp.y) / 2) * r.height };
+      };
+      (window as unknown as { __stls3d?: unknown }).__stls3d = {
+        screenOf: (id: string) => {
+          const o = three.current?.pallets.get(id);
+          if (!o) return null;
+          const wp = new THREE.Vector3();
+          o.getWorldPosition(wp);
+          wp.y += 0.6;
+          return project(wp);
+        },
+        floorPoint: (u: number, v: number) => project(truck.body.localToWorld(new THREE.Vector3(front + u, floorY + 0.4, W / 2 - v))),
+        busy: () => anim.moves.length > 0 || (anim.seq !== null && !anim.seq.done),
+      };
+    }
 
     return () => {
       ro.disconnect();
@@ -789,10 +834,12 @@ export default function Scene3D(props: Scene3DProps) {
         if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
         else mat?.dispose?.();
       });
+      envRT.dispose();
       cache.dispose();
       renderer.dispose();
       mount.removeChild(renderer.domElement);
       three.current = null;
+      committed.current = new Map();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vehicle.id, W, L, front, floorY, rearEnd]);
@@ -801,8 +848,8 @@ export default function Scene3D(props: Scene3DProps) {
     setView(v);
     const t = three.current;
     if (!t) return;
-    const pose = camPose(v);
-    t.anim.cam = { p0: t.camera.position.clone(), p1: pose.pos, t0v: t.controls.target.clone(), t1v: pose.target, start: performance.now(), dur: 550 };
+    const pose = camPose(v, t.dock.x0);
+    t.anim.cam = { p0: t.camera.position.clone(), p1: pose.pos, t0: t.controls.target.clone(), t1: pose.target, start: performance.now(), dur: 600 };
     t.kick();
   };
   const orbit = (deg: number) => {
@@ -810,26 +857,31 @@ export default function Scene3D(props: Scene3DProps) {
     if (!t) return;
     const off = t.camera.position.clone().sub(t.controls.target);
     off.applyAxisAngle(new THREE.Vector3(0, 1, 0), (deg * Math.PI) / 180);
-    t.anim.cam = { p0: t.camera.position.clone(), p1: t.controls.target.clone().add(off), t0v: t.controls.target.clone(), t1v: t.controls.target.clone(), start: performance.now(), dur: 220 };
+    t.anim.cam = { p0: t.camera.position.clone(), p1: t.controls.target.clone().add(off), t0: t.controls.target.clone(), t1: t.controls.target.clone(), start: performance.now(), dur: 220 };
     t.kick();
   };
   const zoom = (f: number) => {
     const t = three.current;
     if (!t) return;
     const off = t.camera.position.clone().sub(t.controls.target).multiplyScalar(f);
-    const len = Math.min(t.controls.maxDistance, Math.max(t.controls.minDistance, off.length()));
-    off.setLength(len);
-    t.anim.cam = { p0: t.camera.position.clone(), p1: t.controls.target.clone().add(off), t0v: t.controls.target.clone(), t1v: t.controls.target.clone(), start: performance.now(), dur: 200 };
+    off.setLength(Math.min(t.controls.maxDistance, Math.max(t.controls.minDistance, off.length())));
+    t.anim.cam = { p0: t.camera.position.clone(), p1: t.controls.target.clone().add(off), t0: t.controls.target.clone(), t1: t.controls.target.clone(), start: performance.now(), dur: 200 };
     t.kick();
   };
 
-  // ---------- Kamera med tangentbord: 1–4 vyer, Q/E rotera, +/− zooma ----------
+  // ---------- Tangentbord: 1–4 vyer, Q/E rotera, +/− zooma; under vägning hoppar Enter/Esc/Mellanslag till slutet ----------
   useEffect(() => {
-    if (!props.keysEnabled) return;
     const onKey = (e: KeyboardEvent) => {
       const tg = e.target;
       if (tg instanceof HTMLInputElement || tg instanceof HTMLSelectElement || tg instanceof HTMLTextAreaElement) return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = three.current as (Three & { finish?: () => void }) | null;
+      if (propsRef.current.depart && t?.anim.seq && !t.anim.seq.done && (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        t.finish?.();
+        return;
+      }
+      if (!propsRef.current.keysEnabled || e.ctrlKey || e.metaKey || e.altKey) return;
       const v = VIEWS.find((x) => x[2] === e.key);
       if (v) setCamera(v[0]);
       else if (e.key === 'q' || e.key === 'Q') orbit(15);
@@ -837,199 +889,237 @@ export default function Scene3D(props: Scene3DProps) {
       else if (e.key === '+' || e.key === '=') zoom(0.85);
       else if (e.key === '-') zoom(1 / 0.85);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.keysEnabled, vehicle.id]);
+  }, [vehicle.id]);
 
-  // ---------- Avfärd ----------
+  // ---------- Avfärd och vägning ----------
+  useEffect(() => {
+    const t = three.current as (Three & { setDisplay?: (l: { text: string; color?: string; size?: number }[]) => void }) | null;
+    if (!t) return;
+    const dep = props.depart;
+    if (dep) {
+      t.labels.visible = false;
+      t.info.clear();
+      const scaleX = t.yard.scaleX;
+      const stops = (dep.readings ?? [])
+        .filter((r) => !r.lifted)
+        .map((r) => ({ r, x: (vehicle.axles.find((a) => a.id === r.id)?.position_mm ?? 0) / 1000 }))
+        .sort((a, b) => a.x - b.x)
+        .map(({ r, x }) => ({ x: scaleX - x, label: r.id, kg: r.kg }));
+      t.anim.seq = { start: performance.now(), stops, gross: dep.gross, shown: 0, done: false, lastT: performance.now(), x: 0 };
+      t.setDisplay?.([{ text: 'AXELVÅG', size: 64 }, { text: 'KÖR UPP', color: '#6be36b', size: 52 }, { text: 'EN AXEL I TAGET', color: '#6be36b', size: 36 }]);
+      const p1 = new THREE.Vector3(scaleX - 1.5, 4.6, 14);
+      const tg = new THREE.Vector3(scaleX - 1.5, 1.7, 0);
+      t.anim.cam = { p0: t.camera.position.clone(), p1, t0: t.controls.target.clone(), t1: tg, start: performance.now() + 900, dur: 1600 };
+      sfx.air();
+      sfx.engine();
+      t.kick();
+    } else {
+      t.anim.seq = null;
+      t.labels.visible = true;
+      t.truck.rig.position.x = 0;
+      for (const a of t.truck.axles) for (const sp of a.spinners) sp.rotation.z = 0;
+      setDoors(t.truck, 1);
+      t.dock.lip.rotation.z = 0;
+      t.setDisplay?.([{ text: 'AXELVÅG', size: 64 }, { text: 'KÖR UPP', color: '#6be36b', size: 52 }, { text: 'EN AXEL I TAGET', color: '#6be36b', size: 36 }]);
+      setCamera('snett');
+      t.render();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.depart]);
+
+  // ---------- Pallar: skapa, flytta (med pallyft) och ta bort ----------
   useEffect(() => {
     const t = three.current;
     if (!t) return;
-    if (props.departing) {
-      t.anim.drive = { start: performance.now() };
-      t.kick();
-    } else {
-      t.anim.drive = null;
-      t.rig.position.x = 0;
-      t.render();
-    }
-  }, [props.departing]);
+    const prev = committed.current;
+    const changed = items.filter((it) => {
+      const p = prev.get(it.id);
+      return p && (p.loaded !== it.loaded || Math.abs(p.u - it.u) > 1e-6 || Math.abs(p.v - it.v) > 1e-6 || p.rotated !== it.rotated);
+    });
+    const animate = changed.length > 0 && changed.length <= 3;
+    const ids = new Set(items.map((i) => i.id));
+    for (const [id, g] of t.pallets)
+      if (!ids.has(id)) {
+        g.parent?.remove(g);
+        t.pallets.delete(id);
+        t.keys.delete(id);
+      }
+    items.forEach((it, idx) => {
+      let g = t.pallets.get(it.id);
+      const key = palletKey(it);
+      if (!g || t.keys.get(it.id) !== key) {
+        const parent = g?.parent ?? null;
+        const pos = g?.position.clone();
+        const rot = g?.rotation.y;
+        g?.parent?.remove(g);
+        g = buildPallet(it, t.cache);
+        g.userData.itemId = it.id;
+        const f = footprint({ ...it, u: 0, v: 0, rotated: false });
+        const outline = new THREE.LineSegments(t.cache.edges(f.u1 - f.u0 + 0.04, it.height + 0.04, f.v1 - f.v0 + 0.04), t.cache.line(0xffffff));
+        outline.position.y = it.height / 2;
+        outline.visible = false;
+        outline.raycast = () => undefined;
+        g.add(outline);
+        g.userData.outline = outline;
+        if (parent && pos) {
+          parent.add(g);
+          g.position.copy(pos);
+          g.rotation.y = rot ?? 0;
+        }
+        t.pallets.set(it.id, g);
+        t.keys.set(it.id, key);
+      }
+      const rot1 = it.rotated ? Math.PI / 2 : 0;
+      const toTruck = it.loaded;
+      const local = toTruck ? localOf(it) : t.dock.slot(idx);
+      const isChanged = changed.includes(it);
+      const moving = t.anim.moves.find((m) => m.id === it.id);
+      if (animate && isChanged && g.parent) {
+        // Från nuvarande världsläge till målet, via kajens ramp (pallyftens väg)
+        const from = new THREE.Vector3();
+        g.getWorldPosition(from);
+        const to = toTruck ? t.truck.body.localToWorld(local.clone()) : local.clone();
+        const rampX = t.dock.x0 + 1.6;
+        const wasIn = prev.get(it.id)!.loaded;
+        const pts = [from];
+        if (!wasIn && toTruck) pts.push(new THREE.Vector3(rampX, floorY, to.z));
+        else if (wasIn && !toTruck) pts.push(new THREE.Vector3(rampX, floorY, from.z));
+        else if (wasIn && toTruck && Math.abs(from.z - to.z) > 0.05) pts.push(new THREE.Vector3(Math.max(from.x, to.x), from.y, to.z));
+        pts.push(to);
+        const lens = pts.slice(1).map((p, k) => p.distanceTo(pts[k]!));
+        const total = lens.reduce((a, b) => a + b, 0);
+        if (moving) {
+          t.anim.moves = t.anim.moves.filter((m) => m !== moving);
+          t.world.remove(moving.jack);
+        }
+        if (total > 0.02) {
+          t.world.attach(g);
+          const jack = buildPalletJack(t.cache);
+          t.world.add(jack);
+          t.anim.moves.push({ id: it.id, path: pts, lens, total, speed: toTruck && wasIn ? 2.2 : 3.4, start: performance.now(), rot0: g.rotation.y, rot1, jack, toTruck, local });
+          return;
+        }
+      }
+      if (moving) return;
+      const parent = toTruck ? t.truck.body : t.world;
+      if (g.parent !== parent) parent.add(g);
+      g.position.copy(local);
+      g.rotation.y = rot1;
+    });
+    committed.current = new Map(items.map((i) => [i.id, { loaded: i.loaded, u: i.u, v: i.v, rotated: i.rotated }]));
+    t.kick();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, vehicle]);
 
-  // ---------- Synka kollin, hjul, sviktning och skyltar med data ----------
+  // ---------- Markeringar (vald / under muspekaren) ----------
+  useEffect(() => {
+    const t = three.current;
+    if (!t || dragRef.current) return;
+    for (const [id, g] of t.pallets) setOutline(g, id === selectedId ? 0xffffff : id === hoverId ? COL.sel : null);
+    t.render();
+  }, [selectedId, hoverId, items]);
+
+  // ---------- Axeltryck vid hjulen, sviktning, tyngdpunkt ----------
   useEffect(() => {
     const t = three.current;
     if (!t) return;
     const c = t.cache;
-    for (const g of [t.cargo, t.dock, t.wheels, t.labels, t.marker]) g.clear();
-
-    const bad = new Set(analysis.placement.flatMap((p) => [p.itemId, p.otherId ?? '']));
-    const drag = dragRef.current;
-
-    const palletMesh = (it: CargoItem, lu: number, lv: number, tint: number | null, sel: boolean) => {
-      const g = new THREE.Group();
-      g.userData.itemId = it.id;
-      const isPallet = it.kind !== 'colli' && it.kind !== 'custom';
-      const baseH = isPallet ? Math.min(PALLET_BASE, it.height * 0.4) : 0;
-      if (baseH > 0) {
-        const base = new THREE.Mesh(c.box(lu - 0.02, baseH, lv - 0.02), c.std(COL.palletWood));
-        base.position.y = baseH / 2;
-        base.castShadow = true;
-        base.receiveShadow = true;
-        g.add(base);
-      }
-      const gh = Math.max(0.05, it.height - baseH);
-      const gw = lu - (isPallet ? 0.06 : 0.02);
-      const gd = lv - (isPallet ? 0.06 : 0.02);
-      const color = tint ?? goodsColor(it).getHex();
-      const goods = new THREE.Mesh(c.box(gw, gh, gd), c.std(color, sel ? { emissive: 0x6a4a10, emissiveIntensity: 0.6 } : {}));
-      goods.position.y = baseH + gh / 2;
-      goods.castShadow = true;
-      goods.receiveShadow = true;
-      g.add(goods);
-      const edges = new THREE.LineSegments(c.edges(gw, gh, gd), c.line(sel ? 0xffffff : 0x4a3520));
-      edges.position.copy(goods.position);
-      edges.raycast = () => undefined;
-      g.add(edges);
-      const baseHex = `#${new THREE.Color(color).getHexString()}`;
-      const top = new THREE.Mesh(
-        c.plane(gw, gd),
-        c.topMat(`top|${Math.round(it.mass)}|${it.stop}|${gw.toFixed(2)}|${gd.toFixed(2)}|${baseHex}`, () => topCanvas(gw, gd, it.mass, it.stop, baseHex)),
-      );
-      top.rotation.x = -Math.PI / 2;
-      top.position.y = baseH + gh + 0.002;
-      g.add(top);
-      return g;
-    };
-
-    // Kollin på flaket (i karossens koordinater → sviktar med)
-    for (const it of items.filter((i) => i.loaded)) {
-      const f = footprint(it);
-      const lu = f.u1 - f.u0;
-      const lv = f.v1 - f.v0;
-      const isDrag = drag?.id === it.id && drag.moved;
-      const tint = bad.has(it.id) || (isDrag && !drag!.valid) ? COL.bad : isDrag && drag!.valid ? COL.good : null;
-      const m = palletMesh(it, lu, lv, tint, it.id === selectedId);
-      m.position.set(front + (f.u0 + f.u1) / 2, floorY + it.w + (isDrag ? 0.05 : 0), (f.v0 + f.v1) / 2 - W / 2);
-      t.cargo.add(m);
-    }
-    // Kollin på kajen (kajen är i flakhöjd)
-    for (const d of dockLayout(items.filter((i) => !i.loaded))) {
-      const m = palletMesh(d.item, d.lu, d.lv, null, d.item.id === selectedId);
-      m.userData.dock = true;
-      m.position.set(d.cx, floorY, d.cz);
-      t.dock.add(m);
-    }
-
-    // Lastens tyngdpunkt: kula + lodlinje + ring på golvet
-    if (analysis.cargoCog && items.some((i) => i.loaded)) {
-      const x = analysis.cargoCog.x / 1000;
-      const z = -analysis.cargoCog.y / 1000;
-      const y = analysis.cargoCog.z / 1000;
-      // Syns genom pallarna (ritas sist, utan djuptest)
-      const mat = c.basic(0xff8a3d, { depthTest: false, transparent: true, opacity: 0.95 });
-      const ball = new THREE.Mesh(c.sphere(0.11), mat);
-      ball.renderOrder = 15;
-      ball.position.set(x, y, z);
-      ball.raycast = () => undefined;
-      const stalk = new THREE.Mesh(c.cyl(0.015, 1, 8), mat);
-      stalk.scale.y = Math.max(0.01, y - floorY);
-      stalk.position.set(x, (y + floorY) / 2, z);
-      stalk.renderOrder = 15;
-      stalk.raycast = () => undefined;
-      const ring = new THREE.Mesh(c.ring(0.16, 0.22), c.basic(0xff8a3d, { transparent: true, opacity: 0.9, depthWrite: false }));
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.set(x, floorY + 0.01, z);
-      ring.raycast = () => undefined;
-      t.marker.add(ball, stalk, ring);
-    }
-
-    // Hjul och axeltrycksskyltar
+    t.labels.clear();
+    t.marker.clear();
     const hud = hudItems(analysis);
     vehicle.axles.forEach((a, idx) => {
       const res = analysis.axles.find((x) => x.id === a.id);
       const lifted = !!res?.lifted;
+      const ax = t.truck.axles.find((x) => x.id === a.id);
+      if (ax) ax.group.position.y = ax.R + (lifted ? 0.22 : 0);
       const x = a.position_mm / 1000;
-      const tw = (a.trackWidth_mm ?? 2000) / 1000;
-      const twin = a.twinTyres === true;
-      const width = twin ? 0.62 : 0.36;
-      for (const s of [-1, 1]) {
-        const y = R_WHEEL + (lifted ? 0.24 : 0);
-        const tyre = new THREE.Mesh(c.cyl(R_WHEEL, width, 32), c.std(COL.tyre, { roughness: 0.95 }));
-        tyre.rotation.x = Math.PI / 2;
-        tyre.position.set(x, y, (s * tw) / 2);
-        tyre.castShadow = true;
-        const rimW = width + 0.012;
-        const rim = new THREE.Mesh(c.cyl(R_WHEEL * 0.52, rimW), c.std(COL.rim, { metalness: 0.7, roughness: 0.35 }));
-        rim.rotation.x = Math.PI / 2;
-        rim.position.copy(tyre.position);
-        t.wheels.add(tyre, rim);
-      }
       const item = hud.find((h) => h.key === a.id);
       const color = item && !lifted ? statusColor(item.gov.status) : '#6f7d8e';
       const text = lifted ? 'LYFT' : item?.value != null ? `${t2(item.value)} t` : '–';
       const sub = !lifted && item?.gov.limit ? `av ${t1(item.gov.limit)} t${item.gov.technical ? ' tekn.' : ''}` : '';
-      const key = `axle|${a.id}|${text}|${sub}|${color}`;
-      const sprite = new THREE.Sprite(
-        c.spriteMat(key, () =>
-          labelCanvas(
-            [
-              { text: a.id, color: '#8b98a8', size: 46 },
-              { text, color, size: 84, weight: 800 },
-              ...(sub ? [{ text: sub, color: '#8b98a8', size: 40, weight: 500 }] : []),
-            ],
-            color,
-          ),
+      const sprite = spriteFrom(c, `axle|${a.id}|${text}|${sub}|${color}`, () =>
+        labelCanvas(
+          [{ text: `${a.id} beräknat`, color: '#8b98a8', size: 40 }, { text, color, size: 84, weight: 800 }, ...(sub ? [{ text: sub, color: '#8b98a8', size: 38, weight: 500 }] : [])],
+          color,
         ),
       );
       const lift = idx % 2 === 0 ? 0 : 0.85;
-      sprite.scale.set(1.3, 0.65, 1);
-      sprite.position.set(x, floorY + 3.4 + lift, 0);
+      sprite.scale.set(1.35, 0.68, 1);
+      sprite.position.set(x, geo.boxTop + 0.9 + lift, 0);
       sprite.renderOrder = 10;
       t.labels.add(sprite);
-      const stalkH = 0.55 + lift;
+      const stalkH = 0.5 + lift;
       const stalk = new THREE.Mesh(c.box(0.04, stalkH, 0.04), c.basic(color));
-      stalk.position.set(x, floorY + 2.6 + stalkH / 2, 0);
+      stalk.position.set(x, geo.boxTop + 0.25 + stalkH / 2 - 0.05, 0);
+      stalk.raycast = () => undefined;
       t.labels.add(stalk);
     });
-
-    // Illustrativ sviktning: fram efter A1, bak efter boggin (animeras)
+    // Lastens tyngdpunkt (syns genom pallarna)
+    if (analysis.cargoCog && items.some((i) => i.loaded)) {
+      const x = analysis.cargoCog.x / 1000;
+      const z = analysis.cargoCog.y / 1000;
+      const y = analysis.cargoCog.z / 1000;
+      const mat = c.basic(0xff8a3d, { depthTest: false, transparent: true, opacity: 0.95 });
+      const ball = new THREE.Mesh(c.sphere(0.11), mat);
+      ball.position.set(x, y, z);
+      ball.renderOrder = 15;
+      const stalk = new THREE.Mesh(c.cyl(0.015, 1, 8), mat);
+      stalk.scale.y = Math.max(0.01, y - floorY);
+      stalk.position.set(x, (y + floorY) / 2, z);
+      stalk.renderOrder = 15;
+      const ring = new THREE.Mesh(c.ring(0.16, 0.22), c.basic(0xff8a3d, { transparent: true, opacity: 0.9, depthWrite: false }));
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(x, floorY + 0.01, z);
+      for (const o of [ball, stalk, ring]) o.raycast = () => undefined;
+      t.marker.add(ball, stalk, ring);
+    }
+    // Sviktning (illustrativ): fram efter A1; bak nivåregleras av luftfjädringen – bara däcken trycks ihop,
+    // men en lastförändring ger en kort dykning innan nivåregleringen hinner ikapp.
     const frontItem = hud.find((h) => h.key === vehicle.axles[0]!.id);
     const rearItem = hud.find((h) => h.key.startsWith('legal.group.')) ?? hud.find((h) => h.key === vehicle.axles[1]?.id);
     const util = (h: typeof frontItem) => (h && h.value !== null && h.gov.limit ? Math.min(1.25, h.value / h.gov.limit) : 0);
-    t.anim.tSagF = util(frontItem) * SAG_AT_LIMIT;
-    t.anim.tSagR = util(rearItem) * SAG_AT_LIMIT;
+    const air = vehicle.axles.slice(1).some((a) => a.airSuspension === true);
+    t.anim.tSagF = util(frontItem) * SAG_FRONT_AT_LIMIT;
+    t.anim.tSagR = util(rearItem) * (air ? TYRE_AT_LIMIT : SAG_FRONT_AT_LIMIT);
+    if (!props.preview && rearItem?.value != null) {
+      const prevRear = lastRear.current;
+      lastRear.current = rearItem.value;
+      if (air && prevRear !== null && Math.abs(rearItem.value - prevRear) > 150) {
+        t.anim.dip += Math.max(-0.05, Math.min(0.05, (rearItem.value - prevRear) * AIR_DIP_PER_KG));
+        window.setTimeout(() => sfx.air(), 350);
+      }
+    }
     t.kick();
-    t.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, selectedId, analysis, vehicle]);
+  }, [analysis, vehicle]);
 
   // ---------- Infoskylt över pall under muspekaren (eller vald pall) ----------
   useEffect(() => {
     const t = three.current;
     if (!t) return;
     t.info.clear();
-    const id = props.departing ? null : (hoverId ?? selectedId);
+    const id = props.depart ? null : (hoverId ?? selectedId);
     const it = id ? items.find((i) => i.id === id) : null;
-    if (!it) return void t.render();
-    const obj = [...t.cargo.children, ...t.dock.children].find((o) => o.userData.itemId === it.id);
-    if (!obj) return void t.render();
+    const g = it ? t.pallets.get(it.id) : null;
+    if (!it || !g) return void t.render();
     const wp = new THREE.Vector3();
-    obj.getWorldPosition(wp);
+    g.getWorldPosition(wp);
     const lines = [
       { text: it.name, color: '#e6edf3', size: 52, weight: 700 },
       { text: fmtKg(it.mass), color: '#f0b45a', size: 70, weight: 800 },
-      { text: it.stop !== null ? `Stopp ${it.stop}${it.loaded ? '' : ' · på kajen'}` : it.loaded ? 'på flaket' : 'på kajen', color: '#8b98a8', size: 40, weight: 500 },
+      { text: it.stop !== null ? `Stopp ${it.stop}${it.loaded ? '' : ' · på kajen'}` : it.loaded ? 'i skåpet' : 'på kajen', color: '#8b98a8', size: 40, weight: 500 },
     ];
-    const key = `info|${lines.map((l) => l.text).join('|')}`;
-    const s = new THREE.Sprite(t.cache.spriteMat(key, () => labelCanvas(lines, '#f0b45a')));
+    const s = spriteFrom(t.cache, `info|${lines.map((l) => l.text).join('|')}`, () => labelCanvas(lines, '#f0b45a'));
     s.scale.set(1.5, 0.75, 1);
     s.position.set(wp.x, wp.y + it.height + 0.75, wp.z);
     s.renderOrder = 20;
     t.info.add(s);
     t.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoverId, selectedId, items, props.departing]);
+  }, [hoverId, selectedId, items, props.depart]);
 
   const cams = (
     <div className="scene3d-cams" role="group" aria-label="Kameravinkel">
@@ -1052,7 +1142,15 @@ export default function Scene3D(props: Scene3DProps) {
     <div className="scene3d">
       <div ref={mountRef} className="scene3d-canvas" />
       {props.camSlot ? createPortal(cams, props.camSlot) : cams}
-      {zoneText && <div className="zone-tip">{zoneText}</div>}
+      {tip && <div className={`zone-tip ${tip.bad ? 'bad' : ''}`}>{tip.text}</div>}
+      {props.depart && <div className="skip-tip">Enter, mellanslag eller klick: hoppa till resultatet</div>}
     </div>
   );
+}
+
+function setOutline(g: THREE.Group, color: number | null) {
+  const o = g.userData.outline as THREE.LineSegments | undefined;
+  if (!o) return;
+  o.visible = color !== null;
+  if (color !== null) (o.material as THREE.LineBasicMaterial).color.setHex(color);
 }

@@ -1,5 +1,14 @@
 import type { ReactNode } from 'react';
 import { MISSIONS, SCORE, type Mission, type MissionRecord, type MissionState, type Score } from '../../game/missions';
+import { FEE, SCALE_RESOLUTION_KG, type Weighing } from '../../game/weighing';
+import type { Check } from '../../regulations/evaluate';
+
+const kgf = (kg: number) => `${Math.round(kg).toLocaleString('sv-SE')} kg`;
+const kr = (x: number) => `${Math.round(x).toLocaleString('sv-SE')} kr`;
+const pctf = (x: number) => `${(x * 100).toLocaleString('sv-SE', { maximumFractionDigits: x < 0.1 ? 1 : 0 })} %`;
+
+/** Risk för överlast vid vägning som färgklass */
+export const riskClass = (r: number | null) => (r === null ? 'indeterminate' : r < 0.02 ? 'ok' : r < 0.15 ? 'near' : 'over');
 
 export const fmtTime = (s: number) => {
   const t = Math.max(0, Math.floor(s));
@@ -78,13 +87,17 @@ export function MissionSelect({ records, onStart, onFree }: { records: Record<st
 }
 
 /** Uppdragsrutan till vänster: mål, tid, drag och "Kör iväg". */
-export function MissionHud({ mission, index, state, seconds, moves, hints, onFinish, onRestart }: {
+export function MissionHud({ mission, index, state, seconds, moves, hints, risk, busy = false, onFinish, onRestart }: {
   mission: Mission;
   index: number;
   state: MissionState;
   seconds: number;
   moves: number;
   hints: number;
+  /** Sannolikhet för överlast vid kontrollvägningen (null = okänd) */
+  risk: number | null;
+  /** Bilen är på väg till vågen / uppdraget är inlämnat */
+  busy?: boolean;
   onFinish: () => void;
   onRestart: () => void;
 }) {
@@ -114,8 +127,17 @@ export function MissionHud({ mission, index, state, seconds, moves, hints, onFin
         <span title="Drag">↔ {moves} drag</span>
         {hints > 0 && <span title="Hjälp">★ {hints}</span>}
       </div>
-      <button className={`btn go ${state.passed ? 'ready' : ''}`} onClick={onFinish}>
-        Kör iväg <kbd>Enter</kbd>
+      {state.objectives.some((o) => o.id === 'legal' && o.done) && (
+        <div className={`risk chip ${riskClass(risk)}`} title="Sannolikheten att kontrollvägningen visar överlast, givet osäkerheten i fordonsdata (tomvikt per axel, boggins fördelning) och godset">
+          Risk vid vägning: {risk === null ? '–' : pctf(risk)}
+        </div>
+      )}
+      <button className={`btn go ${state.passed && !busy ? 'ready' : ''}`} onClick={onFinish} disabled={busy}>
+        {busy ? 'Kontrollvägning…' : (
+          <>
+            Kör iväg <kbd>Enter</kbd>
+          </>
+        )}
       </button>
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <span className="small muted mhud-tip">💡 {mission.tip}</span>
@@ -127,9 +149,10 @@ export function MissionHud({ mission, index, state, seconds, moves, hints, onFin
   );
 }
 
-export function ResultDialog({ mission, score, record, seconds, moves, margin, hasNext, onNext, onRetry, onMenu }: {
+export function ResultDialog({ mission, score, record, seconds, moves, margin, weighing, hasNext, onNext, onRetry, onMenu }: {
   mission: Mission;
   score: Score;
+  weighing: Weighing | null;
   record: MissionRecord | undefined;
   seconds: number;
   moves: number;
@@ -140,13 +163,15 @@ export function ResultDialog({ mission, score, record, seconds, moves, margin, h
   onMenu: () => void;
 }) {
   const newBest = record !== undefined && record.best === score.total && score.total > 0;
+  const failed = !!weighing && weighing.over.length > 0;
   return (
     <div className="result">
       <div className="result-stars">
         <Stars n={score.stars} />
       </div>
-      <div className="result-total num">{score.total} p</div>
+      {failed ? <div className="result-total bad">Underkänd vid vägningen</div> : <div className="result-total num">{score.total} p</div>}
       {newBest && <div className="chip ok">Nytt rekord</div>}
+      {weighing && <WeighingReport weighing={weighing} />}
       <table className="checks result-table">
         <tbody>
           {score.parts.map((p) => (
@@ -182,13 +207,103 @@ export function ResultDialog({ mission, score, record, seconds, moves, margin, h
   );
 }
 
+/** Styrande (lägsta kända) gräns ur juridisk och teknisk kontroll. */
+function governingLimit(checks: Check[], ...ids: string[]): number | null {
+  const ls = checks.filter((c) => ids.includes(c.id) && c.limit !== null).map((c) => c.limit!);
+  return ls.length ? Math.min(...ls) : null;
+}
+
+/** Kontrollvägningens utfall: vägt mot beräknat, överskridna gränser och överlastavgift. */
+export function WeighingReport({ weighing: w }: { weighing: Weighing }) {
+  const checks = w.evaluation.checks;
+  const grossLimit = governingLimit(checks, ...checks.filter((c) => c.category !== 'advisory' && c.id.includes('gross')).map((c) => c.id));
+  const rows = [
+    ...w.axles.map((a) => ({
+      key: a.id,
+      label: `${a.id}${a.lifted ? ' (lyft)' : ''}`,
+      calc: a.calculated,
+      kg: a.lifted ? null : a.kg,
+      limit: a.lifted ? null : governingLimit(checks, `legal.axle.${a.id}`, `tech.axle.${a.id}`),
+    })),
+    ...w.groups.map((g) => ({ key: g.id, label: `Boggi ${g.label}`, calc: g.calculated, kg: g.kg, limit: governingLimit(checks, `legal.group.${g.id}`, `tech.group.${g.id}`) })),
+    { key: 'gross', label: 'Brutto', calc: w.gross.calculated, kg: w.gross.kg, limit: grossLimit },
+  ];
+  const ok = w.over.length === 0;
+  return (
+    <div className="weigh">
+      <div className={`weigh-verdict ${ok ? 'ok' : 'over'}`}>{ok ? '✔ Vågen godkänner lasten' : '✖ Överlast vid kontrollvägningen'}</div>
+      <table className="checks weigh-table">
+        <thead>
+          <tr>
+            <td />
+            <td className="r">Beräknat</td>
+            <td className="r">Vägt</td>
+            <td className="r">Skillnad</td>
+            <td className="r">Gräns</td>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const over = r.kg !== null && r.limit !== null && r.kg > r.limit;
+            return (
+              <tr key={r.key} className={over ? 'over' : ''}>
+                <td>{r.label}</td>
+                <td className="r num">{kgf(r.calc)}</td>
+                <td className="r num">
+                  <strong>{r.kg === null ? '–' : kgf(r.kg)}</strong>
+                </td>
+                <td className="r num">{r.kg === null ? '' : `${r.kg - r.calc >= 0 ? '+' : '−'}${Math.abs(Math.round(r.kg - r.calc)).toLocaleString('sv-SE')}`}</td>
+                <td className="r num">{r.limit === null ? 'okänd' : kgf(r.limit)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {!ok && (
+        <div className="weigh-fee">
+          <div>
+            Överskridet:{' '}
+            {w.over
+              .filter((c, i, all) => all.findIndex((d) => Math.round(d.value.nominal) === Math.round(c.value.nominal) && d.limit === c.limit) === i)
+              .map((c) => `${c.label.split(' (')[0]} ${kgf(c.value.nominal)} / ${kgf(c.limit!)} (+${kgf(c.value.nominal - c.limit!)})`)
+              .join('; ')}
+            .
+          </div>
+          <div className="fee-total">
+            Överlastavgift: <strong>{kr(w.fee.total)}</strong>
+          </div>
+          {w.fee.total === 0 ? (
+            <div className="small muted">
+              Överlasten ligger inom lagens avdrag (1 000 kg per axel, 2 000 kg för boggi; vid bruttovikt 500 kg per axel), så ingen avgift tas ut. Färden är
+              ändå inte tillåten: polisen kan förbjuda fortsatt färd och böter kan bli aktuellt.
+            </div>
+          ) : (
+            <div className="small muted">
+              {(w.fee.basis === 'gross' ? w.fee.grossLines : w.fee.axleLines)
+                .filter((l) => l.chargeableKg > 0)
+                .map((l) => `${l.label}: ${kgf(l.overKg)} → ${kgf(l.roundedKg)} − ${kgf(l.deductionKg)} = ${kgf(l.chargeableKg)} avgiftspliktigt (${kr(l.fee)})`)
+                .join('; ')}
+              . Grundbelopp {kr(FEE.base)}. Böter kan tillkomma.
+            </div>
+          )}
+          <div className="small muted">Källa: {FEE.source}.</div>
+        </div>
+      )}
+      <div className="small muted">
+        Vägningen är ett stickprov inom fordonsdatans osäkerhet (tomvikt per axel, boggins fördelning, godsets vikt och läge) – samma modell som
+        osäkerhetsbanden. Vågens upplösning antas vara {SCALE_RESOLUTION_KG} kg. Simulatorn ersätter inte riktig vägning.
+      </div>
+    </div>
+  );
+}
+
 const KEYS: [string, string][] = [
-  ['Vänster musknapp på pall', 'Lyft och flytta – släpp på flaket eller på kajen'],
+  ['Vänster musknapp på pall', 'Pallyften hämtar pallen – släpp i skåpet eller på kajen. Vägen in måste vara fri (lasta framifrån och bakåt).'],
   ['Dubbelklick på pall', 'Rotera 90°'],
   ['Vänster musknapp i tomrum', 'Rotera kameran'],
   ['Höger musknapp', 'Panorera'],
   ['Mushjul', 'Zooma'],
-  ['1 2 3 4', 'Kamera: snett, sida, bakifrån, ovanifrån'],
+  ['1 2 3 4', 'Kamera: översikt, från kajen, sida, ovanifrån'],
   ['Q / E', 'Rotera kameran 15°'],
   ['+ / −', 'Zooma'],
   ['Piltangenter', 'Finjustera vald pall 1 cm (Skift: 10 cm)'],
@@ -196,7 +311,7 @@ const KEYS: [string, string][] = [
   ['Delete', 'Lossa vald pall till kajen'],
   ['B / F', 'Pall på kajen: bästa plats / längst fram'],
   ['Tab', 'Välj nästa pall på kajen'],
-  ['Enter', 'Kör iväg (lämna in uppdraget)'],
+  ['Enter', 'Kör iväg till vågen (lämna in uppdraget). Under vägningen: hoppa till resultatet'],
   ['Ctrl+Z / Ctrl+Y', 'Ångra / gör om'],
   ['D', 'Visa/dölj detaljpanelen'],
   ['F11', 'Helskärm'],
@@ -220,8 +335,10 @@ export function ControlsHelp() {
         </tbody>
       </table>
       <p className="small muted">
-        Grönt golv när du drar en pall: där kan pallens mitt stå utan att någon känd gräns överskrids. Den orange kulan är lastens tyngdpunkt.
-        Siffrorna vid hjulen är axeltrycken mot styrande gräns. Flakets sviktning är överdriven för att synas – den är inte beräknad.
+        Grönt golv när du drar en pall: där kan pallens mitt stå utan att någon känd gräns överskrids. Blå korridor: pallyftens väg in genom
+        bakdörrarna – röd om något står i vägen. Den orange kulan är lastens tyngdpunkt. Siffrorna vid hjulen är beräknade axeltryck mot styrande
+        gräns; vågen visar sedan verkligheten, som kan avvika inom fordonsdatans osäkerhet. Fjädringen är illustrativ: bakaxlarnas luftfjädring
+        nivåreglerar efter en kort dykning, framaxeln sjunker med lasten.
       </p>
     </div>
   );

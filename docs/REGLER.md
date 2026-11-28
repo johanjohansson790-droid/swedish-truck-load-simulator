@@ -95,10 +95,58 @@ den förhöjda gränsen ger då **"kan inte fastställas"**. Det godkänns aldri
 | Överskriden | nominellt värde > gräns |
 | Kan inte fastställas | gräns, villkor eller fysikalisk giltighet saknas |
 
+## Överlastavgift (spelets kontrollvägning)
+
+Källa: lag (1972:435) om överlastavgift, lydelse t.o.m. SFS 2024:1090, hämtad 2026-11-28 från riksdagen.se
+([docs/sources/overlastavgift_lag1972-435_2026-11-28.txt](sources/overlastavgift_lag1972-435_2026-11-28.txt)).
+Implementerad i `src/game/weighing.ts` och testad mot handräkning i `tests/weighing.test.ts`.
+
+* **Gräns (1 §):** det lägsta av vägens gräns (bärighetsklass) och fordonets garanterade axelbelastning enligt
+  registreringsbeviset, alltså simulatorns juridiska och kända tekniska gränser.
+* **Axel, boggi och trippelaxel (2 §):**
+  1. Överlasten avrundas nedåt till hela 100 kg.
+  2. Därefter dras **1 000 kg per axel**.
+  3. Grundbelopp **2 000 kr**, plus en avgift per enhet enligt trappan nedan, där varje del av överlasten har sin egen taxa:
+
+  | Del av överlasten | Avgift |
+  | --- | --- |
+  | 100–2 000 kg | 400 kr per 100 kg |
+  | 2 100–4 000 kg | 600 kr per 100 kg |
+  | 4 100–6 000 kg | 800 kr per 100 kg |
+  | 6 100 kg och däröver | 1 000 kr per 100 kg |
+
+* **Avdraget per axel:** lagtexten säger "för varje axel". Förarbetena visar att avdraget räknas per axel, så att
+  en boggi får dubbelt avdrag. Prop. 1989/90:17 räknar med 300 kg per axel och därmed 600 kg för en boggi, och prop.
+  1994/95:23 höjde avdraget till 1 000 kg per axel. Simulatorn drar därför **2 000 kg för en boggi** och 3 000 kg för
+  en trippelaxel. Se [utdragen ur förarbetena](sources/overlastavgift_forarbeten_utdrag_2026-11-28.txt).
+* **Bruttovikt (3 §):** överlasten fördelas lika på fordonets axlar. Andelen per axel avrundas nedåt till hela
+  100 kg och minskas med 500 kg. Därefter tas grundbelopp och avgift enligt samma tabell ut.
+* **Både axel och bruttovikt överskridna (5 §):** det högsta av beloppen tas ut.
+* **Förenklingar i spelet:**
+  * Överskrids både en axel i en boggi och boggin räknas båda som egna enheter, enligt ordalydelsen "för varje
+    axel, boggi eller trippelaxel".
+  * Återfall (+50 %), nedsättning och eftergift (8 §) ingår inte. Inte heller böter enligt trafikförordningen ingår.
+* **Ingen avgift betyder inte att färden är tillåten.** Även överlast inom avdraget är otillåten färd.
+  Transportstyrelsens broschyr *Lasta lagligt* (2026) anger att man kan drabbas av böter, se
+  [utdraget](sources/lasta_lagligt_2026_utdrag.txt).
+
+**Vägningen i spelet:** "verkligheten" är ett stickprov inom fordonsprofilens dokumenterade osäkerheter. Det gäller
+tomvikt per axel, boggins fördelning, lastutrymmets läge och varje kollis massa och läge. Fördelningarna är desamma
+som för analysens osäkerhetsband, och implementationen är gemensam (`perturbedSolve` i `src/analysis.ts`).
+Analysen redovisar också **risken för överlast vid vägning**, det vill säga andelen Monte Carlo-stickprov där någon
+känd gräns överskrids. Vågens upplösning antas vara 10 kg (spelantagande).
+
+## Lastsäkring – krav (ännu inte beräknat)
+
+Transportstyrelsens *Lasta lagligt* (2026) anger att lastsäkringen ska klara en kraft framåt på minst 80 % av lastens
+vikt, och bakåt och åt sidorna minst halva lastens vikt. Reglerna finns i TSFS 2017:25. Simulatorn beräknar ännu inte
+lastsäkring, till exempel friktion, spännband eller blockering. Den varnar bara för en lucka mot framstammen.
+
 ## Inte implementerat
 
 * 4 kap. 13 § (minsta avstånd mellan fordon i fordonståg) och kombinationskontroll för fordonståg.
 * 4 kap. 14 §: undantag för internationell trafik (bland annat 26 t för treaxligt motorfordon).
 * Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga
-  begränsningar (tjäle), krav på däckens bärförmåga och lastsäkring.
+  begränsningar (tjäle) och krav på däckens bärförmåga.
+* Beräkning av lastsäkring (se ovan).

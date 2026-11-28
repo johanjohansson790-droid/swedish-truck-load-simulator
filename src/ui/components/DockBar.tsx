@@ -5,7 +5,13 @@ import type { VehicleProfile } from '../../vehicles/types';
 import { findFree } from './cargoActions';
 
 /** Kajens kontroller: ställ fram nya kollin, lasta allt som står på kajen, töm flaket. */
-export function DockBar({ vehicle, items, onSetItems }: { vehicle: VehicleProfile; items: CargoItem[]; onSetItems: (items: CargoItem[], message: string) => void }) {
+export function DockBar({ vehicle, items, onSetItems, accept }: {
+  vehicle: VehicleProfile;
+  items: CargoItem[];
+  onSetItems: (items: CargoItem[], message: string) => void;
+  /** Extra villkor för en plats (åtkomstregeln: pallyften måste komma fram) */
+  accept?: (item: CargoItem, items: CargoItem[], u: number, v: number) => boolean;
+}) {
   const [kind, setKind] = useState<CargoKind>('EUR');
   const [mass, setMass] = useState(700);
   const [count, setCount] = useState(1);
@@ -29,7 +35,7 @@ export function DockBar({ vehicle, items, onSetItems }: { vehicle: VehicleProfil
     let next = [...items];
     let placed = 0;
     for (const it of onDock) {
-      const pos = findFree(it, next, vehicle);
+      const pos = findFree(it, next, vehicle, accept ? (u, v) => accept(it, next, u, v) : undefined);
       if (!pos) continue;
       next = next.map((x) => (x.id === it.id ? { ...x, ...pos, loaded: true } : x));
       placed++;

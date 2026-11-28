@@ -1,5 +1,66 @@
 # Versionshistorik
 
+## 0.10.0 – 2026-11-28
+
+Mer realism: lastning bakifrån vid kaj, kontrollvägning och överlastavgift enligt lag.
+
+**Lastning som i verkligheten**
+* Bilen står **backad mot en lastkaj** med skärmtak, kajbuffertar och lastbrygga. Bakdörrarna är uppslagna 270°.
+* En **elektrisk pallyft** kör varje pall från kajen över bryggan och in i skåpet. Pallen står kvar tills
+  pallyften hämtar den, och målet markeras där du pekar.
+* **Åtkomstregel** (`src/game/access.ts`): en pall kan bara placeras eller tas ut där den har fri väg från en
+  öppning, så lasten byggs framifrån och bakåt.
+  * Korridoren visas blå eller röd, hindren markeras och meddelandet säger vad som står i vägen.
+  * ★ Bästa plats, Längst fram och Lasta allt följer också regeln.
+* **Karossens öppningar i fordonsprofilen:**
+  * CMO123: öppningsbar vänstersida (verifierad), bakdörrar (antagna).
+  * EAO533: bakgavellyft (preliminär), sidan okänd.
+* **Fysisk lossning per stopp:** stoppets pallar måste kunna tas ut genom stoppets öppning utan att annat flyttas.
+  Det ersätter den tidigare förenklade ordningskontrollen.
+* **Nytt uppdrag "Kund utan kaj":** stopp 1 lossas med truck genom CMO123:s öppningsbara vänstersida och godset står
+  blandat på kajen.
+* **Fritt läge:** välj *Pallyft bakifrån*, *Bak + öppningsbar sida* eller *Fri placering*.
+
+**Kontrollvägning – "vågen säger ifrån"**
+* **Kör iväg** stänger dörrarna. Bilen kör till en **axelvåg** och vägs axel för axel, med en LED-tavla och ljud.
+  Enter, mellanslag eller klick hoppar till resultatet.
+* **Verkligheten är ett stickprov** inom fordonsdatans dokumenterade osäkerheter, med samma modell som
+  osäkerhetsbanden (`perturbedSolve`). Vågen kan därför visa något annat än beräkningen.
+* **Risk vid vägning** visas i uppdragsrutan och statuskortet. Den är andelen Monte Carlo-stickprov med överlast.
+* **Överlast vid vägningen underkänner uppdraget.** Resultatet visar vägt mot beräknat och
+  **överlastavgift enligt lag (1972:435)** med uträkning:
+  * 1 000 kg avdrag per axel, alltså 2 000 kg för en boggi enligt förarbetena.
+  * Grundbelopp 2 000 kr och en progressiv taxa.
+  * Bruttovikten fördelas per axel med 500 kg avdrag, och det högsta beloppet tas ut (5 §).
+  * Lagtext och förarbeten finns sparade i `docs/sources/`.
+* **Till vågen** i fritt läge gör samma simulerade vägning.
+* "Fullt flak" fick nya vikter (6 × 1 200 + 12 × 400 kg). Med de gamla vikterna gav även den bästa lösningen 21 %
+  risk vid vägning.
+
+**Grafik**
+* **Lastbilen byggs ur registermåtten:**
+  * längd, bredd och höjd
+  * axlar och bakre överhäng
+  * främre överhäng (beräknat)
+  * hjulens diameter, beräknad ur däckdimensionerna
+  * dubbelmontage och spårvidd
+* **Skåp med automatisk genomskärning:** väggen mot kameran och taket ovanifrån blir genomskinliga. Det finns
+  innerbelysning, låsstänger, markeringsljus, underkörningsskydd, tank och stänklappar.
+* **EUR-pallar** av brädor och klossar med inplastade kartonger och pallettiketter (vikt, stopp, streckkod).
+* **Miljö:** dagsljus med mjuka skuggor, miljöreflektioner, betong och asfalt, pallställ, belysning och en vy
+  **Från kajen** in i skåpet. Alla texturer genereras i koden.
+* **Fjädringen** är illustrativ: framaxeln sjunker med lasten och boggins luftfjädring nivåreglerar efter en kort
+  dykning.
+* **Rättat:** 3D-scenen var spegelvänd, så vänster sida ritades till höger. Vänster sida är nu där den ska vara.
+
+**Regler och beräkningar**
+* **Samlad dom:** en *känd* teknisk gräns som är nära ger nu "Nära gräns". Tidigare kunde beskedet vara grönt
+  trots till exempel A1 8 934 kg mot registrets 9 000 kg och 30 % risk vid vägning.
+* `analyze()` redovisar `overRisk`.
+
+**Tester:** 681 (+36): åtkomstregler (12), vägning och överlastavgift mot handräkning (17), uppdrag (17), 3D-modellens
+mått ur registret (5).
+
 ## 0.9.0 – 2026-11-28
 
 Endast 3D, uppdrag med poäng, och en Windows-app.

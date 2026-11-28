@@ -13,7 +13,7 @@ import { CMO123 } from '../src/vehicles/profiles/CMO123';
 const mission = (id: string) => MISSIONS.find((m) => m.id === id)!;
 const stateOf = (m: Mission, items: CargoItem[]) => {
   const o = { roadClass: m.roadClass, lifted: m.lifted };
-  return missionState(m, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o));
+  return missionState(m, CMO123, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o));
 };
 /** Lägg kollin i rader om 3 (längsgående EUR-pallar) bakifrån i given ordning, med start på rad `row0`. */
 const rows = (items: CargoItem[], row0 = 0): CargoItem[] =>
@@ -64,8 +64,8 @@ describe('Uppdrag – mål', () => {
   it('Fullt flak: tunga pallar längst bak ger överlast, längst fram klarar uppdraget', () => {
     const m = mission('m5');
     const all = missionItems(m);
-    const heavy = all.filter((i) => i.mass === 1100);
-    const light = all.filter((i) => i.mass === 500);
+    const heavy = all.filter((i) => i.mass === 1200);
+    const light = all.filter((i) => i.mass === 400);
     const bad = stateOf(m, rows([...light, ...heavy]));
     expect(bad.passed).toBe(false);
     expect(bad.objectives.find((o) => o.id === 'legal')!.done).toBe(false);
@@ -82,16 +82,43 @@ describe('Uppdrag – mål', () => {
     expect(stateOf(m, rows(all, 4)).passed).toBe(false);
   });
 
-  it('Två stopp: stopp 1 längst fram bryter lossningsordningen', () => {
+  it('Två stopp: stopp 1 längst fram går inte att lossa bakifrån; längst bak går det', () => {
     const m = mission('m4');
     const all = missionItems(m);
     const s1 = all.filter((i) => i.stop === 1);
     const s2 = all.filter((i) => i.stop === 2);
     const wrong = stateOf(m, rows([...s1, ...s2]));
-    expect(wrong.objectives.find((o) => o.id === 'order')!.done).toBe(false);
+    const o1 = wrong.objectives.find((o) => o.id === 'order1')!;
+    expect(o1.done).toBe(false);
+    expect(o1.text).toMatch(/bakifrån/);
+    expect(o1.detail).toMatch(/6 pallar blockeras/);
     expect(wrong.passed).toBe(false);
     const right = stateOf(m, rows([...s2, ...s1]));
-    expect(right.objectives.find((o) => o.id === 'order')!.done).toBe(true);
+    expect(right.objectives.find((o) => o.id === 'order1')!.done).toBe(true);
+  });
+
+  it('Kund utan kaj: godset står blandat; lastat i tur och ordning, tre i bredd, hamnar byggpall bakom terminalpall sett från vänster', () => {
+    const m = mission('m7');
+    const all = missionItems(m);
+    expect(all.slice(0, 4).map((i) => i.stop)).toEqual([1, 2, 1, 2]);
+    const naive = stateOf(m, rows(all));
+    expect(naive.objectives.find((o) => o.id === 'order1')!.done).toBe(false);
+  });
+
+  it('Kund utan kaj: stopp 1 lossas från vänster sida – längs vänster vägg fungerar, i högra filen blockerat', () => {
+    const m = mission('m7');
+    const all = missionItems(m);
+    const s1 = all.filter((i) => i.stop === 1);
+    const s2 = all.filter((i) => i.stop === 2);
+    // Stopp 1 i en rad längs vänster vägg (v = 0,025), stopp 2 i mittenfilen
+    const along = (its: typeof all, v: number) => its.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v }));
+    const good = stateOf(m, [...along(s1, 0.025), ...along(s2, 0.825)]);
+    expect(good.objectives.find((o) => o.id === 'order1')!.done).toBe(true);
+    // Omvänt: stopp 1 i mittenfilen bakom stopp 2 längs vänster vägg – trucken når inte fram
+    const bad = stateOf(m, [...along(s2, 0.025), ...along(s1, 0.825)]);
+    const o1 = bad.objectives.find((o) => o.id === 'order1')!;
+    expect(o1.done).toBe(false);
+    expect(o1.text).toMatch(/från vänster sida/);
   });
 
   it('Tungt och lätt: marginalmålet räknas mot minsta marginal till någon känd gräns', () => {
@@ -116,7 +143,7 @@ describe('Uppdrag – mål', () => {
     const items = rows(missionItems(m));
     const a = analyze(CMO123, items, { roadClass: 'BK1', lifted: [], samples: 0 });
     const ind = { ...a, evaluation: { ...a.evaluation!, legal: 'indeterminate' as const } };
-    const st = missionState(m, items, ind, null);
+    const st = missionState(m, CMO123, items, ind, null);
     expect(st.passed).toBe(false);
     expect(st.objectives.find((o) => o.id === 'legal')!.detail).toMatch(/kan inte fastställas/);
   });

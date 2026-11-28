@@ -22,7 +22,14 @@ export interface Placement {
 
 const EPS = 1e-6;
 
-export function bestPlacement(v: VehicleProfile, items: CargoItem[], itemId: string, o: { roadClass: RoadClass; lifted: string[] }): Placement | null {
+export function bestPlacement(
+  v: VehicleProfile,
+  items: CargoItem[],
+  itemId: string,
+  o: { roadClass: RoadClass; lifted: string[] },
+  /** Extra villkor för ett läge, t.ex. att kollit kan föras in genom en öppning (spelets åtkomstregel) */
+  accept?: (u: number, v: number, rotated: boolean) => boolean,
+): Placement | null {
   const item = items.find((i) => i.id === itemId);
   if (!item) return null;
   const space = cargoSpaceOf(v);
@@ -50,6 +57,7 @@ export function bestPlacement(v: VehicleProfile, items: CargoItem[], itemId: str
     for (const u of us)
       for (const w of vs) {
         if (!canPlace(probe, u, w, others, space, rotated)) continue;
+        if (accept && !accept(u, w, rotated)) continue;
         const placed = { ...probe, u, v: w };
         const e = fastEvaluate(v, unit, itemsToLoads(v, [...others, placed]), o);
         const allowed = isAllowed(e, true);

@@ -50,7 +50,41 @@ function tone(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0
   }
 }
 
+/** Brusstöt (tryckluft) – filtrerat vitt brus med kort attack och avklingning. */
+function hiss(dur: number, gain: number, freq: number) {
+  const a = ac();
+  if (!a) return;
+  try {
+    const n = Math.floor(a.sampleRate * dur);
+    const buf = a.createBuffer(1, n, a.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    const src = a.createBufferSource();
+    src.buffer = buf;
+    const f = a.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = freq;
+    f.Q.value = 0.7;
+    const g = a.createGain();
+    const t0 = a.currentTime;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(f).connect(g).connect(a.destination);
+    src.start(t0);
+  } catch {
+    /* ljud stöds inte */
+  }
+}
+
 export const sfx = {
+  /** Luftfjädringen nivåreglerar / tryckluft släpps */
+  air: () => hiss(0.55, 0.05, 3200),
+  /** Vågen har avläst en axel */
+  beep: () => {
+    tone(1320, 0.09, 'square', 0.04);
+    tone(1760, 0.12, 'square', 0.04, 0.1);
+  },
   /** Pall ställs ned */
   place: () => tone(150, 0.13, 'triangle', 0.22, 0, 70),
   /** Pall lyfts */

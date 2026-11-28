@@ -11,7 +11,7 @@ const WEIGH = 'Härlett ur vägningar 2026-11-26 (stödaxel nere: A1 5 280 / bog
 
 export const CMO123: VehicleProfile = {
   schemaVersion: 1,
-  revision: 1,
+  revision: 2,
   id: 'CMO123',
   registration: 'CMO123',
   category: 'rigid_truck',
@@ -22,6 +22,7 @@ export const CMO123: VehicleProfile = {
   vin: 'YV2XZ80C9MA876844',
   axleConfiguration: '6x2',
   bodyType: 'Isolerat skåp med värmare, öppningsbar vänstersida (karosskod BA/04)',
+  bodyAccess: { rear: true, left: true, right: false, tailLift: null },
   dimensions: { length_mm: 9901, width_mm: 2590, height_mm: 4311 },
   powertrain: {
     engine: 'LNG 12 777 cm³, Euro VI',
@@ -193,6 +194,13 @@ export const CMO123: VehicleProfile = {
     'weights.tareCogHeight_mm': { status: 'estimated', note: 'Endast för kvasistatiska fall.', uncertainty: 300 },
     'weights.tareCogLateral_mm': { status: 'estimated', note: 'Antas symmetrisk.', uncertainty: 30 },
     rearOverhang_mm: { status: 'verified', source: `${TS}: bakre överhäng 2 506 mm` },
+    'bodyAccess.left': { status: 'verified', source: `${TS}: isolerat skåp, öppningsbar vänstersida (karosskod BA/04)` },
+    'bodyAccess.rear': {
+      status: 'estimated',
+      note: 'Registret anger inte bakdörrar. Ett skåp har normalt bakdörrar eller bakport – kontrollera.',
+    },
+    'bodyAccess.right': { status: 'calculated', note: 'Registret anger bara vänstersidan som öppningsbar.' },
+    'bodyAccess.tailLift': { status: 'unknown', note: 'Bakgavellyft anges inte i registret.' },
     dimensions: {
       status: 'verified',
       source: `${TS}: 9 901 × 2 590 × 4 311 mm`,

@@ -9,47 +9,75 @@ själv: allt som visas kommer från `analyze()`. Samma krav gäller som för res
 
 Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintligt spel.
 
-## Läget i dag (v0.9)
+## Läget i dag (v0.10 – realism)
 
-**Bara 3D.** 2D-vyerna (sidovy, vy ovanifrån och kapacitetsdiagram) är borttagna. Scenen fyller fönstret och
-HUD:en ligger ovanpå:
+**Bara 3D.** Scenen fyller fönstret och HUD:en ligger ovanpå:
 
-* raden med axeltryck högst upp
-* uppdragsrutan till vänster
+* raden med beräknade axeltryck högst upp
+* uppdragsrutan till vänster, med risken vid vägning
 * detaljpanelen till höger, som döljs med D
 * verktygsraden nederst
 
-**Scenen:**
+### Så går lastningen till
 
-* Lastbilen är en egen modell med hytt, chassi, flak med framgavel, hjul med dubbelmontage där fordonet har det,
-  och stänkskärmar.
-* Lastkajen ligger i flakhöjd med kantlist och bryggplåtar. Ett lager står i bakgrunden.
-* Varje pall har trälast, gods och vikt på ovansidan. Godset blir mörkare ju tyngre det är. Lossningsstopp visas
-  som färgad rand.
+* **Bilen står backad mot en lastkaj.** Kajen har skärmtak, kajbuffertar och en lastbrygga i durkplåt med en läpp
+  som vilar på skåpets golv. Bakdörrarna står uppslagna 270° mot sidorna. Godset står uppställt på kajen.
+* **Pallyft bakifrån.** När du släpper en pall i skåpet kör en elektrisk pallyft den dit, från kajen över bryggan
+  och in genom bakdörrarna.
+  * Pallen kan bara placeras där den har fri väg från öppningen, så lasten byggs framifrån och bakåt.
+  * Blockeras vägen blir korridoren röd och hindren markeras. Meddelandet säger vilka pallar som står i vägen.
+  * Samma regel gäller när en pall ska ut. Regeln finns i `src/game/access.ts` och är testad i
+    `tests/access.test.ts`.
+* **Öppningarna kommer från fordonsprofilen.** CMO123 har verifierad öppningsbar vänstersida. Den används vid
+  lossning med truck hos kund utan kaj. I fritt läge kan du välja *Pallyft bakifrån*, *Bak + öppningsbar sida* eller
+  *Fri placering* (planering utan åtkomstregel).
+* **Lossning stopp för stopp** prövas fysiskt. Vid varje stopp måste stoppets pallar kunna tas ut genom stoppets
+  öppning utan att annat gods flyttas.
 
-**Dra och släpp:** med mus eller finger. Magneten är 4 cm med mus och 12 cm med finger.
+### Kontrollvägning – "vågen säger ifrån"
 
-**Kapacitetszoner:** när en pall lyfts färgas golvet längs flaket.
+* **Kör iväg** (Enter) stänger dörrarna och fäller ner bryggans läpp. Bilen kör till en axelvåg på gården och
+  vägs axel för axel, och en LED-tavla visar varje axel och till sist bruttovikten. Enter, mellanslag eller klick
+  hoppar till resultatet.
+* **Verkligheten är ett stickprov** inom fordonsdatans dokumenterade osäkerheter: tomvikt per axel, boggins
+  fördelning (för CMO123 ett *antagande* vid full last), lastutrymmets läge och varje pall. Det är samma modell som
+  osäkerhetsbanden. Vågen kan därför visa något annat än beräkningen, precis som i verkligheten.
+* **Risken vid vägning** visas i uppdragsrutan och statuskortet, till exempel *Risk vid vägning: 4 %*. Den är
+  andelen stickprov där någon känd gräns överskrids. En last med hela osäkerhetsbandet inom gränserna klarar
+  vägningen nästan alltid. "Nära gräns" betyder verklig risk.
+* **Överlast vid vägningen underkänner uppdraget.** Resultatet visar vägt mot beräknat per axel, boggi och brutto.
+  Det visar också **överlastavgiften enligt lag (1972:435)**, med uträkning. Se [REGLER.md](REGLER.md#överlastavgift-spelets-kontrollvägning).
+* I fritt läge gör **Till vågen** samma simulerade vägning.
 
-* Grönt betyder att pallens mitt kan stå där utan att någon känd gräns överskrids.
-* Rött betyder att den inte kan det.
-* Lila betyder att det inte kan fastställas.
+### Fordonet och scenen
 
-Underlaget är `capacityProfile()`, samma som det tidigare kapacitetsdiagrammet.
+* **Måtten kommer ur registret:**
+  * längd, bredd och höjd
+  * axelavstånd och bakre överhäng
+  * främre överhäng (beräknat: 1 225 mm för CMO123)
+  * hjulens diameter, beräknad ur däckdimensionerna (995 mm för 385/55 R22,5, 1 012,5 mm för 315/70 R22,5)
+  * dubbelmontage och spårvidd
 
-**Tyngdpunkt:** lastens tyngdpunkt visas som en orange kula med lodlinje. Den syns genom pallarna.
+  Hyttens form och färger är generiska. Se [FORDON_CMO123.md](FORDON_CMO123.md).
+* **Skåp med genomskärning:** väggen mot kameran och taket, sett ovanifrån, blir genomskinliga. Det finns
+  innerbelysning, bakportal, låsstänger, sidomarkeringsljus, underkörningsskydd, tank och stänklappar.
+* **EUR-pallar** byggda av brädor och klossar, med inplastade kartonger och en pallettikett med vikt, namn, stopp
+  och streckkod. Godset är mörkare ju tyngre det är, och stoppnumret syns som färgad tejp.
+* **Fjädringen är illustrativ, ingen beräknad fjädringsväg:**
+  * Framaxeln sjunker med lasten.
+  * Boggin har verifierad luftfjädring: den dyker kort när lasten ändras och nivåregleras sedan med ett "pssst".
+* **Ljus och miljö:** dagsljus med mjuka skuggor, reflektioner från en miljökarta, asfalt- och betongtexturer, ett
+  pallställ och byggnader i bakgrunden. Allt genereras i koden, så inga bildfiler behövs.
+* **Kapacitetszoner, tyngdpunkt och skyltar:**
+  * Grönt eller rött golv visar var pallens mitt kan stå (`capacityProfile()`).
+  * Den orange kulan visar tyngdpunkten.
+  * Skyltar med *beräknade* axeltryck vid hjulen.
 
-**Axeltryck vid hjulen** med statusfärg. Upplyft stödaxel visas lyft.
+**Kamera:** Översikt, Från kajen (in i skåpet genom bakdörrarna), Sida och Ovanifrån (1–4). Q/E roterar och +/−
+zoomar. Med musen kan du rotera, panorera och zooma.
 
-**Fjädring:** flaket sjunker mjukt med lasten. Det är en *visuell* överdrift och ingen beräknad fjädringsväg.
-
-**Kamera:**
-
-* Snett, sida, bakifrån och ovanifrån (1–4), med mjuka övergångar.
-* Q/E roterar och +/− zoomar.
-* Med musen: orbit, panorering och zoom.
-
-**Ljud:** syntetiserade effekter för placering, fel, avfärd och klarat uppdrag. Ljudet kan stängas av.
+**Ljud:** syntetiserade effekter för pallyft, nedsättning, luftfjädring, vågens pip, motor och utfall. Ljudet kan
+stängas av.
 
 **Windows-app:** se [WINDOWS.md](WINDOWS.md).
 
@@ -64,9 +92,23 @@ optimerarens kandidater.
 | 1 | Första lasset | Lätt | 8 × 600 kg | Allt lastat, ingen överlast |
 | 2 | Stödaxeln uppe | Lätt | 6 × 500 kg, A3 låst upplyft | Allt lastat, ingen överlast |
 | 3 | Tungt och lätt | Medel | 6 × 1 100 + 8 × 300 kg | Allt lastat, minst 8 % marginal till varje gräns |
-| 4 | Två stopp | Medel | 6 + 6 × 800 kg med stopp 1/2 | Stopp 1 bakom stopp 2, laglig efter varje stopp |
-| 5 | Fullt flak | Svår | 6 × 1 100 + 12 × 500 kg (18 pallar) | Allt lastat, ingen överlast (bara ordningen avgör) |
-| 6 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
+| 4 | Två stopp | Medel | 6 + 6 × 800 kg, stopp 1/2, båda med kaj | Stopp 1 kan lossas bakifrån utan att annat flyttas, laglig efter varje stopp |
+| 5 | Kund utan kaj | Medel | 6 + 6 × 700 kg, blandat på kajen | Stopp 1 lossas med truck från vänster sida, stopp 2 bakifrån |
+| 6 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar) | Allt lastat, ingen överlast (bara ordningen avgör) |
+| 7 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
+
+**Alla uppdrag avslutas med kontrollvägning.** Tabellen visar risken för överlast vid vägning för optimerarens
+bästa respektive mediankandidat bland de giltiga lösningarna (200 stickprov):
+
+| Uppdrag | Bästa lösningen | Median |
+| --- | --- | --- |
+| Första lasset, Tungt och lätt, Kund utan kaj | 0 % | 0 % |
+| Stödaxeln uppe, Två stopp | 0 % | 0,5 % |
+| Fullt flak | 0 % | 1,5 % |
+| Bärighetsklass 2 | 0 % | 17,5 % |
+
+"Fullt flak" fick nya vikter (1 200/400 i stället för 1 100/500) när vägningen infördes. Med de gamla vikterna gav
+även den bästa lösningen 21 % risk.
 
 "Ingen överlast" betyder alla tre punkterna nedan:
 
@@ -98,11 +140,11 @@ lastbilen iväg och resultatet visas.
 
 | Steg | Innehåll |
 | --- | --- |
-| Truck | Kör en gaffeltruck på kajen. Pallen följer gafflarna, och släppet kontrolleras på samma sätt som i dag. |
-| Introduktion | Guidad första nivå om axeltryck, boggi, stödaxel och BK-klass. |
-| Körning | Kort körsträcka med inbromsning och kurva. Visar lastförskjutning och lastsäkring med fysikmotorns kvasistatiska fall. |
-| Karriär | Fler fordon med verifierad profil, och egna fordon via kalibrering mot vägning. |
-| Fler uppdrag | Blandat gods (kollin, halvpallar), EAO533, BK3/BK4, flera stopp. |
+| Lastsäkring | Spännband, blockering och friktion enligt TSFS 2017:25 (minst 0,8 g framåt, 0,5 g bakåt och åt sidorna enligt *Lasta lagligt* 2026), verifierat mot föreskriften innan det räknas. Provbromsning som visar vad som glider. |
+| Kör pallyften själv | Styr pallyften eller trucken med tangentbordet. Kollisionskontrollen och åtkomstregeln är desamma. |
+| Lossning vid stopp | Animerad lossning bakifrån och från sidan, med lossningsförloppets axeltryck efter varje stopp. |
+| Introduktion | En guidad första nivå om axeltryck, boggi, stödaxel, BK-klass och vägning. |
+| Karriär | Fler fordon med verifierad profil, och egna fordon via kalibrering mot riktiga vägningar. |
 
 **Principer:**
 

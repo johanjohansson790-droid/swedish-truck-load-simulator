@@ -1,0 +1,651 @@
+/**
+ * 3D-modeller: lastbil, skåp, pallar, pallyft, lastkaj och axelvåg. Egen, generisk design (ingen förlaga).
+ *
+ * Koordinater (samma som scenen): X = fordonets x [m] bakåt från framaxeln, Y = höjd, Z = vänster (+) / höger (−).
+ * Lastutrymmets v (från vänster innervägg) blir Z = B/2 − v.
+ *
+ * Måtten tas ur fordonsprofilen där de finns: längd, bredd och höjd (registret), axellägen, bakre överhäng,
+ * däckdimensioner (diameter beräknad ur t.ex. 385/55 R22,5), spårvidd, lastutrymmets mått. Det som saknas
+ * (golvhöjd, hyttens form, färger) är generiskt och påverkar inga beräkningar.
+ */
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
+import type { CargoItem } from '../../cargo/types';
+import type { VehicleProfile } from '../../vehicles/types';
+import { cartonTexture, checkerPlateTexture, concreteTexture, hazardTexture, palletLabel, woodTexture } from './textures';
+
+export const STOP_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#79c0ff'];
+export const stopColor = (stop: number | null) => (stop === null ? null : STOP_COLORS[(stop - 1) % STOP_COLORS.length]!);
+
+/** Resurscache: geometrier, material och texturer återanvänds mellan omritningar. */
+export class Cache {
+  geo = new Map<string, THREE.BufferGeometry>();
+  mat = new Map<string, THREE.Material>();
+  tex = new Map<string, THREE.Texture>();
+  get<T extends THREE.BufferGeometry>(key: string, make: () => T): T {
+    let g = this.geo.get(key) as T | undefined;
+    if (!g) this.geo.set(key, (g = make()));
+    return g;
+  }
+  box(w: number, h: number, d: number) {
+    return this.get(`b${w.toFixed(3)}|${h.toFixed(3)}|${d.toFixed(3)}`, () => new THREE.BoxGeometry(w, h, d));
+  }
+  edges(w: number, h: number, d: number) {
+    return this.get(`e${w.toFixed(3)}|${h.toFixed(3)}|${d.toFixed(3)}`, () => new THREE.EdgesGeometry(this.box(w, h, d)));
+  }
+  plane(w: number, h: number) {
+    return this.get(`p${w.toFixed(3)}|${h.toFixed(3)}`, () => new THREE.PlaneGeometry(w, h));
+  }
+  cyl(r: number, h: number, seg = 24) {
+    return this.get(`c${r.toFixed(3)}|${h.toFixed(3)}|${seg}`, () => new THREE.CylinderGeometry(r, r, h, seg));
+  }
+  sphere(r: number) {
+    return this.get(`s${r}`, () => new THREE.SphereGeometry(r, 20, 14));
+  }
+  ring(r0: number, r1: number) {
+    return this.get(`r${r0}|${r1}`, () => new THREE.RingGeometry(r0, r1, 32));
+  }
+  m<T extends THREE.Material>(key: string, make: () => T): T {
+    let m = this.mat.get(key) as T | undefined;
+    if (!m) this.mat.set(key, (m = make()));
+    return m;
+  }
+  std(color: number, o: Partial<THREE.MeshStandardMaterialParameters> = {}) {
+    return this.m(`s${color}|${JSON.stringify(o)}`, () => new THREE.MeshStandardMaterial({ color, roughness: 0.8, ...o }));
+  }
+  basic(color: number | string, o: Partial<THREE.MeshBasicMaterialParameters> = {}) {
+    return this.m(`b${color}|${JSON.stringify(o)}`, () => new THREE.MeshBasicMaterial({ color, ...o }));
+  }
+  line(color: number, o: Partial<THREE.LineBasicMaterialParameters> = {}) {
+    return this.m(`l${color}|${JSON.stringify(o)}`, () => new THREE.LineBasicMaterial({ color, ...o }));
+  }
+  texture(key: string, make: () => THREE.Texture) {
+    let t = this.tex.get(key);
+    if (!t) this.tex.set(key, (t = make()));
+    return t;
+  }
+  dispose() {
+    this.geo.forEach((g) => g.dispose());
+    this.mat.forEach((m) => m.dispose());
+    this.tex.forEach((t) => t.dispose());
+    this.geo.clear();
+    this.mat.clear();
+    this.tex.clear();
+  }
+}
+
+function mesh(geo: THREE.BufferGeometry, mat: THREE.Material | THREE.Material[], x = 0, y = 0, z = 0, shadow = true): THREE.Mesh {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = shadow;
+  m.receiveShadow = shadow;
+  return m;
+}
+const noPick = (o: THREE.Object3D) => {
+  o.traverse((c) => (c.raycast = () => undefined));
+  return o;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Mått
+
+/** Däckdiameter och bredd [m] ur en dimension som "385/55 R22,5". null om den inte kan tolkas. */
+export function parseTyre(size: string | null | undefined): { diameter: number; width: number } | null {
+  const m = size?.match(/(\d{3})\/(\d{2})\s*R\s*(\d{2}(?:[.,]\d)?)/);
+  if (!m) return null;
+  const width = Number(m[1]) / 1000;
+  const ratio = Number(m[2]) / 100;
+  const rim = Number(m[3]!.replace(',', '.')) * 0.0254;
+  return { diameter: rim + 2 * width * ratio, width };
+}
+
+export interface TruckGeometry {
+  /** Lastutrymmets inre mått och läge */
+  W: number;
+  L: number;
+  front: number;
+  floorY: number;
+  /** Fordonets bakkant (sista axel + bakre överhäng) */
+  rearEnd: number;
+  /** Främre överhäng (fordonets längd − axelavstånd − bakre överhäng) */
+  frontOverhang: number;
+  extWidth: number;
+  boxTop: number;
+  /** Hyttens bakvägg */
+  cabBack: number;
+  wheels: { id: string; x: number; R: number; width: number; twin: boolean; track: number }[];
+}
+
+export function truckGeometry(v: VehicleProfile): TruckGeometry {
+  const cs = v.cargoSpace;
+  const W = cs.width_mm / 1000;
+  const L = cs.length_mm / 1000;
+  const front = cs.front_mm / 1000;
+  const floorY = cs.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : cs.floorHeight_mm / 1000;
+  const lastAxle = (v.axles.at(-1)?.position_mm ?? 0) / 1000;
+  const rearEnd = v.rearOverhang_mm != null ? lastAxle + v.rearOverhang_mm / 1000 : front + L;
+  const len = v.dimensions?.length_mm;
+  const frontOverhang = len ? Math.max(0.9, len / 1000 - rearEnd) : 1.4;
+  const extWidth = v.dimensions?.width_mm ? v.dimensions.width_mm / 1000 : W + 0.14;
+  const boxTop = v.dimensions?.height_mm ? v.dimensions.height_mm / 1000 : floorY + 2.7;
+  const wheels = v.axles.map((a) => {
+    const t = parseTyre(a.tyre?.size);
+    const twin = a.twinTyres === true;
+    return {
+      id: a.id,
+      x: a.position_mm / 1000,
+      R: (t?.diameter ?? 1.0) / 2,
+      width: twin ? 2 * (t?.width ?? 0.315) + 0.03 : (t?.width ?? 0.385),
+      twin,
+      track: (a.trackWidth_mm ?? 2000) / 1000,
+    };
+  });
+  return { W, L, front, floorY, rearEnd, frontOverhang, extWidth, boxTop, cabBack: Math.min(front - 0.3, 1.2), wheels };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lastbil
+
+export interface CutPanel {
+  mesh: THREE.Mesh;
+  /** Utåtriktad normal; null = tak (genomskärs när kameran är ovanför) */
+  normal: THREE.Vector3 | null;
+  center: THREE.Vector3;
+  solid: THREE.Material;
+  ghost: THREE.Material;
+}
+
+export interface TruckModel {
+  rig: THREE.Group;
+  /** Fjädrande del (hytt, ram, skåp) */
+  body: THREE.Group;
+  /** Hjulpar per axel: grupp för lyft, spinner för rotation */
+  axles: { id: string; group: THREE.Group; spinners: THREE.Object3D[]; R: number; x: number }[];
+  doors: { left: THREE.Object3D; right: THREE.Object3D };
+  panels: CutPanel[];
+}
+
+function tyreGeometry(cache: Cache, R: number, w: number) {
+  return cache.get(`tyre${R.toFixed(3)}|${w.toFixed(3)}`, () => {
+    const r0 = R * 0.56;
+    const b = Math.min(0.05, w * 0.2);
+    const pts = [
+      new THREE.Vector2(r0, -w / 2),
+      new THREE.Vector2(R - b, -w / 2),
+      new THREE.Vector2(R - b * 0.2, -w / 2 + b * 0.5),
+      new THREE.Vector2(R, -w / 2 + b),
+      new THREE.Vector2(R, w / 2 - b),
+      new THREE.Vector2(R - b * 0.2, w / 2 - b * 0.5),
+      new THREE.Vector2(R - b, w / 2),
+      new THREE.Vector2(r0, w / 2),
+    ];
+    const g = new THREE.LatheGeometry(pts, 40);
+    g.rotateX(Math.PI / 2); // axel längs z
+    return g;
+  });
+}
+
+/** Hjul (däck + fälg + nav + muttrar) med axeln längs z, yttersidan åt +z. */
+function wheel(cache: Cache, R: number, w: number, outerRim: boolean): THREE.Group {
+  const g = new THREE.Group();
+  g.add(mesh(tyreGeometry(cache, R, w), cache.std(0x151719, { roughness: 0.92 })));
+  const rimR = R * 0.56;
+  const rim = mesh(cache.cyl(rimR, w * 0.92, 32).clone().rotateX(Math.PI / 2), cache.std(0xb8c0c8, { metalness: 0.75, roughness: 0.3 }));
+  g.add(rim);
+  if (outerRim) {
+    const face = new THREE.Group();
+    face.position.z = w * 0.46 + 0.002;
+    face.add(mesh(cache.cyl(rimR * 0.42, 0.04, 24).clone().rotateX(Math.PI / 2), cache.std(0x6d757e, { metalness: 0.6, roughness: 0.4 })));
+    for (let k = 0; k < 10; k++) {
+      const a = (k / 10) * Math.PI * 2;
+      const nut = mesh(cache.cyl(0.018, 0.05, 6).clone().rotateX(Math.PI / 2), cache.std(0xd9dde1, { metalness: 0.8, roughness: 0.25 }));
+      nut.position.set(Math.cos(a) * rimR * 0.62, Math.sin(a) * rimR * 0.62, 0.02);
+      face.add(nut);
+    }
+    // Ventilhatt (syns när hjulet roterar)
+    face.add(mesh(cache.box(0.02, 0.06, 0.02), cache.std(0xe0b030, { metalness: 0.4 }), rimR * 0.85, 0, 0.01));
+    g.add(face);
+  }
+  return g;
+}
+
+export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache): TruckModel {
+  const { W, L, front, floorY, rearEnd, frontOverhang: fo, extWidth: EW, boxTop, cabBack } = geo;
+  const rig = new THREE.Group();
+  const body = new THREE.Group();
+  rig.add(body);
+
+  // --- Material ---
+  const paint = cache.std(0xe9ecef, { roughness: 0.32, metalness: 0.35 });
+  const dark = cache.std(0x1d2228, { roughness: 0.6, metalness: 0.2 });
+  const black = cache.std(0x0f1113, { roughness: 0.85 });
+  const glass = cache.std(0x1d3347, { roughness: 0.05, metalness: 0.85 });
+  const chrome = cache.std(0xc9d1d8, { roughness: 0.2, metalness: 0.9 });
+  const frameMat = cache.std(0x22272d, { roughness: 0.7, metalness: 0.3 });
+
+  // --- Hytt (generisk modern förarhytt) ---
+  const cabX0 = -fo;
+  const cabLen = Math.max(1.8, cabBack - cabX0);
+  const cabW = Math.min(2.5, EW - 0.05);
+  const cabBottom = 1.0;
+  const cabTop = Math.min(3.3, boxTop - 0.5);
+  const cab = mesh(new RoundedBoxGeometry(cabLen, cabTop - cabBottom, cabW, 4, 0.12), paint, cabX0 + cabLen / 2, (cabBottom + cabTop) / 2, 0);
+  body.add(cab);
+  // Vindruta (lätt lutande), sidorutor, solskydd
+  const ws = mesh(cache.box(0.05, 0.95, cabW - 0.22), glass, cabX0 - 0.015, cabTop - 0.62, 0, false);
+  ws.rotation.z = 0.08;
+  body.add(ws);
+  body.add(mesh(cache.box(0.25, 0.08, cabW - 0.1), dark, cabX0 + 0.04, cabTop - 0.05, 0));
+  for (const s of [-1, 1]) {
+    body.add(mesh(cache.box(0.95, 0.62, 0.03), glass, cabX0 + 0.62, cabTop - 0.65, s * (cabW / 2 + 0.005), false));
+    // Dörrens skarvar
+    body.add(mesh(cache.box(0.02, cabTop - cabBottom - 0.3, 0.02), dark, cabX0 + 1.25, (cabBottom + cabTop) / 2 - 0.1, s * (cabW / 2 + 0.008), false));
+    // Backspeglar på armar
+    const arm = mesh(cache.box(0.06, 0.05, 0.3), dark, cabX0 + 0.12, cabTop - 0.35, s * (cabW / 2 + 0.15));
+    const mirror = mesh(cache.box(0.1, 0.45, 0.22), dark, cabX0 + 0.1, cabTop - 0.62, s * (cabW / 2 + 0.32));
+    body.add(arm, mirror);
+    // Insteg
+    body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.62, s * (cabW / 2 - 0.08)));
+    body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.92, s * (cabW / 2 - 0.05)));
+    // Strålkastare
+    body.add(mesh(cache.box(0.05, 0.16, 0.42), cache.std(0xfff6dc, { emissive: 0xfff0c0, emissiveIntensity: 1.1 }), cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
+    // Hjulhus fram
+    body.add(mesh(cache.box(1.25, 0.12, 0.42), black, 0, geo.wheels[0]!.R * 2 + 0.08, s * (cabW / 2 - 0.2)));
+  }
+  // Grill och stötfångare
+  body.add(mesh(cache.box(0.05, 0.75, cabW - 0.5), dark, cabX0 - 0.02, 1.62, 0));
+  for (let k = 0; k < 5; k++) body.add(mesh(cache.box(0.06, 0.035, cabW - 0.56), chrome, cabX0 - 0.035, 1.34 + k * 0.13, 0, false));
+  body.add(mesh(cache.box(0.3, 0.38, EW - 0.05), dark, cabX0 + 0.1, 0.78, 0));
+  // Takspoiler upp mot skåpets höjd
+  if (boxTop - cabTop > 0.25) {
+    const shape = new THREE.Shape();
+    const sl = Math.min(1.7, cabLen - 0.2);
+    shape.moveTo(0, 0);
+    shape.lineTo(sl, 0);
+    shape.lineTo(sl, boxTop - cabTop - 0.08);
+    shape.lineTo(sl * 0.35, boxTop - cabTop - 0.12);
+    shape.closePath();
+    const sg = new THREE.ExtrudeGeometry(shape, { depth: cabW - 0.25, bevelEnabled: false });
+    sg.translate(0, 0, -(cabW - 0.25) / 2);
+    body.add(mesh(sg, paint, cabBack - sl - 0.02, cabTop - 0.02, 0));
+  }
+
+  // --- Ram, tankar, underkörningsskydd ---
+  const railSpan = 0.86;
+  for (const s of [-1, 1]) body.add(mesh(cache.box(rearEnd - cabX0 - 0.4, 0.27, 0.08), frameMat, (rearEnd + cabX0 + 0.4) / 2, 0.98, s * (railSpan / 2)));
+  // Bränsletank (cylinder) höger sida, batteri/tryckluft vänster
+  const tankLen = Math.min(1.8, Math.max(0.8, geo.wheels[1] ? geo.wheels[1].x - geo.wheels[1].R - 1.3 : 1.5));
+  body.add(mesh(cache.cyl(0.32, tankLen, 28).clone().rotateZ(Math.PI / 2), cache.std(0xd5dbe0, { metalness: 0.85, roughness: 0.25 }), 1.0 + tankLen / 2, 0.72, -(railSpan / 2 + 0.38)));
+  body.add(mesh(cache.box(0.8, 0.5, 0.45), dark, 1.5, 0.75, railSpan / 2 + 0.3));
+  // Sidoskydd mellan axlarna
+  const a2 = geo.wheels[1];
+  if (a2) {
+    const x0 = geo.wheels[0]!.x + geo.wheels[0]!.R + 0.25;
+    const x1 = a2.x - a2.R - 0.2;
+    for (const s of [-1, 1])
+      for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), cache.std(0x8a939c, { metalness: 0.6 }), (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
+  }
+  // Bakre underkörningsskydd och baklyktor
+  body.add(mesh(cache.box(0.12, 0.12, EW - 0.25), cache.std(0x30363d, { metalness: 0.5 }), rearEnd - 0.25, 0.5, 0));
+  for (const s of [-1, 1]) {
+    body.add(mesh(cache.box(0.1, 0.5, 0.08), frameMat, rearEnd - 0.3, 0.75, s * 0.5));
+    body.add(mesh(cache.box(0.06, 0.18, 0.42), cache.std(0xd01818, { emissive: 0xb00000, emissiveIntensity: 0.9 }), rearEnd - 0.18, 0.72, s * (EW / 2 - 0.35), false));
+    body.add(mesh(cache.box(0.06, 0.1, 0.12), cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.8 }), rearEnd - 0.18, 0.72, s * (EW / 2 - 0.62), false));
+  }
+
+  // --- Skåp ---
+  const xb0 = front - 0.08;
+  const xb1 = rearEnd;
+  const bl = xb1 - xb0;
+  const tWall = Math.max(0.03, (EW - W) / 2);
+  const wallH = boxTop - floorY;
+  const boxPaint = cache.std(0xf3f4f1, { roughness: 0.45, metalness: 0.1 });
+  const ghost = cache.std(0xcfe0f0, { transparent: true, opacity: 0.1, depthWrite: false, roughness: 0.3 });
+  const panels: CutPanel[] = [];
+  const panel = (g: THREE.BufferGeometry, x: number, y: number, z: number, normal: THREE.Vector3 | null) => {
+    const m = mesh(g, boxPaint, x, y, z);
+    body.add(m);
+    panels.push({ mesh: m, normal, center: new THREE.Vector3(x, y, z), solid: boxPaint, ghost });
+    return m;
+  };
+  // Golv och underrede
+  body.add(mesh(cache.box(L, 0.06, W), cache.std(0x4b4237, { roughness: 0.92 }), front + L / 2, floorY - 0.03, 0));
+  body.add(mesh(cache.box(bl, 0.14, EW), frameMat, xb0 + bl / 2, floorY - 0.13, 0));
+  for (let x = xb0 + 0.3; x < xb1 - 0.1; x += 0.55) body.add(mesh(cache.box(0.06, 0.16, EW - 0.1), frameMat, x, floorY - 0.26, 0, false));
+  // Väggar och tak (genomskärs mot kameran)
+  panel(cache.box(bl, wallH, tWall), xb0 + bl / 2, floorY + wallH / 2, EW / 2 - tWall / 2, new THREE.Vector3(0, 0, 1));
+  panel(cache.box(bl, wallH, tWall), xb0 + bl / 2, floorY + wallH / 2, -EW / 2 + tWall / 2, new THREE.Vector3(0, 0, -1));
+  panel(cache.box(tWall, wallH, EW), xb0 + tWall / 2, floorY + wallH / 2, 0, new THREE.Vector3(-1, 0, 0));
+  panel(cache.box(bl, tWall, EW), xb0 + bl / 2, boxTop - tWall / 2, 0, null);
+  // Sidomarkeringsljus (orange) längs skåpets nederkant
+  for (let x = xb0 + 0.6; x < xb1 - 0.3; x += 1.8)
+    for (const s of [-1, 1]) body.add(mesh(cache.box(0.1, 0.05, 0.03), cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.7 }), x, floorY - 0.15, s * (EW / 2 + 0.01), false));
+  // Öppningsbar sida: skarvar på väggens utsida
+  const seam = cache.std(0x9aa3ab, { roughness: 0.6 });
+  for (const [side, open] of [
+    [1, v.bodyAccess?.left === true],
+    [-1, v.bodyAccess?.right === true],
+  ] as [number, boolean][])
+    if (open) {
+      const z = side * (EW / 2 + 0.004);
+      for (const x of [front + 0.1, front + L * 0.5, front + L - 0.1]) body.add(noPick(mesh(cache.box(0.03, wallH - 0.2, 0.01), seam, x, floorY + wallH / 2, z, false)));
+      body.add(noPick(mesh(cache.box(L - 0.2, 0.03, 0.01), seam, front + L / 2, boxTop - 0.12, z, false)));
+      body.add(noPick(mesh(cache.box(L - 0.2, 0.03, 0.01), seam, front + L / 2, floorY + 0.1, z, false)));
+    }
+  // Bakportal
+  const portal = cache.std(0x7d868f, { metalness: 0.6, roughness: 0.35 });
+  for (const s of [-1, 1]) body.add(mesh(cache.box(0.1, wallH, 0.1), portal, xb1 - 0.05, floorY + wallH / 2, s * (EW / 2 - 0.05)));
+  body.add(mesh(cache.box(0.1, 0.18, EW), portal, xb1 - 0.05, boxTop - 0.09, 0));
+  body.add(mesh(cache.box(0.12, 0.1, EW), portal, xb1 - 0.06, floorY - 0.05, 0));
+  // Bakdörrar (gångjärn ytterst, öppnas 270° mot sidorna)
+  const doorH = wallH - 0.25;
+  const doors = { left: new THREE.Group(), right: new THREE.Group() };
+  for (const [g, s] of [
+    [doors.left, 1],
+    [doors.right, -1],
+  ] as [THREE.Group, number][]) {
+    g.position.set(xb1 + 0.02, floorY + 0.06 + doorH / 2, s * (EW / 2 + 0.03));
+    const d = mesh(cache.box(0.05, doorH, EW / 2 - 0.04), boxPaint, 0, 0, -s * (EW / 4 - 0.02));
+    g.add(d);
+    // Låsstänger
+    for (const k of [0.25, 0.7]) g.add(mesh(cache.cyl(0.018, doorH - 0.1, 10), chrome, 0.04, 0, -s * (EW / 2 - 0.04) * k));
+    body.add(g);
+  }
+
+  // --- Hjul ---
+  const axles: TruckModel['axles'] = [];
+  for (const w of geo.wheels) {
+    const group = new THREE.Group();
+    group.position.set(w.x, w.R, 0);
+    const spinners: THREE.Object3D[] = [];
+    for (const s of [-1, 1]) {
+      const sp = new THREE.Group();
+      sp.position.z = (s * w.track) / 2;
+      if (w.twin) {
+        const tw = (w.width - 0.03) / 2;
+        const outer = wheel(cache, w.R, tw, true);
+        outer.position.z = s * (tw / 2 + 0.015);
+        const inner = wheel(cache, w.R, tw, false);
+        inner.position.z = -s * (tw / 2 + 0.015);
+        if (s < 0) outer.rotation.y = Math.PI;
+        sp.add(outer, inner);
+      } else {
+        const wh = wheel(cache, w.R, w.width, true);
+        if (s < 0) wh.rotation.y = Math.PI;
+        sp.add(wh);
+      }
+      spinners.push(sp);
+      group.add(sp);
+    }
+    // Stänkskärm över bakhjul
+    if (w.x > 1) for (const s of [-1, 1]) body.add(mesh(cache.box(w.R * 2.3, 0.04, w.width + 0.12), black, w.x, w.R * 2 + 0.12, (s * w.track) / 2));
+    rig.add(group);
+    axles.push({ id: w.id, group, spinners, R: w.R, x: w.x });
+  }
+  // Stänklappar bakom sista axeln
+  const last = geo.wheels.at(-1)!;
+  for (const s of [-1, 1]) body.add(mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false));
+
+  return { rig, body, axles, doors, panels };
+}
+
+/** Dörrarna: 0 = stängda, 1 = helt öppna (270°, mot skåpets sidor). */
+export function setDoors(t: TruckModel, f: number) {
+  t.doors.left.rotation.y = (-3 * Math.PI * f) / 2;
+  t.doors.right.rotation.y = (3 * Math.PI * f) / 2;
+}
+
+/** Genomskärning: väggar mot kameran och taket (sett ovanifrån) blir genomskinliga. */
+export function updateCutaway(panels: CutPanel[], camera: THREE.Camera, rigX = 0) {
+  const cp = camera.position;
+  for (const p of panels) {
+    let see: boolean;
+    if (p.normal === null) see = cp.y > p.center.y + 0.3;
+    else see = p.normal.x * (cp.x - (p.center.x + rigX)) + p.normal.z * (cp.z - p.center.z) > 0;
+    const m = see ? p.ghost : p.solid;
+    if (p.mesh.material !== m) {
+      p.mesh.material = m;
+      p.mesh.castShadow = !see;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pallar och gods
+
+/** Pall (lastbärare) med brädor och klossar, längden längs x. Höjd 0,144 m för EUR/FIN/IND. */
+function palletBaseGeometry(cache: Cache, len: number, wid: number): THREE.BufferGeometry {
+  return cache.get(`pallet${len.toFixed(3)}|${wid.toFixed(3)}`, () => {
+    const parts: THREE.BufferGeometry[] = [];
+    const add = (w: number, h: number, d: number, x: number, y: number, z: number) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      g.translate(x, y, z);
+      parts.push(g);
+    };
+    const bh = 0.022; // brädtjocklek
+    const kh = 0.078; // klosshöjd
+    // Bottenbrädor (3, längs x)
+    for (const z of [-wid / 2 + 0.05, 0, wid / 2 - 0.05]) add(len, bh, 0.1, 0, bh / 2, z);
+    // Klossar 3 × 3
+    for (const x of [-len / 2 + 0.07, 0, len / 2 - 0.07]) for (const z of [-wid / 2 + 0.05, 0, wid / 2 - 0.05]) add(0.14, kh, 0.1, x, bh + kh / 2, z);
+    // Mellanbrädor (3, tvärs)
+    for (const x of [-len / 2 + 0.07, 0, len / 2 - 0.07]) add(0.145, bh, wid, x, bh + kh + bh / 2, 0);
+    // Däcksbrädor (5, längs x)
+    const n = wid > 0.9 ? 7 : 5;
+    for (let k = 0; k < n; k++) add(len, bh, wid / n - 0.035, 0, bh * 2 + kh + bh / 2, -wid / 2 + (wid / n) * (k + 0.5));
+    return mergeGeometries(parts)!;
+  });
+}
+
+export const PALLET_BASE_H = 0.144;
+
+const goodsTint = (it: CargoItem) => {
+  if (it.kind === 'colli' || it.kind === 'custom') return '#9c86c0';
+  const t = Math.max(0, Math.min(1, (it.mass - 300) / 900));
+  const c = new THREE.Color('#d8bc8a').lerp(new THREE.Color('#9a5a35'), t);
+  return `#${c.getHexString()}`;
+};
+
+/** Nyckel för kollits utseende (byggs om när den ändras). */
+export const palletKey = (it: CargoItem) => `${it.kind}|${it.length}|${it.width}|${it.height}|${Math.round(it.mass)}|${it.stop}|${it.name}`;
+
+/**
+ * Pall med inplastade kartonger och etiketter. Gruppens origo = fotavtryckets mitt på golvet, längden längs x
+ * (gruppen roteras 90° om kollit är roterat). userData.itemId sätts av anroparen.
+ */
+export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
+  const g = new THREE.Group();
+  const isPallet = it.kind !== 'colli' && it.kind !== 'custom';
+  const len = it.length;
+  const wid = it.width;
+  const baseH = isPallet ? Math.min(PALLET_BASE_H, it.height * 0.4) : 0;
+  if (isPallet) {
+    const wood = cache.m('wood', () => new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.9 }));
+    const base = mesh(palletBaseGeometry(cache, len, wid), wood);
+    g.add(base);
+  }
+  const gh = Math.max(0.05, it.height - baseH);
+  const gl = len - (isPallet ? 0.03 : 0.01);
+  const gw = wid - (isPallet ? 0.03 : 0.01);
+  const tint = goodsTint(it);
+  const side = (a: number, b: number) =>
+    cache.m(`carton${tint}|${a.toFixed(2)}|${b.toFixed(2)}`, () => new THREE.MeshStandardMaterial({ map: cartonTexture(a, b, tint), roughness: 0.75 }));
+  const top = cache.m(`cartonTop${tint}|${gl.toFixed(2)}|${gw.toFixed(2)}`, () => new THREE.MeshStandardMaterial({ map: cartonTexture(gl, gw, tint), roughness: 0.75 }));
+  // BoxGeometry-ytor: +x, −x, +y, −y, +z, −z
+  const goods = mesh(cache.box(gl, gh, gw), [side(gw, gh), side(gw, gh), top, top, side(gl, gh), side(gl, gh)], 0, baseH + gh / 2, 0);
+  g.add(goods);
+  // Plastfilm (glans)
+  const wrap = mesh(cache.box(gl + 0.012, gh * 0.96, gw + 0.012), cache.std(0xffffff, { transparent: true, opacity: 0.1, roughness: 0.08, metalness: 0.1, depthWrite: false }), 0, baseH + gh * 0.49, 0, false);
+  noPick(wrap);
+  g.add(wrap);
+  // Etiketter: ovanpå och på båda långsidorna
+  const lab = cache.m(`label${it.name}|${Math.round(it.mass)}|${it.stop}`, () => new THREE.MeshStandardMaterial({ map: palletLabel(it.name, it.mass, it.stop, stopColor(it.stop)), roughness: 0.6 }));
+  const lw = Math.min(0.42, gl * 0.6);
+  const lh = lw * (180 / 256);
+  const topLabel = mesh(cache.plane(lw, lh), lab, 0, baseH + gh + 0.003, 0, false);
+  topLabel.rotation.x = -Math.PI / 2;
+  g.add(topLabel);
+  for (const s of [-1, 1]) {
+    const sl = mesh(cache.plane(lw * 0.8, lh * 0.8), lab, 0, baseH + gh * 0.62, s * (gw / 2 + 0.008), false);
+    if (s < 0) sl.rotation.y = Math.PI;
+    g.add(sl);
+  }
+  // Stoppfärg som tejp runt pallens överkant
+  const sc = stopColor(it.stop);
+  if (sc) {
+    const band = mesh(cache.box(gl + 0.016, 0.05, gw + 0.016), cache.std(new THREE.Color(sc).getHex(), { roughness: 0.5 }), 0, baseH + gh - 0.05, 0, false);
+    noPick(band);
+    g.add(band);
+  }
+  return g;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pallyft (elektrisk låglyftare) – gafflarna pekar åt −x
+
+export function buildPalletJack(cache: Cache): THREE.Group {
+  const g = new THREE.Group();
+  const body = cache.std(0x2f6fb0, { roughness: 0.45, metalness: 0.2 });
+  const steel = cache.std(0x30363d, { metalness: 0.6, roughness: 0.4 });
+  const forkLen = 1.15;
+  for (const z of [-0.2, 0.2]) g.add(mesh(cache.box(forkLen, 0.07, 0.16), steel, -forkLen / 2, 0.06, z));
+  g.add(mesh(cache.box(0.55, 0.75, 0.72), body, 0.3, 0.45, 0));
+  g.add(mesh(cache.box(0.6, 0.06, 0.76), steel, 0.3, 0.84, 0));
+  // Styrhandtag
+  const tiller = mesh(cache.cyl(0.03, 1.0, 10), steel, 0.75, 1.05, 0);
+  tiller.rotation.z = -0.45;
+  g.add(tiller);
+  g.add(mesh(cache.box(0.12, 0.08, 0.42), cache.std(0x111111), 0.98, 1.5, 0));
+  // Varningsljus
+  g.add(mesh(cache.box(0.08, 0.06, 0.08), cache.std(0xffa020, { emissive: 0xff8800, emissiveIntensity: 1.2 }), 0.25, 0.9, 0.25, false));
+  return noPick(g) as THREE.Group;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lastkaj (bakom bilen) och gård med axelvåg
+
+export interface DockModel {
+  group: THREE.Group;
+  /** Kajkantens x */
+  x0: number;
+  /** Lastbryggans fällbara läpp (vilar på flakgolvet) */
+  lip: THREE.Object3D;
+  /** Paneler som genomskärs (skärmtaket) */
+  panels: CutPanel[];
+  /** Uppställningsplats för kolli nr i (pallens mitt) */
+  slot: (i: number) => THREE.Vector3;
+  /** Gränser för kajytan (för dragning) */
+  area: { x0: number; x1: number; z0: number; z1: number };
+}
+
+export function buildDock(geo: TruckGeometry, cache: Cache): DockModel {
+  const { floorY, rearEnd } = geo;
+  const g = new THREE.Group();
+  const x0 = rearEnd + 0.08;
+  const depth = 16;
+  const z0 = -6.5;
+  const z1 = 8.5;
+  const conc = cache.m('dockConcrete', () => new THREE.MeshStandardMaterial({ map: concreteTexture(), roughness: 0.95 }));
+  const platform = mesh(cache.box(depth, floorY, z1 - z0), [cache.std(0x6b7078), cache.std(0x6b7078), conc, conc, cache.std(0x6b7078), cache.std(0x6b7078)], x0 + depth / 2, floorY / 2, (z0 + z1) / 2);
+  g.add(platform);
+  // Varningsränder längs kajkanten
+  const hz = cache.m('hazard', () => new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.6 }));
+  const edge = mesh(cache.box(0.02, 0.16, z1 - z0), hz, x0 - 0.011, floorY - 0.08, (z0 + z1) / 2, false);
+  g.add(edge);
+  // Kajbuffertar
+  for (const s of [-1, 1]) g.add(mesh(cache.box(0.12, 0.45, 0.3), cache.std(0x111111, { roughness: 1 }), x0 - 0.06, floorY - 0.38, s * 1.3));
+  // Lastbrygga (durkplåt) med fällbar läpp in i skåpet
+  const plate = cache.m('checker', () => new THREE.MeshStandardMaterial({ map: checkerPlateTexture(), metalness: 0.6, roughness: 0.45 }));
+  g.add(mesh(cache.box(2.6, 0.04, 2.1), plate, x0 + 1.3, floorY + 0.005, 0));
+  for (const s of [-1, 1]) g.add(mesh(cache.box(2.6, 0.06, 0.06), hz, x0 + 1.3, floorY + 0.01, s * 1.08, false));
+  const lip = new THREE.Group();
+  lip.position.set(x0, floorY + 0.02, 0);
+  lip.add(mesh(cache.box(0.42, 0.03, 2.0), plate, -0.21, 0, 0));
+  g.add(lip);
+  // Skärmtak på pelare (genomskärs uppifrån)
+  const roofY = floorY + 4.6;
+  const roofMat = cache.std(0x3a424c, { metalness: 0.5, roughness: 0.6 });
+  const roofGhost = cache.std(0x3a424c, { transparent: true, opacity: 0.12, depthWrite: false });
+  const roof = mesh(cache.box(10.5, 0.18, z1 - z0 + 1), roofMat, x0 + 4.0, roofY, (z0 + z1) / 2);
+  g.add(roof);
+  const panels: CutPanel[] = [{ mesh: roof, normal: null, center: roof.position.clone(), solid: roofMat, ghost: roofGhost }];
+  // Konsoltak: pelare bara längs bortre sidan, så att kameran har fri sikt
+  for (const x of [x0 + 0.4, x0 + 4.6, x0 + 9.0]) g.add(mesh(cache.box(0.2, roofY - floorY, 0.2), cache.std(0x59626c, { metalness: 0.5 }), x, (floorY + roofY) / 2, z0 + 0.3));
+  // Lysrör under taket
+  for (let x = x0 + 1.5; x < x0 + 9; x += 2.4) g.add(noPick(mesh(cache.box(1.4, 0.05, 0.12), cache.std(0xffffff, { emissive: 0xeef4ff, emissiveIntensity: 1.4 }), x, roofY - 0.12, 1.0, false)));
+  // Pallställ längst in
+  const rack = cache.std(0xd06a1a, { metalness: 0.4, roughness: 0.5 });
+  const beam = cache.std(0x2c64a8, { metalness: 0.4, roughness: 0.5 });
+  const rx = x0 + depth - 0.8;
+  for (let z = z0 + 0.6; z <= z1 - 0.6; z += 2.8) g.add(mesh(cache.box(1.1, 4.2, 0.08), rack, rx, floorY + 2.1, z));
+  for (const y of [floorY + 0.15, floorY + 1.6, floorY + 3.05])
+    for (const dx of [-0.5, 0.5]) g.add(mesh(cache.box(0.08, 0.12, z1 - z0 - 1.2), beam, rx + dx, y, (z0 + z1) / 2));
+  // Gods i stället (dekor)
+  for (const y of [floorY + 0.21, floorY + 1.66]) for (let z = z0 + 1.1; z < z1 - 0.8; z += 1.4) g.add(noPick(mesh(cache.box(1.0, 1.1, 1.1), cache.std(0xb08a5a, { roughness: 0.85 }), rx, y + 0.55, z)));
+  noPick(g);
+  // Uppställningsplatser: rader om 6 i z, med gång mot bryggan
+  const slot = (i: number) => {
+    const col = i % 6;
+    const row = Math.floor(i / 6);
+    return new THREE.Vector3(x0 + 3.4 + row * 1.6, floorY, (col - 2.5) * 1.15 + 1.2);
+  };
+  return { group: g, x0, lip, panels, slot, area: { x0, x1: x0 + depth, z0, z1 } };
+}
+
+export interface YardModel {
+  group: THREE.Group;
+  /** Vågens mitt (x) */
+  scaleX: number;
+  /** Displayens material (texturen byts vid avläsning) */
+  display: THREE.MeshBasicMaterial;
+}
+
+export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Texture): YardModel {
+  const g = new THREE.Group();
+  const ground = mesh(new THREE.PlaneGeometry(220, 220), new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.97 }), 0, 0, 0);
+  ground.rotation.x = -Math.PI / 2;
+  ground.castShadow = false;
+  g.add(ground);
+  const white = cache.std(0xd9dde1, { roughness: 0.9 });
+  // Inriktningslinjer för backning mot kajen
+  for (const z of [-(geo.extWidth / 2 + 0.55), geo.extWidth / 2 + 0.55]) {
+    const ln = mesh(cache.plane(30, 0.12), white, geo.rearEnd - 15, 0.004, z, false);
+    ln.rotation.x = -Math.PI / 2;
+    ln.receiveShadow = true;
+    g.add(ln);
+  }
+  // Axelvåg framför bilen
+  const scaleX = -16;
+  const pad = mesh(cache.box(0.9, 0.03, 3.4), cache.std(0x7a8189, { metalness: 0.7, roughness: 0.35 }), scaleX, 0.012, 0);
+  g.add(pad);
+  const frame = cache.std(0xe0a800, { roughness: 0.6 });
+  for (const s of [-1, 1]) g.add(mesh(cache.box(0.9, 0.035, 0.08), frame, scaleX, 0.013, s * 1.74, false));
+  for (const s of [-1, 1]) g.add(mesh(cache.box(0.08, 0.035, 3.4), frame, scaleX + s * 0.49, 0.013, 0, false));
+  const txt = mesh(cache.plane(2.0, 0.5), cache.basic(0xffffff, { transparent: true, opacity: 0.0 }), scaleX + 1.6, 0.006, 0, false);
+  txt.rotation.x = -Math.PI / 2;
+  g.add(txt);
+  // Display på stolpe (vänster sida, mot kameran)
+  const bx = scaleX - 3.2;
+  for (const dx of [-1.1, 1.1]) g.add(mesh(cache.cyl(0.06, 3.2, 12), cache.std(0x59626c, { metalness: 0.5 }), bx + dx, 1.6, 3.4));
+  const display = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const board = mesh(cache.box(2.6, 1.3, 0.12), [cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), display, cache.std(0x222222)], bx, 3.45, 3.4);
+  g.add(board);
+  // Belysningsstolpar längs gården
+  for (const x of [-30, -6, geo.rearEnd + 2])
+    for (const z of [-7.5]) {
+      g.add(mesh(cache.cyl(0.08, 7, 10), cache.std(0x59626c, { metalness: 0.5 }), x, 3.5, z));
+      g.add(mesh(cache.box(0.8, 0.12, 0.35), cache.std(0xfff2d0, { emissive: 0xffe2a0, emissiveIntensity: 1.2 }), x, 7.0, z + 0.3, false));
+    }
+  // Bakgrund: andra byggnader
+  for (const [x, z, w, h, d] of [
+    [-45, -32, 40, 9, 18],
+    [10, -40, 30, 12, 14],
+    [40, 30, 36, 10, 20],
+    [-60, 25, 30, 8, 16],
+  ] as [number, number, number, number, number][])
+    g.add(mesh(cache.box(w, h, d), cache.std(0x58606a, { roughness: 0.9 }), x, h / 2, z, false));
+  noPick(g);
+  return { group: g, scaleX, display };
+}

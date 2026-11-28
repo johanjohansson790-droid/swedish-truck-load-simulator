@@ -78,6 +78,19 @@ Pallarna står längsgående, 3 i bredd och 6 rader, mot framstammen.
   **lämna kvar minst 591 kg av bakersta raden**, eller placera tyngre gods längre fram.
 * A2 över 11,5 t beror på antagandet om boggins fördelning och ska bekräftas med vägning.
 
+## Lastutrymmets öppningar och 3D-modellens mått
+
+* **Öppningsbar vänstersida:** verifierad. Registret anger "isolerat skåp med värmare, öppningsbar vänstersida
+  (karosskod BA/04)". Spelet använder den vid lossning med truck hos kund utan kaj (uppdraget "Kund utan kaj").
+* **Bakdörrar:** antagna, eftersom registret inte nämner dem. Ett skåp har normalt bakdörrar eller bakport.
+* **Höger sida:** räknas som stängd, eftersom registret bara anger vänstersidan som öppningsbar.
+* **3D-modellen** tar sina mått ur registret: längd 9 901, bredd 2 590 och höjd 4 311 mm, axelavstånd och bakre
+  överhäng 2 506 mm. Främre överhäng är beräknat: 9 901 − 6 170 − 2 506 = 1 225 mm.
+* **Hjulens diameter** är beräknad ur däckdimensionerna:
+  * 385/55 R22,5 ger 571,5 + 2 × 385 × 0,55 = 995 mm.
+  * 315/70 R22,5 ger 571,5 + 2 × 315 × 0,70 = 1 012,5 mm.
+* **Påverkar inga beräkningar:** hyttens form, färger och golvhöjden (1,2 m, antagen) är generiska.
+
 ## Osäkra mått
 
 | Uppgift | Värde | Kommentar |
