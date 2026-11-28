@@ -1,5 +1,42 @@
 # Versionshistorik
 
+## 0.14.0 – 2026-11-28
+
+Lastsäkringen har blivit en del av spelet. Uppdragen har fått en instruktör.
+
+**Nytt uppdrag: Säkrad last** (Medel)
+
+* 6 EUR-pallar à 600 kg ska säkras enligt TSFS 2017:25 med högst 6 spännband.
+* Förutsättningarna står i följesedeln: skåpet är certifierat enligt EN 12642 kod L, banden har STF 500 daN och
+  friktionen är 0,2 utan intyg. De är *spelpremisser*, inte uppgifter om CMO123. Med okänd klass går uppdraget inte
+  att klara ("kan inte fastställas").
+* Nya mål: *Lasten säkrad enligt TSFS 2017:25* (allt förstängt, hållet av friktion eller surrat, och väggarna klarar
+  kraften) och *Högst 6 spännband*.
+* Två rader om tre mot framstammen ger 3 + 3 band bakåt, och tvärställda pallar två i bredd ger 2 + 2 + 2. Två
+  filer mitt i skåpet kräver 9 band. Står lasten en bit från framstammen krävs 7 band per rad framåt.
+* I uppdraget är säkringsinställningarna låsta, och banden räknas som monterade enligt planen.
+
+**Spärrbalk** (fritt läge, Säkringsfliken)
+
+* En spärrbalk direkt bakom sista raden förstänger lasten bakåt.
+* Du väljer 1–3 balkar och anger kapaciteten per balk *enligt märkningen*. Appen har inga typvärden, så utan angiven
+  kapacitet visas "kan inte fastställas".
+* Balkarna ritas i 3D som aluminiumrör mellan sidoväggarna.
+
+**Instruktör**
+
+* Uppdragsrutan visar nästa steg utifrån det första målet som inte är uppfyllt, till exempel att börja lasta, lasta
+  resten, titta i åtgärdsförslaget, förstänga mot framstammen eller köra till vågen.
+* Den pekar ut vart du ska titta, men ger inte lösningen.
+
+**Övrigt**
+
+* Säkringsfliken räknar surrade kollin som säkrade i sammanfattningen.
+
+**Tester:** 752 (+9): Säkrad last (förutsättningar, tre giltiga eller ogiltiga uppställningar med handräknat antal
+band, okänd klass ger inte godkänt), instruktören och spärrbalken (förstängning bakåt, kapacitet 2 × 800 daN räcker,
+1 × 800 räcker inte, okänd kapacitet).
+
 ## 0.13.0 – 2026-11-28
 
 Mer avancerad fysik med lastsäkring enligt föreskrifterna, surrning, väglag och kurvgränser. Spelet har nu väder.

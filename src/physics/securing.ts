@@ -123,8 +123,23 @@ export interface SecuringResult {
   /** Antal kollin med tipprisk utan stöd i minst en riktning */
   tipping: number;
   mu: number;
+  /** Vägglast per riktning. Med spärrbalk avser `backward` balken i stället för bakdörrarna. */
   walls: Record<Dir, WallLoad>;
   body: BodyStrength;
+  /** Spärrbalk direkt bakom sista raden: läge u [m] och kapacitet [N] (null = okänd) */
+  bar: { u: number; capacity_N: number | null } | null;
+}
+
+/**
+ * Spärrbalk (lastsäkringsbalk) tvärs skåpet direkt bakom den bakersta raden. Den spänns mellan sidoväggarna och
+ * förstänger lasten bakåt. Kapaciteten ska komma från balkens märkning: appen har inga typvärden, så utan angiven
+ * kapacitet kan kraften mot balken inte bedömas.
+ */
+export interface BarOption {
+  /** Antal balkar på samma ställe (t.ex. två höjder) */
+  count: number;
+  /** Märkt kapacitet per balk [daN], null = okänd */
+  capacity_daN: number | null;
 }
 
 export const req = (d: Dir) => (d === 'forward' ? SECURING_REQ.forward : d === 'backward' ? SECURING_REQ.backward : SECURING_REQ.sideways);
@@ -161,13 +176,13 @@ function gapTo(a: CargoItem, fa: Footprint, b: CargoItem, fb: Footprint, d: Dir,
 }
 
 /** Fritt avstånd till väggen i riktningen d, null för staplat gods (når inte väggens fot – kräver egen säkring). */
-function wallGap(it: CargoItem, f: Footprint, d: Dir, space: Space): number | null {
+function wallGap(it: CargoItem, f: Footprint, d: Dir, space: Space, barU: number | null = null): number | null {
   if (it.w > 1e-6) return null;
   switch (d) {
     case 'forward':
       return Math.max(0, f.u0);
     case 'backward':
-      return Math.max(0, space.length - f.u1);
+      return barU !== null && f.u1 <= barU + 1e-9 ? Math.max(0, barU - f.u1) : Math.max(0, space.length - f.u1);
     case 'left':
       return Math.max(0, f.v0);
     case 'right':
@@ -202,7 +217,7 @@ export function wallCapacity(body: BodyStrength, d: Dir, payload_kg: number | nu
 export function securingAnalysis(
   items: CargoItem[],
   space: Space,
-  o: { mu?: number; maxFree?: number; overlap?: number; body?: BodyStrength; payload_kg?: number | null } = {},
+  o: { mu?: number; maxFree?: number; overlap?: number; body?: BodyStrength; payload_kg?: number | null; bar?: BarOption | null } = {},
 ): SecuringResult {
   const mu = o.mu ?? SECURING_DEFAULTS.mu;
   const maxFree = o.maxFree ?? SECURING_DEFAULTS.maxFree;
@@ -210,12 +225,18 @@ export function securingAnalysis(
   const body = o.body ?? 'unknown';
   const loaded = items.filter((i) => i.loaded);
   const fps = new Map(loaded.map((i) => [i.id, footprint(i)] as const));
+  // Spärrbalken sitter direkt bakom den bakersta golvraden
+  const floorU1 = loaded.filter((i) => i.w <= 1e-6).map((i) => fps.get(i.id)!.u1);
+  const bar =
+    o.bar && o.bar.count > 0 && floorU1.length
+      ? { u: Math.max(...floorU1), capacity_N: o.bar.capacity_daN !== null && o.bar.capacity_daN > 0 ? o.bar.count * o.bar.capacity_daN * 10 : null }
+      : null;
   // Minsta sammanlagda fria utrymme till väggen per riktning (kortaste väg, Bellman–Ford över kontaktgrafen)
   const free: Record<Dir, Map<string, number>> = { forward: new Map(), backward: new Map(), left: new Map(), right: new Map() };
   for (const d of DIRS) {
     const best = free[d];
     for (const it of loaded) {
-      const g = wallGap(it, fps.get(it.id)!, d, space);
+      const g = wallGap(it, fps.get(it.id)!, d, space, bar?.u ?? null);
       if (g !== null && g <= maxFree + 1e-9) best.set(it.id, g);
     }
     for (let pass = 0, changed = true; changed && pass < loaded.length + 1; pass++) {
@@ -257,11 +278,11 @@ export function securingAnalysis(
     const blockedItems = out.filter((r) => r.status[d] === 'blocked');
     const mass = blockedItems.reduce((s, r) => s + r.mass, 0);
     const load_N = mass * Math.max(0, req(d) - mu) * G;
-    const capacity_N = wallCapacity(body, d, o.payload_kg ?? null);
+    const capacity_N = d === 'backward' && bar ? bar.capacity_N : wallCapacity(body, d, o.payload_kg ?? null);
     const ok = load_N <= 1e-9 ? true : capacity_N === null ? null : load_N <= capacity_N + 1e-6;
     walls[d] = { mass, load_N, capacity_N, ok };
   }
-  return { items: out, needs, tipping: out.filter((r) => DIRS.some((d) => r.tips[d])).length, mu, walls, body };
+  return { items: out, needs, tipping: out.filter((r) => DIRS.some((d) => r.tips[d])).length, mu, walls, body, bar };
 }
 
 /** Lastvikt som får blockeras mot en vägg med kapaciteten F [N] vid kravet c och friktionen μ (riktlinjerna, tabell 1). */

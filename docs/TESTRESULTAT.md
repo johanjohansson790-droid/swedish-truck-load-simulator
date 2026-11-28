@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-28, v0.13.0 (`npm test`, Vitest 2.1.9, Node 22): **743 tester, 743 godkända, 0 underkända.**
+Körning 2026-11-28, v0.14.0 (`npm test`, Vitest 2.1.9, Node 22): **752 tester, 752 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -23,7 +23,7 @@ Körning 2026-11-28, v0.13.0 (`npm test`, Vitest 2.1.9, Node 22): **743 tester, 
 | `tests/road.test.ts` | 13 | Väglag: stoppsträcka 80 km/h torrt = 53,7 m, is 8 × torr; start i backe (residual ≈ 0 vid gränsen, jämförelse med formel utan lastöverföring, halare väg → mindre backe, stödaxel uppe → större backe, fullt lastad med A3 uppe: framaxeln avlastas först och A2 överlastad); kurvgräns √(a·R) (sladd, tippning, gods, okänd tippgräns); godsets sidogräns (glider vid μ·g, tippar vid g·b/d) |
 | `tests/securing-source.test.ts` | 5 | Lastsäkringens siffror jämförs med sparade källtexter: TSFS 7 §, 8 §, 16 §, varje rad i bilaga 1, väggarnas provkrav L/XL med tak, säkerhetsfaktorer och typiska STF/LC |
 | `tests/models.test.ts` | 5 | 3D-modellens mått: däckdiameter 385/55 R22,5 = 995 mm, 315/70 R22,5 = 1 012,5 mm; CMO123 bakkant 8 676 mm, främre överhäng 1 225 mm; EAO533 främre överhäng 1 455 mm |
-| `tests/missions.test.ts` | 17 | Uppdrag: alla 6 lösbara (lösning bland optimerarens kandidater), tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; poäng handräknade (980 p/3★, 650 p/1★, tak för drag, aldrig negativ), rekord |
+| `tests/missions.test.ts` | 26 | Uppdrag: alla 8 lösbara (lösning bland optimerarens kandidater; för *Säkrad last* även tät uppställning från framstammen), tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; *Säkrad last*: 3 + 3 band (≈ 618 kg/band bakåt), tvärställt 2 + 2 + 2, två filer mitt i = 9 band, för långt bak = 7 band/rad framåt, okänd karossklass ger inte godkänt; instruktören; spärrbalk (2 × 800 daN räcker för 10,6 kN, 1 × 800 inte, okänd kapacitet); poäng handräknade (980 p/3★, 650 p/1★, tak för drag, aldrig negativ), rekord |
 | `tests/regulations-source.test.ts` | 9 | Varje rad i bilaga 1–4 (och släpvagnstabellen) jämförs automatiskt med den sparade författningstexten |
 
 ## Oberoende verifiering
@@ -81,6 +81,9 @@ Följande gick igenom:
   * Väglaget byttes med V: regn vid vått, snöfall vid snö, inget nederbörd vid is.
   * Körningen till vågen på is bromsade med 1,0 m/s² (μ·g).
   * Uppdrag 1 klarades med 961 p och tre stjärnor.
+* v0.14: *Säkrad last* lastades med Tab+F. Alla fyra mål blev uppfyllda, instruktören sade "Tryck Enter" och
+  resultatet blev 1 000 p med tre stjärnor. I fritt läge gav två spärrbalkar à 800 daN "✓ 1 276 av 1 600 daN"
+  bakåt, och balkarna syntes i 3D.
 * Inga JavaScript-fel i konsolen.
 
 ## Saknas

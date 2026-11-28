@@ -31,6 +31,11 @@ export interface SecuringSettings {
   stf: number;
   deformable: boolean;
   lashOn: boolean;
+  /** Spärrbalk direkt bakom sista raden */
+  bar: boolean;
+  barCount: number;
+  /** Märkt kapacitet per balk [daN], null = okänd */
+  barLc: number | null;
 }
 
 /** Lastsäkring enligt TSFS 2017:25 med surrning enligt EN 12195-1. */
@@ -45,6 +50,8 @@ export function SecuringPanel({
   onCurveTest,
   busy,
   payload,
+  locked = null,
+  lashed = new Set<string>(),
 }: {
   result: SecuringResult;
   plan: LashingPlan;
@@ -56,11 +63,19 @@ export function SecuringPanel({
   onCurveTest: () => void;
   busy: boolean;
   payload: number | null;
+  /** Uppdragets förutsättningar (inställningarna är då låsta) */
+  locked?: string | null;
+  /** Kollin som säkras av monterade band */
+  lashed?: Set<string>;
 }) {
+  const dis = !!locked;
+  const wallName = (d: Dir) => (d === 'backward' && result.bar ? 'spärrbalken' : WALL_NAME[d]);
   const total = result.items.length;
   const fr = frictionOption(settings.frictionId);
   const groups = [...new Set(FRICTION_TABLE.map((f) => f.group))];
-  const worst = result.items.filter((r) => DIRS.some((d) => r.status[d] === 'needs') || DIRS.some((d) => r.tips[d]));
+  const unsecured = result.items.filter((r) => DIRS.some((d) => r.status[d] === 'needs') || DIRS.some((d) => r.tips[d]));
+  const worst = unsecured.filter((r) => !lashed.has(r.id));
+  const lashedCount = unsecured.length - worst.length;
   const wallIssues = DIRS.filter((d) => result.walls[d].ok !== true);
   return (
     <div className="phys">
@@ -71,7 +86,7 @@ export function SecuringPanel({
       <div className="phys-grid">
         <label className="field">
           <span>Friktion lastbärare–golv (bilaga 1)</span>
-          <select value={settings.frictionId} onChange={(e) => onSettings({ frictionId: e.target.value })} aria-label="Friktionsfaktor">
+          <select value={settings.frictionId} disabled={dis} onChange={(e) => onSettings({ frictionId: e.target.value })} aria-label="Friktionsfaktor">
             {groups.map((g) => (
               <optgroup key={g} label={g}>
                 {FRICTION_TABLE.filter((f) => f.group === g).map((f) => (
@@ -86,13 +101,47 @@ export function SecuringPanel({
         </label>
         <label className="field">
           <span>Karossens hållfasthet (EN 12642)</span>
-          <select value={settings.body} onChange={(e) => onSettings({ body: e.target.value as BodyStrength })} aria-label="Karossens hållfasthet">
+          <select value={settings.body} disabled={dis} onChange={(e) => onSettings({ body: e.target.value as BodyStrength })} aria-label="Karossens hållfasthet">
             <option value="unknown">Okänd – ej styrkt</option>
             <option value="L">Kod L (märkt/certifikat)</option>
             <option value="XL">Kod XL (märkt/certifikat)</option>
           </select>
         </label>
       </div>
+      {locked && <div className="notice info small">{locked}</div>}
+      {!locked && (
+        <div className="phys-grid">
+          <label className="check">
+            <input type="checkbox" checked={settings.bar} onChange={(e) => onSettings({ bar: e.target.checked })} /> Spärrbalk bakom sista raden
+          </label>
+          {settings.bar && (
+            <>
+              <label className="field">
+                <span>Antal balkar</span>
+                <select value={settings.barCount} onChange={(e) => onSettings({ barCount: Number(e.target.value) })} aria-label="Antal spärrbalkar">
+                  {[1, 2, 3].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>Märkt kapacitet per balk (daN)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={50}
+                  placeholder="okänd"
+                  value={settings.barLc ?? ''}
+                  onChange={(e) => onSettings({ barLc: e.target.value === '' ? null : Math.max(0, Number(e.target.value)) })}
+                  aria-label="Märkt kapacitet per spärrbalk"
+                />
+              </label>
+            </>
+          )}
+        </div>
+      )}
       {fr.needsCertificate && (
         <div className="notice small">
           μ = {nf(fr.mu)} kräver intyg, till exempel från friktionsprov. Utan intyg gäller 0,20. Ytorna ska vara rena och fria från olja, fett,
@@ -131,7 +180,7 @@ export function SecuringPanel({
                     <td className="r num">
                       <strong>{needs}</strong>
                     </td>
-                    <td className="r num" title={`Mot ${WALL_NAME[d]}: ${kgs(w.mass)} förstängt`}>
+                    <td className="r num" title={`Mot ${wallName(d)}: ${kgs(w.mass)} förstängt`}>
                       {w.load_N <= 0 ? (
                         '–'
                       ) : (
@@ -162,7 +211,11 @@ export function SecuringPanel({
               .
             </div>
           ) : (
-            <div className="notice info small">Alla kollin är förstängda eller hålls av friktionen i alla riktningar.</div>
+            <div className="notice info small">
+              {lashedCount
+                ? `Alla kollin är säkrade: förstängda, hålls av friktionen eller surrade (${lashedCount} kollin surrade enligt planen).`
+                : 'Alla kollin är förstängda eller hålls av friktionen i alla riktningar.'}
+            </div>
           )}
           {wallIssues.length > 0 && (
             <div className={`notice small ${wallIssues.some((d) => result.walls[d].ok === false) ? 'err' : ''}`}>
@@ -171,19 +224,21 @@ export function SecuringPanel({
                   <strong>Väggen klarar inte kraften:</strong>{' '}
                   {wallIssues
                     .filter((d) => result.walls[d].ok === false)
-                    .map((d) => `${WALL_NAME[d]} ${daN(result.walls[d].load_N)} av ${daN(result.walls[d].capacity_N!)}`)
+                    .map((d) => `${wallName(d)} ${daN(result.walls[d].load_N)} av ${daN(result.walls[d].capacity_N!)}`)
                     .join(', ')}
                   . Minska lasten mot väggen eller komplettera med surrning.{' '}
                 </>
               )}
               {wallIssues.some((d) => result.walls[d].ok === null) && (
                 <>
-                  <strong>Kan inte fastställas:</strong> karossens hållfasthet är okänd, så kraften mot{' '}
+                  <strong>Kan inte fastställas:</strong> hållfastheten är okänd, så kraften mot{' '}
                   {wallIssues
                     .filter((d) => result.walls[d].ok === null)
-                    .map((d) => WALL_NAME[d])
+                    .map((d) => wallName(d))
                     .join(', ')}{' '}
-                  kan inte jämföras med något provkrav. Välj EN 12642-klass om karossen är märkt eller har certifikat.{' '}
+                  kan inte jämföras med något provkrav.{' '}
+                  {wallIssues.some((d) => result.walls[d].ok === null && wallName(d) !== 'spärrbalken') && 'Välj EN 12642-klass om karossen är märkt eller har certifikat. '}
+                  {result.bar && result.walls.backward.ok === null && 'Ange spärrbalkens märkta kapacitet. '}
                 </>
               )}
               Fordonsdelar som används vid lastsäkringen ska klara påfrestningarna (15 §).
@@ -194,7 +249,7 @@ export function SecuringPanel({
           <div className="phys-grid">
             <label className="field">
               <span>Förspänning STF (enligt etiketten)</span>
-              <select value={settings.stf} onChange={(e) => onSettings({ stf: Number(e.target.value) })} aria-label="STF">
+              <select value={settings.stf} disabled={dis} onChange={(e) => onSettings({ stf: Number(e.target.value) })} aria-label="STF">
                 {[250, 300, 350, 400, 450, 500].map((s) => (
                   <option key={s} value={s}>
                     {s} daN
@@ -203,7 +258,7 @@ export function SecuringPanel({
               </select>
             </label>
             <label className="check">
-              <input type="checkbox" checked={settings.deformable} onChange={(e) => onSettings({ deformable: e.target.checked })} /> Deformerbart gods (F
+              <input type="checkbox" checked={settings.deformable} disabled={dis} onChange={(e) => onSettings({ deformable: e.target.checked })} /> Deformerbart gods (F
               <sub>T</sub> × 0,5)
             </label>
           </div>
@@ -254,9 +309,11 @@ export function SecuringPanel({
                   band – förstäng mot framstammen eller med spärrbalk i stället, eller surra med grimma.
                 </div>
               )}
-              <label className="check">
-                <input type="checkbox" checked={settings.lashOn} onChange={(e) => onSettings({ lashOn: e.target.checked })} /> Banden är monterade enligt planen
-              </label>
+              {!locked && (
+                <label className="check">
+                  <input type="checkbox" checked={settings.lashOn} onChange={(e) => onSettings({ lashOn: e.target.checked })} /> Banden är monterade enligt planen
+                </label>
+              )}
             </>
           )}
           <div className="row">
@@ -273,7 +330,8 @@ export function SecuringPanel({
         </>
       )}
       <div className="small muted">
-        Förstängning räknas genom en kontaktkedja till väggen med högst 15 cm fritt utrymme sammanlagt (16 §). Bakdörrarna räknas som avgränsning om de
+        Förstängning räknas genom en kontaktkedja till väggen med högst 15 cm fritt utrymme sammanlagt (16 §). En spärrbalk förstänger bakåt; dess
+        kapacitet ska tas från balkens märkning – appen har inga typvärden. Bakdörrarna räknas som avgränsning om de
         är konstruerade för det (16 §, allmänt råd). Väggarnas provkrav enligt EN 12642 ({WALL_SOURCE}); nyttolast P{' '}
         {payload ? kgs(payload) : 'okänd'}. Banden räknas med ekv. 10 och 16 ur EN 12195-1, med surrningspunkter antagna vid golvkanten. Typisk STF är{' '}
         {LASHING.typicalStf_daN[0]}–{LASHING.typicalStf_daN[1]} daN. Provbromsning och provsväng är illustrationer.

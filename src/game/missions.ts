@@ -10,6 +10,8 @@ import type { CheckStatus } from '../regulations/evaluate';
 import type { UnloadPlan } from '../unloading';
 import { overallStatus, tightest } from '../ui/components/limits';
 import type { VehicleProfile } from '../vehicles/types';
+import { lashedIds, lashingPlan, type LashingPlan } from '../physics/lashing';
+import { DIRS, frictionOption, securingAnalysis, type BodyStrength, type Dir, type SecuringResult } from '../physics/securing';
 import { openSides, SIDE_NAME, unloadSequence, type AccessSide } from './access';
 
 export type Difficulty = 'Lätt' | 'Medel' | 'Svår';
@@ -21,6 +23,21 @@ export interface CargoSpec {
   /** Lossningsstopp (1 = lossas först), null = följer med hela rundan */
   stop?: number | null;
   name?: string;
+}
+
+/**
+ * Uppdragets förutsättningar för lastsäkring. Det är SPELPREMISSER som anges i följesedeln (t.ex. att skåpet är
+ * certifierat), inte uppgifter om det verkliga fordonet.
+ */
+export interface SecuringPremise {
+  /** Friktion enligt TSFS 2017:25 bilaga 1 (id i FRICTION_TABLE) */
+  frictionId: string;
+  /** Karossens hållfasthet enligt EN 12642 */
+  body: BodyStrength;
+  /** Bandens förspänning STF [daN] */
+  stf_daN: number;
+  /** Högsta antal överfallssurrningar */
+  maxStraps: number;
 }
 
 export interface Mission {
@@ -47,6 +64,8 @@ export interface Mission {
     /** Varje stopps gods ska kunna lossas utan att annat gods flyttas, och lasten vara laglig efter varje stopp */
     unloadOrder?: boolean;
   };
+  /** Lasten ska säkras enligt TSFS 2017:25 med dessa förutsättningar */
+  securing?: SecuringPremise;
   /** Var godset lossas vid varje stopp (öppning). Saknas = bakifrån. Lastning sker alltid bakifrån vid kajen. */
   unloadAt?: Record<number, AccessSide[]>;
   /** Godset står blandat på kajen (följesedelns rader varvas) */
@@ -178,6 +197,24 @@ export const MISSIONS: Mission[] = [
     parMoves: 12,
   },
   {
+    id: 'm8',
+    title: 'Säkrad last',
+    difficulty: 'Medel',
+    briefing:
+      '6 EUR-pallar à 600 kg till en butik. Lasten ska säkras enligt Transportstyrelsens föreskrifter med högst 6 spännband. ' +
+      'Förutsättningar: skåpet är certifierat enligt EN 12642 kod L, banden har STF 500 daN och friktionen är 0,2 (inget intyg).',
+    tip: 'Förstängning mot framstam och väggar kostar inga band. Säkringsfliken (D) och tangent L visar vad som saknas.',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [{ kind: 'EUR', mass: 600, count: 6 }],
+    goals: { allLoaded: true },
+    securing: { frictionId: 'none', body: 'L', stf_daN: 500, maxStraps: 6 },
+    parSeconds: 150,
+    parMoves: 6,
+  },
+  {
     id: 'm5',
     title: 'Fullt flak',
     difficulty: 'Svår',
@@ -240,6 +277,62 @@ export function unloadSides(m: Mission, v: VehicleProfile, stop: number): Access
   const open = openSides(v);
   const want = m.unloadAt?.[stop] ?? ['rear'];
   return want.filter((s) => open.includes(s));
+}
+
+export interface MissionSecuring {
+  result: SecuringResult;
+  plan: LashingPlan;
+  lashed: Set<string>;
+}
+
+/** Lastsäkringen med uppdragets förutsättningar (banden räknas som monterade enligt planen). */
+export function missionSecuring(m: Mission, v: VehicleProfile, items: CargoItem[]): MissionSecuring | null {
+  const p = m.securing;
+  if (!p) return null;
+  const space = cargoSpaceOf(v);
+  const result = securingAnalysis(items, space, { mu: frictionOption(p.frictionId).mu, body: p.body, payload_kg: v.weights.payloadMax_kg });
+  const plan = lashingPlan(items, space, result, { stf_daN: p.stf_daN });
+  return { result, plan, lashed: lashedIds(plan) };
+}
+
+const DIR_SV: Record<Dir, string> = { forward: 'framåt', backward: 'bakåt', left: 'åt vänster', right: 'åt höger' };
+const WALL_SV: Record<Dir, string> = { forward: 'framstammen', backward: 'bakdörrarna', left: 'vänster sida', right: 'höger sida' };
+
+/** Mål för lastsäkring: alla kollin säkrade (förstängda, friktion eller surrade), väggarna klarar kraften, högst N band. */
+function securingObjectives(m: Mission, ms: MissionSecuring, loadedCount: number): Objective[] {
+  const p = m.securing!;
+  const { result, plan, lashed } = ms;
+  const open = new Map<Dir, number>();
+  let tipping = 0;
+  for (const r of result.items) {
+    const covered = lashed.has(r.id) && Number.isFinite(plan.total);
+    for (const d of DIRS) if (r.status[d] === 'needs' && !covered) open.set(d, (open.get(d) ?? 0) + 1);
+    if (DIRS.some((d) => r.tips[d]) && !covered) tipping++;
+  }
+  const wallBad = DIRS.filter((d) => result.walls[d].ok === false);
+  const wallUnknown = DIRS.filter((d) => result.walls[d].ok === null);
+  const secured = loadedCount > 0 && open.size === 0 && tipping === 0 && wallBad.length === 0 && wallUnknown.length === 0;
+  const detail = !loadedCount
+    ? 'inget lastat'
+    : open.size
+      ? `osäkrat ${[...open.keys()].map((d) => DIR_SV[d]).join(', ')}`
+      : tipping
+        ? `${tipping} kollin kan tippa`
+        : wallBad.length
+          ? `${WALL_SV[wallBad[0]!]} klarar inte kraften`
+          : wallUnknown.length
+            ? `kraften mot ${WALL_SV[wallUnknown[0]!]} kan inte fastställas`
+            : undefined;
+  const n = plan.total;
+  return [
+    { id: 'secured', text: 'Lasten säkrad enligt TSFS 2017:25', done: secured, detail },
+    {
+      id: 'straps',
+      text: `Högst ${p.maxStraps} spännband`,
+      done: loadedCount > 0 && Number.isFinite(n) && n <= p.maxStraps,
+      detail: Number.isFinite(n) ? `${n} band behövs` : 'överfallssurrning räcker inte',
+    },
+  ];
 }
 
 /** Målen och om de är uppfyllda just nu. */
@@ -307,7 +400,41 @@ export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], 
       detail: !unload ? 'inga stopp lastade' : unload.problems.map((p) => p.label).join(', ') || undefined,
     });
   }
+  const ms = missionSecuring(m, v, items);
+  if (ms) obj.push(...securingObjectives(m, ms, loaded.length));
   return { objectives: obj, passed: obj.every((o) => o.done), margin, status };
+}
+
+/**
+ * Instruktören: ett konkret nästa steg utifrån det första målet som inte är uppfyllt. Ger aldrig lösningen,
+ * bara vart spelaren ska titta.
+ */
+export function coachTip(m: Mission, st: MissionState, loadedCount: number): string {
+  if (loadedCount === 0) return 'Dra en pall från kajen in i skåpet – pallyften kör in den bakifrån. Tab väljer nästa pall och F lägger den längst fram.';
+  const next = st.objectives.find((o) => !o.done);
+  if (!next) return 'Alla mål är uppfyllda. Tryck Enter för att köra till axelvågen.';
+  switch (next.id) {
+    case 'all':
+      return 'Lasta resten framifrån och bakåt – pallyften kommer inte förbi pallar som står i vägen.';
+    case 'payload':
+      return 'Lasta fler pallar tills lastvikten räcker. Håll ögonen på siffrorna vid hjulen.';
+    case 'legal':
+      return st.status === 'indeterminate'
+        ? 'Något kan inte fastställas. Statusfliken (D) visar vilken uppgift som saknas.'
+        : 'En gräns överskrids. Flytta last mellan framaxel och boggi – Statusfliken (D) visar ett åtgärdsförslag.';
+    case 'margin':
+      return 'Marginalen är för liten. Fördela vikten så att framaxeln och boggin får ungefär lika stor marginal.';
+    case 'steps':
+      return 'Efter ett lossningsstopp flyttas tyngdpunkten. Lossningsfliken (D) visar axeltrycken efter varje stopp.';
+    case 'secured':
+      return 'Ställ lasten tätt mot framstammen och väggarna – högst 15 cm fritt sammanlagt. Tangent L visar vad som saknar säkring.';
+    case 'straps':
+      return 'För många band. Bara riktningar utan förstängning behöver surras – fyll bredden och börja vid framstammen.';
+    default:
+      return next.id.startsWith('order')
+        ? 'Gods till ett tidigare stopp måste kunna tas ut utan att något annat flyttas. Lasta det sist, närmast öppningen.'
+        : m.tip;
+  }
 }
 
 export interface ScoreInput {

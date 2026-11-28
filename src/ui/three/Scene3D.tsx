@@ -72,6 +72,8 @@ export interface Scene3DProps {
   lashing?: LashingPlan | null;
   /** Kollin som säkras av monterade band */
   lashed?: Set<string>;
+  /** Spärrbalk(ar) tvärs skåpet vid u [m] */
+  bar?: { u: number; count: number } | null;
   /** Väglag: markens utseende, nederbörd och greppet vid körningen till vågen */
   road?: RoadSurface;
   camSlot?: HTMLElement | null;
@@ -228,6 +230,7 @@ interface Three {
   ghost: THREE.Group;
   info: THREE.Group;
   straps: THREE.Group;
+  bars: THREE.Group;
   /** Nederbörd (regn/snö) som animeras i varje bildruta, null = uppehåll */
   weather: { obj: THREE.Object3D; update: (dt: number) => void } | null;
   asphalt: THREE.Texture;
@@ -423,6 +426,8 @@ export default function Scene3D(props: Scene3DProps) {
     scene.add(info);
     const straps = new THREE.Group();
     truck.body.add(straps);
+    const bars = new THREE.Group();
+    truck.body.add(bars);
 
     // Efterbehandling (hög nivå): kantutjämning (MSAA), ambient occlusion i skrymslen och svag glöd i lampor
     let composer: EffectComposer | null = null;
@@ -644,7 +649,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, weather: null, asphalt, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, weather: null, asphalt, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -1398,6 +1403,36 @@ export default function Scene3D(props: Scene3DProps) {
     t.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.lashing]);
+
+  // ---------- Spärrbalkar: aluminiumrör mellan sidoväggarna direkt bakom sista raden ----------
+  useEffect(() => {
+    const t = three.current;
+    if (!t) return;
+    t.bars.clear();
+    const b = props.bar;
+    if (b) {
+      const alu = t.cache.std(0xc3cad2, { metalness: 0.85, roughness: 0.3 });
+      const pad = t.cache.std(0x22262b, { roughness: 0.9 });
+      const n = Math.max(1, Math.min(3, b.count));
+      const r = 0.025;
+      for (let k = 0; k < n; k++) {
+        const y = floorY + (n === 1 ? 0.9 : 0.35 + (k * 0.7) / (n - 1));
+        const x = front + b.u + r + 0.005;
+        const tube = new THREE.Mesh(t.cache.cyl(r, W - 0.06, 16), alu);
+        tube.rotation.x = Math.PI / 2;
+        tube.position.set(x, y, 0);
+        tube.castShadow = true;
+        t.bars.add(tube);
+        for (const s of [-1, 1]) {
+          const foot = new THREE.Mesh(t.cache.box(0.09, 0.14, 0.03), pad);
+          foot.position.set(x, y, s * (W / 2 - 0.015));
+          t.bars.add(foot);
+        }
+      }
+    }
+    t.render();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.bar?.u, props.bar?.count]);
 
   // ---------- Provsväng: osäkrade pallar glider i sidled, skåpet kränger ----------
   useEffect(() => {

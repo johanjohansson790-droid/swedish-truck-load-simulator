@@ -90,7 +90,7 @@ export function MissionSelect({ records, onStart, onFree }: { records: Record<st
 }
 
 /** Uppdragsrutan till vänster: mål, tid, drag och "Kör iväg". */
-export function MissionHud({ mission, index, state, seconds, moves, hints, risk, busy = false, onFinish, onRestart }: {
+export function MissionHud({ mission, index, state, seconds, moves, hints, risk, coach, busy = false, onFinish, onRestart }: {
   mission: Mission;
   index: number;
   state: MissionState;
@@ -99,6 +99,8 @@ export function MissionHud({ mission, index, state, seconds, moves, hints, risk,
   hints: number;
   /** Sannolikhet för överlast vid kontrollvägningen (null = okänd) */
   risk: number | null;
+  /** Instruktörens nästa steg */
+  coach?: string | null;
   /** Bilen är på väg till vågen / uppdraget är inlämnat */
   busy?: boolean;
   onFinish: () => void;
@@ -125,6 +127,12 @@ export function MissionHud({ mission, index, state, seconds, moves, hints, risk,
           </li>
         ))}
       </ul>
+      {coach && !busy && (
+        <div className="coach small" role="status" aria-live="polite">
+          <span className="coach-label">Instruktör</span>
+          {coach}
+        </div>
+      )}
       <div className="mhud-stats num">
         <span title="Tid">⏱ {fmtTime(seconds)}</span>
         <span title="Drag">↔ {moves} drag</span>

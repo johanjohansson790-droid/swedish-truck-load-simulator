@@ -180,6 +180,10 @@ Klassen är **okänd** som standard: CMO123:s registeruppgifter anger inte EN 12
 "kan inte fastställas". Hela riktlinjernas tabell 1 (lastvikt mot en L-framstam på 5 000 daN, μ 0,15–0,60) räknas
 om i testerna.
 
+**Spärrbalk.** En balk direkt bakom sista raden räknas som avgränsning bakåt, på samma sätt som en vägg. Kraften
+Σ m·(c − μ)·g jämförs med antal balkar × märkt kapacitet. Appen har inga typvärden för spärrbalkar, så utan angiven
+kapacitet blir resultatet "kan inte fastställas".
+
 **Överfallssurrning (EN 12195-1 ekv. 10 och 16 enligt riktlinjerna kapitel 6).**
 
 ```
@@ -206,4 +210,4 @@ Kontrollen ingår inte i laglighetsbedömningen av vikterna. Den ersätter inte 
 * Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga
   begränsningar (tjäle) och krav på däckens bärförmåga.
-* Direktsurrning, surrning med grimma i planen (formeln finns, ekv. 35), spärrbalkar och lastsäkringsprotokoll.
+* Direktsurrning, surrning med grimma i planen (formeln finns, ekv. 35), spärrbalkar mellan rader och lastsäkringsprotokoll.

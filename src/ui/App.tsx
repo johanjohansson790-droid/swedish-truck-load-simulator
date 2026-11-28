@@ -7,7 +7,7 @@ import type { Measurement } from '../calibration/calibration';
 import { cargoSpaceOf, defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
-import { MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
+import { coachTip, MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { weigh, type Weighing } from '../game/weighing';
 import type { DepartPlan, Quality } from './three/Scene3D';
@@ -44,7 +44,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.13.0';
+const VERSION = '0.14.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -184,6 +184,9 @@ export function App() {
     stf: 250,
     deformable: false,
     lashOn: false,
+    bar: false,
+    barCount: 2,
+    barLc: null,
     ...readJson<Partial<SecuringSettings>>('stls.securing.v2', {}),
   }));
   const [road, setRoad] = useState<RoadSurface>(() => readJson<RoadSurface>('stls.road.v1', 'dry'));
@@ -277,17 +280,27 @@ export function App() {
     });
   }, [vehicle, deferredItems, heavyOpts, liftable]);
   // Fysik: lastsäkring, tippgräns och inbromsning (på bekräftat läge, låg prioritet)
-  const mu = frictionOption(secSettings.frictionId).mu;
+  // I uppdrag med lastsäkring gäller uppdragets förutsättningar (låsta), och banden räknas som monterade.
+  const premise = mission?.securing ?? null;
+  const effSec: SecuringSettings = useMemo(
+    () =>
+      premise
+        ? { ...secSettings, frictionId: premise.frictionId, body: premise.body, stf: premise.stf_daN, deformable: false, lashOn: true, bar: false }
+        : secSettings,
+    [premise, secSettings],
+  );
+  const mu = frictionOption(effSec.frictionId).mu;
   const payload = vehicle.weights.payloadMax_kg;
+  const barOpt = useMemo(() => (effSec.bar ? { count: effSec.barCount, capacity_daN: effSec.barLc } : null), [effSec.bar, effSec.barCount, effSec.barLc]);
   const securing = useMemo(
-    () => securingAnalysis(deferredItems, space, { mu, body: secSettings.body, payload_kg: payload }),
-    [deferredItems, space, mu, secSettings.body, payload],
+    () => securingAnalysis(deferredItems, space, { mu, body: effSec.body, payload_kg: payload, bar: barOpt }),
+    [deferredItems, space, mu, effSec.body, payload, barOpt],
   );
   const lashing = useMemo(
-    () => lashingPlan(deferredItems, space, securing, { stf_daN: secSettings.stf, deformable: secSettings.deformable }),
-    [deferredItems, space, securing, secSettings.stf, secSettings.deformable],
+    () => lashingPlan(deferredItems, space, securing, { stf_daN: effSec.stf, deformable: effSec.deformable }),
+    [deferredItems, space, securing, effSec.stf, effSec.deformable],
   );
-  const lashed = useMemo(() => (secSettings.lashOn ? lashedIds(lashing) : new Set<string>()), [secSettings.lashOn, lashing]);
+  const lashed = useMemo(() => (effSec.lashOn ? lashedIds(lashing) : new Set<string>()), [effSec.lashOn, lashing]);
   const roadMu = ROAD[road].mu;
   const traction = useMemo(() => tractionComparison(vehicle, deferredItems, heavyOpts, roadMu), [vehicle, deferredItems, heavyOpts, roadMu]);
   const stopping = useMemo(() => [30, 50, 70, 80].map((s) => stoppingDistance(s, roadMu)), [roadMu]);
@@ -570,7 +583,8 @@ export function App() {
           access={accessSides}
           depart={depart}
           securing={showSecuring ? securing : null}
-          lashing={showSecuring && secSettings.lashOn ? lashing : null}
+          lashing={showSecuring && effSec.lashOn ? lashing : null}
+          bar={securing.bar ? { u: securing.bar.u, count: effSec.barCount } : null}
           lashed={lashed}
           brakeTest={brakeTest}
           curveTest={curveTest}
@@ -789,6 +803,7 @@ export function App() {
               moves={game.moves}
               hints={game.hints}
               risk={risk}
+              coach={coachTip(mission, mState, scenario.items.filter((i) => i.loaded).length)}
               busy={game.ended}
               onFinish={finishMission}
               onRestart={() => startMission(mission.id)}
@@ -819,7 +834,7 @@ export function App() {
                       ? statusColor(overallStatus(analysis.evaluation).status)
                       : id === 'sakring' && securing.items.length && Object.values(securing.walls).some((w) => w.ok === false)
                         ? statusColor('over')
-                        : id === 'sakring' && securing.items.length && Object.values(securing.needs).some((n) => n > 0) && !(secSettings.lashOn && lashing.total > 0)
+                        : id === 'sakring' && securing.items.length && Object.values(securing.needs).some((n) => n > 0) && !(effSec.lashOn && lashing.total > 0)
                           ? statusColor('near')
                         : id === 'lossning' && unload && unload.problems.length
                           ? statusColor('over')
@@ -877,7 +892,9 @@ export function App() {
                     <SecuringPanel
                       result={securing}
                       plan={lashing}
-                      settings={secSettings}
+                      settings={effSec}
+                      lashed={lashed}
+                      locked={premise ? `Uppdragets förutsättningar: EN 12642 kod ${premise.body}, STF ${premise.stf_daN} daN, μ ${frictionOption(premise.frictionId).mu.toLocaleString('sv-SE')}, högst ${premise.maxStraps} band. Banden räknas som monterade enligt planen.` : null}
                       onSettings={(p) => setSecSettings((s) => ({ ...s, ...p }))}
                       show3d={showSecuring}
                       onShow3d={setShowSecuring}

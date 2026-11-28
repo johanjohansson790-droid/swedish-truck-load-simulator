@@ -464,6 +464,8 @@ td > kbd { margin-left: 0; }
 .phys-lead { color: #c9d4df; }
 .phys-table thead td { color: var(--muted); font-size: 12px; border-top: 0; }
 .phys-table tr.over td { color: #ffb3ad; }
+.coach { border-left: 3px solid var(--accent); background: rgba(88,166,255,.08); padding: 6px 9px; border-radius: 4px; color: #d6e4f2; line-height: 1.35; }
+.coach-label { display: block; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
 .phys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; align-items: end; }
 .phys-grid select { width: 100%; min-width: 0; }
 .phys-grid label.field > span { white-space: normal; }

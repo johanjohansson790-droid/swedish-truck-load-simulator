@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
-import { MISSIONS, missionItems, missionScenario, missionState, recordResult, scoreMission, type Mission } from '../src/game/missions';
+import { coachTip, MISSIONS, missionItems, missionScenario, missionSecuring, missionState, recordResult, scoreMission, type Mission } from '../src/game/missions';
 import type { CargoItem } from '../src/cargo/types';
 import { generateCandidates } from '../src/optimizer/optimize';
 import { unloadingPlan } from '../src/unloading';
@@ -31,7 +31,7 @@ describe('Uppdrag – data', () => {
     }
   });
 
-  it('varje uppdrag går att klara (lösning finns bland optimerarens kandidater)', () => {
+  it('varje uppdrag går att klara (lösning finns bland optimerarens kandidater; för lastsäkring även rader om tre från framstammen)', () => {
     for (const m of MISSIONS) {
       const all = missionItems(m);
       const subsets: CargoItem[][] = [];
@@ -48,8 +48,11 @@ describe('Uppdrag – data', () => {
       for (const s of subsets) {
         const ids = new Set(s.map((i) => i.id));
         const items = all.map((i) => ({ ...i, loaded: ids.has(i.id) }));
-        for (const c of generateCandidates({ vehicle: CMO123, items, roadClass: m.roadClass, lifted: m.lifted }))
-          if (stateOf(m, c.items).passed) {
+        const cands = generateCandidates({ vehicle: CMO123, items, roadClass: m.roadClass, lifted: m.lifted }).map((c) => c.items);
+        // Optimeraren känner inte till lastsäkring: pröva också den täta uppställningen från framstammen
+        if (m.securing) cands.push(rows(items.filter((i) => i.loaded)));
+        for (const c of cands)
+          if (stateOf(m, c).passed) {
             found = true;
             break;
           }
@@ -195,5 +198,99 @@ describe('Poäng', () => {
     expect(r.m1).toEqual({ best: 700, stars: 1 });
     r = recordResult(r, 'm1', { total: 920, stars: 3, parts: [] });
     expect(r.m1).toEqual({ best: 920, stars: 3 });
+  });
+});
+
+describe('Uppdrag – lastsäkring (Säkrad last)', () => {
+  const m = mission('m8');
+  const all = missionItems(m);
+  const objective = (items: CargoItem[], id: string) => stateOf(m, items).objectives.find((o) => o.id === id)!;
+
+  it('förutsättningarna står i följesedeln: kod L, STF 500 daN, μ 0,2, högst 6 band', () => {
+    expect(m.securing).toEqual({ frictionId: 'none', body: 'L', stf_daN: 500, maxStraps: 6 });
+    expect(m.briefing).toContain('EN 12642 kod L');
+    expect(m.briefing).toContain('STF 500 daN');
+  });
+
+  it('två rader om tre mot framstammen: förstängt framåt och i sidled, 3 + 3 band bakåt → klarat', () => {
+    const items = rows(all);
+    const ms = missionSecuring(m, CMO123, items)!;
+    // Handräknat: ett band klarar 2·0,2·sin α·5 000 / (g·0,3·1,1) ≈ 618 kg bakåt (α ≈ 89°) → 1 800 kg kräver 3
+    expect(ms.plan.rows.map((r) => r.total)).toEqual([3, 3]);
+    expect(ms.plan.rows.every((r) => r.governing === 'backward')).toBe(true);
+    // Vägglast mot L-framstammen: 3 600·(0,8 − 0,2)·g ≈ 21,2 kN ≤ 50 kN
+    expect(ms.result.walls.forward.ok).toBe(true);
+    const st = stateOf(m, items);
+    expect(st.objectives.find((o) => o.id === 'secured')!.done).toBe(true);
+    expect(st.objectives.find((o) => o.id === 'straps')!.done).toBe(true);
+    expect(st.passed).toBe(true);
+  });
+
+  it('tvärställda pallar två i bredd (2,40 m) i tre rader: 2 + 2 + 2 band → också klarat', () => {
+    const items = all.map((it, k) => ({ ...it, loaded: true, rotated: true, u: Math.floor(k / 2) * 0.8, v: 0.025 + (k % 2) * 1.2 }));
+    const ms = missionSecuring(m, CMO123, items)!;
+    expect(ms.plan.rows.map((r) => r.total)).toEqual([2, 2, 2]);
+    expect(stateOf(m, items).passed).toBe(true);
+  });
+
+  it('två filer mitt i skåpet: osäkrat i sidled kräver fler band än 6 → inte klarat', () => {
+    const items = all.map((it, k) => ({ ...it, loaded: true, u: Math.floor(k / 2) * 1.2, v: 0.425 + (k % 2) * 0.8 }));
+    const straps = objective(items, 'straps');
+    expect(straps.done).toBe(false);
+    expect(straps.detail).toBe('9 band behövs');
+  });
+
+  it('lasten en bit från framstammen: framåt kräver 7 band per rad (≈ 272 kg/band) → inte klarat', () => {
+    const items = all.map((it, k) => ({ ...it, loaded: true, u: 2 + Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 }));
+    const ms = missionSecuring(m, CMO123, items)!;
+    expect(ms.plan.rows.map((r) => r.sliding.forward)).toEqual([7, 7]);
+    expect(objective(items, 'straps').done).toBe(false);
+  });
+
+  it('okänd karossklass skulle ge "kan inte fastställas" – därför är klassen en uttalad förutsättning', () => {
+    const unknown: Mission = { ...m, securing: { ...m.securing!, body: 'unknown' } };
+    const items = rows(all);
+    const o = missionState(unknown, CMO123, items, analyze(CMO123, items, { roadClass: 'BK1', lifted: [], samples: 0 }), null).objectives.find((x) => x.id === 'secured')!;
+    expect(o.done).toBe(false);
+    expect(o.detail).toContain('kan inte fastställas');
+  });
+});
+
+describe('Instruktören', () => {
+  const m = mission('m1');
+  const all = missionItems(m);
+  it('pekar på nästa steg: börja lasta, lasta resten, kör iväg', () => {
+    expect(coachTip(m, stateOf(m, all), 0)).toContain('Dra en pall');
+    const half = rows(all).map((it, k) => (k < 4 ? it : { ...it, loaded: false }));
+    expect(coachTip(m, stateOf(m, half), 4)).toContain('Lasta resten');
+    expect(coachTip(m, stateOf(m, rows(all)), 8)).toContain('Enter');
+  });
+  it('vid överlast hänvisar den till åtgärdsförslaget, för lastsäkring till säkringen', () => {
+    const m5 = mission('m5');
+    const a5 = missionItems(m5);
+    const bad = rows([...a5.filter((i) => i.mass === 400), ...a5.filter((i) => i.mass === 1200)]);
+    expect(coachTip(m5, stateOf(m5, bad), bad.length)).toContain('En gräns överskrids');
+    const m8 = mission('m8');
+    const far = missionItems(m8).map((it, k) => ({ ...it, loaded: true, u: 2 + Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 }));
+    expect(coachTip(m8, stateOf(m8, far), 6)).toMatch(/band|framstammen/);
+  });
+});
+
+describe('Spärrbalk', () => {
+  it('balk bakom sista raden förstänger bakåt; kapacitet ur märkningen, annars kan inte fastställas', async () => {
+    const { securingAnalysis } = await import('../src/physics/securing');
+    const space = { length: 7.35, width: 2.45, height: null };
+    const items = rows(missionItems(mission('m8')));
+    const none = securingAnalysis(items, space);
+    expect(none.needs.backward).toBe(6);
+    const unk = securingAnalysis(items, space, { bar: { count: 2, capacity_daN: null } });
+    expect(unk.bar!.u).toBeCloseTo(2.4, 9);
+    expect(unk.needs.backward).toBe(0);
+    expect(unk.walls.backward.mass).toBe(3600);
+    expect(unk.walls.backward.ok).toBeNull();
+    // 3 600·(0,5 − 0,2)·g ≈ 10 592 N: två balkar à 800 daN (16 000 N) räcker, en räcker inte
+    expect(securingAnalysis(items, space, { bar: { count: 2, capacity_daN: 800 } }).walls.backward.ok).toBe(true);
+    expect(securingAnalysis(items, space, { bar: { count: 1, capacity_daN: 800 } }).walls.backward.ok).toBe(false);
+    expect(securingAnalysis([], space, { bar: { count: 1, capacity_daN: 800 } }).bar).toBeNull();
   });
 });

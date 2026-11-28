@@ -94,6 +94,8 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
 * **Friktion:** tabellen i bilaga 1 finns att välja. Standard är 0,2 (utan intyg).
 * **Vägglast per riktning:** jämförs med karossens provkrav enligt EN 12642. Klassen är okänd som standard, och då
   visas "kan inte fastställas".
+* **Spärrbalk** bakom sista raden (fritt läge): förstänger bakåt. Kapaciteten anges enligt balkens märkning, annars
+  "kan inte fastställas". Balkarna syns i 3D.
 * **Bandplan:** antal överfallssurrningar per rad enligt EN 12195-1 ekv. 10 och 16. Bocka i *Banden är monterade
   enligt planen* så syns blå spännband i 3D och pallarna märks "surrad".
 * **L** visar säkringen i 3D:
@@ -152,8 +154,16 @@ optimerarens kandidater.
 | 3 | Tungt och lätt | Medel | 6 × 1 100 + 8 × 300 kg | Allt lastat, minst 8 % marginal till varje gräns |
 | 4 | Två stopp | Medel | 6 + 6 × 800 kg, stopp 1/2, båda med kaj | Stopp 1 kan lossas bakifrån utan att annat flyttas, laglig efter varje stopp |
 | 5 | Kund utan kaj | Medel | 6 + 6 × 700 kg, blandat på kajen | Stopp 1 lossas med truck från vänster sida, stopp 2 bakifrån |
-| 6 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar), blandat på kajen | Allt lastat, ingen överlast (bara ordningen avgör) |
-| 7 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
+| 6 | Säkrad last | Medel | 6 × 600 kg; förutsättningar: EN 12642 kod L, STF 500 daN, μ 0,2 | Allt lastat, ingen överlast, lasten säkrad enligt TSFS 2017:25 med högst 6 spännband |
+| 7 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar), blandat på kajen | Allt lastat, ingen överlast (bara ordningen avgör) |
+| 8 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
+
+I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
+Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om
+tre pallar mot framstammen (3 + 3 band bakåt) eller tre rader tvärställda pallar (2 + 2 + 2). Se `tests/missions.test.ts`.
+
+**Instruktören** i uppdragsrutan visar nästa steg utifrån det första målet som inte är uppfyllt
+(`coachTip()` i `src/game/missions.ts`). Den pekar ut vart du ska titta, men ger inte lösningen.
 
 **Alla uppdrag avslutas med kontrollvägning.** Tabellen visar risken för överlast vid vägning för optimerarens
 bästa respektive mediankandidat bland de giltiga lösningarna (200 stickprov):
