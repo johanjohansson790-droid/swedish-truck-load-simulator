@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-28, v0.5.0 (`npm test`, Vitest 2.1.9, Node 22): **626 tester, 626 godkända, 0 underkända.**
+Körning 2026-11-28, v0.6.0 (`npm test`, Vitest 2.1.9, Node 22): **626 tester, 626 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|

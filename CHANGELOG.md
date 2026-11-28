@@ -1,5 +1,22 @@
 # Versionshistorik
 
+## 0.6.0 – 2026-11-28
+
+Spelupplägg – enklare yta, samma djup.
+
+* **Scen:** sidovy och lastplan sitter ihop i en scen, linjerade i samma skala. Sidovyn visar axeltrycken som
+  HUD-skyltar vid hjulen, färgade efter status, och karossen sjunker illustrativt med lasten.
+* **Lastkaj:** olastade kollin står på en kaj under flaket. Dra upp på flaket för att lasta och tillbaka för att
+  lossa. HUD:en räknar om medan du drar. Kajen har knapparna "Till kajen" (N pallar à X kg), "Lasta allt på
+  kajen" och "Töm flaket".
+* **Uppdragskort:** ett besked (✔ / ! / ✖ / ?), varför (gräns, värde, överskridande, utan dubbletter), en mätare
+  för marginalen till närmaste gräns, och åtgärd med ett tryck.
+* **HUD-raden** blinkar när en status ändras, och mobilen vibrerar vid ny överlast där det stöds.
+* **Detaljer i utfällbara sektioner:** axeltryck i detalj, lossningsförlopp, godslista och snabbåtgärder,
+  nyckeltal, alla kontroller och källor, broms och lutning. Läget minns.
+* **Fyra flikar:** Lasta, Planer, Fordon & vägning (kalibreringen ingår), Info.
+* Dragning hanteras av hela ritytan, så att pekaren inte tappas mellan kaj och flak.
+
 ## 0.5.0 – 2026-11-28
 
 CMO123 är standardfordon.

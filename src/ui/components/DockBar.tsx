@@ -1,0 +1,66 @@
+import { useState } from 'react';
+import { makePallet, newId } from '../../cargo/scenario';
+import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
+import type { VehicleProfile } from '../../vehicles/types';
+import { findFree } from './cargoActions';
+
+/** Kajens kontroller: ställ fram nya kollin, lasta allt som står på kajen, töm flaket. */
+export function DockBar({ vehicle, items, onSetItems }: { vehicle: VehicleProfile; items: CargoItem[]; onSetItems: (items: CargoItem[], message: string) => void }) {
+  const [kind, setKind] = useState<CargoKind>('EUR');
+  const [mass, setMass] = useState(700);
+  const [count, setCount] = useState(1);
+  const onDock = items.filter((i) => !i.loaded);
+  const onTruck = items.filter((i) => i.loaded);
+
+  const spawn = () => {
+    const n = Math.max(1, Math.min(40, Math.floor(count)));
+    const base = items.length;
+    const added = Array.from({ length: n }, (_, k) => {
+      const p =
+        kind === 'colli'
+          ? { ...makePallet('EUR', mass, 0, 0), kind: 'colli' as const, length: 1.0, width: 1.0, height: 1.0, cogHeight: 0.5 }
+          : makePallet(kind, mass);
+      return { ...p, id: newId(), name: `${kind === 'colli' ? 'Kolli' : 'Pall'} ${base + k + 1}`, loaded: false };
+    });
+    onSetItems([...items, ...added], `${n} ${kind === 'colli' ? 'kollin' : 'pallar'} à ${mass} kg står på kajen. Dra upp dem på flaket.`);
+  };
+
+  const loadAll = () => {
+    let next = [...items];
+    let placed = 0;
+    for (const it of onDock) {
+      const pos = findFree(it, next, vehicle);
+      if (!pos) continue;
+      next = next.map((x) => (x.id === it.id ? { ...x, ...pos, loaded: true } : x));
+      placed++;
+    }
+    onSetItems(next, placed === onDock.length ? `${placed} kollin lastade.` : `${placed} av ${onDock.length} kollin fick plats.`);
+  };
+
+  return (
+    <div className="dockbar">
+      <select value={kind} onChange={(e) => setKind(e.target.value as CargoKind)} aria-label="Typ">
+        {PALLET_TYPES.map((p) => (
+          <option key={p.kind} value={p.kind}>
+            {p.name.replace(' (EPAL 1)', '')}
+          </option>
+        ))}
+        <option value="colli">Kolli 1×1 m</option>
+      </select>
+      <input type="number" inputMode="numeric" min={1} max={40} value={count} onChange={(e) => setCount(Number(e.target.value) || 1)} aria-label="Antal" style={{ width: 64 }} />
+      <span className="muted">st à</span>
+      <input type="number" inputMode="numeric" min={0} value={mass} onChange={(e) => setMass(Math.max(0, Number(e.target.value) || 0))} aria-label="Vikt per styck i kg" style={{ width: 84 }} />
+      <span className="muted">kg</span>
+      <button className="btn" onClick={spawn}>
+        + Till kajen
+      </button>
+      <span className="spacer" />
+      <button className="btn" disabled={!onDock.length} onClick={loadAll}>
+        Lasta allt på kajen
+      </button>
+      <button className="btn" disabled={!onTruck.length} onClick={() => onSetItems(items.map((i) => ({ ...i, loaded: false })), 'Flaket tömt – allt står på kajen.')}>
+        Töm flaket
+      </button>
+    </div>
+  );
+}

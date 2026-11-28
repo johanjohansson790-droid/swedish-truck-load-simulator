@@ -15,7 +15,6 @@ import type { VehicleProfile } from '../vehicles/types';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { CapacityChart } from './components/CapacityChart';
 import { UnloadingPanel } from './components/UnloadingPanel';
-import { RemedyBox } from './components/RemedyBox';
 import { CargoPanel } from './components/CargoPanel';
 import { kgs } from './components/format';
 import { nudge } from './components/cargoActions';
@@ -23,18 +22,20 @@ import { InfoPanel } from './components/InfoPanel';
 import { LiveStrip } from './components/LiveStrip';
 import { SelectionBar } from './components/SelectionBar';
 import { OptimizerPanel } from './components/OptimizerPanel';
-import { AxleGauges, ChecksTable, Kpis, StatusBanner } from './components/Results';
+import { AxleGauges, ChecksTable, Kpis } from './components/Results';
+import { MissionCard } from './components/MissionCard';
+import { Section } from './components/Section';
+import { DockBar } from './components/DockBar';
 import { SideView } from './components/SideView';
 import { TopView } from './components/TopView';
 import { VehiclePanel } from './components/VehiclePanel';
 
-type Tab = 'plan' | 'opt' | 'cal' | 'veh' | 'info';
+type Tab = 'plan' | 'opt' | 'veh' | 'info';
 const TABS: [Tab, string][] = [
-  ['plan', 'Lastplanering'],
-  ['opt', 'Optimering'],
-  ['cal', 'Kalibrering'],
-  ['veh', 'Fordon'],
-  ['info', 'Om & källor'],
+  ['plan', 'Lasta'],
+  ['opt', 'Planer'],
+  ['veh', 'Fordon & vägning'],
+  ['info', 'Info'],
 ];
 
 /** Ladda fordon: inbyggda profiler + användarens sparade. Äldre sparade revisioner migreras (se migrateProfile). */
@@ -87,6 +88,8 @@ export function App() {
     return [...stored, ...seedMeasurementsCMO123(cargo)];
   });
   const [qs, setQs] = useState({ gradePct: 0, ax: 0 });
+  const [showCog, setShowCog] = useState(true);
+  const [showCap, setShowCap] = useState(true);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const scenario = hist.present;
@@ -123,7 +126,7 @@ export function App() {
   }, [hist.selectedId, scenario.items, vehicle]);
 
   const items: CargoItem[] = useMemo(
-    () => (preview ? scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v } : i)) : scenario.items),
+    () => (preview ? scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i)) : scenario.items),
     [scenario.items, preview],
   );
   // Under dragning: snabb analys utan Monte Carlo. Annars full analys med osäkerhetsband.
@@ -209,7 +212,7 @@ export function App() {
       <div className="sticky">
       <header className="topbar">
         <div className="brand">
-          Lastsimulator<small>v0.5.0</small>
+          Lastsimulator<small>v0.6.0</small>
         </div>
         <select
           value={vehicle.id}
@@ -335,90 +338,66 @@ export function App() {
       </nav>
 
       {tab === 'plan' && (
-        <main className="main">
-          <div className="col flow">
-            <div className="panel o1">
-              <h2>
-                Ovanifrån – {scenario.name} ({scenario.roadClass})
-              </h2>
-              <TopView
-                vehicle={vehicle}
-                items={items}
-                selectedId={hist.selectedId}
-                analysis={analysis}
-                onSelect={(id) => dispatch({ type: 'select', id })}
-                onPreview={(id, u, v) => setPreview({ id, u, v })}
-                onCommit={(id, u, v) => {
-                  setPreview(null);
-                  const it = scenario.items.find((i) => i.id === id);
-                  if (it && (it.u !== u || it.v !== v)) dispatch({ type: 'updateItem', id, patch: { u, v } });
-                }}
-                onCancel={() => setPreview(null)}
-              />
-              <CapacityChart vehicle={vehicle} cap={capacity} selectedU={selectedU} />
-              {selected && selected.loaded ? (
-                <SelectionBar
-                  key={selected.id}
-                  vehicle={vehicle}
-                  items={scenario.items}
-                  item={selected}
-                  onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
-                  onAdd={(item) => dispatch({ type: 'addItem', item })}
-                  onRemove={(id) => dispatch({ type: 'removeItem', id })}
-                  onClose={() => dispatch({ type: 'select', id: null })}
-                />
-              ) : (
-                <div className="small muted hint">Tryck på en pall för att markera den. Dra för att flytta, eller finjustera med pilarna som visas.</div>
-              )}
+        <main className="game">
+          <section className="stage">
+            <div className="stage-bar">
+              <strong className="stage-title">{scenario.name}</strong>
+              <span className="muted small">
+                {vehicle.registration} · {scenario.roadClass} · {scenario.items.filter((i) => i.loaded).length} på flaket ·{' '}
+                {scenario.items.filter((i) => !i.loaded).length} på kajen
+              </span>
+              <span className="spacer" />
+              <label className="toggle">
+                <input type="checkbox" checked={showCog} onChange={(e) => setShowCog(e.target.checked)} /> Tyngdpunkt
+              </label>
+              <label className="toggle">
+                <input type="checkbox" checked={showCap} onChange={(e) => setShowCap(e.target.checked)} /> Kapacitetskurva
+              </label>
             </div>
-            <div className="panel o4">
-              <h2>Sidovy</h2>
-              <SideView vehicle={vehicle} items={items} analysis={analysis} />
-            </div>
-            <div className="panel o5">
-              <h2>Gods</h2>
-              <CargoPanel
+            <SideView vehicle={vehicle} items={items} analysis={analysis} showCog={showCog} />
+            <TopView
+              vehicle={vehicle}
+              items={items}
+              selectedId={hist.selectedId}
+              analysis={analysis}
+              showCog={showCog}
+              onSelect={(id) => dispatch({ type: 'select', id })}
+              onPreview={(id, u, v) => setPreview({ id, u, v })}
+              onCommit={(id, u, v) => {
+                setPreview(null);
+                const it = scenario.items.find((i) => i.id === id);
+                if (it && (it.u !== u || it.v !== v || !it.loaded)) dispatch({ type: 'updateItem', id, patch: { u, v, loaded: true } });
+              }}
+              onUnload={(id) => {
+                setPreview(null);
+                dispatch({ type: 'updateItem', id, patch: { loaded: false } });
+              }}
+              onCancel={() => setPreview(null)}
+            />
+            {showCap && <CapacityChart vehicle={vehicle} cap={capacity} selectedU={selectedU} />}
+            {selected && selected.loaded ? (
+              <SelectionBar
+                key={selected.id}
                 vehicle={vehicle}
                 items={scenario.items}
-                selectedId={hist.selectedId}
-                onSelect={(id) => dispatch({ type: 'select', id })}
+                item={selected}
                 onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
                 onAdd={(item) => dispatch({ type: 'addItem', item })}
                 onRemove={(id) => dispatch({ type: 'removeItem', id })}
-                onSetItems={setItems}
+                onClose={() => dispatch({ type: 'select', id: null })}
               />
-            </div>
-            <div className="panel o5">
-              <h2>Lossningsförlopp</h2>
-              <UnloadingPanel
-                vehicle={vehicle}
-                plan={unload}
-                onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
-              />
-            </div>
-            <div className="panel o6">
-              <h2>Kontroller</h2>
-              {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
-            </div>
-          </div>
-          <div className="col flow">
-            <div className="panel o2">
-              <h2>Status</h2>
-              <StatusBanner analysis={analysis} />
-              <RemedyBox remedy={remedy} onApply={(shift, text) => setItems(applyShift(scenario.items, shift), text)} />
-              {unload && unload.problems.some((p) => p.label !== 'Avgång') && (
-                <div className="notice err" style={{ marginTop: 6 }}>
-                  Under lossningen:{' '}
-                  {unload.problems
-                    .filter((p) => p.label !== 'Avgång')
-                    .map((p) => `${p.label.toLowerCase()} ${p.category === 'technical' ? 'teknisk överlast' : p.status === 'over' ? 'överlast' : 'kan inte fastställas'} (${p.checks.join(', ')})`)
-                    .join('; ')}
-                  . Se Lossningsförlopp.
-                </div>
-              )}
-            </div>
-            <div className="panel o2">
-              <h2>Axeltryck</h2>
+            ) : (
+              <div className="small muted hint">
+                Dra pallar från kajen upp på flaket – och tillbaka för att lossa. Tryck på en pall för att finjustera, ändra vikt eller rotera.
+              </div>
+            )}
+            <DockBar vehicle={vehicle} items={scenario.items} onSetItems={setItems} />
+          </section>
+
+          <aside className="side">
+            <MissionCard analysis={analysis} remedy={remedy} unload={unload} onApplyShift={(shift, text) => setItems(applyShift(scenario.items, shift), text)} />
+
+            <Section id="axles" title="Axeltryck i detalj" summary="band, marginal, vänster/höger">
               <AxleGauges analysis={analysis} vehicle={vehicle} />
               {liftInfo.map((l) => (
                 <div key={l.id} className="small muted" style={{ marginTop: 6 }}>
@@ -430,13 +409,33 @@ export function App() {
                   {l.legal === 'over' ? ' → ÖVERLAST' : ''}
                 </div>
               ))}
-            </div>
-            <div className="panel o3">
-              <h2>Nyckeltal</h2>
+            </Section>
+            <Section id="unload" title="Lossningsförlopp" summary={unload ? `${unload.steps.length - 1} stopp` : 'inga stopp'}>
+              <UnloadingPanel
+                vehicle={vehicle}
+                plan={unload}
+                onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
+              />
+            </Section>
+            <Section id="cargo" title="Godslista och snabbåtgärder" summary={`${scenario.items.length} kollin`}>
+              <CargoPanel
+                vehicle={vehicle}
+                items={scenario.items}
+                selectedId={hist.selectedId}
+                onSelect={(id) => dispatch({ type: 'select', id })}
+                onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
+                onAdd={(item) => dispatch({ type: 'addItem', item })}
+                onRemove={(id) => dispatch({ type: 'removeItem', id })}
+                onSetItems={setItems}
+              />
+            </Section>
+            <Section id="kpi" title="Nyckeltal" summary="tyngdpunkt, fördelning, kapacitet">
               <Kpis analysis={analysis} vehicle={vehicle} />
-            </div>
-            <div className="panel o7">
-              <h2>Kvasistatiskt lastfall (förberett, ej validerat)</h2>
+            </Section>
+            <Section id="checks" title="Alla kontroller och källor" summary="juridiskt, tekniskt, vägledande">
+              {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
+            </Section>
+            <Section id="dyn" title="Broms och lutning (förberett)" summary="ej validerat">
               <div className="grid2">
                 <label className="field">
                   <span>Lutning (%), + = uppför</span>
@@ -459,8 +458,8 @@ export function App() {
                   </div>
                 </div>
               )}
-            </div>
-          </div>
+            </Section>
+          </aside>
         </main>
       )}
       {tab === 'opt' && (
@@ -474,19 +473,6 @@ export function App() {
               dispatch({ type: 'setItems', items: it });
               setTab('plan');
             }}
-          />
-        </div>
-      )}
-      {tab === 'cal' && (
-        <div className="main" style={{ gridTemplateColumns: '1fr' }}>
-          <CalibrationPanel
-            vehicle={vehicle}
-            items={scenario.items}
-            lifted={scenario.liftedAxles}
-            measurements={measurements}
-            onAddMeasurement={(m) => setMeasurements([...measurements, m])}
-            onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
-            onApplyProfile={updateVehicle}
           />
         </div>
       )}
@@ -506,6 +492,15 @@ export function App() {
               if (b) updateVehicle(cloneProfile(b));
             }}
           />
+          <CalibrationPanel
+            vehicle={vehicle}
+            items={scenario.items}
+            lifted={scenario.liftedAxles}
+            measurements={measurements}
+            onAddMeasurement={(m) => setMeasurements([...measurements, m])}
+            onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
+            onApplyProfile={updateVehicle}
+          />
         </div>
       )}
       {tab === 'info' && (
@@ -514,8 +509,8 @@ export function App() {
         </div>
       )}
       <footer className="footer">
-        Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter. Alla fordonsuppgifter är
-        preliminära tills de verifierats och kalibrerats.
+        Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter. Se Fordon & vägning för
+        vilka uppgifter som är verifierade, uppmätta eller antagna.
       </footer>
     </div>
   );
