@@ -245,6 +245,52 @@ export function skyTexture(): THREE.CanvasTexture {
   return tex(c);
 }
 
+/**
+ * Däckmönster som bump-karta: längsgående kanaler (mörka, nedsänkta) och tvärgående klackar (ljusa).
+ * Gråskala, linjär färgrymd. Upprepas en gång runt däcket och sex gånger över slitbanan.
+ */
+export function tyreTreadTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  g.fillStyle = 'rgb(148,148,148)';
+  g.fillRect(0, 0, 256, 256);
+  // Längsgående kanaler: konstant längs texturens x, som löper runt däcket.
+  g.fillStyle = 'rgb(36,36,36)';
+  for (const y of [22, 74, 126, 178, 230]) g.fillRect(0, y, 256, 12);
+  // Tvärgående klackar mellan kanalerna, förskjutna varannan rad.
+  g.fillStyle = 'rgb(214,214,214)';
+  for (let row = 0; row < 5; row++) {
+    const y = 4 + row * 52;
+    for (let x = (row % 2) * 18; x < 256; x += 36) g.fillRect(x, y, 20, 16);
+  }
+  return tex(c, [1, 6], false);
+}
+
+/** Mörk räfflad plywood på flakgolvet. */
+export function cargoFloorTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  const rnd = mulberry32(17);
+  g.fillStyle = 'rgb(54,42,32)';
+  g.fillRect(0, 0, 512, 512);
+  const boards = 8;
+  const bh = 512 / boards;
+  for (let i = 0; i < boards; i++) {
+    const y = i * bh;
+    const shade = 38 + Math.floor(rnd() * 22);
+    g.fillStyle = `rgb(${shade + 16},${shade + 4},${shade - 4})`;
+    g.fillRect(0, y, 512, bh - 2);
+    g.strokeStyle = `rgba(90,70,48,${0.25 + rnd() * 0.35})`;
+    g.lineWidth = 1;
+    g.beginPath();
+    const gy = y + 6 + rnd() * (bh - 14);
+    g.moveTo(0, gy);
+    for (let x = 0; x <= 512; x += 24) g.lineTo(x, gy + Math.sin(x / 38 + i) * 1.6);
+    g.stroke();
+    g.fillStyle = 'rgba(12,8,6,0.8)';
+    g.fillRect(0, y + bh - 3, 512, 3);
+  }
+  return tex(c, [4, 2], true);
+}
+
 /** Kornighet för asfalten (gråskala, linjär färgrymd) – ger djup i släpljus och strålkastare. */
 export function asphaltBumpTexture(): THREE.CanvasTexture {
   const [c, g] = canvas(512, 512);

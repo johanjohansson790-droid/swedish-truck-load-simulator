@@ -155,3 +155,32 @@ describe('Dynamisk lastöverföring (v0.21)', () => {
     expect(-retDyn.out.ax).toBeLessThan(-retStatic.out.ax);
   });
 });
+
+describe('Friktionscirkel på drivaxeln (v0.22)', () => {
+  it('friktionscirkeln begränsar drivkraften i kurva och flaggar hjulspinn', () => {
+    // v = 10 m/s, L = 5 m, tan(delta) = 0.2 => R = 25 m => a_y = 4.0 m/s²
+    // mu = 0.5 => lim = 4.903325 m/s² => muEff = 0.5 * sqrt(1 - (4/4.903325)^2) ≈ 0.289168
+    // tractionDrive = muEff * 10000 * 9.80665 ≈ 28357.65 N (powerForce = 54000 N => hjulspinn)
+    // resist = 0.007 * 20000 * 9.80665 + 0.5 * 1.2 * 0.6 * 10 * 100 = 1732.931 N
+    // ax = (28357.65 - 1732.931) / 20000 ≈ 1.331 m/s² (rakt fram: ≈ 2.365 m/s²)
+    const p = {
+      mass_kg: 20000,
+      power_kW: 600,
+      driveLoad_kg: 10000,
+      driveLoadPerAx: 0,
+      wheelbase: 5,
+      mu: 0.5,
+      frontArea: 10,
+      rolloverAy: null,
+      wheelLiftAy: null,
+      cargoAy: null,
+      cargoAx: null,
+    };
+    const steer = Math.atan(0.2);
+    const straight = stepDrive({ x: 0, z: 0, heading: 0, v: 10, steer: 0 }, { throttle: 1, brake: 0, steer: 0, reverse: false }, p, 0.005);
+    const turning = stepDrive({ x: 0, z: 0, heading: 0, v: 10, steer }, { throttle: 1, brake: 0, steer: steer / DRIVE_TEST.maxSteer, reverse: false }, p, 0.005);
+    expect(straight.out.ax).toBeCloseTo(2.365, 2);
+    expect(turning.out.ax).toBeCloseTo(1.331, 2);
+    expect(turning.out.wheelspin).toBe(true);
+  });
+});

@@ -2,13 +2,16 @@
  * Provkörning på gården: realtidsfysik för en lastbil som spelaren kör själv.
  *
  * Längsled (samma modell som körningen till vågen, src/physics/longitudinal.ts):
- *   drivkraft  min(η·P / v, μ·N_driv·g)·gaspådrag
+ *   drivkraft  min(η·P / v, μ_eff·N_driv·g)·gaspådrag
+ *   μ_eff      μ·√(1 − (a_y / (μ·g))²). Kurvan tar av drivaxelns grepp (friktionscirkeln). a_y är den vid
+ *              stegets början, samma som bromsens friktionscirkel. Rakt fram är μ_eff = μ.
  *   N_driv     N_statisk + k·a_x, där k = driveLoadPerAx [kg per m/s²]. Gränsen löses analytiskt så att
  *              greppet och accelerationen hör ihop. Saknas k används den statiska lasten. Vid backning
- *              används den statiska gränsen (försiktigt: lastöverföringen räknas inte till bilens fördel).
+ *              används gränsen utan lastöverföring (försiktigt: den räknas inte till bilens fördel).
+ *   hjulspinn  när gaspådragets effektkraft överstiger drivaxelns grepp.
  *   motstånd   C_rr·m·g + ½·ρ·C_d·A·v²
  *   broms      ≤ μ·g (ABS antas hålla hjulen vid friktionsgränsen), i kurva högst √((μ·g)² − a_y²) (friktionscirkeln)
- *   hjälpbroms min(P_hjälpbroms / v, μ·N_driv·g) – verkar bara via drivaxeln. Inbromsning avlastar drivaxeln,
+ *   hjälpbroms min(P_hjälpbroms / v, μ_eff·N_driv·g) – verkar bara via drivaxeln. Inbromsning avlastar drivaxeln,
  *              så den gränsen räknas med a_x från motstånd, färdbroms och hjälpbroms tillsammans.
  * Sidled (kinematisk cykelmodell, rimlig vid låga sidoaccelerationer):
  *   girhastighet r = v·tan δ / L, sidoacceleration a_y = v·r
@@ -97,6 +100,8 @@ export interface DriveOutput {
   rollRatio: number | null;
   /** Bilen glider (greppet räcker inte i kurvan) */
   skidding: boolean;
+  /** Drivhjulen spinner (effektkraften överstiger drivaxelns grepp) */
+  wheelspin: boolean;
   wheelLift: boolean;
   tipped: boolean;
   /** Osäkrat gods glider i sidled ('left'/'right' = åt vilket håll) eller framåt */
@@ -134,19 +139,23 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const brakeIn = clamp(inp.brake, 0, 1);
   const brakeF = brakeIn * lim * m;
   if (brakeIn > 0 && speed > 0.1 && brakeIn * lim > availBrakeA + 1e-6) skidding = true;
-  // Dynamisk drivaxellast: N = N₀ + k·a_x. Vid gaspådrag framåt löses a_x = (F − motstånd)/m
-  // tillsammans med F = μ·N·g. Vid backning behålls den statiska gränsen. Hjälpbromsen löses med
-  // a_x = −(motstånd + färdbroms + F)/m, eftersom inbromsning avlastar en axel som lastas vid acceleration.
+  // Friktionscirkel på drivaxeln. a_y är sidoaccelerationen vid ingången till steget (ay0): den utgående
+  // a_y beror på den nya farten och kan inte användas här utan att greppet och kraften blir ett ekvationssystem.
+  const latRatio = lim > 1e-9 ? Math.min(1, Math.abs(ay0) / lim) : 0;
+  const muEff = p.mu * Math.sqrt(Math.max(0, 1 - latRatio * latRatio));
+  // Dynamisk drivaxellast: N = N₀ + k·a_x, med μ_eff i stället för μ. Vid gaspådrag framåt löses
+  // a_x = (F − motstånd)/m tillsammans med F = μ_eff·N·g. Vid backning ingen lastöverföring.
+  // Hjälpbromsen löses med a_x = −(motstånd + färdbroms + F)/m.
   const kDrive = p.driveLoadPerAx ?? 0;
-  const staticTraction = p.mu * p.driveLoad_kg * G;
-  const cAcc = (p.mu * kDrive * G) / m;
-  const tractionDrive =
-    dir === 1 ? (cAcc < 0.9 ? Math.max(0, (staticTraction - cAcc * resist) / (1 - cAcc)) : staticTraction) : staticTraction;
-  const cBrk = (p.mu * kDrive * G) / m;
-  const tractionRetarder =
-    Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (staticTraction - cBrk * (resist + brakeF)) / (1 + cBrk)) : staticTraction;
+  const tractionLong = muEff * p.driveLoad_kg * G;
+  const cAcc = (muEff * kDrive * G) / m;
+  const tractionDrive = dir === 1 ? (cAcc < 0.9 ? Math.max(0, (tractionLong - cAcc * resist) / (1 - cAcc)) : tractionLong) : tractionLong;
+  const cBrk = (muEff * kDrive * G) / m;
+  const tractionRetarder = Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (tractionLong - cBrk * (resist + brakeF)) / (1 + cBrk)) : tractionLong;
   const powerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
-  const drive = clamp(inp.throttle, 0, 1) * Math.min(powerForce, tractionDrive);
+  const throttleIn = clamp(inp.throttle, 0, 1);
+  const drive = throttleIn * Math.min(powerForce, tractionDrive);
+  const wheelspin = throttleIn > 0 && powerForce * throttleIn > tractionDrive + 1e-3;
   // Hjälpbroms: P/v, men bara så mycket drivaxelns grepp tål med lastöverföringen inräknad
   const ebk = p.engineBrake_kW ?? null;
   const retarderF = inp.retarder && ebk !== null && ebk > 0 && v > 0.5 ? Math.min((ebk * 1000) / Math.max(speed, 1), tractionRetarder) : 0;
@@ -185,6 +194,6 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   else if (p.cargoAx !== null && nv > 0 && -ax > p.cargoAx) cargoSlide = 'forward';
   return {
     state,
-    out: { ax, ay, rollRatio, skidding, wheelLift, tipped, cargoSlide, radius: Math.abs(steer) > 1e-6 ? p.wheelbase / Math.tan(Math.abs(steer)) : Infinity },
+    out: { ax, ay, rollRatio, skidding, wheelspin, wheelLift, tipped, cargoSlide, radius: Math.abs(steer) > 1e-6 ? p.wheelbase / Math.tan(Math.abs(steer)) : Infinity },
   };
 }

@@ -1,5 +1,29 @@
 # Versionshistorik
 
+## 0.22.0 – 2026-11-29
+
+Provkörningens drivaxel följer friktionscirkeln, och gården visar däckmönster, flakgolv, backljus och vägspray.
+
+**Fysik** (`src/physics/drive.ts`)
+
+* **Friktionscirkel på drivaxeln.** Det grepp kurvan redan tar, |a_y| / (μ·g), dras från drivningen och hjälpbromsen:
+  μ_eff = μ·√(1 − (a_y / (μ·g))²). a_y är sidoaccelerationen vid stegets början, samma värde som bromsens
+  friktionscirkel redan använder. Rakt fram är μ_eff = μ, så de tidigare testerna står kvar.
+* **Hjulspinn** när gaspådragets effektkraft överstiger drivaxelns grepp. Det syns i mätaren och lämnar däckspår.
+
+**Grafik**
+
+* Däcken har en procedurmässig bump-karta med längsgående kanaler och tvärgående klackar. Flakgolvet är mörk
+  räfflad plywood.
+* Strålkastare och sidomarkeringsljus följer tiden på dygnet. Backljusen tänds i backväxeln.
+* Nigningen i provkörningen använder samma lastöverföring (kF, kR) och `SAG_DYN` som körningen till vågen, på både
+  fram- och bakaxel.
+* På våt väg och snö, utom på låg grafiknivå, sprutar 160 partiklar upp bakom drivhjulen när bilen rullar fort,
+  spinner eller sladdar. De stiger, bromsas och tonar ut.
+
+**Tester:** 791 (+1), handräknat. 10 m/s, μ 0,5, tan δ = 0,2: 2,365 m/s² rakt fram och 1,331 m/s² i kurvan, med
+hjulspinn eftersom 54 kN effektkraft överstiger drivgreppet.
+
 ## 0.21.0 – 2026-11-29
 
 Fysik och grafik i provkörningen, enligt uppdraget till efterträdaren.

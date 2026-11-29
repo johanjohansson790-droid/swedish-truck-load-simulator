@@ -48,7 +48,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.21.0';
+const VERSION = '0.22.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -407,7 +407,7 @@ export function App() {
   };
 
   // ---------- Provkörning på gården ----------
-  const [testDrive, setTestDrive] = useState<{ id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string } | null>(null);
+  const [testDrive, setTestDrive] = useState<{ id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string; kF: number; kR: number; limF: number; limR: number } | null>(null);
   const startTestDrive = () => {
     if (depart || testDrive) return;
     const a = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 });
@@ -417,6 +417,14 @@ export function App() {
     const acc = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
     const driveLoadAcc = acc.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
     const driveLoadPerAx = acc.ok ? driveLoadAcc - driveLoad : 0;
+    // Nigning: samma kF/kR och gränser som körningen till vågen (ax = 1 m/s² minus stillastående).
+    const loadOf = (an: typeof a, id: string) => an.axles.find((x) => x.id === id)?.load ?? 0;
+    const a1id = vehicle.axles[0]!.id;
+    const rearOf = (an: typeof a) => vehicle.axles.slice(1).reduce((sum, x) => sum + loadOf(an, x.id), 0);
+    const kF = loadOf(acc, a1id) - loadOf(a, a1id);
+    const kR = rearOf(acc) - rearOf(a);
+    const limF = vehicle.axles[0]!.technicalMax_kg ?? 10000;
+    const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
     const wheelbase = (a.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
     const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
     const rolloverAy = rigid === null ? null : rollEst ? Math.min(rigid, rollEst.chosen * G) : rigid;
@@ -442,6 +450,10 @@ export function App() {
       },
       rollDegPerG: rr ?? 6,
       rollSource: rr !== null ? `profilens ${rr.toLocaleString('sv-SE')} °/g` : 'antagen 6 °/g',
+      kF,
+      kR,
+      limF,
+      limR,
     });
     setSideOpen(false);
     setNotice(

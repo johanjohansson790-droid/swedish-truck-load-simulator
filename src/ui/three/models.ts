@@ -14,7 +14,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
 import type { VehicleProfile } from '../../vehicles/types';
-import { cartonTexture, checkerPlateTexture, concreteTexture, hazardTexture, palletLabel, woodTexture } from './textures';
+import { cargoFloorTexture, cartonTexture, checkerPlateTexture, concreteTexture, hazardTexture, palletLabel, tyreTreadTexture, woodTexture } from './textures';
 
 export const STOP_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#79c0ff'];
 export const stopColor = (stop: number | null) => (stop === null ? null : STOP_COLORS[(stop - 1) % STOP_COLORS.length]!);
@@ -164,6 +164,10 @@ export interface TruckModel {
   /** Hjulpar per axel: grupp för lyft, spinner för rotation */
   axles: { id: string; group: THREE.Group; spinners: THREE.Object3D[]; R: number; x: number }[];
   rearLamp: THREE.MeshStandardMaterial;
+  /** Strålkastare, sidomarkeringsljus och backljus (emissive styrs av tid på dygnet respektive backväxel) */
+  headLamp: THREE.MeshStandardMaterial;
+  markerLamp: THREE.MeshStandardMaterial;
+  reverseLamp: THREE.MeshStandardMaterial;
   doors: { left: THREE.Object3D; right: THREE.Object3D };
   panels: CutPanel[];
 }
@@ -191,7 +195,9 @@ function tyreGeometry(cache: Cache, R: number, w: number) {
 /** Hjul (däck + fälg + nav + muttrar) med axeln längs z, yttersidan åt +z. */
 function wheel(cache: Cache, R: number, w: number, outerRim: boolean): THREE.Group {
   const g = new THREE.Group();
-  g.add(mesh(tyreGeometry(cache, R, w), cache.std(0x151719, { roughness: 0.92 })));
+  const tread = cache.texture('tyreTread', tyreTreadTexture);
+  const tyreMat = cache.m('tyreTreadMat', () => new THREE.MeshStandardMaterial({ color: 0x151719, roughness: 0.92, bumpMap: tread, bumpScale: 0.015 }));
+  g.add(mesh(tyreGeometry(cache, R, w), tyreMat));
   const rimR = R * 0.56;
   const rim = mesh(cache.cyl(rimR, w * 0.92, 32).clone().rotateX(Math.PI / 2), cache.std(0xb8c0c8, { metalness: 0.75, roughness: 0.3 }));
   g.add(rim);
@@ -225,6 +231,9 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   const glass = cache.std(0x1d3347, { roughness: 0.05, metalness: 0.85 });
   const chrome = cache.std(0xc9d1d8, { roughness: 0.2, metalness: 0.9 });
   const frameMat = cache.std(0x22272d, { roughness: 0.7, metalness: 0.3 });
+  const headLamp = cache.std(0xfff6dc, { emissive: 0xfff0c0, emissiveIntensity: 0.25, roughness: 0.35 });
+  const markerLamp = cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.25 });
+  const reverseLamp = cache.std(0xf7f8fa, { emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.4 });
 
   // --- Hytt (generisk modern förarhytt) ---
   const cabX0 = -fo;
@@ -250,8 +259,8 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
     // Insteg
     body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.62, s * (cabW / 2 - 0.08)));
     body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.92, s * (cabW / 2 - 0.05)));
-    // Strålkastare
-    body.add(mesh(cache.box(0.05, 0.16, 0.42), cache.std(0xfff6dc, { emissive: 0xfff0c0, emissiveIntensity: 1.1 }), cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
+    // Strålkastare (intensiteten sätts efter tid på dygnet)
+    body.add(mesh(cache.box(0.05, 0.16, 0.42), headLamp, cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
     // Hjulhus fram
     body.add(mesh(cache.box(1.25, 0.12, 0.42), black, 0, geo.wheels[0]!.R * 2 + 0.08, s * (cabW / 2 - 0.2)));
   }
@@ -289,11 +298,12 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
       for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), cache.std(0x8a939c, { metalness: 0.6 }), (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
   }
   const rearLamp = cache.std(0xd01818, { emissive: 0xb00000, emissiveIntensity: 0.35 });
-  // Bakre underkörningsskydd och baklyktor
+  // Bakre underkörningsskydd, baklyktor och vita backljus
   body.add(mesh(cache.box(0.12, 0.12, EW - 0.25), cache.std(0x30363d, { metalness: 0.5 }), rearEnd - 0.25, 0.5, 0));
   for (const s of [-1, 1]) {
     body.add(mesh(cache.box(0.1, 0.5, 0.08), frameMat, rearEnd - 0.3, 0.75, s * 0.5));
     body.add(mesh(cache.box(0.06, 0.18, 0.42), rearLamp, rearEnd - 0.18, 0.72, s * (EW / 2 - 0.35), false));
+    body.add(mesh(cache.box(0.05, 0.08, 0.12), reverseLamp, rearEnd - 0.18, 0.58, s * (EW / 2 - 0.35), false));
     body.add(mesh(cache.box(0.06, 0.1, 0.12), cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.8 }), rearEnd - 0.18, 0.72, s * (EW / 2 - 0.62), false));
   }
 
@@ -312,8 +322,10 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
     panels.push({ mesh: m, normal, center: new THREE.Vector3(x, y, z), solid: boxPaint, ghost });
     return m;
   };
-  // Golv och underrede
-  body.add(mesh(cache.box(L, 0.06, W), cache.std(0x4b4237, { roughness: 0.92 }), front + L / 2, floorY - 0.03, 0));
+  // Golv och underrede. Flakgolvet är mörk räfflad plywood.
+  const floorTex = cache.texture('cargoFloor', cargoFloorTexture);
+  const floorMat = cache.m('cargoFloor', () => new THREE.MeshStandardMaterial({ color: 0xffffff, map: floorTex, roughness: 0.92 }));
+  body.add(mesh(cache.box(L, 0.06, W), floorMat, front + L / 2, floorY - 0.03, 0));
   body.add(mesh(cache.box(bl, 0.14, EW), frameMat, xb0 + bl / 2, floorY - 0.13, 0));
   for (let x = xb0 + 0.3; x < xb1 - 0.1; x += 0.55) body.add(mesh(cache.box(0.06, 0.16, EW - 0.1), frameMat, x, floorY - 0.26, 0, false));
   // Väggar och tak (genomskärs mot kameran)
@@ -323,7 +335,7 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   panel(cache.box(bl, tWall, EW), xb0 + bl / 2, boxTop - tWall / 2, 0, null);
   // Sidomarkeringsljus (orange) längs skåpets nederkant
   for (let x = xb0 + 0.6; x < xb1 - 0.3; x += 1.8)
-    for (const s of [-1, 1]) body.add(mesh(cache.box(0.1, 0.05, 0.03), cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.7 }), x, floorY - 0.15, s * (EW / 2 + 0.01), false));
+    for (const s of [-1, 1]) body.add(mesh(cache.box(0.1, 0.05, 0.03), markerLamp, x, floorY - 0.15, s * (EW / 2 + 0.01), false));
   // Öppningsbar sida: skarvar på väggens utsida
   const seam = cache.std(0x9aa3ab, { roughness: 0.6 });
   for (const [side, open] of [
@@ -390,7 +402,7 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   const last = geo.wheels.at(-1)!;
   for (const s of [-1, 1]) body.add(mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false));
 
-  return { rig, body, axles, doors, panels, rearLamp };
+  return { rig, body, axles, doors, panels, rearLamp, headLamp, markerLamp, reverseLamp };
 }
 
 /** Dörrarna: 0 = stängda, 1 = helt öppna (270°, mot skåpets sidor). */

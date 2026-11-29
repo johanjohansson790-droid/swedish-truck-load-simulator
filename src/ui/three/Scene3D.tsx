@@ -113,8 +113,8 @@ export interface Scene3DProps {
   road?: RoadSurface;
   /** Tid på dygnet */
   timeOfDay?: TimeOfDay;
-  /** Provkörning på gården (null = av). rollDegPerG styr den illustrativa krängningen. */
-  testDrive?: { id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string } | null;
+  /** Provkörning på gården (null = av). rollDegPerG styr den illustrativa krängningen. kF/kR är axellastens förändring per m/s². */
+  testDrive?: { id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string; kF: number; kR: number; limF: number; limR: number } | null;
   /** Händelser under provkörningen: gods glider, välter, krock */
   onDriveEvent?: (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => void;
   onDriveEnd?: () => void;
@@ -321,6 +321,7 @@ export default function Scene3D(props: Scene3DProps) {
     ay: number;
     rollRatio: number | null;
     skidding: boolean;
+    wheelspin: boolean;
     wheelLift: boolean;
     tipped: boolean;
     reverse: boolean;
@@ -570,6 +571,9 @@ export default function Scene3D(props: Scene3DProps) {
       if (scene.fog instanceof THREE.Fog) scene.fog.color.setHex(c.fog);
       for (const l of lampLights) l.intensity = c.lamps;
       for (const l of headLights) l.intensity = c.head;
+      const lampGlow = tod === 'night' ? { head: 2.6, marker: 1.5 } : tod === 'evening' ? { head: 1.4, marker: 0.9 } : { head: 0.25, marker: 0.25 };
+      truck.headLamp.emissiveIntensity = lampGlow.head;
+      truck.markerLamp.emissiveIntensity = lampGlow.marker;
       buildEnv(c.envGround);
       follow(truck.rig.position.x + rearEnd - 2, truck.rig.position.z);
     };
@@ -1288,7 +1292,7 @@ export default function Scene3D(props: Scene3DProps) {
     let hudAt = 0;
     const lastEvent: Record<string, number> = {};
     const keys = new Set<string>();
-    const base = { tSagF: t.anim.tSagF, tRoll: t.anim.tRoll };
+    const base = { tSagF: t.anim.tSagF, tSagR: t.anim.tSagR, tRoll: t.anim.tRoll };
     t.labels.visible = false;
     t.info.clear();
     t.marker.visible = false;
@@ -1323,6 +1327,47 @@ export default function Scene3D(props: Scene3DProps) {
     });
     const skidMarks: THREE.Mesh[] = [];
     let sinceMark = 0;
+    // Vägspray eller snörök: fast pool, inga nya objekt per bildruta. Bara vått eller snö, och inte på låg nivå.
+    const sprayOn = ((propsRef.current.road ?? 'dry') === 'wet' || (propsRef.current.road ?? 'dry') === 'snow') && quality !== 'low';
+    const SPRAY_N = 160;
+    const sprayPos = sprayOn ? new Float32Array(SPRAY_N * 3) : null;
+    const sprayVel = sprayOn ? new Float32Array(SPRAY_N * 3) : null;
+    const sprayLife = sprayOn ? new Float32Array(SPRAY_N) : null;
+    const sprayAlpha = sprayOn ? new Float32Array(SPRAY_N) : null;
+    let sprayCursor = 0;
+    let sprayPoints: THREE.Points | null = null;
+    if (sprayPos && sprayAlpha) {
+      for (let i = 0; i < SPRAY_N; i++) sprayPos[i * 3 + 1] = -4;
+      const sprayGeo = new THREE.BufferGeometry();
+      sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+      sprayGeo.setAttribute('aAlpha', new THREE.BufferAttribute(sprayAlpha, 1));
+      const sprayMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        uniforms: { uColor: { value: new THREE.Color(onSnow ? 0xf4f7fb : 0xc5ced6) } },
+        vertexShader: `
+          attribute float aAlpha;
+          varying float vAlpha;
+          void main() {
+            vAlpha = aAlpha;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = 48.0 / max(1.0, -mv.z);
+            gl_Position = projectionMatrix * mv;
+          }`,
+        fragmentShader: `
+          uniform vec3 uColor;
+          varying float vAlpha;
+          void main() {
+            vec2 p = gl_PointCoord - vec2(0.5);
+            if (dot(p, p) > 0.25) discard;
+            gl_FragColor = vec4(uColor, vAlpha);
+          }`,
+      });
+      sprayPoints = new THREE.Points(sprayGeo, sprayMat);
+      sprayPoints.frustumCulled = false;
+      sprayPoints.raycast = () => undefined;
+      t.scene.add(sprayPoints);
+    }
     const placeSkid = (s: DriveState) => {
       const lifted = propsRef.current.lifted;
       const driveAx = t.truck.axles.find((ax) => axleById.get(ax.id)?.driven === true && !lifted.includes(ax.id));
@@ -1426,7 +1471,7 @@ export default function Scene3D(props: Scene3DProps) {
         sinceMark += stepDs;
         st = r.state;
         out = r.out;
-        if (out.skidding && sinceMark >= 0.35) {
+        if ((out.skidding || out.wheelspin) && sinceMark >= 0.35) {
           placeSkid(st);
           sinceMark %= 0.35;
         } else if (sinceMark > 0.35) sinceMark = 0.35;
@@ -1458,8 +1503,59 @@ export default function Scene3D(props: Scene3DProps) {
       // Krängning (illustrativ, td.rollDegPerG) och nigning; vid vältning lutar skåpet kraftigt
       const rollRad = ((td.rollDegPerG * Math.PI) / 180) * (out.ay / G);
       t.anim.tRoll = tipped ? (out.ay >= 0 ? -0.45 : 0.45) : base.tRoll - rollRad;
-      t.anim.tSagF = base.tSagF + Math.max(-0.04, Math.min(0.06, -out.ax * 0.008));
+      // Nigning ur fysikmotorns lastöverföring, samma SAG_DYN som körningen till vågen.
+      t.anim.tSagF = base.tSagF + (td.limF > 1e-6 ? ((td.kF * out.ax) / td.limF) * SAG_DYN : 0);
+      t.anim.tSagR = base.tSagR + (td.limR > 1e-6 ? ((td.kR * out.ax) / td.limR) * SAG_DYN : 0);
       t.truck.rearLamp.emissiveIntensity = inp.brake > 0 ? 2.5 : 0.35;
+      t.truck.reverseLamp.emissiveIntensity = reverse ? 2.2 : 0;
+      if (sprayPos && sprayVel && sprayLife && sprayAlpha && sprayPoints) {
+        const spraying = Math.abs(st.v) > 3 || out.wheelspin || out.skidding;
+        if (spraying) {
+          const lifted = propsRef.current.lifted;
+          const driveAx = t.truck.axles.find((ax) => axleById.get(ax.id)?.driven === true && !lifted.includes(ax.id));
+          if (driveAx) {
+            const travel = st.v < 0 ? -1 : 1;
+            const bx = fx * travel;
+            const bz = fz * travel;
+            const c = Math.cos(st.heading);
+            const sn = Math.sin(st.heading);
+            const rx = st.x + L * fx;
+            const rz = st.z + L * fz;
+            const spd = Math.abs(st.v);
+            for (const sp of driveAx.spinners) {
+              const i = sprayCursor;
+              sprayCursor = (sprayCursor + 1) % SPRAY_N;
+              const lx = driveAx.x;
+              const lz = sp.position.z;
+              const kick = 1.4 + Math.random() * 1.1;
+              const along = spd - kick;
+              sprayPos[i * 3] = rx + lx * c + lz * sn - bx * 0.3;
+              sprayPos[i * 3 + 1] = 0.18;
+              sprayPos[i * 3 + 2] = rz - lx * sn + lz * c - bz * 0.3;
+              sprayVel[i * 3] = bx * along + (Math.random() - 0.5) * 0.5;
+              sprayVel[i * 3 + 1] = 1.1 + Math.random() * 0.9;
+              sprayVel[i * 3 + 2] = bz * along + (Math.random() - 0.5) * 0.5;
+              sprayLife[i] = 0.85;
+            }
+          }
+        }
+        const drag = Math.exp(-2.4 * dt);
+        for (let i = 0; i < SPRAY_N; i++) {
+          if (sprayLife[i]! <= 0) continue;
+          sprayLife[i] = sprayLife[i]! - dt;
+          sprayVel[i * 3] = sprayVel[i * 3]! * drag;
+          sprayVel[i * 3 + 1] = sprayVel[i * 3 + 1]! * drag;
+          sprayVel[i * 3 + 2] = sprayVel[i * 3 + 2]! * drag;
+          sprayPos[i * 3] = sprayPos[i * 3]! + sprayVel[i * 3]! * dt;
+          sprayPos[i * 3 + 1] = sprayPos[i * 3 + 1]! + sprayVel[i * 3 + 1]! * dt;
+          sprayPos[i * 3 + 2] = sprayPos[i * 3 + 2]! + sprayVel[i * 3 + 2]! * dt;
+          sprayAlpha[i] = sprayLife[i]! > 0 ? (sprayLife[i]! / 0.85) * 0.5 : 0;
+          if (sprayLife[i]! <= 0) sprayPos[i * 3 + 1] = -4;
+        }
+        const attrs = sprayPoints.geometry.attributes;
+        attrs.position!.needsUpdate = true;
+        attrs.aAlpha!.needsUpdate = true;
+      }
       // Följande kamera bakom och över bilen
       const rp = t.truck.rig.position;
       const behind = g.rearEnd + 10;
@@ -1480,6 +1576,7 @@ export default function Scene3D(props: Scene3DProps) {
           ay: out.ay,
           rollRatio: out.rollRatio,
           skidding: out.skidding,
+          wheelspin: out.wheelspin,
           wheelLift: out.wheelLift,
           tipped,
           reverse,
@@ -1502,7 +1599,9 @@ export default function Scene3D(props: Scene3DProps) {
       for (const ax of t.truck.axles) for (const sp of ax.spinners) sp.rotation.set(0, 0, 0);
       t.anim.tRoll = base.tRoll;
       t.anim.tSagF = base.tSagF;
+      t.anim.tSagR = base.tSagR;
       t.truck.rearLamp.emissiveIntensity = 0.35;
+      t.truck.reverseLamp.emissiveIntensity = 0;
       t.controls.enabled = true;
       t.labels.visible = true;
       t.marker.visible = true;
@@ -1511,6 +1610,11 @@ export default function Scene3D(props: Scene3DProps) {
       t.scene.remove(skidGroup);
       skidGeo.dispose();
       skidMat.dispose();
+      if (sprayPoints) {
+        t.scene.remove(sprayPoints);
+        sprayPoints.geometry.dispose();
+        (sprayPoints.material as THREE.Material).dispose();
+      }
       setCamera('snett');
       t.kick();
     };
@@ -2171,6 +2275,7 @@ export default function Scene3D(props: Scene3DProps) {
             {testHud.tipped && <div className="bad">Bilen välte! R: börja om · Esc: avsluta</div>}
             {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter!</div>}
             {testHud.skidding && <div className="bad">Sladd – greppet räcker inte</div>}
+            {testHud.wheelspin && <div className="warn">Hjulspinn – drivgreppet räcker inte</div>}
             {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
           </div>
           <div className="small muted">W/↑ gas · S/↓/mellanslag broms · B hjälpbroms · A/D styr · R backväxel · Esc avsluta</div>
