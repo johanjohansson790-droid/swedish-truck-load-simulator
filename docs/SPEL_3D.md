@@ -125,30 +125,35 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * Packad snö ger snötäckt gård och snöfall.
 * Is är blank.
 
-### Provkörning, 4-DOF-chassi, provbana, 6-hjuls-HUD och ljud (v0.19–v0.29)
+### Provkörning, 4-DOF-chassi, vätskeskvalp, ESC/RSP, körprovsbana, 6-hjuls-HUD och ljud (v0.19–v0.30)
 
 * **P** (eller knappen **Provkör**) startar en provkörning på den utökade trafikövningsplatsen (300 × 300 m).
-  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, R backväxel, **C** byt körkamera,
-    **X** genomskinligt skåp (för att se godset glida/tippa live), **L** lyft/sänk stödaxeln live (fritt läge) och Esc avslutar.
+  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, **E** slå av/på ESC/RSP/ASR, R backväxel,
+    **C** byt körkamera, **X** genomskinligt skåp (för att se gods och blå IBC-vätska röra sig live), **L** lyft/sänk
+    stödaxeln live (fritt läge) och Esc avslutar.
   * **Pekskärm på iPad / surfplatta (v0.27–v0.28):** på pekskärmsenheter visas en steglös analog touch-ratt med
     återfjädring samt multitouch-pedaler för styrning (`◀` / `▶`), gas, broms, `VEB+`, växel (`D / R` eller
     `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra mjukt samtidigt. Toppraden har även direktknappar för
     väglag och dygnstid.
-  * **Komplett provbana (v0.29):** utöver kurvcirkeln (R 16 m) och 0–80 m bromsprovbana finns ett **ISO 3888-2 älgtest
-    (dubbel undanmanöver)**, en **5-portars slalomkorridor**, tre **fysiska vägbulor** (varav två växelvisa ensidiga som
-    ger krängnings- och nigningsimpulser med tidsfördröjning mellan axlarna) samt **fällbara trafikkoner**.
+  * **Komplett provbana med snabbstart & automatisk körprovsmotor (v0.29–v0.30):** toppraden i provkörningen ger
+    rullande snabbstart och automatisk mätning/bedömning (`src/game/drivingTests.ts`) för **ISO 3888-2 Älgtest**,
+    **0–80 m Bromsprov** (stoppsträcka + bromsvärme `ΔT °C`), **Kurvcirkel R 16 m** (270° varv) och **5-portars Slalom**,
+    plus tre **fysiska vägbulor**, **fällbara trafikkoner** och valbar **körbar backlutning** (`Plan 0 %`, `Upp +10 %`,
+    `Ned −8 %`).
   * **Fyra körkameror (v0.25):** Följekamera (fartberoende synfält 40–47°), Hyttvy (följer hyttens fjädring och
-    krängning), Hjulvy (visar framhjulens och styrande stödaxelns utslag samt stänk) och Ovanifrån.
-  * **6-hjuls live-telemetri, krängningshorisont och G-kraftscirkel (v0.25–v0.29):** HUD:en visar ett 6-hjuls
-    SVG-chassidiagram med dynamiska hjullaster per sida i ton och hjullyftindikering, lutande krängningshorisont (`°`)
-    och sladdvinkel `β`, aktuell växel (`D1–D12 / R`) med RPM-stapel, färdbromstemperatur (`°C`) med fading-varning,
-    SVG-friktionscirkel, live-status för förskjutet/tippat gods, fällda koner och uppmätt stoppsträcka.
+    krängning), Hjulvy (visar framhjulens och styrande stödaxelns utslag, synligt hjullyft samt stänk) och Ovanifrån.
+  * **6-hjuls live-telemetri, krängningshorisont, elektroniska lampor och G-kraftscirkel (v0.25–v0.30):** HUD:en visar
+    ett 6-hjuls SVG-chassidiagram med dynamiska hjullaster per sida i ton och 3D-hjullyft, aktiva lampor för **ABS**,
+    **ASR**, **ESC**, **RSP** och **SKVALP %**, lutande krängningshorisont (`°`) och sladdvinkel `β`, aktuell växel
+    (`D1–D12 / R`) med RPM-stapel, färdbromstemperatur (`°C`) med fading-varning, SVG-friktionscirkel, live-status för
+    förskjutet/tippat gods, fällda koner och uppmätt stoppsträcka.
   * **Realtidsljud (v0.25–v0.29):** syntetiserat motorljud styrt av växellådans verkliga varvtal, turboljud under last,
     VEB+-motorbroms, ytberoende sladd-/hjulspinnsljud, tunga väggslag från glidande gods, fjädringsduns vid gupp,
     kon-knuff, backpip och tryckluftspys vid stopp.
-  * **4-DOF-fysik och tvåvägs lastkoppling i realtid (v0.29):** slipvinklar, lastkänsliga däck, fungerande motstyrning
-    vid bakvagnssladd, krängningsresonans vid älgtest, termisk bromsfading samt osäkrat gods som fysiskt glider, tippar,
-    slår i skåpväggarna och flyttar bilens tyngdpunkt. Se [FYSIK.md](FYSIK.md).
+  * **4-DOF-fysik, vätskeskvalp & elektroniska stödsystem i realtid (v0.29–v0.30):** slipvinklar, lastkänsliga däck,
+    fungerande motstyrning vid bakvagnssladd, krängningsresonans vid älgtest, termisk bromsfading, ESC/RSP/ASR/ABS,
+    axelspecifika gummispår, Housner-skvalp i halvfulla IBC-tankar (synlig lutande vätska i 3D) samt osäkrat gods som
+    fysiskt glider, tippar, slår i skåpväggarna och flyttar bilens tyngdpunkt. Se [FYSIK.md](FYSIK.md).
 * **N** byter mellan dag, kväll och natt. På kväll/natt lyser gatlyktor, kajbelysningen, upplysta byggnadsfönster och
   bilens strålkastare med halvtransparenta ljuskäglor (v0.23–v0.25). Bilen har även klarlack på hytt, skåp och rutor,
   svenska registreringsskyltar ur profilen, ECE 104-reflexband, takmarkeringsljus och bakre dragkoppling när profilen
@@ -195,6 +200,7 @@ optimerarens kandidater.
 | 10 | Höga maskinpallar | Svår | 6 × 600 kg (höjd 1,9 m, tyngdpunkt 0,95 m); förutsättningar: friktionsmatta μ 0,6, EN 12642 kod L, STF 500 daN | Allt lastat, ingen överlast, säkrat utan spännband (förstängning mot framstam och sidoväggar mot tipprisk i sidled) |
 | 11 | Framaxelfällan | Svår | 6 × 1 300 kg (stopp 2) + 6 × 800 kg (stopp 1), båda med kaj | Allt lastat, rätt lossningsordning bakifrån, ingen överlast varken vid avgång eller efter att stopp 1 lossats (undvik överlast > 9 000 kg på A1 när bakre motvikten försvinner) |
 | 12 | Snedlast & kurvstabilitet | Medel | 6 × 1 100 kg (1,6 m) + 6 × 350 kg, blandat på kajen | Allt lastat, ingen överlast, symmetrisk lastning i bredd (`|y_G| ≤ 30 mm`) för jämn kurvstabilitet |
+| 13 | Halvfulla vätsketankar | Svår | 4 × IBC-tank (60 % vätska, 660 kg, 1,2×1,0 m) + 6 × 900 kg maskinpall, blandat på kajen | Allt lastat, ingen överlast, symmetrisk lastning i bredd (`|y_G| ≤ 30 mm`) för att tämja vätskeskvalp i kurva |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

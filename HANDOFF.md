@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.29.0, 2026-11-29)
+# Överlämning – Lastsimulator (v0.30.0, 2026-11-29)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -22,7 +22,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 850 tester (29 testfiler), alla gröna i v0.29.0 |
+| Tester | Vitest: `npm test`, 870 tester (31 testfiler), alla gröna i v0.30.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -102,12 +102,13 @@ Alla är märkta i koden:
 * **Bromsningen** räknas med ideala bromsar, μ·g med ABS. Bromsfördelningen per axel är okänd för CMO123.
 * **Tippgränsen** i appen gäller en stel bil och är därför en övre gräns. En lastberoende tippgräns med krängning
   finns i koden, men krängstyvheten och krängaxelns höjd saknas.
-* **Provkörningen** (`src/physics/drive.ts`):
-  * Den använder en kinematisk cykelmodell, med sladd när sidoaccelerationen når μ·g.
-  * Drivaxelns grepp räknas med lastöverföring k·a_x från fysikmotorn (positiv k ökar greppet vid acceleration framåt).
-    Vid backning används den statiska lasten. I kurva begränsas greppet av friktionscirkeln, μ_eff = μ·√(1 − (a_y/(μ·g))²).
-  * Största hjulvinkeln är antagen till 40° och luftmotståndet till C_d 0,6.
-  * Krängningen är illustrativ, 6 °/g om profilen saknar egen krängvinkel.
+* **Provkörningen** (`src/physics/drive.ts`, `src/physics/inertia.ts`, `src/physics/cargoDynamics.ts`, `src/physics/slosh.ts`):
+  * 4-DOF realtidsmodell (2-DOF däck/gir + 2:a ordningens krängnings- och nigningspendel, 12-stegs växellåda,
+    termisk bromsfading, ESC/RSP/ASR/ABS, körbar väglutning, tvåvägs lastfysik i skåpet och Housner-vätskeskvalp för
+    IBC-tankar). Använder uppskattade chassi- och 22,5"-radialdäcksparametrar (UMTRI/Gillespie), helt separerade från
+    laglighetskontrollen. Utan `chassis` faller `stepDrive` tillbaka på enkel kinematisk cykelmodell.
+  * Drivaxelns grepp räknas med lastöverföring k·a_x från fysikmotorn och friktionscirkeln.
+  * Största hjulvinkeln är antagen till 32° i 4-DOF/provkörning och luftmotståndet till C_d 0,6.
 * **Boggins fördelning** under last är ett antagande för CMO123 (75/25 tom, 60,5/39,5 vid 19 t).
 
 ## Förslag på nästa steg

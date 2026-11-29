@@ -5,7 +5,7 @@
  *   w: höjd över lastgolvet (underkant av kollit)
  * Rotation 0: kollits längd längs u. Rotation 90: längd längs v.
  */
-export type CargoKind = 'EUR' | 'FIN' | 'HALF' | 'QUARTER' | 'IND' | 'custom' | 'colli';
+export type CargoKind = 'EUR' | 'FIN' | 'HALF' | 'QUARTER' | 'IND' | 'IBC' | 'custom' | 'colli';
 
 export interface CargoItem {
   id: string;
@@ -34,6 +34,8 @@ export interface CargoItem {
   fixed: boolean;
   /** Får gods staplas ovanpå? */
   stackable: boolean;
+  /** Fyllnadsgrad för vätskelast (0–1, t.ex. 0,6 = 60 % fylld IBC-tank). Saknas/null eller ≥ 0,98 = inget skvalp. */
+  liquidFill?: number | null;
 }
 
 export interface PalletType {
@@ -50,6 +52,7 @@ export const PALLET_TYPES: PalletType[] = [
   { kind: 'EUR', name: 'EUR-pall (EPAL 1)', length: 1.2, width: 0.8, tare: 25 },
   { kind: 'FIN', name: 'FIN-pall', length: 1.2, width: 1.0, tare: 30 },
   { kind: 'IND', name: 'Industripall', length: 1.2, width: 1.0, tare: 30 },
+  { kind: 'IBC', name: 'IBC-tank 1 000 l (vätska)', length: 1.2, width: 1.0, tare: 60 },
   { kind: 'HALF', name: 'Halvpall', length: 0.8, width: 0.6, tare: 10 },
   { kind: 'QUARTER', name: 'Kvartspall', length: 0.6, width: 0.4, tare: 5 },
 ];

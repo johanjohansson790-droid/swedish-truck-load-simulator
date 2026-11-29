@@ -76,7 +76,7 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
       ? { ...makePallet('EUR', mass, 0, 0, 'Kolli'), kind: 'colli' as const, length: 1.0, width: 1.0, height: 1.0, cogHeight: 0.5 }
       : makePallet(kind, mass);
     const n = items.length + 1;
-    const it = { ...base, id: newId(), name: kind === 'colli' ? `Kolli ${n}` : `Pall ${n}` };
+    const it = { ...base, id: newId(), name: kind === 'colli' ? `Kolli ${n}` : kind === 'IBC' ? `IBC-tank ${n}` : `Pall ${n}` };
     const pos = findFree(it, items, vehicle);
     if (!pos) {
       onAdd({ ...it, loaded: false });
@@ -91,7 +91,16 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
   return (
     <div className="col" style={{ gap: 10 }}>
       <div className="row">
-        <select value={kind} onChange={(e) => setKind(e.target.value as CargoKind)} aria-label="Typ av lastbärare">
+        <select
+          value={kind}
+          onChange={(e) => {
+            const nextKind = e.target.value as CargoKind;
+            setKind(nextKind);
+            if (nextKind === 'IBC') setMass(660);
+            else if (kind === 'IBC' && mass === 660) setMass(900);
+          }}
+          aria-label="Typ av lastbärare"
+        >
           {PALLET_TYPES.map((p) => (
             <option key={p.kind} value={p.kind}>
               {p.name} {Math.round(p.length * 1000)}×{Math.round(p.width * 1000)}
@@ -171,7 +180,21 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
           </div>
           <h3>Vikt och mått</h3>
           <div className="grid4">
-            <Num label="Vikt (kg)" value={sel.mass} min={0} onChange={(v) => onUpdate(sel.id, { mass: Math.max(0, v) })} />
+            <Num
+              label="Vikt (kg)"
+              value={sel.mass}
+              min={0}
+              onChange={(v) => {
+                const nextM = Math.max(0, v);
+                if (sel.kind === 'IBC') {
+                  const fill = Math.max(0.1, Math.min(1, (nextM - 60) / 1000));
+                  const tankH = Math.max(0.25, sel.height - 0.16);
+                  onUpdate(sel.id, { mass: nextM, liquidFill: fill, cogHeight: 0.16 + 0.5 * fill * tankH });
+                } else {
+                  onUpdate(sel.id, { mass: nextM });
+                }
+              }}
+            />
             <Num label="Längd (mm)" value={sel.length} factor={1000} step={10} min={1} onChange={(v) => tryPatch({ length: Math.max(0.01, v) })} />
             <Num label="Bredd (mm)" value={sel.width} factor={1000} step={10} min={1} onChange={(v) => tryPatch({ width: Math.max(0.01, v) })} />
             <Num label="Höjd (mm)" value={sel.height} factor={1000} step={10} min={1} onChange={(v) => onUpdate(sel.id, { height: Math.max(0.01, v), cogHeight: Math.min(sel.cogHeight, v) })} />
@@ -180,6 +203,31 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
             <Num label="TP-förskjutning sida (mm)" value={sel.cogOffsetV} factor={1000} step={10} onChange={(v) => onUpdate(sel.id, { cogOffsetV: v })} />
             <Num label="Lossningsstopp (0 = inget)" value={sel.stop ?? 0} min={0} onChange={(v) => onUpdate(sel.id, { stop: v > 0 ? Math.round(v) : null })} />
           </div>
+          {(sel.kind === 'IBC' || sel.liquidFill != null) && (
+            <div className="row" style={{ marginTop: 8, alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <span className="small muted">
+                Vätskenivå: <strong>{Math.round((sel.liquidFill ?? 0.6) * 100)} %</strong>
+                {(sel.liquidFill ?? 0.6) >= 0.98 ? ' (full – inget skvalp)' : ' (fri skvalpyta)'}
+              </span>
+              {[0.4, 0.6, 0.8, 1].map((fill) => (
+                <button
+                  key={fill}
+                  type="button"
+                  className={`btn small ${Math.abs((sel.liquidFill ?? 0.6) - fill) < 0.03 ? 'sel' : ''}`}
+                  onClick={() => {
+                    const tankH = Math.max(0.25, sel.height - 0.16);
+                    onUpdate(sel.id, {
+                      liquidFill: fill,
+                      mass: sel.kind === 'IBC' ? Math.round(60 + fill * 1000) : sel.mass,
+                      cogHeight: 0.16 + 0.5 * fill * tankH,
+                    });
+                  }}
+                >
+                  {Math.round(fill * 100)} %
+                </button>
+              ))}
+            </div>
+          )}
           <h3>Position (cm, från framstam / vänster vägg / golv)</h3>
           <div className="grid3">
             <Num label="Längs (cm)" value={sel.u} factor={100} onChange={(v) => tryPatch({ u: Math.round(v * 100) / 100 })} />

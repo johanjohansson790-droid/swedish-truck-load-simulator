@@ -32,7 +32,16 @@ export function SelectionBar({ vehicle, items, item, locked = false, onUpdate, o
       setMsg(null);
     } else setMsg('Det går inte längre åt det hållet (vägg eller annat kolli).');
   };
-  const setMass = (m: number) => onUpdate(item.id, { mass: Math.max(0, Math.round(m)) });
+  const setMass = (m: number) => {
+    const nextM = Math.max(0, Math.round(m));
+    if (item.kind === 'IBC') {
+      const fill = Math.max(0.1, Math.min(1, (nextM - 60) / 1000));
+      const tankH = Math.max(0.25, item.height - 0.16);
+      onUpdate(item.id, { mass: nextM, liquidFill: fill, cogHeight: 0.16 + 0.5 * fill * tankH });
+    } else {
+      onUpdate(item.id, { mass: nextM });
+    }
+  };
   const setStop = (n: number) => onUpdate(item.id, { stop: n > 0 ? n : null });
 
   return (
@@ -40,7 +49,8 @@ export function SelectionBar({ vehicle, items, item, locked = false, onUpdate, o
       <div className="selhead">
         <strong>{item.name}</strong>
         <span className="muted small num">
-          {Math.round(item.mass)} kg · {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
+          {Math.round(item.mass)} kg
+          {item.liquidFill != null ? ` (${Math.round(item.liquidFill * 100)} % vätska)` : ''} · {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
           {item.rotated ? ' · roterad' : ''}
         </span>
         <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">

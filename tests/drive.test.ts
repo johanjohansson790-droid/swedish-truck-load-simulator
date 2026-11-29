@@ -484,3 +484,137 @@ describe('4-DOF chassi, växellåda, bromsvärme, älgtest-översläng och tvåv
     expect(stCounter.yawRate!).toBeLessThan(stKeep.yawRate! - 0.15);
   });
 });
+
+describe('Elektroniska stödsystem (ESC/RSP/ASR/ABS), väglutning och externt skvalpmoment (v0.30)', () => {
+  const P4: DriveCarParams = {
+    mass_kg: 24000,
+    power_kW: 345,
+    driveLoad_kg: 10500,
+    driveLoadPerAx: 420,
+    frontLoad_kg: 7500,
+    frontLoadPerAx: -650,
+    rearNonDrivenLoad_kg: 6000,
+    rearNonDrivenLoadPerAx: 230,
+    wheelbase: 5.3,
+    mu: 0.8,
+    frontArea: 11.1,
+    rolloverAy: null,
+    wheelLiftAy: null,
+    cargoAy: null,
+    cargoAx: null,
+    engineBrake_kW: 327,
+    chassis: {
+      a_m: 3.65,
+      b_m: 1.65,
+      izz_kgm2: 185000,
+      ixx_kgm2: 42000,
+      iyy_kgm2: 195000,
+      rollArm_m: 0.95,
+      cogHeight_m: 1.67,
+      cogY_m: 0,
+      rollStiffness_NmPerRad: 1_680_000,
+      frontRollStiffnessShare: 0.23,
+      rollDamping_NmsPerRad: 75_000,
+      frontTrack_m: 2.05,
+      rearTrack_m: 1.83,
+      frontTwin: false,
+      driveTwin: true,
+      tagTwin: false,
+      tagSteered: true,
+      scrubArm_kgm: 0,
+      engineBrakeCurve: [
+        { rpm: 2100, kW: 327 },
+        { rpm: 2300, kW: 357 },
+      ],
+    },
+  };
+
+  it('körbar väglutning: −8 % nedförsbacke accelererar utan gas (a ≈ g·sin θ − motstånd) och färdbroms värmer skivor medan VEB+ håller kallt', () => {
+    const theta = Math.atan(-0.08); // −8 % nedför
+    const rCoast = stepDrive({ ...S0, v: 15, gear: 10, rpm: 1300 }, I({ gradePct: -8 }), P4, 0.01);
+    const resist = DRIVE_TEST.crr * g * Math.cos(theta) + (0.5 * DRIVE_TEST.rho * DRIVE_TEST.cd * P4.frontArea * 15 * 15) / P4.mass_kg;
+    expect(rCoast.out.ax).toBeCloseTo(-g * Math.sin(theta) - resist, 3);
+    expect(rCoast.out.ax).toBeGreaterThan(0.5);
+
+    // 25 s hållbromsning i −8 % nedförsbacke: lätt färdbroms (~10 %) värmer bromsarna över 120 °C medan VEB+ håller kallt
+    let stBrake: DriveState = { ...S0, v: 18, gear: 11, rpm: 1400, brakeTemp_C: 40 };
+    let stVeb: DriveState = { ...S0, v: 18, gear: 11, rpm: 1400, brakeTemp_C: 40 };
+    for (let k = 0; k < 2500; k++) {
+      stBrake = stepDrive(stBrake, I({ brake: 0.1, gradePct: -8 }), P4, 0.01).state;
+      stVeb = stepDrive(stVeb, I({ retarder: true, gradePct: -8 }), P4, 0.01).state;
+    }
+    expect(stBrake.brakeTemp_C!).toBeGreaterThan(120);
+    expect(stVeb.brakeTemp_C!).toBeLessThan(45);
+  });
+
+  it('uppförsbacke +12 % kräver dragkraft mot tyngdkraften (m·g·sin θ) och minskar accelerationen', () => {
+    const flat = stepDrive({ ...S0, v: 5, gear: 5, rpm: 1300 }, I({ throttle: 1, gradePct: 0 }), P4, 0.01);
+    const uphill = stepDrive({ ...S0, v: 5, gear: 5, rpm: 1300 }, I({ throttle: 1, gradePct: 12 }), P4, 0.01);
+    const gradeA = g * Math.sin(Math.atan(0.12));
+    expect(flat.out.ax - uphill.out.ax).toBeCloseTo(gradeA, 2);
+  });
+
+  it('ASR antispinn på is begränsar drivkraften och eliminerar hjulspinn när escEnabled är på', () => {
+    const pIce = { ...P4, mu: 0.1 };
+    const off = stepDrive({ ...S0, v: 2, gear: 2, rpm: 1200 }, I({ throttle: 1, escEnabled: false }), pIce, 0.01).out;
+    const on = stepDrive({ ...S0, v: 2, gear: 2, rpm: 1200 }, I({ throttle: 1, escEnabled: true }), pIce, 0.01).out;
+    expect(off.wheelspin).toBe(true);
+    expect(off.asrActive).toBe(false);
+    expect(on.asrActive).toBe(true);
+    expect(on.wheelspin).toBe(false);
+  });
+
+  it('RSP vältprevention stryper gas och bromsar automatiskt innan lastbilen når vältning i för snabb kurva', () => {
+    let stOff: DriveState = { ...S0, v: 18, steer: 0, gear: 11, rpm: 1350 };
+    let stOn: DriveState = { ...S0, v: 18, steer: 0, gear: 11, rpm: 1350 };
+    let rspFired = false;
+    let tippedOff = false;
+    let tippedOn = false;
+    for (let k = 0; k < 500; k++) {
+      const rOff = stepDrive(stOff, I({ throttle: 0.8, steer: 0.35, escEnabled: false }), P4, 0.005);
+      const rOn = stepDrive(stOn, I({ throttle: 0.8, steer: 0.35, escEnabled: true }), P4, 0.005);
+      stOff = rOff.state;
+      stOn = rOn.state;
+      if (rOff.out.tipped) tippedOff = true;
+      if (rOn.out.tipped) tippedOn = true;
+      if (rOn.out.rspActive) rspFired = true;
+    }
+    expect(tippedOff).toBe(true);
+    expect(rspFired).toBe(true);
+    expect(tippedOn).toBe(false);
+    expect(stOn.v).toBeLessThan(13); // RSP har bromsat ned farten!
+  });
+
+  it('ESC antisladd dämpar överstyrning (girhastighetsfel) på halt underlag snabbare än utan ESC', () => {
+    const slideStart: DriveState = { ...S0, v: 14, steer: 0.06, vy: -2.0, yawRate: 0.48, gear: 9, rpm: 1300 };
+    const pWet = { ...P4, mu: 0.35 };
+    let stOff = { ...slideStart };
+    let stOn = { ...slideStart };
+    let escFired = false;
+    for (let k = 0; k < 160; k++) {
+      stOff = stepDrive(stOff, I({ steer: 0.1, escEnabled: false }), pWet, 0.005).state;
+      const rOn = stepDrive(stOn, I({ steer: 0.1, escEnabled: true }), pWet, 0.005);
+      stOn = rOn.state;
+      if (rOn.out.escActive) escFired = true;
+    }
+    expect(escFired).toBe(true);
+    expect(Math.abs(stOn.yawRate!)).toBeLessThan(Math.abs(stOff.yawRate!) - 0.12);
+  });
+
+  it('externt krängningsmoment (rollTorque_Nm från vätskeskvalp) kränger karossen och omfördelar hjullaster', () => {
+    let st: DriveState = { ...S0, v: 10, gear: 8, rpm: 1200 };
+    let out = stepDrive(st, I({ rollTorque_Nm: 35_000 }), P4, 0.005).out;
+    for (let k = 0; k < 120; k++) {
+      ({ state: st, out } = stepDrive(st, I({ rollTorque_Nm: 35_000 }), P4, 0.005));
+    }
+    expect(out.rollRad).toBeGreaterThan(0.015);
+    expect(out.wheelLoads.drive.right_kg).toBeGreaterThan(out.wheelLoads.drive.left_kg + 1000);
+  });
+
+  it('ABS-flaggan (absActive) tänds vid hård inbromsning som når däckens friktionsgräns', () => {
+    const hard = stepDrive({ ...S0, v: 18, gear: 11, rpm: 1300 }, I({ brake: 1 }), { ...P4, mu: 0.25 }, 0.01).out;
+    const gentle = stepDrive({ ...S0, v: 18, gear: 11, rpm: 1300 }, I({ brake: 0.1 }), P4, 0.01).out;
+    expect(hard.absActive).toBe(true);
+    expect(gentle.absActive).toBe(false);
+  });
+});

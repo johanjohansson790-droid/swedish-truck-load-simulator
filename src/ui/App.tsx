@@ -60,6 +60,7 @@ import {
 } from '../physics/road';
 import { euTurningCircle, turningScrub } from '../physics/turning';
 import { computeHandlingMetrics } from '../physics/inertia';
+import { analyzeSlosh } from '../physics/slosh';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
@@ -67,7 +68,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.29.0';
+const VERSION = '0.30.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -418,6 +419,8 @@ export function App() {
     });
     const tag = vehicle.axles.find((x) => x.liftable && !x.driven && !heavyOpts.lifted.includes(x.id));
     const liftedAn = tag ? analyze(vehicle, deferredItems, { ...heavyOpts, lifted: [...heavyOpts.lifted, tag.id], samples: 0 }) : null;
+    const handling = computeHandlingMetrics(vehicle, deferredItems, baseAn, heavyOpts.lifted);
+    const floorH = vehicle.cargoSpace.floorHeight_mm != null ? vehicle.cargoSpace.floorHeight_mm / 1000 : DEFAULT_FLOOR_HEIGHT_M;
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
@@ -437,9 +440,10 @@ export function App() {
       energy: cruiseEnergyBudget(vehicle, gross, 80, 0),
       wear: roadWearEsal(baseAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))),
       wearLifted: liftedAn?.ok ? roadWearEsal(liftedAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))) : null,
-      handling: computeHandlingMetrics(vehicle, deferredItems, baseAn, heavyOpts.lifted),
+      handling,
       handlingLifted:
         tag && liftedAn?.ok ? computeHandlingMetrics(vehicle, deferredItems, liftedAn, [...heavyOpts.lifted, tag.id]) : null,
+      slosh: analyzeSlosh(deferredItems, gross, floorH, handling.mass.cog.z - handling.mass.rollArm_m),
     };
   }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {

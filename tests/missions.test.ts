@@ -405,3 +405,33 @@ describe('Uppdrag – Snedlast & kurvstabilitet (m12)', () => {
     expect(st.passed).toBe(true);
   });
 });
+
+describe('Uppdrag – Halvfulla vätsketankar (m13)', () => {
+  const m = mission('m13');
+  const all = missionItems(m);
+  const ibcs = all.filter((i) => i.kind === 'IBC');
+  const eurs = all.filter((i) => i.kind === 'EUR');
+
+  it('4 halvfulla IBC-tankar (60 %, 1,2×1,0 m) + 6 maskinpallar; osymmetrisk placering ger > 30 mm snedlast', () => {
+    expect(ibcs).toHaveLength(4);
+    expect(eurs).toHaveLength(6);
+    expect(ibcs.every((i) => i.liquidFill === 0.6 && i.width === 1.0)).toBe(true);
+    const skewed = [
+      ...eurs.map((it, k) => ({ ...it, loaded: true, u: Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 })),
+      ...ibcs.map((it, k) => ({ ...it, loaded: true, u: 2.4 + k * 1.2, v: 0.05 })),
+    ];
+    const st = stateOf(m, skewed);
+    expect(st.objectives.find((o) => o.id === 'lateral')!.done).toBe(false);
+    expect(st.passed).toBe(false);
+  });
+
+  it('symmetrisk placering (2 rader × 3 EUR + 2 rader × 2 centrerade IBC) ger centrerad TP → klarat', () => {
+    const sym = [
+      ...eurs.map((it, k) => ({ ...it, loaded: true, u: Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 })),
+      ...ibcs.map((it, k) => ({ ...it, loaded: true, u: 2.4 + Math.floor(k / 2) * 1.2, v: 0.225 + (k % 2) * 1.0 })),
+    ];
+    const st = stateOf(m, sym);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+  });
+});

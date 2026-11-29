@@ -352,6 +352,28 @@ tunga 22,5"-skåpbilar enligt UMTRI/Gillespie; påverkar aldrig laglighetskontro
   väggar, och höga kollin tippar fysiskt över när `|a_v| > g_n·b/d`. Väggsmällar skickar en krängnings-/nigningsimpuls
   `J = m·Δv·h_c` tillbaka in i chassit, och all glidning/tippning uppdaterar fordonets tyngdpunkt `(Δx_G, Δy_G)` i
   realtid.
+
+## Vätskeskvalp (Housner), ESC/RSP/ASR/ABS och körbar backlutning (v0.30)
+
+* **Housners mekaniska skvalpmodell & fri-yta-effekt (`src/physics/slosh.ts`):** För delvis fyllda vätsketankar utan
+  skvalpskott (t.ex. 1 000 l IBC-tank med `0,05 < fill < 0,98`) beräknas den statiska fri-yta-effekten
+  `Δz_fs = B_t²/(12·h_f)` (bidrag på ekipaget `Σ(m_liq·Δz_fs)/M_tot`) samt den dynamiska 1:a konvektiva skvalpmoden
+  enligt Housner (1963) / NASA SP-106:
+  * Egenfrekvens `ω_1 = √((π·g / B_t)·tanh(π·h_f / B_t))` (≈ `0,88 Hz` i sidled för 60 % fylld 1 000 l IBC).
+  * Konvektiv massa `m_1 = m_liq · (8/π³)·(B_t / h_f)·tanh(π·h_f / B_t)` med låg viskös dämpning `ζ = 0,06`.
+  * I realtid (`stepSloshSystem`) integreras skvalposcillatorn i sid- och längsled och återför både förskjuten
+    tyngdpunkt `(Δx_G, Δy_G)` och direkt dynamiskt väggmoment `(rollTorque_Nm, pitchTorque_Nm)` in i 4-DOF-chassit.
+    Vid `≥ 98 %` fyllnad (eller `≤ 5 %`) begränsas den fria ytan till noll.
+* **Elektroniska stödsystem (`stepDrive`, `escEnabled`):**
+  * **RSP (Roll Stability Program):** prediktiv kontroll på krängning, krängningshastighet och sidoacceleration. Strypning
+    av gaspådrag, progressiv färdbroms och hård ytterframhjulsbromsning som mättar framaxelns friktionscirkel
+    längsgående (kontrollerad understyrning + öppnad kurvradie) innan tippgränsen nås.
+  * **ESC (antisladd):** korrigerar girhastighetsfel `r − r_ref` med selektivt bromsgirmoment `M_ESC`.
+  * **ASR (antispinn):** begränsar drivkraften till `0,94·F_grepp` för att förhindra hjulspinn på halt underlag.
+  * **ABS:** flaggar aktiv låsningsreglering vid mättad bromsfriktion.
+* **Körbar väglutning (`gradePct`):** Gravitationskraft `m·g·sin θ`, normalkraftsskalning `cos θ` och längsgående
+  lastöverföring `g·sin θ` verkar direkt i provkörningen – i nedförsbacke accelererar lastbilen av tyngdkraften så
+  färdbromsarna värms och fadar om inte `VEB+` används.
   Momentjämvikt kring det yttre hjulet ger a_y/g = (T/2) / (h + (h − h_r)·R_φ). Hela massan antas kränga, vilket är
   försiktigt.
 * **Bromsfördelning:** `brakeLimit`. Axel i låser när s_i·m·a > μ·g·N_i(a). N_i(a) räknas ur fysikmotorn och är inte

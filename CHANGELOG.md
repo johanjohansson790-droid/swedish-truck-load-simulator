@@ -1,5 +1,51 @@
 # Versionshistorik
 
+## 0.30.0 – 2026-11-29
+
+Nästa detaljsteg för tunga lastbilars fysik och spelkänsla: Housner-modell för dynamiskt vätskeskvalp och fri-yta-effekt i delvis fyllda 1 000 l IBC-tankar (med synligt skvalpande blå vätska i 3D), äkta elektroniska stödsystem (**ESC**, **RSP** vältprevention med ytterframhjulsbromsning, **ASR** antispinn, **ABS**), körbar väglutning (`0 %`, `+10 %`, `−8 %`) i provkörningen, automatisk körprovsmotor för fyra banmoment med snabbstartsknappar och bedömning, synligt 3D-hjullyft och axelspecifika gummispår, samt ett trettonde uppdrag (*Halvfulla vätsketankar*).
+
+**Vätskeskvalp (Housner / NASA SP-106) & IBC-tankar** (`src/physics/slosh.ts`, `src/cargo/types.ts`, `src/cargo/scenario.ts`, `src/ui/three/models.ts`, `src/ui/components/CargoPanel.tsx`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Ny lastbärare: `IBC` (1 000 l IBC-tank, `1 200 × 1 000 × 1 160 mm`, tara `60 kg`).** I fritt läge och uppdrag kan
+  fyllnadsgraden (`liquidFill`, t.ex. `40 %`, `60 %`, `80 %`, `100 %`) väljas och justeras med automatisk vikt- och
+  tyngdpunktshöjdsberäkning. I 3D byggs en galvaniserad stålbur runt halvtransparent HDPE-behållare med synlig blå
+  vätskemassa (`liquidPivot`) som skvalpar live under körningen.
+* **Statisk fri-yta-effekt & dynamisk 1:a skvalpmod (`tankSloshParams`, `analyzeSlosh`, `stepSloshSystem`).** För en
+  60 % fylld IBC utan skvalpskott ligger egenfrekvensen `f_1 ≈ 0,88 Hz` (nära lastbilens krängningsfrekvens),
+  ~`238 kg` konvektiv massa per tank svänger med låg dämpning (`ζ = 0,06`) och ger både virtuell tyngdpunktshöjning
+  `Δz_fs = B_t²/(12·h_f)` och fördröjda krängnings-/nigningsmoment (`rollTorque_Nm`, `pitchTorque_Nm`) + dynamisk
+  TP-förskjutning tillbaka in i 4-DOF-chassit. Vid `≥ 98 %` fyllnad (eller `≤ 5 %`) upphör den fria ytan. Dynamikfliken
+  visar skvalpmassa, egenfrekvens och virtuell TP-höjning när delvis fyllda tankar är lastade.
+
+**ESC, RSP vältprevention, ASR, ABS & körbar backlutning** (`src/physics/drive.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Elektroniska stödsystem (`escEnabled`, tangent `E`).**
+  * **RSP (Roll Stability Program):** prediktiv övervakning av krängningsandel, krängningshastighet och sidoacceleration.
+    Stryper gasen, ansätter progressiv färdbroms och bromsar ytterframhjulet så dess friktionscirkel mättas längsgående
+    (kontrollerad understyrning + öppnad kurvradie) för att förhindra vältning, precis som i verkliga Volvo ESP / WABCO RSC.
+  * **ESC (antisladd):** korrigerar girhastighetsfel (`r − r_ref`) via selektiv hjulbromsning vid över- eller understyrning.
+  * **ASR (antispinn):** stryper drivkraften på halt underlag (snö/is) för att undvika hjulspinn.
+  * **ABS:** flaggar aktiv låsningsreglering och ger gummispår på samtliga aktiva markkontakterande axlar.
+* **Körbar väglutning (`gradePct`: `Plan 0 %`, `Upp +10 %`, `Ned −8 %`).** Gravitationskomponenten `m·g·sin θ`,
+  normalkraftsskalning `cos θ` och lastöverföring längs backen verkar direkt i 4-DOF-provkörningen så att spelaren kan
+  känna bromsvärme och fading i nedförsbacke jämfört med kall `VEB+`-motorbroms samt dragkraftsbehov uppför.
+
+**Körprovsmotor, snabbstartsknappar, 3D-hjullyft & uppdrag 13** (`src/game/drivingTests.ts`, `src/ui/three/Scene3D.tsx`, `src/game/missions.ts`, `src/ui/styles/app.css`)
+
+* **Fyra automatiskt mätta banmoment (`stepDrivingTests`) med snabbstart (`TRACK_PRESETS`).** En topprad i provkörningen
+  ger direkt rullande start framför **ISO Älgtest**, **0–80 m Bromsprov**, **Kurvcirkel R 16 m**, **5-portars Slalom**
+  eller **Kaj**, med live-instruktioner och automatisk godkänd/underkänd-bedömning (ingångsfart, stoppsträcka, `ΔT °C`,
+  max `g`, krängning, `β`, fällda koner och laststatus).
+* **Synligt 3D-hjullyft, axelspecifika gummispår & elektroniska varningslampor.** Hjul vars normalkraft faller till
+  `0 kg` lyfter fysiskt från marken i 3D-scenen och lämnar inga däckspår; understyrning lämnar framhjulsspår,
+  överstyrning/hjulspinn drivaxelspår och ABS alla aktiva axlar. HUD:en visar aktiva lampor för `ABS`, `ASR`, `ESC`,
+  `RSP` och `SKVALP %`.
+* **Uppdrag 13: *Halvfulla vätsketankar* (Svår).** `4 × IBC` (60 % fyllda, `660 kg`, `1,2 × 1,0 m`) + `6 × EUR`
+  (`900 kg`) blandat på kajen: kräver parvis centrerad lastning (`|y_G| ≤ 30 mm`) och låter spelaren uppleva
+  vätskeskvalpet direkt i älgtestet med `P` + `X`.
+
+**Tester:** 870 (+20, 31 testfiler).
+
 ## 0.29.0 – 2026-11-29
 
 Stort fysik- och spelkänslelyft för hur lasten påverkar lastbilen i realtid: 3D-tröghetstensor och krängningspendel, 4-DOF realtids-chassi- och däckdynamik (slipvinklar, däckens lastkänslighet, fungerande motstyrning, 12-stegs växellåda och termisk bromsfading), tvåvägskopplad realtids-lastfysik i skåpet (glidning, tippning och väggslagimpulser tillbaka i chassit), komplett provbana på gården med ISO-älgtest, slalom, fysiska vägbulor och fällbara koner, 6-hjuls live-telemetri samt ett tolfte uppdrag (*Snedlast & kurvstabilitet*).

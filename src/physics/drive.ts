@@ -166,6 +166,13 @@ export interface DriveInput {
   /** Impulser på karossen under detta steg från kolliderande gods eller vägbulor [N·m·s] */
   rollImpulse_Nms?: number;
   pitchImpulse_Nms?: number;
+  /** Kontinuerliga yttre moment på karossen (t.ex. vätskeskvalp i IBC-tankar) [Nm] */
+  rollTorque_Nm?: number;
+  pitchTorque_Nm?: number;
+  /** Elektroniska säkerhetssystem (ESC antisladd, RSP vältningsskydd, ASR antispinn); standard false om utelämnad */
+  escEnabled?: boolean;
+  /** Väglutning [%] (+ = uppförsbacke, − = nedförsbacke); standard 0 */
+  gradePct?: number;
 }
 
 export interface LiveAxleWheels {
@@ -226,6 +233,13 @@ export interface DriveOutput {
   /** Färdbromsens temperatur [°C] och kvarvarande bromsverkan (1,0 = kall, 0,55 = kraftig fading) */
   brakeTemp_C: number;
   brakeFade: number;
+  /** Elektroniska säkerhetssystem: aktiva ingrepp i detta steg */
+  absActive: boolean;
+  asrActive: boolean;
+  escActive: boolean;
+  rspActive: boolean;
+  /** Aktuell väglutning [%] */
+  gradePct: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -334,10 +348,15 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const v = s.v;
   const speed = Math.abs(v);
   const dir = inp.reverse ? -1 : 1;
-  const throttleIn = clamp(inp.throttle, 0, 1);
-  const brakeIn = clamp(inp.brake, 0, 1);
-  const resist = q.crr * m * G + 0.5 * q.rho * q.cd * p.frontArea * v * v;
-  const lim = p.mu * G;
+  const gradePct = inp.gradePct ?? 0;
+  const gradeRad = gradePct !== 0 ? Math.atan(gradePct / 100) : 0;
+  const cosG = Math.cos(gradeRad);
+  const sinG = Math.sin(gradeRad);
+  const gradeF = m * G * sinG; // > 0 uppför (bromsar framåtrörelse), < 0 nedför (driver på framåt)
+  let throttleIn = clamp(inp.throttle, 0, 1);
+  let brakeIn = clamp(inp.brake, 0, 1);
+  const resist = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v;
+  const lim = p.mu * G * cosG;
 
   // Växellåda + termisk broms (aktiv i 4-DOF-läget; utan `chassis` behålls exakt enkel modell)
   const prevTemp = s.brakeTemp_C ?? 40;
@@ -346,16 +365,22 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     ? stepGearbox(s.gear ?? 1, s.shiftTimer ?? 0, v, throttleIn, !!inp.retarder, inp.reverse, dt)
     : { gear: inp.reverse ? -1 : 1, rpm: 650 + Math.min(1, speed / 25) * 1100, shiftTimer: 0, torqueCut: 1 };
 
-  // Eventuell tyngdpunktsförskjutning från glidande osäkrat gods (påverkar statiska axellaster i realtid)
+  // Eventuell tyngdpunktsförskjutning från glidande/skvalpande gods + backlutningens statiska lastförflyttning
   const cogShiftX = inp.cogShiftX_m ?? 0;
   const cogShiftY = inp.cogShiftY_m ?? 0;
+  const gradeAxEquiv = G * sinG;
   const shiftDeltaFront = ch ? (-m * cogShiftX) / Math.max(1, p.wheelbase) : 0;
-  const baseFront = p.frontLoad_kg !== undefined ? Math.max(0, p.frontLoad_kg + shiftDeltaFront) : undefined;
+  const baseFront =
+    p.frontLoad_kg !== undefined
+      ? Math.max(0, p.frontLoad_kg * cosG + shiftDeltaFront + (p.frontLoadPerAx ?? 0) * gradeAxEquiv)
+      : undefined;
   const rearTotal0 = p.driveLoad_kg + (p.rearNonDrivenLoad_kg ?? 0);
   const driveShareOfRear = rearTotal0 > 1e-6 ? p.driveLoad_kg / rearTotal0 : 1;
-  const baseDrive = Math.max(0, p.driveLoad_kg - shiftDeltaFront * driveShareOfRear);
+  const baseDrive = Math.max(0, p.driveLoad_kg * cosG - shiftDeltaFront * driveShareOfRear + (p.driveLoadPerAx ?? 0) * gradeAxEquiv);
   const baseTag =
-    p.rearNonDrivenLoad_kg !== undefined ? Math.max(0, p.rearNonDrivenLoad_kg - shiftDeltaFront * (1 - driveShareOfRear)) : undefined;
+    p.rearNonDrivenLoad_kg !== undefined
+      ? Math.max(0, p.rearNonDrivenLoad_kg * cosG - shiftDeltaFront * (1 - driveShareOfRear) + (p.rearNonDrivenLoadPerAx ?? 0) * gradeAxEquiv)
+      : undefined;
 
   // Ingående sidoacceleration för driv- och bromsfriktionscirkeln
   const yawKin = (vel: number) => (Math.abs(steer) > 1e-6 ? (vel * Math.tan(steer)) / p.wheelbase : 0);
@@ -366,9 +391,38 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     skidding = true;
   }
 
+  // RSP (Roll Stability Program – vältningsskydd): prediktiv detektering på krängning + krängningshastighet + sidoacc.
+  // Vid ingrepp stryps gasen, färdbromsen ansätts och ytterframhjulet bromsas hårt så dess friktionscirkel mättas
+  // längsgående (kontrollerad understyrning + lägre fart), precis som i verkliga Volvo ESP / WABCO RSC.
+  let rspActive = false;
+  let rspIntensity = 0;
+  let rspAyCap = Infinity;
+  if (ch && inp.escEnabled && v > 4.0) {
+    const estRoll = s.roll ?? 0;
+    const estRollRate = s.rollRate ?? 0;
+    const estSusp = ch.rollStiffness_NmPerRad * estRoll + ch.rollDamping_NmsPerRad * estRollRate;
+    const estUnsprung = m * ay0 * Math.max(0, ch.cogHeight_m - ch.rollArm_m);
+    const estRestore =
+      ((baseFront ?? m * 0.32) * ch.frontTrack_m + baseDrive * ch.rearTrack_m + (baseTag ?? 0) * ch.frontTrack_m) * (G / 2);
+    const estRatio = estRestore > 1 ? Math.abs(estSusp + estUnsprung) / estRestore : 0;
+    const extLim = p.rolloverAy ?? null;
+    const estTipAy = Math.min(extLim ?? Infinity, estRestore / Math.max(1, m * ch.cogHeight_m));
+    const safeAy = 0.72 * estTipAy;
+    const predRatio = Math.max(estRatio + 0.18 * Math.abs(estRollRate), Math.abs(ay0) / Math.max(1, estTipAy));
+    if (predRatio >= 0.62 || Math.abs(estRoll) >= 0.1) {
+      rspActive = true;
+      rspAyCap = safeAy;
+      rspIntensity = clamp((Math.max(predRatio, Math.abs(estRoll) / 0.15) - 0.58) / 0.32, 0.25, 1);
+      throttleIn = 0;
+      const rspBrake = clamp(0.38 + 0.46 * rspIntensity, 0.38, 0.84);
+      brakeIn = Math.max(brakeIn, rspBrake);
+    }
+  }
+
   // Friktionscirkel för färdbroms + termisk fading (i 4-DOF-läget)
   const availBrakeA = Math.sqrt(Math.max(0, lim * lim - ay0 * ay0));
   const brakeF = brakeIn * fade * lim * m;
+  const absActive = brakeIn > 0.05 && speed > 0.5 && brakeIn * fade * lim >= availBrakeA - 0.05;
   if (brakeIn > 0 && speed > 0.1 && brakeIn * fade * lim > availBrakeA + 1e-6) skidding = true;
 
   // Friktionscirkel på drivaxeln
@@ -377,15 +431,21 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const kDrive = p.driveLoadPerAx ?? 0;
   const tractionLong = muEff * baseDrive * G;
   const cAcc = (muEff * kDrive * G) / m;
-  const tractionDrive = dir === 1 ? (cAcc < 0.9 ? Math.max(0, (tractionLong - cAcc * resist) / (1 - cAcc)) : tractionLong) : tractionLong;
+  const tractionDrive = dir === 1 ? (cAcc < 0.9 ? Math.max(0, (tractionLong - cAcc * (resist + Math.max(0, gradeF))) / (1 - cAcc)) : tractionLong) : tractionLong;
   const cBrk = (muEff * kDrive * G) / m;
   const tractionRetarder = Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (tractionLong - cBrk * (resist + brakeF)) / (1 + cBrk)) : tractionLong;
 
-  // Motorns dragkraft: i 4-DOF används både effektkurva och växlingspaus (och toppvridmomenttak på 1:an)
+  // Motorns dragkraft + ASR (antispinn som begränsar effekten när drivhjulen annars skulle spinna)
   const rawPowerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
   const powerForce = ch ? Math.min(rawPowerForce, (2500 * q.eta * q.gearRatios[Math.max(0, gb.gear - 1)]!) / q.wheelRadius_m) * gb.torqueCut : rawPowerForce;
-  const drive = throttleIn * Math.min(powerForce, tractionDrive);
-  const wheelspin = throttleIn > 0 && powerForce * throttleIn > tractionDrive + 1e-3;
+  let asrActive = false;
+  let drive = throttleIn * Math.min(powerForce, tractionDrive);
+  let wheelspin = throttleIn > 0 && powerForce * throttleIn > tractionDrive + 1e-3;
+  if (ch && inp.escEnabled && wheelspin && tractionDrive > 1) {
+    asrActive = true;
+    wheelspin = false;
+    drive = tractionDrive * 0.94;
+  }
 
   // Hjälpbroms (VEB+): varvtalsberoende i 4-DOF, annars fast engineBrake_kW
   const ebk = ch ? retarderPowerAtRpm(p.engineBrake_kW, ch.engineBrakeCurve, gb.rpm) : (p.engineBrake_kW ?? 0);
@@ -401,14 +461,20 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     brakeTemp_C = clamp(prevTemp + ((heatW - coolW) / q.brakeThermalCap_JPerK) * dt, q.ambientTemp_C, 800);
   }
 
-  // Integrera längsfart
+  // Integrera längsfart (inklusive gravitationskomponent i backe!)
   let nv: number;
   if (speed > 1e-3) {
-    nv = v + ((dir * drive - Math.sign(v) * (resist + totalBrakeF)) / m) * dt;
-    if (Math.sign(nv) !== Math.sign(v) && !(drive > 0 && Math.sign(nv) === dir)) nv = 0;
+    const fNet = dir * drive - gradeF - Math.sign(v) * (resist + totalBrakeF);
+    nv = v + (fNet / m) * dt;
+    if (Math.sign(nv) !== Math.sign(v) && !(drive > 0 && Math.sign(nv) === dir) && Math.abs(gradeF) <= resist + totalBrakeF) nv = 0;
   } else {
-    const net = drive - resist - totalBrakeF;
-    nv = net > 0 ? (dir * net * dt) / m : 0;
+    const fDrive = dir * drive - gradeF;
+    const fHold = resist + totalBrakeF;
+    if (Math.abs(fDrive) > fHold) {
+      nv = ((fDrive - Math.sign(fDrive) * fHold) / m) * dt;
+    } else {
+      nv = 0;
+    }
   }
   nv = clamp(nv, -q.vReverse, q.vMax);
   const ax = (nv - v) / dt;
@@ -475,6 +541,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     let frontLatLimit_mps2 = lim;
     let rearLatLimit_mps2 = lim;
     let skidMode: DriveOutput['skidMode'] = 'none';
+    let escActive = false;
 
     const wl0 = computeWheelLoads(roll, rollRate, ay0);
 
@@ -490,7 +557,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       const gTag = wl0.tg ? loadTransferGripFactor(wl0.tg.left_kg, wl0.tg.right_kg) : 1;
 
       const capF = p.mu * gFront * nFront * G;
-      const fyFMax = Math.sqrt(Math.max(0, capF * capF - Math.min(capF, Math.abs(fxFront)) ** 2));
+      // Under RSP-ingrepp bromsas ytterframhjulet hårt → mättar framaxelns friktionscirkel och begränsar sidokraften (kontrollerad understyrning)
+      const fxFrontEff = rspActive ? Math.min(capF * 0.96, Math.max(fxFront, capF * (0.65 + 0.3 * rspIntensity))) : fxFront;
+      const fyFMax = Math.sqrt(Math.max(0, capF * capF - Math.min(capF, Math.abs(fxFrontEff)) ** 2));
       const capD = p.mu * gDrive * nDrive * G;
       const fyDMax = Math.sqrt(Math.max(0, capD * capD - Math.min(capD, Math.abs(fxDrive)) ** 2));
       const capT = p.mu * gTag * nTag * G;
@@ -509,6 +578,10 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       frontLatLimit_mps2 = nFront0 > 1e-6 ? fyFMax / nFront0 : lim;
       rearLatLimit_mps2 = nRear0 > 1e-6 ? fyRMax / nRear0 : lim;
 
+      // Referensgirhastighet för ESC (selektiv hjulbroms skapar ett korrigerande girmoment M_ESC)
+      const kusRef = Math.max(0, (nFront * G) / Math.max(1, caFront) - ((nDrive + nTag) * G) / Math.max(1, caRear));
+      const maxEscMoment = 0.45 * p.mu * m * G * (ch.rearTrack_m / 2);
+
       for (let k = 0; k < subSteps; k++) {
         const vx = Math.max(1.5, nv);
         const alphaF = steer - Math.atan2(vy + aEff * r, vx);
@@ -520,10 +593,26 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         // Boggiskrubb bromsar girningen om fordonet har ostyrda fleraxlade bakboggier
         const mScrub = ch.scrubArm_kgm > 0 ? -Math.tanh(r * 4) * p.mu * G * ch.scrubArm_kgm : 0;
 
+        // ESC antisladd & RSP ytterhjulsbromsning: korrigerar girfel och öppnar kurvradien innan tippgränsen
+        let mEsc = 0;
+        if (inp.escEnabled && vx > 3.5) {
+          const rWanted = (vx * Math.tan(steer)) / (p.wheelbase + (kusRef * vx * vx) / G);
+          const ayCap = Math.min(0.95 * lim, rspAyCap);
+          const rCap = ayCap / vx;
+          const rRef = clamp(rWanted, -rCap, rCap);
+          const yawErr = r - rRef;
+          if (Math.abs(yawErr) > (rspActive ? 0.02 : 0.065)) {
+            if (!rspActive) escActive = true;
+            const gain = rspActive ? 680_000 : 380_000;
+            const limM = rspActive ? maxEscMoment * 1.35 : maxEscMoment;
+            mEsc = clamp(-yawErr * gain, -limM, limM);
+          }
+        }
+
         const cosD = Math.cos(steer);
         const ayStep = (fyF * cosD + fyR) / m;
         const vyDot = ayStep - vx * r;
-        const rDot = (aEff * fyF * cosD - bEff * fyR + mScrub) / Math.max(2000, ch.izz_kgm2);
+        const rDot = (aEff * fyF * cosD - bEff * fyR + mScrub + mEsc) / Math.max(2000, ch.izz_kgm2);
 
         vy = clamp(vy + vyDot * h, -12, 12);
         r = clamp(r + rDot * h, -2.5, 2.5);
@@ -548,20 +637,22 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       rearLatLimit_mps2 = lim;
     }
 
-    // 1-DOF Krängningsoscillator (P-delta + asymmetrisk last + sidoacceleration)
+    // 1-DOF Krängningsoscillator (P-delta + asymmetrisk last + yttre skvalpmoment + sidoacceleration)
     const mAsym = -m * G * cogYEff; // y > 0 (vänster) → negativt moment → lutar åt vänster (−)
     const mRoll =
       m * ch.rollArm_m * (ay * Math.cos(roll) + G * Math.sin(roll)) +
-      mAsym -
+      mAsym +
+      (inp.rollTorque_Nm ?? 0) -
       ch.rollStiffness_NmPerRad * roll -
       ch.rollDamping_NmsPerRad * rollRate;
     const rollAcc = mRoll / Math.max(500, ch.ixx_kgm2);
     rollRate = clamp(rollRate + rollAcc * dt, -3.5, 3.5);
     roll = clamp(roll + rollRate * dt, -0.6, 0.6);
 
-    // 1-DOF Nigningsoscillator (bromsdykning, gaslyft, väggsmäll, gupp)
+    // 1-DOF Nigningsoscillator (bromsdykning, gaslyft, väggsmäll, skvalp, gupp)
     const mPitch =
-      m * ch.cogHeight_m * -ax -
+      m * ch.cogHeight_m * (-ax - gradeAxEquiv * 0.4) +
+      (inp.pitchTorque_Nm ?? 0) -
       CHASSIS_MODEL.pitchStiffness_NmPerRad * pitch -
       CHASSIS_MODEL.pitchDamping_NmsPerRad * pitchRate;
     const pitchAcc = mPitch / Math.max(1000, ch.iyy_kgm2);
@@ -679,6 +770,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         rpm: gb.rpm,
         brakeTemp_C,
         brakeFade: fade,
+        absActive,
+        asrActive,
+        escActive,
+        rspActive,
+        gradePct,
       },
     };
   }
@@ -830,6 +926,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       rpm: gb.rpm,
       brakeTemp_C,
       brakeFade: 1,
+      absActive,
+      asrActive: false,
+      escActive: false,
+      rspActive: false,
+      gradePct,
     },
   };
 }

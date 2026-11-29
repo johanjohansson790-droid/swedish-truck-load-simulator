@@ -701,3 +701,124 @@ td > kbd { margin-left: 0; }
   font-size: 10px;
   font-weight: 700;
 }
+.test-hud .th-grade {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(88,166,255,.18);
+  color: #8cc4ff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.test-hud .th-lamps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.test-hud .th-lamp {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  background: rgba(255,255,255,.05);
+  color: rgba(180,194,210,.45);
+  border: 1px solid rgba(255,255,255,.08);
+}
+.test-hud .th-lamp.off {
+  text-decoration: line-through;
+  opacity: .55;
+}
+.test-hud .th-lamp.on.warn {
+  background: rgba(210,153,34,.26);
+  color: #f2cc60;
+  border-color: rgba(242,204,96,.55);
+}
+.test-hud .th-lamp.on.bad {
+  background: rgba(248,81,73,.28);
+  color: #ff948d;
+  border-color: rgba(248,81,73,.65);
+}
+.test-hud .th-lamp.on.info {
+  background: rgba(45,140,240,.22);
+  color: #8cc4ff;
+  border-color: rgba(88,166,255,.45);
+}
+
+/* Snabbstartsrad & provresultat under provkörningen */
+.track-bar {
+  position: absolute;
+  top: calc(116px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: rgba(11,15,20,.84);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255,255,255,.12);
+  z-index: 6;
+  max-width: calc(100% - 32px);
+}
+.track-bar.touch-bar {
+  left: max(16px, env(safe-area-inset-left, 0px));
+  transform: none;
+  max-width: calc(100% - 348px);
+}
+.track-bar .tb-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.track-bar .tb-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255,255,255,.14);
+}
+.track-bar .btn.small {
+  padding: 3px 8px;
+  min-height: 26px;
+  font-size: 11.5px;
+}
+.track-banner {
+  position: absolute;
+  top: calc(162px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 9px;
+  background: rgba(11,15,20,.88);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255,255,255,.14);
+  font-size: 13px;
+  color: var(--text);
+  z-index: 6;
+  max-width: min(640px, calc(100% - 32px));
+  text-align: center;
+  pointer-events: none;
+}
+.track-banner.active {
+  border-color: rgba(88,166,255,.55);
+  color: #cfe3ff;
+}
+.track-banner.pass {
+  border-color: rgba(63,185,80,.65);
+  background: rgba(15,36,22,.9);
+  color: #b7f5c4;
+}
+.track-banner.fail {
+  border-color: rgba(248,81,73,.65);
+  background: rgba(42,16,18,.9);
+  color: #ffc1bc;
+}
+.track-banner.hint {
+  border-color: rgba(240,180,90,.42);
+  color: #e6edf3;
+}

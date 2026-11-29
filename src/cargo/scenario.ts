@@ -50,15 +50,19 @@ export function newId(prefix = 'p'): string {
 
 export function makePallet(kind: CargoKind, mass: number, u = 0, v = 0, name?: string): CargoItem {
   const t = PALLET_TYPES.find((p) => p.kind === kind) ?? PALLET_TYPES[0]!;
+  const isIbc = kind === 'IBC';
+  const fill = isIbc ? Math.max(0.15, Math.min(1, (mass - t.tare) / 1000)) : null;
+  const height = isIbc ? 1.16 : 1.2;
+  const cogHeight = isIbc && fill !== null ? 0.16 + 0.5 * fill * 0.98 : 0.6;
   return {
     id: newId(),
     name: name ?? t.name,
     kind: t.kind,
     length: t.length,
     width: t.width,
-    height: 1.2,
+    height,
     mass,
-    cogHeight: 0.6,
+    cogHeight,
     cogOffsetU: 0,
     cogOffsetV: 0,
     rotated: false,
@@ -69,6 +73,7 @@ export function makePallet(kind: CargoKind, mass: number, u = 0, v = 0, name?: s
     stop: null,
     fixed: false,
     stackable: false,
+    ...(isIbc ? { liquidFill: Math.round((fill ?? 0.6) * 100) / 100 } : {}),
   };
 }
 

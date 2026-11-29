@@ -27,6 +27,8 @@ export interface CargoSpec {
   /** Valfri kollihöjd [m] och tyngdpunktshöjd [m] (t.ex. för höga, tippkänsliga kollin) */
   height?: number;
   cogHeight?: number;
+  /** Fyllnadsgrad (0–1) för vätsketankar/IBC (null = fast last) */
+  liquidFill?: number | null;
 }
 
 /**
@@ -96,6 +98,7 @@ export function missionItems(m: Mission): CargoItem[] {
         ...p,
         height: c.height ?? p.height,
         cogHeight: c.cogHeight ?? (c.height !== undefined ? c.height / 2 : p.cogHeight),
+        liquidFill: c.liquidFill !== undefined ? c.liquidFill : p.liquidFill,
         id: `${ci}:${k}`,
         loaded: false,
         stop: c.stop ?? null,
@@ -353,6 +356,28 @@ export const MISSIONS: Mission[] = [
     mixed: true,
     parSeconds: 210,
     parMoves: 12,
+  },
+  {
+    id: 'm13',
+    title: 'Halvfulla vätsketankar',
+    difficulty: 'Svår',
+    briefing:
+      '4 delvis fyllda IBC-tankar (60 % vätska, 660 kg/st, 1 200×1 000 mm) och 6 tunga maskinpallar à 900 kg står blandat på kajen. ' +
+      'Lasta allt utan överlast och håll tyngdpunkten centrerad i sidled (högst 30 mm) – skvalpande vätska förstärker krängningen kraftigt vid undanmanöver!',
+    summary: '4 halvfulla 1 000 l IBC-tankar + 6 tunga pallar – centrera lasten och känn vätskeskvalpet i älgtestet.',
+    tip: 'IBC-tankar är 1 000 mm breda (2 i bredd, inte 3!). Placera tankarna parvis symmetriskt och de 6 EUR-pallarna i jämna rader om 3. Provkör (P) + X-genomsikt på älgtestet för att se den blå vätskan skvalpa!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'IBC', mass: 660, count: 4, liquidFill: 0.6, name: 'IBC-tank' },
+      { kind: 'EUR', mass: 900, count: 6, name: 'Maskinpall' },
+    ],
+    goals: { allLoaded: true, maxLateralCog_mm: 30 },
+    mixed: true,
+    parSeconds: 200,
+    parMoves: 10,
   },
 ];
 

@@ -1,0 +1,366 @@
+/**
+ * Körprovsmotor för provbanan i 3D-provkörningen (ren logik utan grafik):
+ *  1. ISO 3888-2 Älgtestet (dubbel undanmanöver): z = +22 → +26,2 → +22, x = −26 → −100
+ *  2. 0–80 m Nödbromsprov: startlinje vid x = −22, z = 0
+ *  3. Kurvcirkel (R 16 m Skidpad): centrum (−56, −20), 270° varv
+ *  4. 5-portars Slalom (girtröghet I_zz): x = −26 → −98 längs z = −46
+ *
+ * Mäter ingångsfart, stoppsträcka, högsta krängning, max sidoacceleration, sladdvinkel β, hjullyft,
+ * fällda koner och om godset förskjuts – och sparar personbästa lokalt.
+ */
+import { G } from '../physics/units';
+
+export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom';
+
+export interface TrackStartPreset {
+  id: TrackId;
+  label: string;
+  short: string;
+  /** Framaxeln A1:s startläge i världskoordinater [m] */
+  frontX: number;
+  frontZ: number;
+  heading: number;
+  /** Rullande startfart [m/s] (0 = stillastående) */
+  startV: number;
+  hint: string;
+}
+
+export const TRACK_PRESETS: TrackStartPreset[] = [
+  { id: 'dock', label: 'Kaj (fri körning)', short: 'Kaj', frontX: 0, frontZ: 0, heading: 0, startV: 0, hint: 'Fri körning på hela gården.' },
+  {
+    id: 'moose',
+    label: 'ISO Älgtest',
+    short: 'Älgtest',
+    frontX: 12,
+    frontZ: 22,
+    heading: 0,
+    startV: 11.1, // 40 km/h rullande ansats 38 m före porten
+    hint: 'Håll 40–60 km/h genom dubbel undanmanöver utan att fälla koner eller välta!',
+  },
+  {
+    id: 'brake',
+    label: '0–80 m Bromsprov',
+    short: 'Broms',
+    frontX: -2,
+    frontZ: 0,
+    heading: 0,
+    startV: 15.3, // 55 km/h rullande start 20 m före 0 m-linjen
+    hint: 'Passera den gula 0 m-linjen och bromsa fullt till stillastående!',
+  },
+  {
+    id: 'circle',
+    label: 'Kurvcirkel R 16 m',
+    short: 'Cirkel',
+    frontX: -56,
+    frontZ: -4,
+    heading: 0,
+    startV: 7.0,
+    hint: 'Kör 270° runt den vita cirkeln (högerkurva) så fort bilen och lasten tål.',
+  },
+  {
+    id: 'slalom',
+    label: '5-portars Slalom',
+    short: 'Slalom',
+    frontX: 4,
+    frontZ: -46,
+    heading: 0,
+    startV: 9.7, // 35 km/h rullande ansats
+    hint: 'Växla höger/vänster om de 5 gula konerna – mäter girtröghet I_zz!',
+  },
+];
+
+export interface DrivingTestResult {
+  kind: Exclude<TrackId, 'dock'>;
+  title: string;
+  passed: boolean;
+  /** Huvudresultat (t.ex. "52 km/h" i älgtest eller "24,3 m från 60 km/h" i bromsprov) */
+  headline: string;
+  /** Detaljerad sammanfattning (krängning, g-kraft, laststatus, koner, anledning vid underkänt) */
+  detail: string;
+  /** Nyckeltal för jämförelse / personbästa */
+  metricValue: number;
+  maxRoll_deg: number;
+  maxAy_g: number;
+  maxBeta_deg: number;
+  conesHit: number;
+  cargoMoved: boolean;
+  wheelLift: boolean;
+}
+
+export interface TrackTelemetrySample {
+  frontX: number;
+  frontZ: number;
+  v: number;
+  ay: number;
+  rollDeg: number;
+  betaDeg: number;
+  brakeInput: number;
+  brakeTemp_C: number;
+  wheelLift: boolean;
+  tipped: boolean;
+  conesKnocked: number;
+  shiftedCount: number;
+  tippedCargoCount: number;
+}
+
+interface ActiveRun {
+  kind: Exclude<TrackId, 'dock'>;
+  t: number;
+  entryV: number;
+  startCones: number;
+  startShifted: number;
+  startTippedCargo: number;
+  startTemp_C: number;
+  maxRoll_deg: number;
+  maxAy_g: number;
+  maxBeta_deg: number;
+  wheelLift: boolean;
+  /** Älgtest: om bilen gick in i undanmanöverfilen (z ≥ 24,3) */
+  mooseSwitched: boolean;
+  /** Bromsprov: läge där bromsen trycktes ned (eller 0 m-linjen) */
+  brakeStartX: number | null;
+  brakeStartZ: number | null;
+  brakeStartV: number;
+  /** Kurvcirkel: ackumulerad vinkel [rad] och tidigare polärvinkel */
+  circleArc: number;
+  circleLastAng: number;
+  circleSpeedSum: number;
+  circleSteps: number;
+  /** Slalom: antal sidbyten runt z = −46 */
+  slalomLastSide: number;
+  slalomSwitches: number;
+}
+
+export interface DrivingTestState {
+  active: ActiveRun | null;
+  lastResult: DrivingTestResult | null;
+  /** Cooldown efter avklarat prov så samma port inte direkt triggar om [s] */
+  cooldown: number;
+}
+
+export const initDrivingTests = (): DrivingTestState => ({ active: null, lastResult: null, cooldown: 0 });
+
+const fmt1 = (x: number) => x.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+export function stepDrivingTests(
+  prev: DrivingTestState,
+  s: TrackTelemetrySample,
+  dt: number,
+): { state: DrivingTestState; completed: DrivingTestResult | null } {
+  const cooldown = Math.max(0, prev.cooldown - dt);
+  if (s.tipped) {
+    if (!prev.active) return { state: { ...prev, cooldown }, completed: null };
+    const r: DrivingTestResult = {
+      kind: prev.active.kind,
+      title: TRACK_PRESETS.find((p) => p.id === prev.active!.kind)!.label,
+      passed: false,
+      headline: 'Vältning under provet',
+      detail: `Ingångsfart ${Math.round(prev.active.entryV * 3.6)} km/h · max ${fmt1(Math.max(prev.active.maxRoll_deg, Math.abs(s.rollDeg)))}° krängning.`,
+      metricValue: 0,
+      maxRoll_deg: Math.max(prev.active.maxRoll_deg, Math.abs(s.rollDeg)),
+      maxAy_g: Math.max(prev.active.maxAy_g, Math.abs(s.ay) / G),
+      maxBeta_deg: Math.max(prev.active.maxBeta_deg, Math.abs(s.betaDeg)),
+      conesHit: Math.max(0, s.conesKnocked - prev.active.startCones),
+      cargoMoved: s.shiftedCount > prev.active.startShifted || s.tippedCargoCount > prev.active.startTippedCargo,
+      wheelLift: true,
+    };
+    return { state: { active: null, lastResult: r, cooldown: 2.5 }, completed: r };
+  }
+
+  let active = prev.active ? { ...prev.active } : null;
+
+  // Starta ett prov automatiskt när bilen passerar någon av banornas ingångsportar
+  if (!active && cooldown <= 0 && s.v >= 2.8) {
+    const baseRun = (kind: Exclude<TrackId, 'dock'>): ActiveRun => ({
+      kind,
+      t: 0,
+      entryV: s.v,
+      startCones: s.conesKnocked,
+      startShifted: s.shiftedCount,
+      startTippedCargo: s.tippedCargoCount,
+      startTemp_C: s.brakeTemp_C,
+      maxRoll_deg: Math.abs(s.rollDeg),
+      maxAy_g: Math.abs(s.ay) / G,
+      maxBeta_deg: Math.abs(s.betaDeg),
+      wheelLift: s.wheelLift,
+      mooseSwitched: false,
+      brakeStartX: null,
+      brakeStartZ: null,
+      brakeStartV: s.v,
+      circleArc: 0,
+      circleLastAng: Math.atan2(s.frontZ + 20, s.frontX + 56),
+      circleSpeedSum: 0,
+      circleSteps: 0,
+      slalomLastSide: s.frontZ >= -46 ? 1 : -1,
+      slalomSwitches: 0,
+    });
+
+    // 1. Älgtestets ingångsport (x = −26, z ≈ +22)
+    if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ - 22) <= 3.2) {
+      active = baseRun('moose');
+    }
+    // 2. Bromsprovets 0 m-linje (x = −22, z ≈ 0, fart ≥ 25 km/h)
+    else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ) <= 4.0 && s.v >= 6.9) {
+      active = baseRun('brake');
+    }
+    // 3. Slalom ingångsport (x = −26, z ≈ −46)
+    else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
+      active = baseRun('slalom');
+    }
+    // 4. Kurvcirkel R 16 m kring (−56, −20)
+    else {
+      const dist = Math.hypot(s.frontX + 56, s.frontZ + 20);
+      if (Math.abs(dist - 16) <= 3.0 && s.v >= 4.0) {
+        active = baseRun('circle');
+      }
+    }
+  }
+
+  if (!active) return { state: { active: null, lastResult: prev.lastResult, cooldown }, completed: null };
+
+  // Uppdatera gemensamma maxvärden
+  active.t += dt;
+  active.maxRoll_deg = Math.max(active.maxRoll_deg, Math.abs(s.rollDeg));
+  active.maxAy_g = Math.max(active.maxAy_g, Math.abs(s.ay) / G);
+  active.maxBeta_deg = Math.max(active.maxBeta_deg, Math.abs(s.betaDeg));
+  if (s.wheelLift) active.wheelLift = true;
+
+  const conesHit = Math.max(0, s.conesKnocked - active.startCones);
+  const cargoMoved = s.shiftedCount > active.startShifted || s.tippedCargoCount > active.startTippedCargo;
+
+  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov)
+  if (active.t > 25 || (active.kind !== 'brake' && s.v < 0.8 && active.t > 1.5)) {
+    return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+  }
+
+  // ---- 1. ISO 3888-2 ÄLGTEST ----
+  if (active.kind === 'moose') {
+    if (s.frontX <= -52 && s.frontX >= -74 && s.frontZ >= 24.3) active.mooseSwitched = true;
+    if (s.frontX <= -100) {
+      const inExit = Math.abs(s.frontZ - 22) <= 3.6;
+      const kmh = Math.round(active.entryV * 3.6);
+      const passed = active.mooseSwitched && inExit && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (!active.mooseSwitched) fails.push('missade undanmanöverfilen');
+      if (!inExit) fails.push('utanför utgångskorridoren');
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'moose',
+        title: 'ISO Älgtest',
+        passed,
+        headline: passed ? `GODKÄND i ${kmh} km/h` : `Underkänd (${kmh} km/h)`,
+        detail: passed
+          ? `Max ${fmt1(active.maxRoll_deg)}° krängning · ${fmt1(active.maxAy_g)} g${active.wheelLift ? ' · hjullyft!' : ''} · 0 koner.`
+          : `${fails.join(', ')} · max ${fmt1(active.maxRoll_deg)}° krängning.`,
+        metricValue: passed ? kmh : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+    if (s.frontZ < 14 || s.frontZ > 36) return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+  }
+
+  // ---- 2. 0–80 m NÖDBROMSPROV ----
+  if (active.kind === 'brake') {
+    if (active.brakeStartX === null && s.brakeInput > 0.25) {
+      active.brakeStartX = s.frontX;
+      active.brakeStartZ = s.frontZ;
+      active.brakeStartV = s.v;
+    }
+    if (active.brakeStartX !== null && s.v <= 0.08) {
+      const dist = Math.hypot(s.frontX - active.brakeStartX, s.frontZ - (active.brakeStartZ ?? 0));
+      const kmh = Math.round(active.brakeStartV * 3.6);
+      const dT = Math.max(0, Math.round(s.brakeTemp_C - active.startTemp_C));
+      const passed = dist > 1 && !cargoMoved;
+      const r: DrivingTestResult = {
+        kind: 'brake',
+        title: '0–80 m Bromsprov',
+        passed,
+        headline: `${fmt1(dist)} m från ${kmh} km/h`,
+        detail: `Bromsvärme +${dT} °C (${Math.round(s.brakeTemp_C)} °C)${cargoMoved ? ' · GODS GLED FRAMÅT!' : ' · lasten låg stilla'}.`,
+        metricValue: dist,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+    if (s.frontX < -125 || Math.abs(s.frontZ) > 9) return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+  }
+
+  // ---- 3. KURVCIRKEL (R 16 m SKIDPAD) ----
+  if (active.kind === 'circle') {
+    const dist = Math.hypot(s.frontX + 56, s.frontZ + 20);
+    if (Math.abs(dist - 16) > 4.2) return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+    const ang = Math.atan2(s.frontZ + 20, s.frontX + 56);
+    let dAng = ang - active.circleLastAng;
+    while (dAng > Math.PI) dAng -= 2 * Math.PI;
+    while (dAng < -Math.PI) dAng += 2 * Math.PI;
+    active.circleLastAng = ang;
+    active.circleArc += Math.abs(dAng);
+    active.circleSpeedSum += s.v;
+    active.circleSteps += 1;
+
+    if (active.circleArc >= Math.PI * 1.5) {
+      const avgKmh = Math.round((active.circleSpeedSum / Math.max(1, active.circleSteps)) * 3.6);
+      const passed = conesHit === 0 && !cargoMoved;
+      const r: DrivingTestResult = {
+        kind: 'circle',
+        title: 'Kurvcirkel R 16 m',
+        passed,
+        headline: `${fmt1(active.maxAy_g)} g (${avgKmh} km/h snitt)`,
+        detail: `Max ${fmt1(active.maxRoll_deg)}° krängning · β ${fmt1(active.maxBeta_deg)}°${active.wheelLift ? ' · hjullyft!' : ''}${cargoMoved ? ' · gods gled!' : ''}${conesHit > 0 ? ` · ${conesHit} koner` : ''}.`,
+        metricValue: active.maxAy_g,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.5 }, completed: r };
+    }
+  }
+
+  // ---- 4. 5-PORTARS SLALOM ----
+  if (active.kind === 'slalom') {
+    const side = s.frontZ >= -45.4 ? 1 : s.frontZ <= -46.6 ? -1 : 0;
+    if (side !== 0 && side !== active.slalomLastSide) {
+      active.slalomLastSide = side;
+      active.slalomSwitches += 1;
+    }
+    if (s.frontX <= -98) {
+      const avgKmh = Math.round((72 / Math.max(0.5, active.t)) * 3.6);
+      const passed = active.slalomSwitches >= 2 && conesHit === 0 && !cargoMoved;
+      const r: DrivingTestResult = {
+        kind: 'slalom',
+        title: '5-portars Slalom',
+        passed,
+        headline: passed ? `${fmt1(active.t)} s (${avgKmh} km/h)` : `Underkänd (${fmt1(active.t)} s)`,
+        detail: passed
+          ? `${active.slalomSwitches} sidbyten · max ${fmt1(active.maxRoll_deg)}° krängning · β ${fmt1(active.maxBeta_deg)}°.`
+          : `${active.slalomSwitches < 2 ? 'för få slalomsvängar' : ''}${conesHit > 0 ? ` ${conesHit} koner fällda` : ''}${cargoMoved ? ' gods förskjöts' : ''}.`.trim(),
+        metricValue: passed ? active.t : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+    if (s.frontZ > -34 || s.frontZ < -58) return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+  }
+
+  return { state: { active, lastResult: prev.lastResult, cooldown }, completed: null };
+}

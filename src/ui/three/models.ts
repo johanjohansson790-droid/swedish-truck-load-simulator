@@ -525,26 +525,77 @@ const goodsTint = (it: CargoItem) => {
 };
 
 /** Nyckel för kollits utseende (byggs om när den ändras). */
-export const palletKey = (it: CargoItem) => `${it.kind}|${it.length}|${it.width}|${it.height}|${Math.round(it.mass)}|${it.stop}|${it.name}`;
+export const palletKey = (it: CargoItem) =>
+  `${it.kind}|${it.length}|${it.width}|${it.height}|${Math.round(it.mass)}|${it.stop}|${it.name}|${it.liquidFill ?? ''}`;
 
 /**
- * Pall med inplastade kartonger och etiketter. Gruppens origo = fotavtryckets mitt på golvet, längden längs x
- * (gruppen roteras 90° om kollit är roterat). userData.itemId sätts av anroparen.
+ * Pall med inplastade kartonger (eller 1 000 l IBC-tank med synlig vätska) och etiketter.
+ * Gruppens origo = fotavtryckets mitt på golvet, längden längs x (gruppen roteras 90° om kollit är roterat).
+ * userData.itemId sätts av anroparen; för IBC-tankar sparas userData.liquidPivot för realtidsskvalp i provkörningen.
  */
 export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
   const g = new THREE.Group();
+  const isIbc = it.kind === 'IBC' || it.liquidFill != null;
   const isPallet = it.kind !== 'colli' && it.kind !== 'custom';
   const len = it.length;
   const wid = it.width;
   const baseH = isPallet ? Math.min(PALLET_BASE_H, it.height * 0.4) : 0;
   if (isPallet) {
-    const wood = cache.m('wood', () => new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.9 }));
-    const base = mesh(palletBaseGeometry(cache, len, wid), wood);
+    const baseMat = isIbc
+      ? cache.std(0x5d6773, { metalness: 0.55, roughness: 0.45 })
+      : cache.m('wood', () => new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.9 }));
+    const base = mesh(palletBaseGeometry(cache, len, wid), baseMat);
     g.add(base);
   }
   const gh = Math.max(0.05, it.height - baseH);
   const gl = len - (isPallet ? 0.03 : 0.01);
   const gw = wid - (isPallet ? 0.03 : 0.01);
+
+  if (isIbc) {
+    const fill = Math.max(0.08, Math.min(1, it.liquidFill ?? 0.6));
+    const tankL = gl - 0.04;
+    const tankW = gw - 0.04;
+    const tankH = gh - 0.02;
+    // Blå vätskemassa inuti IBC-tanken – roteras i realtid av slosh.ts under provkörningen
+    const liqH = Math.max(0.05, tankH * fill);
+    const liquidPivot = new THREE.Group();
+    liquidPivot.position.set(0, baseH + liqH * 0.5, 0);
+    const liqMat = cache.std(0x2d8cf0, { transparent: true, opacity: 0.82, roughness: 0.12, metalness: 0.05 });
+    const liqMesh = mesh(cache.box(tankL - 0.05, liqH, tankW - 0.05), liqMat, 0, 0, 0, false);
+    noPick(liqMesh);
+    liquidPivot.add(liqMesh);
+    g.add(liquidPivot);
+    g.userData.liquidPivot = liquidPivot;
+
+    // Halvtransparent mjölkvit HDPE-behållare (klickbar)
+    const hdpe = cache.std(0xe8eef5, { transparent: true, opacity: 0.36, roughness: 0.28, metalness: 0.05, depthWrite: false });
+    g.add(mesh(cache.box(tankL, tankH, tankW), hdpe, 0, baseH + tankH / 2, 0));
+
+    // Galvaniserad stålbur runt IBC-tanken
+    const cage = cache.std(0x9aa4b0, { metalness: 0.72, roughness: 0.34 });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        g.add(mesh(cache.box(0.022, tankH, 0.022), cage, sx * (gl / 2 - 0.011), baseH + tankH / 2, sz * (gw / 2 - 0.011), false));
+      }
+    }
+    for (const fy of [0.16, 0.5, 0.84, 0.99]) {
+      const y = baseH + tankH * fy;
+      for (const sz of [-1, 1]) g.add(mesh(cache.box(gl, 0.018, 0.018), cage, 0, y, sz * (gw / 2 - 0.009), false));
+      for (const sx of [-1, 1]) g.add(mesh(cache.box(0.018, 0.018, gw), cage, sx * (gl / 2 - 0.009), y, 0, false));
+    }
+    // Skruvlock ovanpå + utloppsventil
+    g.add(mesh(cache.cyl(0.085, 0.045, 14), cache.std(0xc8372d, { roughness: 0.45 }), 0, baseH + tankH + 0.02, 0, false));
+    const lab = cache.m(`label${it.name}|${Math.round(it.mass)}|${it.stop}|${Math.round(fill * 100)}`, () =>
+      new THREE.MeshStandardMaterial({ map: palletLabel(`${it.name} (${Math.round(fill * 100)}%)`, it.mass, it.stop, stopColor(it.stop)), roughness: 0.55 }),
+    );
+    const sl = mesh(cache.plane(0.42, 0.28), lab, 0, baseH + tankH * 0.68, gw / 2 + 0.005, false);
+    g.add(sl);
+    const sl2 = mesh(cache.plane(0.42, 0.28), lab, 0, baseH + tankH * 0.68, -(gw / 2 + 0.005), false);
+    sl2.rotation.y = Math.PI;
+    g.add(sl2);
+    return g;
+  }
+
   const tint = goodsTint(it);
   const side = (a: number, b: number) =>
     cache.m(`carton${tint}|${a.toFixed(2)}|${b.toFixed(2)}`, () => new THREE.MeshStandardMaterial({ map: cartonTexture(a, b, tint), roughness: 0.75 }));

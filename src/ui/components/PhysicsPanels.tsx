@@ -32,6 +32,7 @@ import {
 } from '../../physics/road';
 import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../../physics/turning';
 import { CHASSIS_MODEL, type HandlingMetrics } from '../../physics/inertia';
+import { SLOSH_MODEL, type SloshSummary } from '../../physics/slosh';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -509,6 +510,7 @@ export function DynamicsPanel({
     wearLifted: RoadWearEsal | null;
     handling: HandlingMetrics;
     handlingLifted: HandlingMetrics | null;
+    slosh: SloshSummary;
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
   cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
@@ -997,10 +999,33 @@ export function DynamicsPanel({
                     </td>
                   </tr>
                 )}
+                {vehicleDyn.slosh.tankCount > 0 && (
+                  <tr className="over">
+                    <td>Vätskeskvalp &amp; fri-yta-effekt (IBC)</td>
+                    <td className="r num">
+                      <strong>
+                        {int(vehicleDyn.slosh.totalSloshMassY_kg)} kg skvalpmassa · f_1{' '}
+                        {nf(vehicleDyn.slosh.lowestFreqY_Hz ?? 0, 2)} Hz
+                      </strong>
+                      <div className="small muted">
+                        {vehicleDyn.slosh.tankCount} delvis fylld{vehicleDyn.slosh.tankCount > 1 ? 'a' : ''} tank
+                        {vehicleDyn.slosh.tankCount > 1 ? 'ar' : ''} ({int(vehicleDyn.slosh.totalLiquid_kg)} kg vätska) · virtuell TP-höjning +
+                        {nf(vehicleDyn.slosh.virtualCogRise_m * 100, 1)} cm
+                      </div>
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
+            {vehicleDyn.slosh.tankCount > 0 && (
+              <div className="notice small">
+                <strong>Skvalprisk ({SLOSH_MODEL.source}):</strong> En delvis fylld tank utan skvalpskott svänger i ~
+                {nf(vehicleDyn.slosh.lowestFreqY_Hz ?? 0, 2)} Hz (nära karossens krängningsfrekvens {nf(h.rollFreq_Hz, 2)} Hz) och skickar en
+                fördröjd väggkraft vid undanmanöver. Fyll över 98 % eller sänk farten rejält i älgtestet (P)!
+              </div>
+            )}
             <div className="small muted">
-              {CHASSIS_MODEL.source}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, gupp och tvåvägs lastförskjutning.
+              {CHASSIS_MODEL.source}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, gupp, vätskeskvalp och tvåvägs lastförskjutning.
             </div>
           </>
         );
