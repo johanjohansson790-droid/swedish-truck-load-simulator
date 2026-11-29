@@ -100,3 +100,34 @@ Pallarna står längsgående, 3 i bredd och 6 rader, mot framstammen.
 
 Ett kortare avstånd till framstammen flyttar lasten framåt, vilket ökar A1 och minskar boggin. Mät det: det
 avgör om boggin klarar 19 t.
+
+## Dynamikdata – uppskattat, inte verifierat (profilrevision 3, 2026-11-29)
+
+Användaren har tagit fram uppgifterna nedan genom en extern beräkning som är granskad två gånger. De är **inte
+verifierade för just denna bil**. Motorvariant, hjälpbroms och växellåda avgörs av registreringsbevis del 1 eller
+Volvos utrustningslista för chassinumret. Att bilen är registrerad för 65 t tågvikt tyder på växellådan ATO2612 och
+en annan bakaxel. Volvo har också en motorvariant G13 VGT med helt annan motorbroms. Släpets vikt saknas.
+
+| Uppgift | Värde i appen | Ursprung |
+| --- | --- | --- |
+| Hjälpbroms | VEB+ | Uppgift från användaren (preliminär) |
+| Motorbromsens effekt | 327 kW vid 2 100 varv (grundvärde), 357 kW vid 2 300 varv | Härledd ur användarens beräkning, se nedan (uppskattad) |
+| Tippgräns, stödaxel nere | 0,46 g (spann 0,34–0,57) | Extern beräkning (uppskattad) |
+| Tippgräns, stödaxel lyft | 0,41 g (spann 0,34–0,54); första hjulet lyfter vid ≈ 0,40 g; krängning 10,7° i grundfallet | Extern beräkning (uppskattad) |
+
+**Hur effekten härleds.** Enligt beräkningen håller VEB+ 66 km/h vid 2 100 varv och 72 km/h vid 2 300 varv i 8 %
+nedförsbacke med 25 t. Appens modell är P = m·g·(sin θ − C_rr·cos θ)·v, med C_rr = 0,007 och utan luftmotstånd. Den
+ger 327 respektive 357 kW, och med de effekterna räknar appen fram exakt 66 och 72 km/h för samma fall. Om den
+externa beräkningen tog med luftmotstånd är den verkliga bromseffekten något lägre. Grundvärdet är 2 100 varv,
+eftersom det är det försiktiga valet. Varvtalet väljs i Dynamikfliken.
+
+**Tippgränsen.** Den externa beräkningen tar med fjädring och däck, men lastfallet är inte känt i appen. Värdet
+används därför som ett försiktigt tak: kurvgränserna räknar med det lägsta av det valda värdet och appens stela
+gräns. Det valda värdet ställs in med ett reglage inom spannet, och grundvärdet gäller som standard. Tyngdpunktens
+höjd är den största osäkerheten. Extrema kombinationer av antaganden ger ned till 0,12 g.
+
+**Övriga resultat från beräkningen**, som inte används i appen:
+
+* Avgasbroms (EPGC), 6 %, 25 t: full broms håller 34 km/h, och doserad broms klarar upp till 44 km/h.
+* Lång nedförsbacke med 44 t: VEB+ klarar kravet ensam. EPGC klarar det bara tillsammans med retarder, 244 kW mot
+  229 kW som krävs.

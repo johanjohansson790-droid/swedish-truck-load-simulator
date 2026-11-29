@@ -11,7 +11,7 @@ const WEIGH = 'Härlett ur vägningar 2026-11-26 (stödaxel nere: A1 5 280 / bog
 
 export const CMO123: VehicleProfile = {
   schemaVersion: 1,
-  revision: 2,
+  revision: 3,
   id: 'CMO123',
   registration: 'CMO123',
   category: 'rigid_truck',
@@ -28,12 +28,29 @@ export const CMO123: VehicleProfile = {
     engine: 'LNG 12 777 cm³, Euro VI',
     power_kW: 345,
     torque_Nm: null,
-    engineBrake_kW: null,
+    engineBrake_kW: 327,
+    auxBrake: 'VEB+',
     gearbox: 'Automat (modell ej bekräftad)',
     rearAxle: null,
     rearAxleRatio: null,
     fuelTank_l: null,
     adBlueTank_l: null,
+  },
+  dynamics: {
+    rollRate_degPerG: null,
+    rollAxisHeight_mm: null,
+    brakeShares: null,
+    engineBrakeCurve: [
+      { rpm: 2100, kW: 327 },
+      { rpm: 2300, kW: 357 },
+    ],
+    rolloverEstimate: {
+      tagDown: { g: 0.46, min: 0.34, max: 0.57 },
+      tagLifted: { g: 0.41, min: 0.34, max: 0.54, firstWheelLift_g: 0.4, roll_deg: 10.7 },
+      note:
+        'Extern beräkning 2026-11-29 (granskad två gånger), overifierad för just denna bil. Tyngdpunktens höjd är den största ' +
+        'osäkerheten; extrema kombinationer av antaganden ger ned till 0,12 g.',
+    },
   },
   axles: [
     {
@@ -193,6 +210,30 @@ export const CMO123: VehicleProfile = {
     'weights.payloadMax_kg': { status: 'verified', source: `${TS}: maxlast 14 797 kg` },
     'weights.tareCogHeight_mm': { status: 'estimated', note: 'Endast för kvasistatiska fall.', uncertainty: 300 },
     'weights.tareCogLateral_mm': { status: 'estimated', note: 'Antas symmetrisk.', uncertainty: 30 },
+    'powertrain.auxBrake': {
+      status: 'preliminary',
+      source: 'Uppgift från användaren 2026-11-29',
+      note: 'Ej kontrollerat mot registreringsbevis del 1 eller Volvos utrustningslista för chassinumret.',
+    },
+    'powertrain.engineBrake_kW': {
+      status: 'estimated',
+      source: 'Härlett ur användarens beräkning 2026-11-29: VEB+ håller 66 km/h vid 2 100 varv (72 km/h vid 2 300 varv) i 8 % med 25 t',
+      note:
+        'P = m·g·(sin θ − C_rr·cos θ)·v i appens modell (utan luftmotstånd) ger 327 kW vid 2 100 varv och 357 kW vid 2 300 varv. ' +
+        'Motorvariant (t.ex. G13 VGT med annan motorbroms), hjälpbroms och växellåda är inte verifierade.',
+    },
+    'dynamics.engineBrakeCurve': {
+      status: 'estimated',
+      source: 'Härlett ur användarens beräkning 2026-11-29 (VEB+, 8 %, 25 t)',
+      note: 'Se powertrain.engineBrake_kW.',
+    },
+    'dynamics.rolloverEstimate': {
+      status: 'estimated',
+      source: 'Användarens externa beräkning 2026-11-29 (granskad två gånger)',
+      note:
+        'Stödaxel nere ≈ 0,46 g (0,34–0,57), lyft ≈ 0,41 g (0,34–0,54), första hjulet lyfter ≈ 0,40 g, krängning 10,7° i grundfallet med ' +
+        'stödaxeln lyft. Lastfallet i beräkningen är inte känt i appen, så värdet används som ett försiktigt tak bredvid appens stela gräns.',
+    },
     rearOverhang_mm: { status: 'verified', source: `${TS}: bakre överhäng 2 506 mm` },
     'bodyAccess.left': { status: 'verified', source: `${TS}: isolerat skåp, öppningsbar vänstersida (karosskod BA/04)` },
     'bodyAccess.rear': {

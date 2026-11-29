@@ -1,5 +1,27 @@
 # Versionshistorik
 
+## 0.18.0 – 2026-11-29
+
+Dynamikdata för CMO123 är införda som **justerbara grundvärden**. Profilen har nu revision 3. Värdena är
+uppskattade och inte verifierade för just denna bil (se `docs/FORDON_CMO123.md`).
+
+* **Hjälpbroms VEB+.** Effekten är härledd ur användarens beräkning: 66 km/h vid 2 100 varv och 72 km/h vid
+  2 300 varv i 8 % nedförsbacke med 25 t, vilket i appens modell motsvarar 327 och 357 kW.
+  * Varvtalet väljs i Dynamikfliken. Grundvärdet är 2 100 varv, eftersom det är det försiktiga valet.
+  * Fart som motorbromsen håller visas för 4–10 % nedförsbacke. Över 90 km/h visas "> 90".
+* **Tippgräns enligt extern beräkning:**
+  * Stödaxel nere: 0,46 g, spann 0,34–0,57.
+  * Stödaxel lyft: 0,41 g, spann 0,34–0,54. Första hjulet lyfter vid ≈ 0,40 g, och krängningen blir 10,7° i
+    grundfallet.
+  * Ett reglage väljer värdet inom spannet, och appen byter automatiskt mellan nere och lyft.
+  * Kurvgränserna räknar med det lägsta av det valda värdet och appens stela gräns.
+* **Fordonspanelen** visar hjälpbromsen och märker effekten "(uppskattat)". Ursprunget finns i proveniensen för
+  varje uppgift.
+* **Migrering:** en sparad CMO123-profil får de nya grundvärdena, men egna inmatade värden behålls.
+
+**Tester:** 776 (+2). De härledda effekterna ger tillbaka 66 och 72 km/h. Uppgifterna är inte märkta verifierade.
+Spannen är konsekventa och profilen validerar.
+
 ## 0.17.0 – 2026-11-29
 
 **Nytt uppdrag: Vinterbacken** (Svår)

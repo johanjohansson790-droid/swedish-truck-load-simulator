@@ -44,7 +44,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.17.0';
+const VERSION = '0.18.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -193,6 +193,8 @@ export function App() {
   }));
   const [roadChoice, setRoad] = useState<RoadSurface>(() => readJson<RoadSurface>('stls.road.v1', 'dry'));
   const [showSecuring, setShowSecuring] = useState(false);
+  // Justerbara fordonsdata i Dynamikfliken: motorbromsens varvtal och tippgränsen att räkna med (null = grundvärde)
+  const [dynAdj, setDynAdj] = useState<{ rpm: number | null; rollG: number | null }>(() => readJson('stls.dynadj.v1', { rpm: null, rollG: null }));
   const [brakeTest, setBrakeTest] = useState<{ id: number; newU: Record<string, number> } | null>(null);
   const [curveTest, setCurveTest] = useState<{ id: number; side: 'left' | 'right'; newV: Record<string, number> } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -217,6 +219,7 @@ export function App() {
   useEffect(() => void writeJson('stls.sidetab.v1', sideTab), [sideTab]);
   useEffect(() => void writeJson('stls.securing.v2', secSettings), [secSettings]);
   useEffect(() => void writeJson('stls.road.v1', roadChoice), [roadChoice]);
+  useEffect(() => void writeJson('stls.dynadj.v1', dynAdj), [dynAdj]);
 
   // Uppdragsklockan går bara när ingen meny är öppen.
   useEffect(() => {
@@ -332,25 +335,42 @@ export function App() {
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
   // Fordonsdata för dynamiken (null tills användaren anger dem under Fordon)
+  // Extern tippgränsuppskattning för aktuellt läge på stödaxeln, och värdet spelaren valt inom spannet
+  const rollEst = useMemo(() => {
+    const est = vehicle.dynamics?.rolloverEstimate ?? null;
+    if (!est) return null;
+    const lifted = vehicle.axles.some((a) => a.liftable && heavyOpts.lifted.includes(a.id));
+    const r = lifted ? est.tagLifted : est.tagDown;
+    const chosen = dynAdj.rollG === null ? r.g : Math.min(r.max, Math.max(r.min, dynAdj.rollG));
+    return { lifted, range: r, chosen, firstWheel: lifted ? (est.tagLifted.firstWheelLift_g ?? null) : null, roll_deg: lifted ? (est.tagLifted.roll_deg ?? null) : null, note: est.note };
+  }, [vehicle, heavyOpts, dynAdj.rollG]);
   const vehicleDyn = useMemo(() => {
     if (!dynOpen) return null;
     const dyn = vehicle.dynamics ?? null;
     const gross = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 }).gross.nominal;
-    const retard = vehicle.powertrain?.engineBrake_kW ?? null;
+    const curve = dyn?.engineBrakeCurve ?? null;
+    const point = curve && dynAdj.rpm !== null ? curve.find((p) => p.rpm === dynAdj.rpm) : null;
+    const retard = point ? point.kW : (vehicle.powertrain?.engineBrake_kW ?? null);
     const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
     return {
       retard_kW: retard,
+      auxBrake: vehicle.powertrain?.auxBrake ?? null,
+      curve,
+      rpm: point ? point.rpm : (curve?.find((p) => p.kW === retard)?.rpm ?? null),
+      rollEst,
       hold: [4, 6, 8, 10].map((slopePct) => ({ slopePct, kmh: downhillHoldSpeed(gross, retard, slopePct) })),
       rollRigid: rigid,
       rollWith: rolloverWithRoll(rigid, rollover.cogHeight, dyn?.rollRate_degPerG ?? null, dyn?.rollAxisHeight_mm != null ? dyn.rollAxisHeight_mm / 1000 : null),
       brake: brakeLimit(vehicle, deferredItems, heavyOpts, roadMu, dyn?.brakeShares ?? null),
       roadMu,
     };
-  }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu]);
+  }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {
-    const roll = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
+    const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
+    // Med en extern uppskattning (fjädring, däck) räknas den lägsta av den och appens stela gräns
+    const roll = rigid === null ? null : rollEst ? Math.min(rigid, rollEst.chosen * G) : rigid;
     return [25, 50, 100, 200].map((R) => curveLimit(R, { roadMu, rolloverAy: roll, cargoAy: cargoAy?.ay ?? null }));
-  }, [rollover, roadMu, cargoAy]);
+  }, [rollover, roadMu, cargoAy, rollEst]);
   const brakeTestRun = () => {
     const newU = Object.fromEntries(slideForward(scenario.items, space, securing, lashed));
     const moving = Object.entries(newU).filter(([id, u]) => Math.abs((scenario.items.find((i) => i.id === id)?.u ?? u) - u) > 0.01).length;
@@ -966,6 +986,7 @@ export function App() {
                       curveBraking={curveBraking}
                       combined={combined}
                       vehicleDyn={vehicleDyn}
+                      onDynAdj={(p) => setDynAdj((d) => ({ ...d, ...p }))}
                       cargoAy={cargoAy}
                     />}
                   </div>

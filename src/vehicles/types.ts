@@ -99,6 +99,8 @@ export interface PowertrainProfile {
   power_kW: number | null;
   torque_Nm: number | null;
   engineBrake_kW: number | null;
+  /** Hjälpbroms, t.ex. "VEB+" (motorbroms) eller "EPGC" (avgasbroms). null/saknas = okänt */
+  auxBrake?: string | null;
   gearbox: string | null;
   rearAxle: string | null;
   rearAxleRatio: number | null;
@@ -117,6 +119,29 @@ export interface DynamicsProfile {
   rollAxisHeight_mm: number | null;
   /** Bromskraftens fördelning per axel (andel 0–1, summa 1), null = okänt */
   brakeShares: Record<string, number> | null;
+  /** Hjälpbromsens effekt vid olika motorvarvtal [kW] (spelaren väljer varvtal) */
+  engineBrakeCurve?: { rpm: number; kW: number }[] | null;
+  /** Tippgräns enligt en extern beräkning (med fjädring och däck), per läge för stödaxeln */
+  rolloverEstimate?: RolloverEstimate | null;
+}
+
+/** Ett uppskattat värde med rimligt spann [g]. */
+export interface RangeG {
+  g: number;
+  min: number;
+  max: number;
+}
+
+export interface RolloverEstimate {
+  tagDown: RangeG;
+  tagLifted: RangeG & {
+    /** Sidoacceleration då första hjulet lyfter [g] */
+    firstWheelLift_g?: number | null;
+    /** Krängvinkel i beräkningens grundfall [°] */
+    roll_deg?: number | null;
+  };
+  /** Vad beräkningen gäller och dess största osäkerhet */
+  note: string;
 }
 
 export interface CargoSpaceProfile {

@@ -24,7 +24,27 @@ describe('Motorbroms i nedförsbacke', () => {
   it('okänd effekt → null; flackare än rullmotståndet → Infinity', () => {
     expect(downhillHoldSpeed(26000, null, 8)).toBeNull();
     expect(downhillHoldSpeed(26000, 300, 0.5)).toBe(Infinity);
-    expect(CMO123.powertrain?.engineBrake_kW ?? null).toBeNull();
+  });
+  it('CMO123 (VEB+, overifierat): härledda 327/357 kW ger tillbaka 66/72 km/h i 8 % med 25 t', () => {
+    const curve = CMO123.dynamics!.engineBrakeCurve!;
+    expect(curve).toEqual([
+      { rpm: 2100, kW: 327 },
+      { rpm: 2300, kW: 357 },
+    ]);
+    expect(downhillHoldSpeed(25000, 327, 8)!).toBeCloseTo(66, 0);
+    expect(downhillHoldSpeed(25000, 357, 8)!).toBeCloseTo(72, 0);
+    expect(CMO123.powertrain!.engineBrake_kW).toBe(327); // försiktigt grundvärde (2 100 varv)
+    expect(CMO123.powertrain!.auxBrake).toBe('VEB+');
+    for (const k of ['powertrain.engineBrake_kW', 'powertrain.auxBrake', 'dynamics.engineBrakeCurve', 'dynamics.rolloverEstimate'])
+      expect(CMO123.provenance[k]!.status, k).not.toBe('verified');
+  });
+  it('CMO123: tippgränsens externa uppskattning ligger inom sina spann och profilen validerar', () => {
+    const e = CMO123.dynamics!.rolloverEstimate!;
+    expect(e.tagDown).toEqual({ g: 0.46, min: 0.34, max: 0.57 });
+    expect(e.tagLifted).toMatchObject({ g: 0.41, min: 0.34, max: 0.54, firstWheelLift_g: 0.4, roll_deg: 10.7 });
+    expect(validateProfile(CMO123)).toEqual([]);
+    const bad = { ...CMO123, dynamics: { ...CMO123.dynamics!, rolloverEstimate: { ...e, tagDown: { g: 0.6, min: 0.34, max: 0.57 } } } };
+    expect(validateProfile(bad).join(' ')).toContain('Tippgränsens uppskattning');
   });
 });
 

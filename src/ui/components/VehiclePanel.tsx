@@ -107,7 +107,11 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
                   vehicle.powertrain.engine,
                   vehicle.powertrain.power_kW ? `${vehicle.powertrain.power_kW} kW` : null,
                   vehicle.powertrain.torque_Nm ? `${vehicle.powertrain.torque_Nm.toLocaleString('sv-SE')} Nm` : null,
-                  vehicle.powertrain.engineBrake_kW ? `motorbroms ${vehicle.powertrain.engineBrake_kW} kW` : null,
+                  vehicle.powertrain.engineBrake_kW
+                    ? `${vehicle.powertrain.auxBrake ?? 'motorbroms'} ${vehicle.powertrain.engineBrake_kW} kW${vehicle.provenance['powertrain.engineBrake_kW']?.status === 'verified' ? '' : ' (uppskattat)'}`
+                    : vehicle.powertrain.auxBrake
+                      ? `hjälpbroms ${vehicle.powertrain.auxBrake}`
+                      : null,
                   vehicle.powertrain.gearbox,
                   vehicle.powertrain.rearAxle && vehicle.powertrain.rearAxleRatio
                     ? `${vehicle.powertrain.rearAxle} ${vehicle.powertrain.rearAxleRatio.toLocaleString('sv-SE')}:1`

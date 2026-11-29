@@ -377,6 +377,7 @@ export function DynamicsPanel({
   curveBraking,
   combined,
   vehicleDyn,
+  onDynAdj,
 }: {
   analysis: Analysis;
   rollover: Rollover | null;
@@ -390,8 +391,20 @@ export function DynamicsPanel({
   onSlope: (v: number) => void;
   curveBraking: { speed: number; radius: number; r: { ay: number; ax: number; share: number } | null }[];
   combined: { decel: number; ay: number; wheels: WheelLoad[]; min: WheelLoad | null } | null;
+  onDynAdj: (p: { rpm?: number | null; rollG?: number | null }) => void;
   vehicleDyn: {
     retard_kW: number | null;
+    auxBrake: string | null;
+    curve: { rpm: number; kW: number }[] | null;
+    rpm: number | null;
+    rollEst: {
+      lifted: boolean;
+      range: { g: number; min: number; max: number };
+      chosen: number;
+      firstWheel: number | null;
+      roll_deg: number | null;
+      note: string;
+    } | null;
     hold: { slopePct: number; kmh: number | null }[];
     rollRigid: number | null;
     rollWith: number | null;
@@ -500,16 +513,84 @@ export function DynamicsPanel({
       </div>
 
       <h3>Fordonsdata</h3>
+      {(vehicleDyn.curve || vehicleDyn.rollEst) && (
+        <div className="dyn-adj">
+          {vehicleDyn.curve && (
+            <label className="field">
+              <span>
+                {vehicleDyn.auxBrake ?? 'Motorbroms'}: varvtal (uppskattat)
+              </span>
+              <select value={vehicleDyn.rpm ?? ''} onChange={(e) => onDynAdj({ rpm: Number(e.target.value) })} aria-label="Motorbromsens varvtal">
+                {vehicleDyn.curve.map((p) => (
+                  <option key={p.rpm} value={p.rpm}>
+                    {p.rpm.toLocaleString('sv-SE')} varv – {p.kW} kW
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {vehicleDyn.rollEst && (
+            <label className="field">
+              <span>
+                Tippgräns att räkna med, stödaxel {vehicleDyn.rollEst.lifted ? 'lyft' : 'nere'}: <strong>{nf(vehicleDyn.rollEst.chosen, 2)} g</strong> (spann{' '}
+                {nf(vehicleDyn.rollEst.range.min, 2)}–{nf(vehicleDyn.rollEst.range.max, 2)}, grundvärde {nf(vehicleDyn.rollEst.range.g, 2)})
+              </span>
+              <input
+                type="range"
+                min={vehicleDyn.rollEst.range.min}
+                max={vehicleDyn.rollEst.range.max}
+                step={0.01}
+                value={vehicleDyn.rollEst.chosen}
+                onChange={(e) => onDynAdj({ rollG: Number(e.target.value) })}
+                aria-label="Tippgräns att räkna med"
+              />
+              <button className="btn ghost small" onClick={() => onDynAdj({ rollG: null })}>
+                Grundvärde
+              </button>
+            </label>
+          )}
+        </div>
+      )}
+      {vehicleDyn.retard_kW === null ? (
+        <div className="small">Motorbroms i nedförsbacke: kan inte fastställas (effekten saknas).</div>
+      ) : (
+        <table className="checks phys-table">
+          <thead>
+            <tr>
+              <td>
+                {vehicleDyn.auxBrake ?? 'Motorbroms'} {vehicleDyn.retard_kW} kW håller
+              </td>
+              {vehicleDyn.hold.map((h) => (
+                <td key={h.slopePct} className="r">
+                  {h.slopePct} %
+                </td>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="small muted">utan färdbroms</td>
+              {vehicleDyn.hold.map((h) => (
+                <td key={h.slopePct} className="r num">
+                  {h.kmh === null ? '?' : h.kmh === Infinity || h.kmh > 90 ? '> 90' : int(h.kmh)}
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      )}
       <table className="checks phys-table">
         <tbody>
-          <tr>
-            <td>Motorbroms håller i nedförsbacke</td>
-            <td className="r num">
-              {vehicleDyn.retard_kW === null
-                ? 'kan inte fastställas'
-                : vehicleDyn.hold.map((h) => `${h.slopePct} %: ${h.kmh === null ? '?' : h.kmh === Infinity ? '–' : `${int(h.kmh)} km/h`}`).join(' · ')}
-            </td>
-          </tr>
+          {vehicleDyn.rollEst && (
+            <tr className={vehicleDyn.rollEst.lifted ? 'over' : ''}>
+              <td>Tippgräns, extern beräkning</td>
+              <td className="r">
+                {nf(vehicleDyn.rollEst.range.g, 2)} g ({nf(vehicleDyn.rollEst.range.min, 2)}–{nf(vehicleDyn.rollEst.range.max, 2)})
+                {vehicleDyn.rollEst.firstWheel != null && <div className="small">första hjulet lyfter ≈ {nf(vehicleDyn.rollEst.firstWheel, 2)} g</div>}
+                {vehicleDyn.rollEst.roll_deg != null && <div className="small">krängning {nf(vehicleDyn.rollEst.roll_deg, 1)}° i grundfallet</div>}
+              </td>
+            </tr>
+          )}
           <tr>
             <td>Tippgräns med krängning</td>
             <td className="r num">{vehicleDyn.rollWith === null ? 'kan inte fastställas' : `${nf(vehicleDyn.rollWith / G, 2)} g (stel: ${nf((vehicleDyn.rollRigid ?? 0) / G, 2)} g)`}</td>
@@ -525,7 +606,13 @@ export function DynamicsPanel({
         </tbody>
       </table>
       <div className="small muted">
-        Ange motorbroms, krängvinkel, krängaxelns höjd och bromsfördelning under Fordon (Verktyg → Fordon) från datablad eller mätning.
+        {vehicleDyn.rollEst && (
+          <>
+            {vehicleDyn.rollEst.note} Kurvgränserna räknar med den lägsta av den valda tippgränsen och appens stela gräns.{' '}
+          </>
+        )}
+        Uppgifterna ändras under Fordon (Verktyg → Fordon) och är overifierade tills de stämts av mot registreringsbevis del 1 eller tillverkarens
+        utrustningslista.
         Motorbromsen: P = m·g·(sin θ − C_rr·cos θ)·v utan luftmotstånd (en nedre gräns). Krängning: a_y/g = (T/2)/(h + (h − h_r)·R_φ). Bromsning: axel i
         låser när s_i·m·a &gt; μ·g·N_i(a).
       </div>

@@ -83,6 +83,11 @@ export function validateProfile(v: VehicleProfile): string[] {
   if (d) {
     if (d.rollRate_degPerG !== null && !(d.rollRate_degPerG >= 0 && d.rollRate_degPerG < 30)) e.push('Krängvinkel per g ska vara 0–30 °/g.');
     if (d.rollAxisHeight_mm !== null && !(d.rollAxisHeight_mm >= 0 && d.rollAxisHeight_mm < 3000)) e.push('Krängaxelns höjd ska vara 0–3 000 mm.');
+    const est = d.rolloverEstimate;
+    if (est)
+      for (const [name, r] of [['stödaxel nere', est.tagDown], ['stödaxel lyft', est.tagLifted]] as const)
+        if (!(r.min > 0 && r.min <= r.g && r.g <= r.max && r.max < 1.5)) e.push(`Tippgränsens uppskattning (${name}) ska uppfylla 0 < min ≤ värde ≤ max < 1,5 g.`);
+    if (d.engineBrakeCurve && d.engineBrakeCurve.some((p) => !(p.rpm > 0 && p.kW > 0))) e.push('Motorbromsens effekt per varvtal ska vara positiv.');
     if (d.brakeShares) {
       const vals = Object.entries(d.brakeShares);
       if (vals.some(([id, x]) => !ids.has(id) || !(x >= 0 && x <= 1))) e.push('Bromsfördelningen ska ha andelar 0–100 % för befintliga axlar.');
