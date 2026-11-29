@@ -18,7 +18,7 @@ import type { CargoItem } from '../cargo/types';
 import { footprint } from '../cargo/types';
 import type { VehicleProfile } from '../vehicles/types';
 import { DRIVE_DEFAULTS } from './longitudinal';
-import { tipArm, type SecuringResult } from './securing';
+import { tipArm, type Dir, type SecuringResult } from './securing';
 import { G } from './units';
 
 export type RoadSurface = 'dry' | 'wet' | 'snow' | 'ice';
@@ -34,6 +34,12 @@ export const ROAD_NOTE = 'Uppskattade typvärden för däck mot vägbana. Verkli
 export const ROAD_DEFAULTS = {
   /** Reaktionstid inklusive bromsens ansättning [s] (uppskattad) */
   reaction_s: 1.0,
+  /** Luftens densitet [kg/m³] (samma som drive.ts) */
+  rho: 1.2,
+  /** Luftmotståndskoefficient för skåplastbil (uppskattad, samma som drive.ts) */
+  cd: 0.6,
+  /** Lagstadgad fartspärr för tung lastbil [km/h] */
+  speedLimiter_kmh: 90,
 } as const;
 
 type Opts = Pick<AnalyzeOptions, 'roadClass' | 'lifted'>;
@@ -141,6 +147,51 @@ export function tractionComparison(v: VehicleProfile, items: CargoItem[], o: Opt
   return { normal, tagLifted: { ...s, axle: tag.id, legal: a.evaluation?.legal ?? 'indeterminate', technical: a.evaluation?.technical ?? 'indeterminate' } };
 }
 
+export interface CargoAccelLimit {
+  accel: number;
+  reason: 'slide' | 'tip';
+  id: string;
+}
+
+/**
+ * Acceleration [m/s²] där osäkrat gods börjar glida (μ·g) eller tippa (g·b/d, EN 12195-1 ekv. 3) i en given riktning.
+ * null om allt gods är förstängt i riktningen eller surrat (`lashed`).
+ */
+export function cargoDirectionLimit(
+  items: CargoItem[],
+  sec: SecuringResult,
+  dir: Dir,
+  lashed: Set<string> = new Set(),
+): CargoAccelLimit | null {
+  let best: CargoAccelLimit | null = null;
+  for (const r of sec.items) {
+    if (lashed.has(r.id) || r.status[dir] === 'blocked') continue;
+    const it = items.find((i) => i.id === r.id);
+    if (!it) continue;
+    const f = footprint(it);
+    const slide = sec.mu * G;
+    if (!best || slide < best.accel) best = { accel: slide, reason: 'slide', id: r.id };
+    if (it.cogHeight > 0) {
+      const tip = (G * tipArm(it, f, dir)) / it.cogHeight;
+      if (tip < best.accel) best = { accel: tip, reason: 'tip', id: r.id };
+    }
+  }
+  return best;
+}
+
+/**
+ * Retardation [m/s²] vid inbromsning där osäkrat gods börjar glida (μ·g) eller tippa framåt (g·b_fram/d).
+ * null om allt gods är förstängt framåt eller surrat.
+ */
+export function cargoForwardLimit(
+  items: CargoItem[],
+  sec: SecuringResult,
+  lashed: Set<string> = new Set(),
+): { ax: number; reason: 'slide' | 'tip'; id: string } | null {
+  const r = cargoDirectionLimit(items, sec, 'forward', lashed);
+  return r ? { ax: r.accel, reason: r.reason, id: r.id } : null;
+}
+
 /**
  * Sidoacceleration [m/s²] där osäkrat gods börjar glida (μ·g) eller tippa (g·b/d) på flaket. null om allt
  * gods är blockerat i sidled. Surrade kollin (`lashed`) räknas inte.
@@ -206,6 +257,102 @@ export function downhillHoldSpeed(mass_kg: number, retard_kW: number | null, slo
   const F = mass_kg * G * (Math.sin(th) - crr * Math.cos(th));
   if (F <= 1e-9) return Infinity;
   return ((retard_kW * 1000) / F) * 3.6;
+}
+
+export interface AuxBrakeHold {
+  /** Jämviktsfart [km/h] (Infinity om rullmotståndet räcker), null om drivgreppet inte räcker */
+  speed_kmh: number | null;
+  /** true om drivaxelns friktion mot vägen inte kan överföra backkraften utan att drivhjulen tappar greppet */
+  gripLimited: boolean;
+  /** Tillgänglig bromskraft på drivande axlar i nedförsbacken μ_väg·N_driv(−θ)·g [N], null om ogiltig lösning */
+  driveGrip_N: number | null;
+  /** Nedåtriktad kraft m·g·(sin θ − C_rr·cos θ) [N] */
+  slopeForce_N: number;
+}
+
+/**
+ * Hjälpbroms (motorbroms/retarder) i nedförsbacke med kvasistatisk lastöverföring framåt (gradeRad = −θ) och kontroll
+ * av drivaxelns grepp: hjälpbromsen verkar bara via drivaxeln, som avlastas i nedförsbacke. Om backkraften överstiger
+ * μ_väg·N_driv(−θ)·g räcker inte drivgreppet för att hålla bilen med enbart hjälpbroms. null om effekten är okänd.
+ */
+export function downhillAuxBrakeHold(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: Opts,
+  retard_kW: number | null,
+  slopePct: number,
+  mu: number,
+  crr: number = DRIVE_DEFAULTS.crr,
+): AuxBrakeHold | null {
+  if (retard_kW === null || !(retard_kW > 0)) return null;
+  const flat = driveLoadAt(v, items, o, 0);
+  if (!flat || flat.gross <= 0) return null;
+  const m = flat.gross;
+  const th = Math.atan(slopePct / 100);
+  const down = driveLoadAt(v, items, o, -th);
+  const slopeForce_N = Math.max(0, m * G * (Math.sin(th) - crr * Math.cos(th)));
+  if (!down) return { speed_kmh: null, gripLimited: true, driveGrip_N: null, slopeForce_N };
+  const driveGrip_N = mu * down.drive * G;
+  if (slopeForce_N <= 1e-9) return { speed_kmh: Infinity, gripLimited: false, driveGrip_N, slopeForce_N: 0 };
+  if (driveGrip_N + 1e-6 < slopeForce_N) return { speed_kmh: null, gripLimited: true, driveGrip_N, slopeForce_N };
+  return { speed_kmh: ((retard_kW * 1000) / slopeForce_N) * 3.6, gripLimited: false, driveGrip_N, slopeForce_N };
+}
+
+export interface UphillSpeed {
+  /** Högsta jämviktsfart [km/h] i uppförsbacken (0 om bilen inte kan klättra på greppet) */
+  speed_kmh: number;
+  /** Vad som begränsar: motoreffekt, drivaxelns grepp, att en axel avlastas helt, eller fartspärren */
+  limitedBy: 'power' | 'grip' | 'wheelLift' | 'limiter';
+}
+
+/**
+ * Högsta jämviktsfart i uppförsbacke (slopePct > 0) där drivkraften min(η·P/v, μ_väg·N_driv(θ)·g) balanserar
+ * tyngdkraftens komposant, rullmotståndet och luftmotståndet:
+ *     min(η·P / v, μ_väg·N_driv(θ)·g) = m·g·(sin θ + C_rr·cos θ) + ½·ρ·C_d·A·v²
+ * Motoreffekt P och frontarea A = bredd × höjd tas ur fordonsprofilen; saknas någon av dem returneras null
+ * ("kan inte fastställas"). η, C_rr och C_d är uppskattade typvärden.
+ */
+export function uphillBalanceSpeed(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: Opts,
+  slopePct: number,
+  mu: number,
+  cfg: { eta?: number; crr?: number; rho?: number; cd?: number; maxSpeed_kmh?: number } = {},
+): UphillSpeed | null {
+  const power_kW = v.powertrain?.power_kW ?? null;
+  const w_mm = v.dimensions?.width_mm ?? null;
+  const h_mm = v.dimensions?.height_mm ?? null;
+  if (power_kW === null || !(power_kW > 0) || w_mm === null || h_mm === null || !(w_mm > 0) || !(h_mm > 0)) return null;
+  const flat = driveLoadAt(v, items, o, 0);
+  if (!flat || flat.gross <= 0) return null;
+  const eta = cfg.eta ?? DRIVE_DEFAULTS.eta;
+  const crr = cfg.crr ?? DRIVE_DEFAULTS.crr;
+  const rho = cfg.rho ?? ROAD_DEFAULTS.rho;
+  const cd = cfg.cd ?? ROAD_DEFAULTS.cd;
+  const maxSpeed_kmh = cfg.maxSpeed_kmh ?? ROAD_DEFAULTS.speedLimiter_kmh;
+  const m = flat.gross;
+  const th = Math.atan(slopePct / 100);
+  const up = driveLoadAt(v, items, o, th);
+  if (!up) return { speed_kmh: 0, limitedBy: 'wheelLift' };
+  const fBase = m * G * (Math.sin(th) + crr * Math.cos(th));
+  const fGrip = mu * up.drive * G;
+  if (fGrip < fBase) return { speed_kmh: 0, limitedBy: 'grip' };
+  const area = (w_mm / 1000) * (h_mm / 1000);
+  const kAero = 0.5 * rho * cd * area;
+  const pWheel = eta * power_kW * 1000;
+  const vCap = maxSpeed_kmh / 3.6;
+  const net = (vel: number) => Math.min(pWheel / Math.max(vel, 1e-9), fGrip) - (fBase + kAero * vel * vel);
+  if (net(vCap) >= 0) return { speed_kmh: maxSpeed_kmh, limitedBy: 'limiter' };
+  let lo = 0;
+  let hi = vCap;
+  for (let k = 0; k < 50; k++) {
+    const mid = (lo + hi) / 2;
+    if (net(mid) >= 0) lo = mid;
+    else hi = mid;
+  }
+  const limitedBy = fGrip < pWheel / Math.max(lo, 1e-9) - 1e-3 ? 'grip' : 'power';
+  return { speed_kmh: lo * 3.6, limitedBy };
 }
 
 export interface BrakeLimit {

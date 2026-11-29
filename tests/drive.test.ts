@@ -215,3 +215,48 @@ describe('Kombinerad godsbelastning (v0.23)', () => {
     expect(combined.out.cargoSlide).toBe('forward');
   });
 });
+
+describe('Asymmetrisk tippgräns och sidoförstängning (v0.24)', () => {
+  it('last längs vänster sida: högerkurva når sin lägre tippgräns medan motsvarande vänsterkurva är stabil', () => {
+    // tan(delta) = 0,2, L = 5 m => R = 25 m; v = 10 m/s => |a_y| = 4,0 m/s² (≈ 0,41 g)
+    const steer = Math.atan(0.2);
+    const p: DriveCarParams = {
+      ...P,
+      rolloverAy: 3.5,
+      rolloverLeftAy: 5.2, // vänsterkurva (last på insidan): högre gräns
+      rolloverRightAy: 3.5, // högerkurva (last på utsidan): lägre gräns
+      cargoAy: null,
+      cargoAx: null,
+    };
+    const leftTurn = stepDrive({ ...S0, v: 10, steer }, I({ steer: steer / DRIVE_TEST.maxSteer }), p, 0.001);
+    const rightTurn = stepDrive({ ...S0, v: 10, steer: -steer }, I({ steer: -steer / DRIVE_TEST.maxSteer }), p, 0.001);
+    expect(leftTurn.out.tipped).toBe(false);
+    expect(leftTurn.out.rollRatio!).toBeCloseTo(leftTurn.out.ay / 5.2, 3);
+    expect(rightTurn.out.tipped).toBe(true);
+    expect(rightTurn.out.rollRatio!).toBeCloseTo(Math.abs(rightTurn.out.ay) / 3.5, 3);
+  });
+
+  it('gods förstängt mot vänster vägg glider inte i högerkurva + mild broms, men glider i vänsterkurva + mild broms', () => {
+    const steer = Math.atan(0.075); // |a_y| ≈ 1,5 m/s² vid v = 10 m/s
+    const p: DriveCarParams = {
+      mass_kg: 20000,
+      power_kW: 345,
+      driveLoad_kg: 10000,
+      wheelbase: 5,
+      mu: 0.8,
+      frontArea: 10,
+      rolloverAy: null,
+      wheelLiftAy: null,
+      cargoAy: 2.0,
+      cargoLeftAy: null, // förstängt mot vänster vägg
+      cargoRightAy: 2.0, // öppet åt höger
+      cargoAx: 2.0,
+    };
+    // Högerkurva (steer < 0 => a_y < 0 => tröghetskraft åt vänster mot väggen): bara bromsen < 2,0 verkar mot friktionen
+    const rightTurn = stepDrive({ ...S0, v: 10, steer: -steer }, { throttle: 0, brake: 0.2, steer: -steer / DRIVE_TEST.maxSteer, reverse: false }, p, 0.005);
+    expect(rightTurn.out.cargoSlide).toBeNull();
+    // Vänsterkurva (steer > 0 => a_y > 0 => tröghetskraft åt höger ut från väggen): friktionsellipsen löser ut
+    const leftTurn = stepDrive({ ...S0, v: 10, steer }, { throttle: 0, brake: 0.2, steer: steer / DRIVE_TEST.maxSteer, reverse: false }, p, 0.005);
+    expect(leftTurn.out.cargoSlide).toBe('forward');
+  });
+});

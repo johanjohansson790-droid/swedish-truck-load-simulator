@@ -17,9 +17,10 @@
  *   girhastighet r = v·tan δ / L, sidoacceleration a_y = v·r
  *   Om a_y skulle överstiga μ·g glider bilen utåt (understyrning): r begränsas till μ·g / v.
  * Bedömningar varje steg (ingen förenkling åt det milda hållet):
- *   - tippning när |a_y| ≥ tippgränsen (appens stela gräns eller lägre extern uppskattning)
+ *   - tippning när |a_y| ≥ tippgränsen i aktuell kurvriktning (vänster-/högerkurva kan skilja vid sidoförskjuten last)
  *   - hjullyft när |a_y| ≥ hjullyftgränsen (om känd)
- *   - osäkrat gods glider när |a_y|, inbromsningen eller deras kombinerade belastning (friktionsellips) överstiger gränsen
+ *   - osäkrat gods glider eller tippar när |a_y| (åt den sida tröghetskraften verkar), inbromsningen eller deras
+ *     kombinerade belastning (friktionsellips) överstiger gränsen
  *
  * Koordinater som i 3D-scenen: X bakåt (bilen står med fronten mot −X), Z åt vänster. Kursvinkeln h = 0 betyder
  * färd mot −X; framåtriktningen är (−cos h, sin h). Positionen avser den effektiva bakaxeln (girningscentrum).
@@ -57,12 +58,18 @@ export interface DriveCarParams {
   mu: number;
   /** Frontarea [m²] (ur bredd × höjd) */
   frontArea: number;
-  /** Tippgräns [m/s²], null = okänd */
+  /** Tippgräns [m/s²], null = okänd (gäller båda riktningar om riktningsfälten utelämnas) */
   rolloverAy: number | null;
+  /** Tippgräns i vänsterkurva (a_y > 0) respektive högerkurva (a_y < 0) [m/s²] */
+  rolloverLeftAy?: number | null;
+  rolloverRightAy?: number | null;
   /** Sidoacceleration då första hjulet lyfter [m/s²], null = okänd */
   wheelLiftAy: number | null;
   /** Godsets gräns i sidled respektive vid inbromsning [m/s²], null = allt säkrat */
   cargoAy: number | null;
+  /** Godsets gräns när tröghetskraften verkar åt vänster (högerkurva, a_y < 0) respektive åt höger (vänsterkurva, a_y > 0) [m/s²] */
+  cargoLeftAy?: number | null;
+  cargoRightAy?: number | null;
   cargoAx: number | null;
   /** Hjälpbromsens effekt (t.ex. VEB+) [kW], null/saknas = okänd → ingen hjälpbroms */
   engineBrake_kW?: number | null;
@@ -185,26 +192,48 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const ds = ((v + nv) / 2) * dt;
   const state: DriveState = { x: s.x + fx * ds, z: s.z + fz * ds, heading, v: nv, steer };
   const aay = Math.abs(ay);
-  const rollRatio = p.rolloverAy ? aay / p.rolloverAy : null;
-  const tipped = p.rolloverAy !== null && aay >= p.rolloverAy;
+  const baseRoll =
+    p.rolloverAy ?? (p.rolloverLeftAy != null && p.rolloverRightAy != null ? Math.min(p.rolloverLeftAy, p.rolloverRightAy) : null);
+  const effRoll =
+    ay > 1e-9
+      ? p.rolloverLeftAy !== undefined
+        ? p.rolloverLeftAy
+        : p.rolloverAy
+      : ay < -1e-9
+        ? p.rolloverRightAy !== undefined
+          ? p.rolloverRightAy
+          : p.rolloverAy
+        : baseRoll;
+  const rollRatio = effRoll ? aay / effRoll : null;
+  const tipped = effRoll !== null && aay >= effRoll;
   const wheelLift = p.wheelLiftAy !== null && aay >= p.wheelLiftAy;
-  // Gods: i en vänsterkurva (a_y > 0) verkar tröghetskraften åt höger
+  // Gods: i en vänsterkurva (a_y > 0) verkar tröghetskraften åt höger; i en högerkurva (a_y < 0) åt vänster
+  const effCargoAy =
+    ay > 1e-9
+      ? p.cargoRightAy !== undefined
+        ? p.cargoRightAy
+        : p.cargoAy
+      : ay < -1e-9
+        ? p.cargoLeftAy !== undefined
+          ? p.cargoLeftAy
+          : p.cargoAy
+        : p.cargoAy;
   let cargoSlide: DriveOutput['cargoSlide'] = null;
   const brakeA = nv > 0 ? Math.max(0, -ax) : 0;
-  if (p.cargoAy !== null && aay > p.cargoAy) {
+  if (effCargoAy !== null && aay > effCargoAy) {
     cargoSlide = ay > 0 ? 'right' : 'left';
   } else if (p.cargoAx !== null && brakeA > p.cargoAx) {
     cargoSlide = 'forward';
   } else if (
-    p.cargoAy !== null &&
+    effCargoAy !== null &&
     p.cargoAx !== null &&
-    p.cargoAy > 1e-9 &&
+    effCargoAy > 1e-9 &&
     p.cargoAx > 1e-9 &&
     aay > 0 &&
     brakeA > 0
   ) {
     // Friktionsellips vid samtidig kurva och inbromsning: (|a_y|/gräns_y)² + (a_broms/gräns_x)² > 1
-    const ry = aay / p.cargoAy;
+    const ry = aay / effCargoAy;
     const rx = brakeA / p.cargoAx;
     if (ry * ry + rx * rx > 1) {
       cargoSlide = ry >= rx ? (ay > 0 ? 'right' : 'left') : 'forward';

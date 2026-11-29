@@ -1445,6 +1445,7 @@ export default function Scene3D(props: Scene3DProps) {
       if (e.type === 'keydown') {
         if (k === 'escape') {
           e.preventDefault();
+          e.stopImmediatePropagation();
           propsRef.current.onDriveEnd?.();
           return;
         }

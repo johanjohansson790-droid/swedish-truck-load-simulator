@@ -9,6 +9,7 @@ import type { CargoItem } from '../src/cargo/types';
 import {
   blockableMass,
   BLOCKING_MAX_FREE,
+  formFitCapacity,
   FRICTION_TABLE,
   frictionOption,
   SECURING_DEFAULTS,
@@ -189,5 +190,36 @@ describe('Provbromsning och provsväng', () => {
     const w = slideSideways(items, space, r, 'right');
     expect(w.get('R')).toBeCloseTo(space.width - 0.8, 9);
     expect(w.get('L')).toBeCloseTo(space.width - 1.6, 9);
+  });
+  it('högt smalt kolli med tipprisk flyttas vid provbromsning/provsväng även när friktionen mot glidning räcker', () => {
+    const tall = [P('T', 3, 0.8, { length: 0.6, width: 0.6, height: 2.0, cogHeight: 1.0 })];
+    const rSide = securingAnalysis(tall, space, { mu: 0.6 });
+    expect(by(rSide, 'T').status.left).toBe('friction');
+    expect(by(rSide, 'T').tips.left).toBe(true);
+    expect(slideSideways(tall, space, rSide, 'left').get('T')).toBeCloseTo(0, 9);
+    const rFwd = securingAnalysis(tall, space, { mu: 0.85 });
+    expect(by(rFwd, 'T').status.forward).toBe('friction');
+    expect(by(rFwd, 'T').tips.forward).toBe(true);
+    expect(slideForward(tall, space, rFwd).get('T')).toBeCloseTo(0, 9);
+  });
+});
+
+describe('Formsluten last utan surrning (EU-riktlinjerna avsnitt 6.3)', () => {
+  it('CMO123 (P 14 797 kg, 18 EUR-platser): kod L med μ 0,2 begränsas av framstammens 5 000 daN → 8 498 kg (472 kg/pall)', () => {
+    expect(formFitCapacity('unknown', 14797, 0.2, 18)).toBeNull();
+    expect(formFitCapacity('L', null, 0.2, 18)).toBeNull();
+    const L = formFitCapacity('L', 14797, 0.2, 18)!;
+    // m_fram = 50 000 / (0,6 · g) = 8 497,64 kg; m_bak = 31 000 / (0,3 · g) = 10 537,07 kg; m_sida = 14 797 kg
+    expect(L.governing).toBe('forward');
+    expect(L.maxTotal_kg).toBeCloseTo(50000 / (0.6 * G), 6);
+    expect(L.maxPallet_kg).toBeCloseTo(50000 / (0.6 * G * 18), 6);
+    expect(Math.floor(L.maxPallet_kg)).toBe(472);
+    expect(L.byDir.side).toBeCloseTo(14797, 6);
+  });
+  it('kod XL med μ 0,30: framstam 0,5 P klarar exakt full nyttolast P (riktlinjerna avsnitt 2.2)', () => {
+    const xl = formFitCapacity('XL', 14797, 0.3, 18)!;
+    expect(xl.governing).toBe('forward');
+    expect(xl.maxTotal_kg).toBeCloseTo(14797, 6);
+    expect(xl.maxPallet_kg).toBeCloseTo(14797 / 18, 6);
   });
 });

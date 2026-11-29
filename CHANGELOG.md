@@ -1,5 +1,42 @@
 # Versionshistorik
 
+## 0.24.0 – 2026-11-29
+
+Fördjupad fysik för formsluten lastsäkring (EU-riktlinjerna avsnitt 6.3), drivaxelns grepp vid motorbroms i nedförsbacke, jämviktsfart i uppförsbacke med luftmotstånd samt riktningsberoende kurv- och godsgänser i provkörningen.
+
+**Lastsäkring** (`src/physics/securing.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Formsluten last utan surrning (EU-riktlinjerna 2014 avsnitt 6.3).** `formFitCapacity` beräknar högsta totalvikt
+  `m_t = F_B / ((c − μ)·g)` per riktning och högsta pallvikt `m_p = m_t / (N·k)` vid jämn fördelning mot EN 12642-väggar
+  (inklusive taken 5 000 daN framåt och 3 100 daN bakåt för kod L). Vid okänd karossklass eller nyttolast visas
+  "kan inte fastställas".
+* **Tippning vid provbromsning och provsväng.** `slideForward` och `slideSideways` tar nu även med osäkrade kollin med
+  tipprisk (`tips[d]`), även när friktionen ensam skulle ha räckt mot ren glidning.
+
+**Väglag, backe och fordonsdynamik** (`src/physics/road.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Riktningsberoende godsgäns och tippning framåt.** `cargoDirectionLimit` och `cargoForwardLimit` prövar både glidning
+  (`μ·g`) och tippning (`g·b/d`, EN 12195-1 ekv. 3) per riktning. Högt/smalt gods som inte är förstängt framåt tippar
+  därmed vid `g·b_fram/d` före glidgränsen `μ·g`.
+* **Drivaxelns grepp vid hjälpbroms i nedförsbacke.** `downhillAuxBrakeHold` tar drivaxellasten `N_driv(−θ)` ur
+  fysikmotorns kvasistatiska fall (last flyttas framåt i nedförsbacken) och markerar `grepp` när backkraften överstiger
+  `μ_väg·N_driv(−θ)·g`, eftersom motorbroms/retarder bara verkar via drivaxeln.
+* **Jämviktsfart i uppförsbacke.** `uphillBalanceSpeed` löser kraftbalansen mellan `min(η·P/v, μ_väg·N_driv(θ)·g)` och
+  `m·g·(sin θ + C_rr·cos θ) + ½·ρ·C_d·A·v²` upp till fartspärren 90 km/h med motoreffekt och yttermått ur registret.
+  Saknas effekt eller mått visas "kan inte fastställas".
+
+**Provkörning** (`src/physics/drive.ts`, `src/ui/App.tsx`, `src/ui/three/Scene3D.tsx`)
+
+* **Asymmetrisk tippgräns och sidoförstängning.** Vänster- och högerkurva använder nu respektive riktnings tippgräns
+  (`rolloverLeftAy` / `rolloverRightAy`) och sidogräns för godset (`cargoLeftAy` / `cargoRightAy`), så att gods som står
+  förstängt mot t.ex. vänsterväggen inte felaktigt glider i högerkurva medan högerkurvans lägre tippgräns respekteras.
+* **Rättelse:** `Escape` under provkörning stoppar nu händelsebubbling så att startmenyn inte öppnas samtidigt som
+  provkörningen avslutas.
+
+**Tester:** 801 (+9), handräknade och kontrollerade mot sparad källtext (avsnitt 6.3: kod L 8 498 kg / 472 kg per pall,
+kod XL med μ 0,30 = full nyttolast; framåttippning 0,4 g < 0,6 g; motorbroms på is begränsas av avlastad drivaxel;
+klätterfart mot kraftbalansen; asymmetrisk kurva och sidoförstängning i `stepDrive`).
+
 ## 0.23.0 – 2026-11-29
 
 Kombinerad belastning på osäkrat gods vid samtidig kurva och inbromsning, klarlack på lastbilen, strålkastarkäglor på kväll/natt samt fartberoende synfält i provkörningen.

@@ -178,7 +178,8 @@ jämförs med väggens provkrav s·P·g, där P är nyttolasten (för CMO123 ver
 
 Klassen är **okänd** som standard: CMO123:s registeruppgifter anger inte EN 12642. Då redovisas kraften med
 "kan inte fastställas". Hela riktlinjernas tabell 1 (lastvikt mot en L-framstam på 5 000 daN, μ 0,15–0,60) räknas
-om i testerna.
+om i testerna. Enligt riktlinjernas avsnitt 6.3 redovisas även den högsta tillåtna total- och pallvikten utan surrning
+(`m_t = F_B / ((c − μ)·g)`, `m_p = m_t / (N·k)`) när karossklassen är känd (v0.24).
 
 **Spärrbalk.** En balk direkt bakom sista raden räknas som avgränsning bakåt, på samma sätt som en vägg. Kraften
 Σ m·(c − μ)·g jämförs med antal balkar × märkt kapacitet. Appen har inga typvärden för spärrbalkar, så utan angiven

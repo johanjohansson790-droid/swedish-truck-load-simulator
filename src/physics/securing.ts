@@ -290,13 +290,71 @@ export function blockableMass(capacity_N: number, c: number, mu: number): number
   return c - mu <= 1e-12 ? Infinity : capacity_N / ((c - mu) * G);
 }
 
+export interface FormFitCapacity {
+  /** Högsta sammanlagda lastvikt m_t [kg] per riktning utan surrning (Infinity om friktionen ensam räcker) */
+  byDir: { forward: number; backward: number; side: number };
+  /** Lägsta värdet över riktningarna [kg] (styrande gräns ur väggarnas provkrav) */
+  maxTotal_kg: number;
+  /** Högsta tillåtna pallvikt m_p = m_t / (N · k) [kg] vid jämn fördelning över N pallplatser och k lager */
+  maxPallet_kg: number;
+  /** Riktning som begränsar (null om friktionen ≥ 0,8 ensam håller allt) */
+  governing: 'forward' | 'backward' | 'side' | null;
+  slots: number;
+  layers: number;
+}
+
 /**
- * Provbromsning (illustration): kollin som inte är blockerade framåt och där friktionen inte räcker glider fram
- * tills de tar emot ett kolli eller framstammen. Returnerar nytt u per kolli (oförändrat för de som står kvar).
- * Kollin som säkras med spännband (`lashed`) står kvar.
+ * Högsta tillåtna totalvikt m_t och pallvikt m_p vid formsluten lastning (förstängning mot alla väggar,
+ * sammanlagt tomrum ≤ 15 cm, jämn fördelning, enhetliga kollin utan tipprisk) utan ytterligare surrning,
+ * enligt EU:s riktlinjer för bästa praxis (2014) avsnitt 6.3:
+ *     m_t = F_B / ((c − μ)·g),    m_p = m_t / (N · k)
+ * där F_B är väggens provkrav enligt EN 12642 (inkl. tak 5 000 resp. 3 100 daN för kod L).
+ * Returnerar null ("kan inte fastställas") om karossklassen eller nyttolasten är okänd, eller om N·k ≤ 0.
+ */
+export function formFitCapacity(
+  body: BodyStrength,
+  payload_kg: number | null,
+  mu: number,
+  slots: number,
+  layers = 1,
+): FormFitCapacity | null {
+  if (body === 'unknown' || payload_kg === null || !(payload_kg > 0)) return null;
+  const n = Math.floor(slots);
+  const k = Math.floor(layers);
+  if (n <= 0 || k <= 0) return null;
+  const fCap = wallCapacity(body, 'forward', payload_kg)!;
+  const bCap = wallCapacity(body, 'backward', payload_kg)!;
+  const sCap = wallCapacity(body, 'left', payload_kg)!;
+  const forward = blockableMass(fCap, SECURING_REQ.forward, mu);
+  const backward = blockableMass(bCap, SECURING_REQ.backward, mu);
+  const side = blockableMass(sCap, SECURING_REQ.sideways, mu);
+  let maxTotal_kg = forward;
+  let governing: FormFitCapacity['governing'] = Number.isFinite(forward) ? 'forward' : null;
+  if (backward < maxTotal_kg) {
+    maxTotal_kg = backward;
+    governing = 'backward';
+  }
+  if (side < maxTotal_kg) {
+    maxTotal_kg = side;
+    governing = 'side';
+  }
+  return {
+    byDir: { forward, backward, side },
+    maxTotal_kg,
+    maxPallet_kg: maxTotal_kg / (n * k),
+    governing,
+    slots: n,
+    layers: k,
+  };
+}
+
+/**
+ * Provbromsning (illustration): kollin som inte är blockerade framåt och där friktionen inte räcker (eller som
+ * tippar framåt) glider fram tills de tar emot ett kolli eller framstammen. Returnerar nytt u per kolli
+ * (oförändrat för de som står kvar). Kollin som säkras med spännband (`lashed`) står kvar.
  */
 export function slideForward(items: CargoItem[], space: Space, sec: SecuringResult, lashed: Set<string> = new Set()): Map<string, number> {
-  const moving = new Set(sec.items.filter((r) => r.status.forward === 'needs' && !lashed.has(r.id)).map((r) => r.id));
+  const moving = new Set(sec.items.filter((r) => (r.status.forward === 'needs' || r.tips.forward) && !lashed.has(r.id)).map((r) => r.id));
   const loaded = items.filter((i) => i.loaded).sort((a, b) => a.u - b.u);
   const newU = new Map<string, number>();
   const placed: { it: CargoItem; f: Footprint }[] = [];
@@ -323,7 +381,7 @@ export function slideForward(items: CargoItem[], space: Space, sec: SecuringResu
  * anger åt vilket håll lasten glider. Returnerar nytt v per kolli.
  */
 export function slideSideways(items: CargoItem[], space: Space, sec: SecuringResult, side: 'left' | 'right', lashed: Set<string> = new Set()): Map<string, number> {
-  const moving = new Set(sec.items.filter((r) => r.status[side] === 'needs' && !lashed.has(r.id)).map((r) => r.id));
+  const moving = new Set(sec.items.filter((r) => (r.status[side] === 'needs' || r.tips[side]) && !lashed.has(r.id)).map((r) => r.id));
   const loaded = items.filter((i) => i.loaded);
   const sign = side === 'left' ? 1 : -1;
   // Bearbeta från väggen och inåt

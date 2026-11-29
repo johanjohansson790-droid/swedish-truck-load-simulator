@@ -60,4 +60,9 @@ describe('EU:s riktlinjer (EN 12642 och EN 12195-1)', () => {
     expect(t).toContain(`STF-värden mellan ${LASHING.typicalStf_daN[0]} och ${LASHING.typicalStf_daN[1]} daN`);
     expect(t).toContain(`LC-värden mellan 1 600 och 2 000 daN`);
   });
+  it('avsnitt 6.3: kraftbalans för formsluten last och högsta pallvikt utan surrning', () => {
+    expect(t).toContain('mt = (s * p * g)/(a – mg)');
+    expect(t).toContain('mp = (s * p * g)/((a – μg) * N * k)');
+    expect(t).toContain('Det lägsta värdet bland dessa uträkningar av t anger den säkra totalvikt som kan transporteras utan ytterligare lastsäkringsåtgärder.');
+  });
 });

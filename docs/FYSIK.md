@@ -264,8 +264,11 @@ Reglerna och källorna beskrivs i [REGLER.md](REGLER.md#lastsäkring-tsfs-201725
   antalet.
 * **Tippning i sidled:** räknas per kolli med ekv. 16. Här är h/w = d/b, det vill säga tyngdpunktens höjd delad med
   kortaste hävarmen till tippkanten. För en tyngdpunkt i mitten är det samma sak som h/w.
-* **Provbromsning och provsväng** (`slideForward`, `slideSideways`) är illustrationer. Kollin som kräver säkring och
-  inte är surrade glider tills de tar emot ett annat kolli eller väggen.
+* **Formsluten last utan surrning (v0.24):** `formFitCapacity` räknar enligt EU-riktlinjerna avsnitt 6.3 ut högsta
+  tillåtna totalvikt `m_t = F_B / ((c − μ)·g)` i varje riktning och högsta pallvikt `m_p = m_t / (N·k)` vid jämn
+  fördelning mot EN 12642-väggar. Är karossklassen eller nyttolasten okänd returneras null ("kan inte fastställas").
+* **Provbromsning och provsväng** (`slideForward`, `slideSideways`) är illustrationer. Kollin som kräver säkring eller
+  har tipprisk och inte är surrade glider tills de tar emot ett annat kolli eller väggen.
 
 ## Backe, friktionscirkel och kombinerade fall (v0.15)
 
@@ -296,7 +299,12 @@ bromsfördelning) och `powertrain.engineBrake_kW`. Saknas en uppgift blir result
 fastställas".
 
 * **Motorbroms:** `downhillHoldSpeed`, v = P / (m·g·(sin θ − C_rr·cos θ)). Luftmotståndet ingår inte, så det är en
-  nedre gräns.
+  nedre gräns. `downhillAuxBrakeHold` (v0.24) kontrollerar dessutom att drivaxelns grepp μ_väg·N_driv(−θ)·g räcker i
+  nedförsbacken (där last flyttas framåt och avlastar drivaxeln), eftersom motorbroms och retarder bara verkar på
+  drivande axlar.
+* **Jämviktsfart i uppförsbacke (v0.24):** `uphillBalanceSpeed` löser min(η·P/v, μ_väg·N_driv(θ)·g) =
+  m·g·(sin θ + C_rr·cos θ) + ½·ρ·C_d·A·v² upp till fartspärren 90 km/h, där P och frontarean A = bredd × höjd tas ur
+  fordonsprofilen (saknas någon uppgift blir resultatet null).
 * **Krängning:** `rolloverWithRoll`. Tyngdpunkten flyttas (h − h_r)·φ utåt, där φ = R_φ·a_y/g.
   Momentjämvikt kring det yttre hjulet ger a_y/g = (T/2) / (h + (h − h_r)·R_φ). Hela massan antas kränga, vilket är
   försiktigt.
@@ -318,11 +326,13 @@ fördröjning ingår inte.
 
 **Gränser varje steg.**
 
-* Tippning vid |a_y| ≥ tippgränsen. Gränsen är den lägsta av den stela gränsen och den valda externa uppskattningen.
+* Tippning vid |a_y| ≥ tippgränsen i aktuell kurvriktning (vänster- och högerkurva räknas var för sig vid sidoförskjuten
+  last, v0.24). Gränsen per riktning är den lägsta av den stela gränsen och den valda externa uppskattningen.
 * Hjullyft vid den externa uppskattningens gräns för första hjulet.
-* Osäkrat gods glider vid |a_y| > godsets gräns, ur `cargoLateralLimit`. Framåt glider det när inbromsningen är
-  större än μ_gods·g och något kolli saknar säkring framåt. Vid samtidig kurva och inbromsning prövas även
-  friktionsellipsen (|a_y|/gräns_y)² + (a_broms/gräns_x)² > 1 (v0.23).
+* Osäkrat gods glider eller tippar vid |a_y| > godsets gräns åt det håll tröghetskraften verkar (`cargoDirectionLimit`:
+  höger i vänsterkurva, vänster i högerkurva; v0.24). Framåt glider eller tippar det när inbromsningen överstiger
+  `cargoForwardLimit` (`min(μ_gods·g, g·b_fram/d)`). Vid samtidig kurva och inbromsning prövas även friktionsellipsen
+  (|a_y|/gräns_y)² + (a_broms/gräns_x)² > 1 (v0.23).
 
 **Antaganden.** Största hjulvinkel 40°, eftersom styrgeometrin är okänd. C_d = 0,6. Krängningen i 3D är illustrativ
 med 6 °/g, om profilen inte har en krängvinkel.

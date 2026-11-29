@@ -2,6 +2,7 @@ import type { Analysis } from '../../analysis';
 import type { Rollover, WheelLoad } from '../../physics/stability';
 import {
   BLOCKING_MAX_FREE,
+  formFitCapacity,
   FRICTION_TABLE,
   frictionOption,
   SECURING_REQ,
@@ -11,7 +12,17 @@ import {
   type SecuringResult,
 } from '../../physics/securing';
 import { LASHING, type LashingPlan } from '../../physics/lashing';
-import { ROAD, ROAD_DEFAULTS, ROAD_NOTE, type CurveLimit, type RoadSurface, type StoppingDistance, type TractionComparison } from '../../physics/road';
+import {
+  ROAD,
+  ROAD_DEFAULTS,
+  ROAD_NOTE,
+  type AuxBrakeHold,
+  type CurveLimit,
+  type RoadSurface,
+  type StoppingDistance,
+  type TractionComparison,
+  type UphillSpeed,
+} from '../../physics/road';
 import { G } from '../../physics/units';
 import { kgs } from './format';
 import { Icon } from './Icon';
@@ -54,6 +65,7 @@ export function SecuringPanel({
   onCurveTest,
   busy,
   payload,
+  eurSlots = 18,
   locked = null,
   lashed = new Set<string>(),
 }: {
@@ -67,6 +79,8 @@ export function SecuringPanel({
   onCurveTest: () => void;
   busy: boolean;
   payload: number | null;
+  /** Antal EUR-pallplatser som ryms i ett lager på golvet (för avsnitt 6.3) */
+  eurSlots?: number;
   /** Uppdragets förutsättningar (inställningarna är då låsta) */
   locked?: string | null;
   /** Kollin som säkras av monterade band */
@@ -76,6 +90,7 @@ export function SecuringPanel({
   const wallName = (d: Dir) => (d === 'backward' && result.bar ? 'spärrbalken' : WALL_NAME[d]);
   const total = result.items.length;
   const fr = frictionOption(settings.frictionId);
+  const formFit = formFitCapacity(settings.body, payload, result.mu, eurSlots, 1);
   const groups = [...new Set(FRICTION_TABLE.map((f) => f.group))];
   const unsecured = result.items.filter((r) => DIRS.some((d) => r.status[d] === 'needs') || DIRS.some((d) => r.tips[d]));
   const worst = unsecured.filter((r) => !lashed.has(r.id));
@@ -152,6 +167,16 @@ export function SecuringPanel({
           frost, is och snö.
         </div>
       )}
+      <div className="small muted">
+        <strong>Formsluten last utan surrning (riktlinjerna 6.3, {eurSlots} EUR-platser):</strong>{' '}
+        {formFit === null
+          ? 'kan inte fastställas (välj EN 12642-klass).'
+          : !Number.isFinite(formFit.maxTotal_kg)
+            ? 'friktionen räcker ensam i alla riktningar.'
+            : `högst ${kgs(formFit.maxTotal_kg)} totalt (${int(Math.floor(formFit.maxPallet_kg))} kg/pall), begränsas av ${
+                formFit.governing === 'forward' ? 'framstammen' : formFit.governing === 'backward' ? 'bakre väggen' : 'sidoväggarna'
+              }.`}
+      </div>
       {total === 0 ? (
         <div className="small muted">Inget lastat.</div>
       ) : (
@@ -372,6 +397,7 @@ export function DynamicsPanel({
   curves,
   stopping,
   cargoAy,
+  cargoAx = null,
   slope,
   onSlope,
   curveBraking,
@@ -395,6 +421,7 @@ export function DynamicsPanel({
   vehicleDyn: {
     retard_kW: number | null;
     auxBrake: string | null;
+    power_kW: number | null;
     curve: { rpm: number; kW: number }[] | null;
     rpm: number | null;
     rollEst: {
@@ -405,13 +432,15 @@ export function DynamicsPanel({
       roll_deg: number | null;
       note: string;
     } | null;
-    hold: { slopePct: number; kmh: number | null }[];
+    hold: { slopePct: number; r: AuxBrakeHold | null }[];
+    uphill: { slopePct: number; r: UphillSpeed | null }[];
     rollRigid: number | null;
     rollWith: number | null;
     brake: { decel: number; axle: string } | null;
     roadMu: number;
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
+  cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
 }) {
   const g = (a: number | null) => (a === null ? '–' : `${nf(a, 1)} m/s² (${nf(a / G, 2)} g)`);
   const pct = (x: number | null) => (x === null ? 'kan inte fastställas' : `${nf(x, 1)} %`);
@@ -554,25 +583,79 @@ export function DynamicsPanel({
       {vehicleDyn.retard_kW === null ? (
         <div className="small">Motorbroms i nedförsbacke: kan inte fastställas (effekten saknas).</div>
       ) : (
+        <>
+          <table className="checks phys-table">
+            <thead>
+              <tr>
+                <td>
+                  {vehicleDyn.auxBrake ?? 'Motorbroms'} {vehicleDyn.retard_kW} kW håller
+                </td>
+                {vehicleDyn.hold.map((h) => (
+                  <td key={h.slopePct} className="r">
+                    {h.slopePct} %
+                  </td>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="small muted">utan färdbroms</td>
+                {vehicleDyn.hold.map((h) => (
+                  <td
+                    key={h.slopePct}
+                    className={`r num ${h.r?.gripLimited ? 'over' : ''}`}
+                    title={h.r?.gripLimited ? 'Drivaxelns grepp räcker inte i nedförsbacken' : undefined}
+                  >
+                    {h.r === null
+                      ? '?'
+                      : h.r.gripLimited
+                        ? 'grepp'
+                        : h.r.speed_kmh === Infinity || (h.r.speed_kmh ?? 0) > 90
+                          ? '> 90'
+                          : int(h.r.speed_kmh!)}
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+          {vehicleDyn.hold.some((h) => h.r?.gripLimited) && (
+            <div className="small muted">
+              <strong>grepp:</strong> hjälpbromsen verkar bara på drivaxeln (som avlastas framåt i nedförsbacke) och överstiger här väglagets drivgrepp.
+            </div>
+          )}
+        </>
+      )}
+      {vehicleDyn.uphill.every((u) => u.r === null) ? (
+        <div className="small">Jämviktsfart i uppförsbacke: kan inte fastställas (motoreffekt eller yttermått saknas).</div>
+      ) : (
         <table className="checks phys-table">
           <thead>
             <tr>
-              <td>
-                {vehicleDyn.auxBrake ?? 'Motorbroms'} {vehicleDyn.retard_kW} kW håller
-              </td>
-              {vehicleDyn.hold.map((h) => (
-                <td key={h.slopePct} className="r">
-                  {h.slopePct} %
+              <td>Uppförsbacke ({vehicleDyn.power_kW ?? '–'} kW)</td>
+              {vehicleDyn.uphill.map((u) => (
+                <td key={u.slopePct} className="r">
+                  {u.slopePct} %
                 </td>
               ))}
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td className="small muted">utan färdbroms</td>
-              {vehicleDyn.hold.map((h) => (
-                <td key={h.slopePct} className="r num">
-                  {h.kmh === null ? '?' : h.kmh === Infinity || h.kmh > 90 ? '> 90' : int(h.kmh)}
+              <td className="small muted">jämviktsfart</td>
+              {vehicleDyn.uphill.map((u) => (
+                <td key={u.slopePct} className={`r num ${u.r && u.r.speed_kmh <= 0 ? 'over' : ''}`}>
+                  {u.r === null ? (
+                    '?'
+                  ) : u.r.speed_kmh <= 0 ? (
+                    u.r.limitedBy === 'wheelLift' ? 'lyft' : 'grepp'
+                  ) : (
+                    <>
+                      {int(u.r.speed_kmh)}
+                      <div className="small muted">
+                        {u.r.limitedBy === 'limiter' ? 'spärr' : u.r.limitedBy === 'grip' ? 'grepp' : 'effekt'}
+                      </div>
+                    </>
+                  )}
                 </td>
               ))}
             </tr>
@@ -703,8 +786,9 @@ export function DynamicsPanel({
       <div className="small muted">
         v = √(a·R). Tippning: stel kropp, en övre gräns.{' '}
         {cargoAy
-          ? `Godset: osäkrat gods ${cargoAy.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAy.ay / G, 2)} g.`
-          : 'Godset: allt är förstängt eller surrat i sidled.'}{' '}
+          ? `Godset i sidled: osäkrat gods ${cargoAy.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAy.ay / G, 2)} g.`
+          : 'Godset i sidled: allt är förstängt eller surrat.'}{' '}
+        {cargoAx && `Framåt vid inbromsning: osäkrat gods ${cargoAx.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAx.ax / G, 2)} g. `}
         Skyltad hastighet gäller alltid.
       </div>
 

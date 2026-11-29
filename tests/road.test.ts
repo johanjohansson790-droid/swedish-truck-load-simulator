@@ -6,7 +6,20 @@ import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
 import { defaultScenarioFor, makePallet } from '../src/cargo/scenario';
 import type { CargoItem } from '../src/cargo/types';
-import { brakingInCurve, cargoLateralLimit, curveLimit, ROAD, startability, stoppingDistance, tractionComparison } from '../src/physics/road';
+import {
+  brakingInCurve,
+  cargoDirectionLimit,
+  cargoForwardLimit,
+  cargoLateralLimit,
+  curveLimit,
+  downhillAuxBrakeHold,
+  downhillHoldSpeed,
+  ROAD,
+  startability,
+  stoppingDistance,
+  tractionComparison,
+  uphillBalanceSpeed,
+} from '../src/physics/road';
 import { combinedWheelLoads } from '../src/physics/stability';
 import { securingAnalysis } from '../src/physics/securing';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
@@ -155,5 +168,65 @@ describe('Kombinerad inbromsning och kurva', () => {
     expect(sum(both.wheels)).toBeCloseTo(sum(base.wheels), 6);
     // Vänsterkurva + inbromsning: högra framhjulet tyngst, vänstra bakre lättast
     expect(both.min!.side).toBe('left');
+  });
+});
+
+describe('Riktningsberoende godsgäns, motorbromsgrepp och klätterfart (v0.24)', () => {
+  const space = { length: 7.35, width: 2.45, height: null };
+
+  it('pall mot vänster vägg är förstängd åt vänster men öppen åt höger; hög tvärställd pall tippar framåt före glidning', () => {
+    const items = [P('V', 2, 0), P('H', 4, 0.8, { rotated: true, height: 2.0, cogHeight: 1.0 })];
+    const sec = securingAnalysis(items, space, { mu: 0.6 });
+    const onlyV = securingAnalysis([items[0]!], space, { mu: 0.2 });
+    expect(cargoDirectionLimit([items[0]!], onlyV, 'left')).toBeNull();
+    expect(cargoDirectionLimit([items[0]!], onlyV, 'right')!.accel).toBeCloseTo(0.2 * g, 6);
+    // H har fotavtryck 0,8 m längs u (b_fram = 0,4 m) och d = 1,0 m => tippar vid 0,4·g < 0,6·g
+    const fwd = cargoForwardLimit(items, sec)!;
+    expect(fwd.id).toBe('H');
+    expect(fwd.reason).toBe('tip');
+    expect(fwd.ax).toBeCloseTo(0.4 * g, 6);
+  });
+
+  it('hjälpbroms i 8 % nedförsbacke: håller samma fart på torr asfalt men saknar drivgrepp på is (A2 avlastas framåt)', () => {
+    const dry = downhillAuxBrakeHold(CMO123, [], o, 327, 8, ROAD.dry.mu)!;
+    const m = analyze(CMO123, [], { ...o, samples: 0 }).gross.nominal;
+    expect(dry.gripLimited).toBe(false);
+    expect(dry.speed_kmh!).toBeCloseTo(downhillHoldSpeed(m, 327, 8)!, 9);
+    const ice = downhillAuxBrakeHold(CMO123, [], o, 327, 8, ROAD.ice.mu)!;
+    const flatA2 = analyze(CMO123, [], { ...o, samples: 0 }).axles.find((x) => x.id === 'A2')!.load;
+    expect(ice.gripLimited).toBe(true);
+    expect(ice.speed_kmh).toBeNull();
+    // I nedförsbacke flyttas last framåt mot A1, så drivgreppet blir mindre än μ·N_A2(plan)·g
+    expect(ice.driveGrip_N!).toBeLessThan(ROAD.ice.mu * flatA2 * g);
+    expect(downhillAuxBrakeHold(CMO123, [], o, null, 8, ROAD.dry.mu)).toBeNull();
+  });
+
+  it('jämviktsfart i uppförsbacke: kraftbalans mot handräkning, fartspärr i svag lutning, greppgräns på is och null vid okänd data', () => {
+    const items = defaultScenarioFor(CMO123.id).items;
+    const up8 = uphillBalanceSpeed(CMO123, items, o, 8, ROAD.dry.mu)!;
+    expect(up8.limitedBy).toBe('power');
+    // Handkontroll av kraftjämvikten vid v*: η·P/v* = m·g·(sin θ + C_rr·cos θ) + ½·ρ·C_d·A·(v*)²
+    const v = up8.speed_kmh / 3.6;
+    const m = analyze(CMO123, items, { ...o, samples: 0 }).gross.nominal;
+    const th = Math.atan(0.08);
+    const area = 2.59 * 4.311;
+    const fReq = m * g * (Math.sin(th) + 0.007 * Math.cos(th)) + 0.5 * 1.2 * 0.6 * area * v * v;
+    expect((0.9 * 345000) / v).toBeCloseTo(fReq, 1);
+    // Luftmotståndet gör jämviktsfarten lägre än modellen utan luftmotstånd (η·P / F_backe)
+    const vNoAero = ((0.9 * 345000) / (m * g * (Math.sin(th) + 0.007 * Math.cos(th)))) * 3.6;
+    expect(up8.speed_kmh).toBeLessThan(vNoAero);
+    expect(up8.speed_kmh).toBeGreaterThan(45);
+
+    // Tom bil i 1 % uppförsbacke når fartspärren 90 km/h
+    expect(uphillBalanceSpeed(CMO123, [], o, 1, ROAD.dry.mu)).toEqual({ speed_kmh: 90, limitedBy: 'limiter' });
+    // På is (μ 0,1): i 3 % klättrar tom bil men begränsas av drivgreppet när luftmotståndet växer; i 8 % räcker inte greppet alls
+    const ice3 = uphillBalanceSpeed(CMO123, [], o, 3, ROAD.ice.mu)!;
+    expect(ice3.limitedBy).toBe('grip');
+    expect(ice3.speed_kmh).toBeGreaterThan(40);
+    expect(ice3.speed_kmh).toBeLessThan(90);
+    expect(uphillBalanceSpeed(CMO123, [], o, 8, ROAD.ice.mu)).toEqual({ speed_kmh: 0, limitedBy: 'grip' });
+    // Saknad motoreffekt eller yttermått → kan inte fastställas (null)
+    expect(uphillBalanceSpeed({ ...CMO123, powertrain: { ...CMO123.powertrain!, power_kW: null } }, [], o, 6, 0.8)).toBeNull();
+    expect(uphillBalanceSpeed({ ...CMO123, dimensions: null }, [], o, 6, 0.8)).toBeNull();
   });
 });

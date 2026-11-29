@@ -40,7 +40,20 @@ import { gpuInfo, isDesktopApp } from './three/gpu';
 import { DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
 import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
 import { lashedIds, lashingPlan } from '../physics/lashing';
-import { brakeLimit, brakingInCurve, cargoLateralLimit, downhillHoldSpeed, curveLimit, ROAD, stoppingDistance, tractionComparison, type RoadSurface } from '../physics/road';
+import {
+  brakeLimit,
+  brakingInCurve,
+  cargoDirectionLimit,
+  cargoForwardLimit,
+  cargoLateralLimit,
+  curveLimit,
+  downhillAuxBrakeHold,
+  ROAD,
+  stoppingDistance,
+  tractionComparison,
+  uphillBalanceSpeed,
+  type RoadSurface,
+} from '../physics/road';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
@@ -48,7 +61,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.23.0';
+const VERSION = '0.24.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -339,6 +352,8 @@ export function App() {
     return r.wheels.length ? { decel, ay, wheels: r.wheels, min: r.min } : null;
   }, [dynOpen, vehicle, deferredItems, heavyOpts, roadMu]);
   const cargoAy = useMemo(() => cargoLateralLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
+  const cargoAx = useMemo(() => cargoForwardLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
+  const eurSlots = useMemo(() => Math.max(1, Math.floor(space.width / 0.8) * Math.floor(space.length / 1.2)), [space]);
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
   // Fordonsdata för dynamiken (null tills användaren anger dem under Fordon)
@@ -354,7 +369,6 @@ export function App() {
   const vehicleDyn = useMemo(() => {
     if (!dynOpen) return null;
     const dyn = vehicle.dynamics ?? null;
-    const gross = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 }).gross.nominal;
     const curve = dyn?.engineBrakeCurve ?? null;
     const point = curve && dynAdj.rpm !== null ? curve.find((p) => p.rpm === dynAdj.rpm) : null;
     const retard = point ? point.kW : (vehicle.powertrain?.engineBrake_kW ?? null);
@@ -362,10 +376,12 @@ export function App() {
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
+      power_kW: vehicle.powertrain?.power_kW ?? null,
       curve,
       rpm: point ? point.rpm : (curve?.find((p) => p.kW === retard)?.rpm ?? null),
       rollEst,
-      hold: [4, 6, 8, 10].map((slopePct) => ({ slopePct, kmh: downhillHoldSpeed(gross, retard, slopePct) })),
+      hold: [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: downhillAuxBrakeHold(vehicle, deferredItems, heavyOpts, retard, slopePct, roadMu) })),
+      uphill: [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: uphillBalanceSpeed(vehicle, deferredItems, heavyOpts, slopePct, roadMu) })),
       rollRigid: rigid,
       rollWith: rolloverWithRoll(rigid, rollover.cogHeight, dyn?.rollRate_degPerG ?? null, dyn?.rollAxisHeight_mm != null ? dyn.rollAxisHeight_mm / 1000 : null),
       brake: brakeLimit(vehicle, deferredItems, heavyOpts, roadMu, dyn?.brakeShares ?? null),
@@ -426,9 +442,12 @@ export function App() {
     const limF = vehicle.axles[0]!.technicalMax_kg ?? 10000;
     const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
     const wheelbase = (a.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
-    const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
-    const rolloverAy = rigid === null ? null : rollEst ? Math.min(rigid, rollEst.chosen * G) : rigid;
-    const unsecuredFwd = securing.items.some((r) => r.status.forward === 'needs' && !lashed.has(r.id));
+    const rollLeft = rollover.leftTurn === null ? null : rollEst ? Math.min(rollover.leftTurn, rollEst.chosen * G) : rollover.leftTurn;
+    const rollRight = rollover.rightTurn === null ? null : rollEst ? Math.min(rollover.rightTurn, rollEst.chosen * G) : rollover.rightTurn;
+    const rolloverAy = rollLeft === null || rollRight === null ? null : Math.min(rollLeft, rollRight);
+    const cLeft = cargoDirectionLimit(scenario.items, securing, 'left', lashed);
+    const cRight = cargoDirectionLimit(scenario.items, securing, 'right', lashed);
+    const cFwd = cargoForwardLimit(scenario.items, securing, lashed);
     const dims = vehicle.dimensions;
     const rr = vehicle.dynamics?.rollRate_degPerG ?? null;
     setTestDrive({
@@ -443,9 +462,13 @@ export function App() {
         // Frontarea ur registrets bredd × höjd (annars antagen 2,55 × 4,0 m)
         frontArea: ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000),
         rolloverAy,
+        rolloverLeftAy: rollLeft,
+        rolloverRightAy: rollRight,
         wheelLiftAy: rollEst?.firstWheel != null ? rollEst.firstWheel * G : null,
         cargoAy: cargoLateralLimit(scenario.items, securing, lashed)?.ay ?? null,
-        cargoAx: unsecuredFwd ? securing.mu * G : null,
+        cargoLeftAy: cLeft?.accel ?? null,
+        cargoRightAy: cRight?.accel ?? null,
+        cargoAx: cFwd?.ax ?? null,
         engineBrake_kW: vehicle.powertrain?.engineBrake_kW ?? null,
       },
       rollDegPerG: rr ?? 6,
@@ -1058,6 +1081,7 @@ export function App() {
                       onCurveTest={() => curveTestRun()}
                       busy={!!depart}
                       payload={payload}
+                      eurSlots={eurSlots}
                     />
                   </div>
                 )}
@@ -1080,6 +1104,7 @@ export function App() {
                       vehicleDyn={vehicleDyn}
                       onDynAdj={(p) => setDynAdj((d) => ({ ...d, ...p }))}
                       cargoAy={cargoAy}
+                      cargoAx={cargoAx}
                     />}
                   </div>
                 )}
