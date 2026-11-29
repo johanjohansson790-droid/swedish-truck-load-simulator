@@ -1,0 +1,132 @@
+# Överlämning – Lastsimulator (v0.19.0, 2026-11-29)
+
+Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
+som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
+
+## Vad projektet är
+
+* Ett **Windows-spel i 3D** för lastplanering, axeltryck, kontrollvägning, lastsäkring och körning med svenska
+  lastbilar.
+* Spelet bygger på en verklig fysikmotor och verifierade svenska regler.
+* Standardfordonet är **CMO123**: en Volvo FM 6×2 med lyftbar stödaxel och isolerat skåp med öppningsbar
+  vänstersida. EAO533 finns också.
+* **Målmaskinen** är en bärbar dator med AMD Ryzen 7 5800H och NVIDIA RTX 3070 Laptop GPU. Från v0.19 är det
+  ägarens uttryckliga beslut att spelet är ett Windows-spel, och inget annat.
+* Ägaren skriver på svenska. Svara, dokumentera och skriv commit-meddelanden på svenska.
+
+## Teknik
+
+| Del | Teknik |
+| --- | --- |
+| Gränssnitt | React 18, TypeScript (strict), Vite 5 |
+| 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
+| Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts` |
+| Tester | Vitest: `npm test`, 787 tester, alla gröna i v0.19.0 |
+| Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
+| CI | `.github/workflows/ci.yml` kör typkontroll och tester |
+
+**Kommandon:**
+
+* `npm ci`
+* `npx tsc --noEmit`
+* `npm test`
+* `npm run build`
+* `npm run build:single` bygger den fristående HTML-filen som Windows-appen laddar.
+* `npm run desktop:prepare`
+
+## Regler som alltid gäller (ägarens krav)
+
+1. **Hitta aldrig på fordonsdata.** Varje uppgift i en fordonsprofil har ett ursprung i `provenance`: verified,
+   measured, calculated, preliminary, estimated eller unknown. Håll isär dem i både kod och gränssnitt.
+2. **"Kan inte fastställas" i stället för ett falskt godkännande.** Saknas en uppgift ska resultatet vara okänt
+   (null), aldrig ett optimistiskt standardvärde. Ett uppdrag kan aldrig klaras på något som inte kan fastställas.
+3. **Spelet ersätter inte vägning.** Spelregler får aldrig göra fysiken mildare.
+4. **Lagregler och standardformler ska ha en primärkälla.**
+   * Källan sparas i `docs/sources/` och siffrorna jämförs med texten i tester, till exempel
+     `tests/regulations-source.test.ts` och `tests/securing-source.test.ts`.
+   * Verifierade källor hittills:
+     * trafikförordningen 4 kap. (BK1–BK4)
+     * lag (1972:435) om överlastavgift med förarbeten
+     * TSFS 2017:25 om lastsäkring
+     * EU:s riktlinjer för bästa praxis för lastsäkring (2014), med formlerna ur EN 12195-1 och EN 12642
+5. **Testa mot handräkning.** Varje ny formel får tester med handräknade värden, gärna mot källans egna
+   räkneexempel.
+6. **Spellogik och fysik ska ligga i rena TS-moduler med tester**, inte i 3D-koden. 3D-scenen visar bara det
+   analysen räknat fram.
+7. **Före varje commit** ska `npx tsc --noEmit` och `npm test` vara gröna. Uppdatera `CHANGELOG.md`,
+   `docs/TESTRESULTAT.md` och berörda dokument, och höj versionen på tre ställen: `package.json`,
+   `desktop/package.json` och `VERSION` i `src/ui/App.tsx`.
+8. **Ingen release eller tagg** utan att ägaren uttryckligen ber om det.
+
+## Beslut som bara finns i chatthistoriken
+
+* **Webbversionen är pausad.** Tidigare publicerades en fristående HTML-version för webbläsare och iPad. Från v0.19
+  ska bara Windows-appen utvecklas.
+* **Grafikkortet.**
+  * Ultra är standard när ett eget grafikkort hittas.
+  * `desktop/main.cjs` ber om det kraftfulla kortet med växeln `force_high_performance_gpu`. Den har inte provats på
+    riktig hårdvara.
+  * Hjälp → Inställningar visar vilket kort som används och hur man byter i Windows (`src/ui/three/gpu.ts`,
+    `GpuNotice.tsx`).
+  * **Ägaren har inte rapporterat** hur v0.19 fungerar på laptopen. Fråga efter bildfrekvens på Ultra och vilket
+    grafikkort inställningarna visar.
+* **CMO123:s dynamikdata är ägarens egna beräkningar.** De är granskade två gånger men inte verifierade för just
+  denna bil. Se `docs/FORDON_CMO123.md`, avsnittet om dynamikdata, och profilrevision 3 i
+  `src/vehicles/profiles/CMO123.ts`.
+  * Hjälpbromsen är **VEB+**, enligt ägaren.
+  * Effekten 327 kW vid 2 100 varv och 357 kW vid 2 300 varv är **härledd** ur ägarens farter: 66 och 72 km/h i 8 %
+    nedförsbacke med 25 t. Grundvärdet är 2 100 varv, eftersom det är det försiktiga valet.
+  * Den externa tippgränsen är 0,46 g (spann 0,34–0,57) med stödaxeln nere och 0,41 g (spann 0,34–0,54) med den
+    lyft. Med stödaxeln lyft lyfter första hjulet vid 0,40 g och krängningen blir 10,7°. Lastfallet bakom
+    beräkningen är okänt, så värdet används som tak: kurvgränserna räknar med det lägsta av det och appens stela
+    gräns.
+  * **Avgörs först av registreringsbevis del 1 eller Volvos utrustningslista för chassinumret:**
+    * motorvarianten. Volvo har också G13 VGT, som har en annan motorbroms.
+    * växellådan. Att bilen är registrerad för 65 t tågvikt tyder på ATO2612.
+    * släpets vikt, som saknas helt.
+* **Uppdragens förutsättningar är spelpremisser**, inte uppgifter om bilen, och står uttryckligen i följesedeln:
+  * *Säkrad last* antar att skåpet är EN 12642 kod L, att banden har STF 500 daN och att friktionen är μ 0,2.
+  * *Vinterbacken* antar packad snö.
+* Ägaren har nämnt "fem frågor" från en annan källa som aldrig visades här. Fråga om de fortfarande är aktuella.
+* En tidigare PR (#1, bromsljus och bromsstart vid axelvågen) är granskad och sammanslagen.
+
+## Antaganden och kända förenklingar
+
+Alla är märkta i koden:
+
+* **Vägbanans friktion** är uppskattad: 0,8 torr asfalt, 0,5 våt, 0,25 packad snö och 0,1 is.
+* **Reaktionstiden** är 1,0 s och uppskattad.
+* **Bromsningen** räknas med ideala bromsar, μ·g med ABS. Bromsfördelningen per axel är okänd för CMO123.
+* **Tippgränsen** i appen gäller en stel bil och är därför en övre gräns. En lastberoende tippgräns med krängning
+  finns i koden, men krängstyvheten och krängaxelns höjd saknas.
+* **Provkörningen** (`src/physics/drive.ts`):
+  * Den använder en kinematisk cykelmodell, med sladd när sidoaccelerationen når μ·g.
+  * Största hjulvinkeln är antagen till 40° och luftmotståndet till C_d 0,6.
+  * Krängningen är illustrativ, 6 °/g om profilen saknar egen krängvinkel.
+* **Boggins fördelning** under last är ett antagande för CMO123 (75/25 tom, 60,5/39,5 vid 19 t).
+
+## Förslag på nästa steg
+
+1. **Speglingar i våt asfalt och is.** Bästa vägen är en planspegel (three.js `Reflector`) på nivån Ultra. Se upp
+   med GTAO-passet i `EffectComposer`: spegeln får inte renderas igen i normalpasset.
+2. **Lastberoende tippgräns.** Ägaren behöver då ta fram krängvinkel per g, krängaxelns höjd och lastfallet från den
+   externa beräkningen. Fälten och formeln (`rolloverWithRoll`) finns redan.
+3. **Släpvagn och fordonståg.** Tågvikten 65 t är registrerad. Det kräver kombinationskontroller, 4 kap. 13 §, som
+   inte är implementerade.
+4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
+5. **Fler fordon** med verifierade profiler.
+
+## Var saker finns
+
+| Område | Filer |
+| --- | --- |
+| Axeltryck och jämvikt | `src/physics/solver.ts`, `src/analysis.ts` |
+| Svenska viktregler | `src/regulations/` (`se-data.ts`, `evaluate.ts`) |
+| Lastsäkring och surrning | `src/physics/securing.ts`, `src/physics/lashing.ts` |
+| Väglag, backe, kurva, motorbroms, bromsfördelning | `src/physics/road.ts` |
+| Tippgräns, inbromsning, kombinerade hjullaster | `src/physics/stability.ts` |
+| Provkörning | `src/physics/drive.ts`, där scenen ligger i `Scene3D.tsx` under "Provkörning" |
+| Uppdrag, poäng, instruktör | `src/game/missions.ts` |
+| Vägning och överlastavgift | `src/game/weighing.ts` |
+| Fordonsprofiler och migrering | `src/vehicles/` |
+| Gränssnitt | `src/ui/App.tsx`, `src/ui/components/` |
