@@ -194,3 +194,58 @@ export function curveLimit(radius: number, p: { roadMu: number; rolloverAy: numb
   }
   return { radius, skid_kmh, rollover_kmh, cargo_kmh, limit_kmh, limitedBy };
 }
+
+/**
+ * Fart som motorbromsen (och retardern) kan hålla i en nedförsbacke utan färdbroms: P = F·v med
+ * F = m·g·(sin θ − C_rr·cos θ). Luftmotståndet räknas inte – det hjälper till, så värdet är en NEDRE gräns.
+ * Infinity om rullmotståndet ensamt håller emot. null om effekten är okänd.
+ */
+export function downhillHoldSpeed(mass_kg: number, retard_kW: number | null, slopePct: number, crr: number = DRIVE_DEFAULTS.crr): number | null {
+  if (retard_kW === null || !(retard_kW > 0) || !(mass_kg > 0)) return null;
+  const th = Math.atan(slopePct / 100);
+  const F = mass_kg * G * (Math.sin(th) - crr * Math.cos(th));
+  if (F <= 1e-9) return Infinity;
+  return ((retard_kW * 1000) / F) * 3.6;
+}
+
+export interface BrakeLimit {
+  /** Största retardation utan att något hjul låser (utan ABS) [m/s²] */
+  decel: number;
+  /** Axeln som låser först */
+  axle: string;
+}
+
+/**
+ * Bromsning med fast bromskraftsfördelning s_i: axel i låser när s_i·m·a > μ·g·N_i(a), där N_i(a) är axellasten [kg]
+ * med lastöverföringen ur fysikmotorn (inte linjär i a för boggin, därför bisektion). Ger största a och axeln som låser först.
+ * null om fördelningen är okänd. Utan ABS-reglering – ABS/EBS håller hjulen vid gränsen men kan inte ge mer än μ·g.
+ */
+export function brakeLimit(v: VehicleProfile, items: CargoItem[], o: Opts, mu: number, shares: Record<string, number> | null): BrakeLimit | null {
+  if (!shares || !(mu > 0)) return null;
+  const base = analyze(v, items, { ...o, samples: 0, shareBands: false });
+  if (!base.ok) return null;
+  const m = base.gross.nominal;
+  // Marginal per axel vid retardationen a: μ·g·N_i(a) − s_i·m·a (N_i ur fysikmotorn, inte linjär för boggin)
+  const margins = (a: number): { id: string; r: number }[] | null => {
+    const an = analyze(v, items, { ...o, samples: 0, shareBands: false, quasiStatic: { gradeRad: 0, ax: -a, ay: 0 } });
+    if (!an.ok) return null;
+    return an.axles.filter((x) => !x.lifted && (shares[x.id] ?? 0) > 0).map((x) => ({ id: x.id, r: mu * G * x.load - (shares[x.id] ?? 0) * m * a }));
+  };
+  const worst = (a: number) => {
+    const ms = margins(a);
+    return ms && ms.length ? ms.reduce((p, q) => (q.r < p.r ? q : p)) : null;
+  };
+  // Summan av andelarna är 1, så någon axel låser senast vid a = μ·g
+  let lo = 0;
+  let hi = mu * G * 1.0001;
+  const top = worst(hi);
+  if (!top) return null;
+  if (top.r >= 0) return { decel: hi, axle: top.id };
+  for (let k = 0; k < 40; k++) {
+    const mid = (lo + hi) / 2;
+    const w = worst(mid);
+    if (w && w.r >= 0) lo = mid;
+    else hi = mid;
+  }
+  return { decel: lo, axle: worst(hi)?.id ?? top.id };
+}

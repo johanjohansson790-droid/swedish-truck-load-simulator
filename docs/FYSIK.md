@@ -288,3 +288,17 @@ m = 2·n·F_R·(μ·f_μ·sin α + cos α·cos β) / (g·(c_x − μ·f_μ))
 Här är F_R = LC och f_μ = 0,75. Geometrin är antagen: grimman ligger an mot radens framsida på halva höjden och fästs
 i golvkanten vid sidoväggarna, en radlängd bakåt. Då blir α = atan((h/2)/√(L² + s²)) och β = atan(s/L), där s är
 sidoglipan.
+
+## Fordonsdata för dynamiken (v0.16)
+
+Uppgifterna finns inte i registret. Profilen har fältet `dynamics` (krängvinkel per g, krängaxelns höjd och
+bromsfördelning) och `powertrain.engineBrake_kW`. Saknas en uppgift blir resultatet null, och appen visar "kan inte
+fastställas".
+
+* **Motorbroms:** `downhillHoldSpeed`, v = P / (m·g·(sin θ − C_rr·cos θ)). Luftmotståndet ingår inte, så det är en
+  nedre gräns.
+* **Krängning:** `rolloverWithRoll`. Tyngdpunkten flyttas (h − h_r)·φ utåt, där φ = R_φ·a_y/g.
+  Momentjämvikt kring det yttre hjulet ger a_y/g = (T/2) / (h + (h − h_r)·R_φ). Hela massan antas kränga, vilket är
+  försiktigt.
+* **Bromsfördelning:** `brakeLimit`. Axel i låser när s_i·m·a > μ·g·N_i(a). N_i(a) räknas ur fysikmotorn och är inte
+  linjär för boggin med lastberoende fördelning, så gränsen söks med bisektion. Resultatet gäller utan ABS/EBS.

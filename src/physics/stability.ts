@@ -98,3 +98,17 @@ export function combinedWheelLoads(v: VehicleProfile, items: CargoItem[], o: Opt
   const min = wheels.length ? wheels.reduce((m, w) => (w.kg < m.kg ? w : m)) : null;
   return { analysis, wheels, min };
 }
+
+/**
+ * Tippgräns med krängning (kvasistatiskt): karossen kränger φ = R_φ·a_y/g kring en krängaxel på höjden h_r, så
+ * tyngdpunkten flyttas utåt (h − h_r)·φ. Momentjämvikt kring yttre hjulet ger
+ *     a_y/g = (T/2) / (h + (h − h_r)·R_φ)    [R_φ i rad per g]
+ * Med den stela gränsen a_s = g·T/(2h) blir a_y = a_s · h / (h + (h − h_r)·R_φ).
+ * Hela massan antas kränga (oavfjädrade delar ignoreras – ger en något lägre, försiktig gräns).
+ */
+export function rolloverWithRoll(rigid: number | null, cogHeight_m: number | null, rollRate_degPerG: number | null, rollAxisHeight_m: number | null): number | null {
+  if (rigid === null || cogHeight_m === null || rollRate_degPerG === null || rollAxisHeight_m === null) return null;
+  const h = cogHeight_m;
+  const R = (rollRate_degPerG * Math.PI) / 180;
+  return (rigid * h) / (h + Math.max(0, h - rollAxisHeight_m) * R);
+}

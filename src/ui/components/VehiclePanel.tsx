@@ -121,6 +121,61 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
             </>
           )}
         </dl>
+        <h3>Dynamikdata</h3>
+        <div className="small muted">
+          Uppgifterna finns inte i registret. Ange dem från tillverkarens datablad eller en mätning – fysiken använder dem direkt, och
+          tills de finns visas "kan inte fastställas".
+        </div>
+        <div className="dyn-grid">
+          <label className="field">
+            <span>Motorbroms + retarder (kW)</span>
+            {numIn(vehicle.powertrain?.engineBrake_kW ?? null, (v) =>
+              patch((p) => {
+                p.powertrain = { ...(p.powertrain ?? { engine: null, power_kW: null, torque_Nm: null, gearbox: null, rearAxle: null, rearAxleRatio: null, fuelTank_l: null, adBlueTank_l: null }), engineBrake_kW: v };
+              }, 'powertrain.engineBrake_kW'),
+            true)}
+          </label>
+          <label className="field">
+            <span>Krängvinkel (°/g)</span>
+            {numIn(vehicle.dynamics?.rollRate_degPerG ?? null, (v) =>
+              patch((p) => {
+                p.dynamics = { rollRate_degPerG: v, rollAxisHeight_mm: p.dynamics?.rollAxisHeight_mm ?? null, brakeShares: p.dynamics?.brakeShares ?? null };
+              }, 'dynamics.rollRate_degPerG'),
+            true)}
+          </label>
+          <label className="field">
+            <span>Krängaxelns höjd (mm)</span>
+            {numIn(vehicle.dynamics?.rollAxisHeight_mm ?? null, (v) =>
+              patch((p) => {
+                p.dynamics = { rollRate_degPerG: p.dynamics?.rollRate_degPerG ?? null, rollAxisHeight_mm: v, brakeShares: p.dynamics?.brakeShares ?? null };
+              }, 'dynamics.rollAxisHeight_mm'),
+            true)}
+          </label>
+          <label className="field">
+            <span>Bromsfördelning % ({vehicle.axles.map((a) => a.id).join('/')})</span>
+            <input
+              type="text"
+              key={JSON.stringify(vehicle.dynamics?.brakeShares ?? null)}
+              placeholder="okänd, t.ex. 40/35/25"
+              defaultValue={vehicle.dynamics?.brakeShares ? vehicle.axles.map((a) => Math.round((vehicle.dynamics!.brakeShares![a.id] ?? 0) * 1000) / 10).join('/') : ''}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+              onBlur={(e) => {
+                const t = e.target.value.trim();
+                const parts = t ? t.split('/').map((x) => parseFloat(x.replace(',', '.'))) : [];
+                if (t && (parts.length !== vehicle.axles.length || parts.some((x) => !Number.isFinite(x)))) {
+                  setErrors([`Ange en andel per axel (${vehicle.axles.length} st), till exempel 40/35/25.`]);
+                  return;
+                }
+                const shares = t ? Object.fromEntries(vehicle.axles.map((a, k) => [a.id, parts[k]! / 100])) : null;
+                patch((p) => {
+                  p.dynamics = { rollRate_degPerG: p.dynamics?.rollRate_degPerG ?? null, rollAxisHeight_mm: p.dynamics?.rollAxisHeight_mm ?? null, brakeShares: shares };
+                }, 'dynamics.brakeShares');
+              }}
+            />
+          </label>
+        </div>
         <h3>Axlar</h3>
         <div className="table-scroll">
           <table className="checks">

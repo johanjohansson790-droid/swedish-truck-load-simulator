@@ -1,5 +1,33 @@
 # Versionshistorik
 
+## 0.16.0 – 2026-11-29
+
+Fysiken kan nu ta emot de fordonsdata som saknas för CMO123. Fram till dess visas "kan inte fastställas".
+
+**Ny sektion Dynamikdata** (Verktyg → Fordon)
+
+Uppgifterna anges från datablad eller mätning och märks "preliminär – manuellt inmatat":
+
+* motorbroms + retarder (kW)
+* krängvinkel per g (°/g)
+* krängaxelns höjd (mm)
+* bromsfördelning per axel (%, t.ex. 40/35/25)
+
+Valideringen kräver att bromsfördelningen summerar till 100 %, att krängvinkeln ligger mellan 0 och 30 °/g och att
+krängaxelns höjd ligger mellan 0 och 3 000 mm.
+
+**Dynamikfliken, Fordonsdata**
+
+* **Motorbroms i nedförsbacke:** den fart motorbromsen kan hålla i 4, 6, 8 och 10 % nedförsbacke.
+  v = P / (m·g·(sin θ − C_rr·cos θ)). Luftmotståndet räknas inte, så värdet är en nedre gräns.
+* **Tippgräns med krängning:** a_y/g = (T/2) / (h + (h − h_r)·R_φ). Den visas bredvid den stela gränsen.
+* **Bromsning utan ABS med fast bromsfördelning:** visar den största retardationen innan första axeln låser, och
+  vilken axel det blir. Axellasterna tas ur fysikmotorn. Boggins fördelning beror på lasten, så de är inte linjära i
+  retardationen, och gränsen söks därför med bisektion. Tester visar att en fördelning efter de dynamiska
+  axellasterna ger hela μ·g.
+
+**Tester:** 770 (+7).
+
 ## 0.15.0 – 2026-11-29
 
 Djupare fysik.

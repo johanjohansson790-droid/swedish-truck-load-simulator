@@ -79,5 +79,16 @@ export function validateProfile(v: VehicleProfile): string[] {
   if (!(cs.length_mm > 0 && cs.width_mm > 0)) e.push('Lastutrymmets längd och bredd måste vara > 0.');
   // Obs: summan av axeltomvikter (modellens tomvikt) får avvika från registrets tjänstevikt –
   // t.ex. vid uppmätt tomvikt med annan bränslenivå. Avvikelsen visas i gränssnittet.
+  const d = v.dynamics;
+  if (d) {
+    if (d.rollRate_degPerG !== null && !(d.rollRate_degPerG >= 0 && d.rollRate_degPerG < 30)) e.push('Krängvinkel per g ska vara 0–30 °/g.');
+    if (d.rollAxisHeight_mm !== null && !(d.rollAxisHeight_mm >= 0 && d.rollAxisHeight_mm < 3000)) e.push('Krängaxelns höjd ska vara 0–3 000 mm.');
+    if (d.brakeShares) {
+      const vals = Object.entries(d.brakeShares);
+      if (vals.some(([id, x]) => !ids.has(id) || !(x >= 0 && x <= 1))) e.push('Bromsfördelningen ska ha andelar 0–100 % för befintliga axlar.');
+      const sum = vals.reduce((a, [, x]) => a + x, 0);
+      if (Math.abs(sum - 1) > 0.005) e.push(`Bromsfördelningen ska summera till 100 % (nu ${(sum * 100).toFixed(1).replace('.', ',')} %).`);
+    }
+  }
   return e;
 }

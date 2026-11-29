@@ -106,6 +106,19 @@ export interface PowertrainProfile {
   adBlueTank_l: number | null;
 }
 
+/**
+ * Uppgifter för fordonsdynamiken. Ingen av dem finns i registret; de ska komma från tillverkarens datablad, mätning
+ * eller provning och märks med ursprung i provenance.
+ */
+export interface DynamicsProfile {
+  /** Krängvinkel per g sidoacceleration [°/g] (krängstyvhet), null = okänt */
+  rollRate_degPerG: number | null;
+  /** Krängaxelns höjd över mark [mm], null = okänt */
+  rollAxisHeight_mm: number | null;
+  /** Bromskraftens fördelning per axel (andel 0–1, summa 1), null = okänt */
+  brakeShares: Record<string, number> | null;
+}
+
 export interface CargoSpaceProfile {
   /** Avstånd från första axeln till lastutrymmets framvägg (framstam) [mm]. Negativt = framför axeln */
   front_mm: number;
@@ -152,6 +165,8 @@ export interface VehicleProfile {
   /** Fordonets yttermått [mm] */
   dimensions?: { length_mm: number | null; width_mm: number | null; height_mm: number | null } | null;
   powertrain?: PowertrainProfile | null;
+  /** Dynamikdata som fysiken använder när de är kända (annars "kan inte fastställas") */
+  dynamics?: DynamicsProfile | null;
   axles: VehicleAxleProfile[];
   /** Exakt två grupper (främre, bakre) för 'groups'-modellen */
   groups: [AxleGroupProfile, AxleGroupProfile];

@@ -376,6 +376,7 @@ export function DynamicsPanel({
   onSlope,
   curveBraking,
   combined,
+  vehicleDyn,
 }: {
   analysis: Analysis;
   rollover: Rollover | null;
@@ -389,6 +390,14 @@ export function DynamicsPanel({
   onSlope: (v: number) => void;
   curveBraking: { speed: number; radius: number; r: { ay: number; ax: number; share: number } | null }[];
   combined: { decel: number; ay: number; wheels: WheelLoad[]; min: WheelLoad | null } | null;
+  vehicleDyn: {
+    retard_kW: number | null;
+    hold: { slopePct: number; kmh: number | null }[];
+    rollRigid: number | null;
+    rollWith: number | null;
+    brake: { decel: number; axle: string } | null;
+    roadMu: number;
+  };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
 }) {
   const g = (a: number | null) => (a === null ? '–' : `${nf(a, 1)} m/s² (${nf(a / G, 2)} g)`);
@@ -488,6 +497,37 @@ export function DynamicsPanel({
       <div className="small muted">
         Reaktionstid {nf(ROAD_DEFAULTS.reaction_s, 1)} s (uppskattad). Retardation g·(μ·cos θ ∓ sin θ) med ideala bromsar – verklig sträcka är
         längre. I nedförsbacke där sin θ ≥ μ·cos θ kan bilen inte stanna på greppet.
+      </div>
+
+      <h3>Fordonsdata</h3>
+      <table className="checks phys-table">
+        <tbody>
+          <tr>
+            <td>Motorbroms håller i nedförsbacke</td>
+            <td className="r num">
+              {vehicleDyn.retard_kW === null
+                ? 'kan inte fastställas'
+                : vehicleDyn.hold.map((h) => `${h.slopePct} %: ${h.kmh === null ? '?' : h.kmh === Infinity ? '–' : `${int(h.kmh)} km/h`}`).join(' · ')}
+            </td>
+          </tr>
+          <tr>
+            <td>Tippgräns med krängning</td>
+            <td className="r num">{vehicleDyn.rollWith === null ? 'kan inte fastställas' : `${nf(vehicleDyn.rollWith / G, 2)} g (stel: ${nf((vehicleDyn.rollRigid ?? 0) / G, 2)} g)`}</td>
+          </tr>
+          <tr>
+            <td>Bromsning utan ABS, μ {nf(vehicleDyn.roadMu)}</td>
+            <td className="r num">
+              {vehicleDyn.brake === null
+                ? 'kan inte fastställas'
+                : `${nf(Math.min(vehicleDyn.brake.decel, 99) / G, 2)} g innan ${vehicleDyn.brake.axle} låser`}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="small muted">
+        Ange motorbroms, krängvinkel, krängaxelns höjd och bromsfördelning under Fordon (Verktyg → Fordon) från datablad eller mätning.
+        Motorbromsen: P = m·g·(sin θ − C_rr·cos θ)·v utan luftmotstånd (en nedre gräns). Krängning: a_y/g = (T/2)/(h + (h − h_r)·R_φ). Bromsning: axel i
+        låser när s_i·m·a &gt; μ·g·N_i(a).
       </div>
 
       <h3>Inbromsning i kurva (friktionscirkeln)</h3>

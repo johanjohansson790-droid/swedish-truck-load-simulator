@@ -36,15 +36,15 @@ import { MenuButton, type MenuItem } from './components/MenuButton';
 import { DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
 import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
 import { lashedIds, lashingPlan } from '../physics/lashing';
-import { brakingInCurve, cargoLateralLimit, curveLimit, ROAD, stoppingDistance, tractionComparison, type RoadSurface } from '../physics/road';
-import { brakingLoads, combinedWheelLoads, rolloverThreshold } from '../physics/stability';
+import { brakeLimit, brakingInCurve, cargoLateralLimit, downhillHoldSpeed, curveLimit, ROAD, stoppingDistance, tractionComparison, type RoadSurface } from '../physics/road';
+import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.15.0';
+const VERSION = '0.16.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -326,6 +326,21 @@ export function App() {
   const cargoAy = useMemo(() => cargoLateralLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
+  // Fordonsdata för dynamiken (null tills användaren anger dem under Fordon)
+  const vehicleDyn = useMemo(() => {
+    const dyn = vehicle.dynamics ?? null;
+    const gross = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 }).gross.nominal;
+    const retard = vehicle.powertrain?.engineBrake_kW ?? null;
+    const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
+    return {
+      retard_kW: retard,
+      hold: [4, 6, 8, 10].map((slopePct) => ({ slopePct, kmh: downhillHoldSpeed(gross, retard, slopePct) })),
+      rollRigid: rigid,
+      rollWith: rolloverWithRoll(rigid, rollover.cogHeight, dyn?.rollRate_degPerG ?? null, dyn?.rollAxisHeight_mm != null ? dyn.rollAxisHeight_mm / 1000 : null),
+      brake: brakeLimit(vehicle, deferredItems, heavyOpts, roadMu, dyn?.brakeShares ?? null),
+      roadMu,
+    };
+  }, [vehicle, deferredItems, heavyOpts, rollover, roadMu]);
   const curves = useMemo(() => {
     const roll = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
     return [25, 50, 100, 200].map((R) => curveLimit(R, { roadMu, rolloverAy: roll, cargoAy: cargoAy?.ay ?? null }));
@@ -940,6 +955,7 @@ export function App() {
                       onSlope={setSlope}
                       curveBraking={curveBraking}
                       combined={combined}
+                      vehicleDyn={vehicleDyn}
                       cargoAy={cargoAy}
                     />
                   </div>
