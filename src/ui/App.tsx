@@ -48,7 +48,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.20.0';
+const VERSION = '0.21.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -413,6 +413,10 @@ export function App() {
     const a = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 });
     const driven = new Set(vehicle.axles.filter((x) => x.driven).map((x) => x.id));
     const driveLoad = a.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
+    // Samma kvasistatiska fall som kF/kR vid körningen till vågen: axellast vid 1 m/s² framåt minus stillastående.
+    const acc = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
+    const driveLoadAcc = acc.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
+    const driveLoadPerAx = acc.ok ? driveLoadAcc - driveLoad : 0;
     const wheelbase = (a.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
     const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
     const rolloverAy = rigid === null ? null : rollEst ? Math.min(rigid, rollEst.chosen * G) : rigid;
@@ -425,6 +429,7 @@ export function App() {
         mass_kg: a.gross.nominal,
         power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW,
         driveLoad_kg: driveLoad,
+        driveLoadPerAx,
         wheelbase,
         mu: roadMu,
         // Frontarea ur registrets bredd × höjd (annars antagen 2,55 × 4,0 m)

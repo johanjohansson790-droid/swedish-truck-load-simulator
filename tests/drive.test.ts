@@ -120,3 +120,38 @@ describe('Friktionscirkel och hjälpbroms (v0.20)', () => {
     expect(-ice.out.ax).toBeCloseTo(0.577, 2);
   });
 });
+
+describe('Dynamisk lastöverföring (v0.21)', () => {
+  it('dynamisk lastöverföring ökar drivgreppet vid acceleration och minskar det vid hjälpbroms', () => {
+    const base = {
+      mass_kg: 20000,
+      power_kW: 600,
+      driveLoad_kg: 10000,
+      driveLoadPerAx: 400,
+      wheelbase: 5,
+      mu: 0.5,
+      frontArea: 10,
+      engineBrake_kW: 327,
+      rolloverAy: null,
+      wheelLiftAy: null,
+      cargoAy: null,
+      cargoAx: null,
+    };
+    // Start från stillastående: rullmotstånd = 0.007 * 20000 * 9.80665 = 1372.931 N
+    // c = 0.5 * 400 * 9.80665 / 20000 = 0.0980665
+    // F_max = (49033.25 - 0.0980665 * 1372.931) / (1 - 0.0980665) ≈ 54215.3 N => a_x ≈ 2.642 m/s²
+    // (Utan lastöverföring: (49033.25 - 1372.931) / 20000 ≈ 2.383 m/s²)
+    const s0 = { x: 0, z: 0, heading: 0, v: 0, steer: 0 };
+    const accStatic = stepDrive(s0, { throttle: 1, brake: 0, steer: 0, reverse: false }, { ...base, driveLoadPerAx: 0 }, 0.005);
+    const accDyn = stepDrive(s0, { throttle: 1, brake: 0, steer: 0, reverse: false }, base, 0.005);
+    expect(accStatic.out.ax).toBeCloseTo(2.383, 2);
+    expect(accDyn.out.ax).toBeCloseTo(2.642, 2);
+
+    // Hjälpbroms på is (mu = 0.1, v = 10 m/s): lastöverföring framåt avlastar drivaxeln => lägre retardation än statiskt
+    const iceBase = { ...base, mu: 0.1 };
+    const s10 = { x: 0, z: 0, heading: 0, v: 10, steer: 0 };
+    const retStatic = stepDrive(s10, { throttle: 0, brake: 0, steer: 0, reverse: false, retarder: true }, { ...iceBase, driveLoadPerAx: 0 }, 0.005);
+    const retDyn = stepDrive(s10, { throttle: 0, brake: 0, steer: 0, reverse: false, retarder: true }, iceBase, 0.005);
+    expect(-retDyn.out.ax).toBeLessThan(-retStatic.out.ax);
+  });
+});

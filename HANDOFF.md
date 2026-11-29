@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.20.0, 2026-11-29)
+# Överlämning – Lastsimulator (v0.21.0, 2026-11-29)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -21,7 +21,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts` |
-| Tester | Vitest: `npm test`, 789 tester, alla gröna i v0.20.0 |
+| Tester | Vitest: `npm test`, 790 tester, alla gröna i v0.21.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
 
@@ -101,6 +101,8 @@ Alla är märkta i koden:
   finns i koden, men krängstyvheten och krängaxelns höjd saknas.
 * **Provkörningen** (`src/physics/drive.ts`):
   * Den använder en kinematisk cykelmodell, med sladd när sidoaccelerationen når μ·g.
+  * Drivaxelns grepp räknas med lastöverföring k·a_x från fysikmotorn (positiv k ökar greppet vid acceleration framåt).
+    Vid backning används den statiska lasten.
   * Största hjulvinkeln är antagen till 40° och luftmotståndet till C_d 0,6.
   * Krängningen är illustrativ, 6 °/g om profilen saknar egen krängvinkel.
 * **Boggins fördelning** under last är ett antagande för CMO123 (75/25 tom, 60,5/39,5 vid 19 t).

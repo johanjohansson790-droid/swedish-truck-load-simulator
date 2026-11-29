@@ -1,5 +1,33 @@
 # Versionshistorik
 
+## 0.21.0 – 2026-11-29
+
+Fysik och grafik i provkörningen, enligt uppdraget till efterträdaren.
+
+**Fysik** (`src/physics/drive.ts`)
+
+* **Dynamisk lastöverföring på drivaxeln.** Drivaxelns last är N₀ + k·a_x, där k (`driveLoadPerAx`) kommer ur
+  fysikmotorn: drivaxellasten vid 1 m/s² framåt minus den stillastående. Greppgränsen löses analytiskt, så att
+  kraften och accelerationen hör ihop.
+  * Vid acceleration framåt ökar lasten på drivaxeln och därmed greppet. Om k·μ·g/m är 0,9 eller mer används den
+    statiska gränsen, eftersom den analytiska lösningen då inte är stabil.
+  * Vid backning används den statiska gränsen. Lastöverföringen räknas inte till bilens fördel.
+  * Hjälpbromsen (VEB+) taktas av samma grepp, men inbromsningen avlastar drivaxeln, så gränsen blir lägre än den
+    statiska.
+
+**Grafik** (`src/ui/three/Scene3D.tsx`)
+
+* **Medstyrande stödaxel.** Axlar bakom framaxeln med `steered` följer Ackermann under provkörningen:
+  δ_stöd = −arctan(((x − L) / L) · tan δ). En axel bakom girningscentrum styr åt motsatt håll.
+* **Däckspår vid sladd.** När bilen glider och har rört sig minst 0,35 m sedan förra märket ritas två spår vid
+  drivaxelns hjul. Märkena är mörkgrå (#141619, opacitet 0,45) och på snö ljusare (#8c96a2, opacitet 0,55). Högst
+  240 märken; de äldsta tas bort.
+* **Bromsljus** på hög och ultra. En röd punktljuskälla bakom baklyktorna tänds när baklyktan lyser starkt:
+  intensitet 1,2 på dagen och 4,5 på kvällen och natten.
+
+**Tester:** 790 (+1), handräknat. Start från stillastående, μ 0,5, drivlast 10 t, k = 400 kg/(m/s²): 2,383 m/s² utan
+lastöverföring och 2,642 m/s² med. Hjälpbroms på is (μ 0,1, 10 m/s) ger lägre retardation när drivaxeln avlastas.
+
 ## 0.20.0 – 2026-11-29
 
 Grafik- och fysikförbättringar enligt uppdragsbeskrivningen till efterträdaren. Ägaren bad om att de genomförs.

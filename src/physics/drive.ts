@@ -3,9 +3,13 @@
  *
  * Längsled (samma modell som körningen till vågen, src/physics/longitudinal.ts):
  *   drivkraft  min(η·P / v, μ·N_driv·g)·gaspådrag
+ *   N_driv     N_statisk + k·a_x, där k = driveLoadPerAx [kg per m/s²]. Gränsen löses analytiskt så att
+ *              greppet och accelerationen hör ihop. Saknas k används den statiska lasten. Vid backning
+ *              används den statiska gränsen (försiktigt: lastöverföringen räknas inte till bilens fördel).
  *   motstånd   C_rr·m·g + ½·ρ·C_d·A·v²
  *   broms      ≤ μ·g (ABS antas hålla hjulen vid friktionsgränsen), i kurva högst √((μ·g)² − a_y²) (friktionscirkeln)
- *   hjälpbroms min(P_hjälpbroms / v, μ·N_driv·g) – verkar bara via drivaxeln
+ *   hjälpbroms min(P_hjälpbroms / v, μ·N_driv·g) – verkar bara via drivaxeln. Inbromsning avlastar drivaxeln,
+ *              så den gränsen räknas med a_x från motstånd, färdbroms och hjälpbroms tillsammans.
  * Sidled (kinematisk cykelmodell, rimlig vid låga sidoaccelerationer):
  *   girhastighet r = v·tan δ / L, sidoacceleration a_y = v·r
  *   Om a_y skulle överstiga μ·g glider bilen utåt (understyrning): r begränsas till μ·g / v.
@@ -42,6 +46,8 @@ export interface DriveCarParams {
   power_kW: number;
   /** Statisk last på drivande axlar [kg] */
   driveLoad_kg: number;
+  /** Drivaxellastens förändring per m/s² längsacceleration (ur fysikmotorn, positiv = ökar vid acc. framåt) [kg/(m/s²)] */
+  driveLoadPerAx?: number;
   /** Effektivt axelavstånd (framaxel – girningscentrum) [m] */
   wheelbase: number;
   /** Friktionstal däck–väg */
@@ -113,9 +119,6 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const v = s.v;
   const speed = Math.abs(v);
   const dir = inp.reverse ? -1 : 1;
-  const traction = p.mu * p.driveLoad_kg * G;
-  const powerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
-  const drive = clamp(inp.throttle, 0, 1) * Math.min(powerForce, traction);
   const resist = q.crr * m * G + 0.5 * q.rho * q.cd * p.frontArea * v * v;
   const lim = p.mu * G;
   // Sidled vid nuvarande fart: kurvan tar a_y av greppet (högst μ·g, annars sladd)
@@ -131,9 +134,22 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const brakeIn = clamp(inp.brake, 0, 1);
   const brakeF = brakeIn * lim * m;
   if (brakeIn > 0 && speed > 0.1 && brakeIn * lim > availBrakeA + 1e-6) skidding = true;
-  // Hjälpbroms: P/v, men bara så mycket drivaxelns grepp tål
+  // Dynamisk drivaxellast: N = N₀ + k·a_x. Vid gaspådrag framåt löses a_x = (F − motstånd)/m
+  // tillsammans med F = μ·N·g. Vid backning behålls den statiska gränsen. Hjälpbromsen löses med
+  // a_x = −(motstånd + färdbroms + F)/m, eftersom inbromsning avlastar en axel som lastas vid acceleration.
+  const kDrive = p.driveLoadPerAx ?? 0;
+  const staticTraction = p.mu * p.driveLoad_kg * G;
+  const cAcc = (p.mu * kDrive * G) / m;
+  const tractionDrive =
+    dir === 1 ? (cAcc < 0.9 ? Math.max(0, (staticTraction - cAcc * resist) / (1 - cAcc)) : staticTraction) : staticTraction;
+  const cBrk = (p.mu * kDrive * G) / m;
+  const tractionRetarder =
+    Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (staticTraction - cBrk * (resist + brakeF)) / (1 + cBrk)) : staticTraction;
+  const powerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
+  const drive = clamp(inp.throttle, 0, 1) * Math.min(powerForce, tractionDrive);
+  // Hjälpbroms: P/v, men bara så mycket drivaxelns grepp tål med lastöverföringen inräknad
   const ebk = p.engineBrake_kW ?? null;
-  const retarderF = inp.retarder && ebk !== null && ebk > 0 && v > 0.5 ? Math.min((ebk * 1000) / Math.max(speed, 1), traction) : 0;
+  const retarderF = inp.retarder && ebk !== null && ebk > 0 && v > 0.5 ? Math.min((ebk * 1000) / Math.max(speed, 1), tractionRetarder) : 0;
   const totalBrakeF = Math.min(brakeF + retarderF, availBrakeA * m);
   // Krafter längs färdriktningen: drivkraft åt vald växel, motstånd och broms mot rörelsen
   let nv: number;

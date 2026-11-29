@@ -539,6 +539,14 @@ export default function Scene3D(props: Scene3DProps) {
       truck.body.add(l, l.target);
       return l;
     });
+    // Bromsljus på hög och ultra: röd punktljuskälla precis bakom baklyktorna. Intensiteten följer baklyktans
+    // emissive (stark vid inbromsning) och är svagare i dagsljus.
+    const brakeLight = hq ? new THREE.PointLight(0xff2020, 0, 12, 1.8) : null;
+    if (brakeLight) {
+      brakeLight.position.set(rearEnd + 0.1, 0.72, 0);
+      truck.body.add(brakeLight);
+    }
+    let todNow: TimeOfDay = props.timeOfDay ?? 'day';
     // Tid på dygnet: himmel, sol/måne, omgivningsljus, dimma, miljöreflektioner och belysning
     let lightDir = sunDir.clone();
     const follow = (x: number, z: number) => {
@@ -546,6 +554,7 @@ export default function Scene3D(props: Scene3DProps) {
       sun.target.position.set(x, 0, z);
     };
     const setTimeOfDay = (tod: TimeOfDay) => {
+      todNow = tod;
       const c = TOD[tod];
       su.sunPosition!.value.copy(new THREE.Vector3(...c.skyDir).normalize());
       su.turbidity!.value = c.turbidity;
@@ -607,6 +616,7 @@ export default function Scene3D(props: Scene3DProps) {
       composer.addPass(new OutputPass());
     }
     const render = () => {
+      if (brakeLight) brakeLight.intensity = truck.rearLamp.emissiveIntensity > 1 ? (todNow === 'day' ? 1.2 : 4.5) : 0;
       // Genomskärningen gäller lastningen vid kajen; under provkörning visas skåpet helt
       if (!three.current?.driving) updateCutaway(truck.panels, camera, truck.rig.position.x);
       updateCutaway(dock.panels, camera, 0);
@@ -1292,6 +1302,51 @@ export default function Scene3D(props: Scene3DProps) {
     t.controls.enabled = false;
     const a1 = t.truck.axles[0];
     if (a1) for (const sp of a1.spinners) sp.rotation.order = 'YZX';
+    // Medstyrande axlar bakom framaxeln får samma rotationsordning, så att styrning (Y) och rullning (Z) kan kombineras.
+    const axleById = new Map(propsRef.current.vehicle.axles.map((a) => [a.id, a]));
+    for (const ax of t.truck.axles) {
+      if (ax === a1) continue;
+      if (axleById.get(ax.id)?.steered !== true) continue;
+      for (const sp of ax.spinners) sp.rotation.order = 'YZX';
+    }
+    // Däckspår vid sladd: två märken per läge, högst 240 stycken i en ringbuffert.
+    const skidGroup = new THREE.Group();
+    t.scene.add(skidGroup);
+    const skidGeo = new THREE.PlaneGeometry(0.45, 0.34);
+    skidGeo.rotateX(-Math.PI / 2);
+    const onSnow = (propsRef.current.road ?? 'dry') === 'snow';
+    const skidMat = new THREE.MeshBasicMaterial({
+      color: onSnow ? 0x8c96a2 : 0x141619,
+      opacity: onSnow ? 0.55 : 0.45,
+      transparent: true,
+      depthWrite: false,
+    });
+    const skidMarks: THREE.Mesh[] = [];
+    let sinceMark = 0;
+    const placeSkid = (s: DriveState) => {
+      const lifted = propsRef.current.lifted;
+      const driveAx = t.truck.axles.find((ax) => axleById.get(ax.id)?.driven === true && !lifted.includes(ax.id));
+      if (!driveAx) return;
+      const [fx, fz] = forwardVector(s.heading);
+      const rx = s.x + L * fx;
+      const rz = s.z + L * fz;
+      const c = Math.cos(s.heading);
+      const sn = Math.sin(s.heading);
+      for (const sp of driveAx.spinners) {
+        const lx = driveAx.x;
+        const lz = sp.position.z;
+        const mark = new THREE.Mesh(skidGeo, skidMat);
+        mark.position.set(rx + lx * c + lz * sn, 0.005, rz - lx * sn + lz * c);
+        mark.rotation.y = s.heading;
+        mark.raycast = () => undefined;
+        skidGroup.add(mark);
+        skidMarks.push(mark);
+      }
+      while (skidMarks.length > 240) {
+        const old = skidMarks.shift();
+        if (old) skidGroup.remove(old);
+      }
+    };
     sfx.air();
     sfx.engine();
     const fire = (e: Parameters<NonNullable<Scene3DProps['onDriveEvent']>>[0]) => {
@@ -1366,9 +1421,15 @@ export default function Scene3D(props: Scene3DProps) {
           fire('collision');
           break;
         }
+        const stepDs = Math.abs((st.v + r.state.v) / 2) * (dt / n);
         travelled += ((st.v + r.state.v) / 2) * (dt / n);
+        sinceMark += stepDs;
         st = r.state;
         out = r.out;
+        if (out.skidding && sinceMark >= 0.35) {
+          placeSkid(st);
+          sinceMark %= 0.35;
+        } else if (sinceMark > 0.35) sinceMark = 0.35;
         if (out.tipped && !tipped) {
           tipped = true;
           st = { ...st, v: 0 };
@@ -1387,6 +1448,11 @@ export default function Scene3D(props: Scene3DProps) {
         for (const sp of ax.spinners) {
           sp.rotation.z = travelled / ax.R;
           if (ax === a1) sp.rotation.y = st.steer;
+          else if (ax.x > 0 && axleById.get(ax.id)?.steered === true) {
+            // Ackermann: stödaxeln bakom girningscentrum styr åt motsatt håll, en axel framför åt samma håll.
+            const tagSteer = -Math.atan(((ax.x - L) / Math.max(L, 1)) * Math.tan(st.steer));
+            sp.rotation.y = tagSteer;
+          }
         }
       }
       // Krängning (illustrativ, td.rollDegPerG) och nigning; vid vältning lutar skåpet kraftigt
@@ -1442,6 +1508,9 @@ export default function Scene3D(props: Scene3DProps) {
       t.marker.visible = true;
       setDoors(t.truck, 1);
       t.dock.lip.rotation.z = 0;
+      t.scene.remove(skidGroup);
+      skidGeo.dispose();
+      skidMat.dispose();
       setCamera('snett');
       t.kick();
     };
