@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
 import { makePallet } from '../src/cargo/scenario';
-import { brakingLoads, rolloverThreshold } from '../src/physics/stability';
+import { brakingLoads, rolloverThreshold, torsionalRolloverThreshold } from '../src/physics/stability';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
 
 const g = 9.80665;
@@ -50,5 +50,34 @@ describe('Inbromsning', () => {
     expect(dA1 * lever).toBeCloseTo((m * 4 * 1.0) / g, -1);
     // Bruttovikten ändras inte
     expect(brake.gross.nominal).toBeCloseTo(still.gross.nominal, 6);
+  });
+});
+
+describe('2-sektions torsionsmodell för chassiram & fjädring (torsionalRolloverThreshold)', () => {
+  it('ger lägre första-hjullyftsgräns än stel kropp och mätbar ramvridning vid tung last, samt null vid okänd spårvidd', () => {
+    const items = Array.from({ length: 9 }, (_, k) => ({
+      ...makePallet('EUR', 1100, 2.4 + Math.floor(k / 3) * 1.2, 0.025 + (k % 3) * 0.8, `P${k}`),
+      height: 1.8,
+      cogHeight: 0.9,
+      id: `P${k}`,
+    }));
+    const rigid = rolloverThreshold(CMO123, items, o);
+    const torsSoft = torsionalRolloverThreshold(CMO123, items, o, 220_000);
+    const torsDefault = torsionalRolloverThreshold(CMO123, items, o);
+
+    expect(torsDefault.leftTurn!).toBeLessThan(rigid.leftTurn!);
+    expect(torsDefault.reductionPct!).toBeGreaterThan(8);
+    expect(torsDefault.twistAtLift_deg!).toBeGreaterThan(0.2);
+    // Mjukare ram vrider sig fler grader mellan framaxel och bakboggi än styvare ram
+    expect(torsSoft.twistAtLift_deg!).toBeGreaterThan(torsDefault.twistAtLift_deg!);
+
+    // Saknas spårvidd på en aktiv axel ska svaret vara null ("kan inte fastställas")
+    const noTrack = {
+      ...CMO123,
+      axles: CMO123.axles.map((a, idx) => (idx === 0 ? { ...a, trackWidth_mm: null } : a)),
+    };
+    const unk = torsionalRolloverThreshold(noTrack, items, o);
+    expect(unk.leftTurn).toBeNull();
+    expect(unk.rightTurn).toBeNull();
   });
 });

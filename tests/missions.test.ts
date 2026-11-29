@@ -469,3 +469,43 @@ describe('Uppdrag – Skåp med kärra – stödlastfällan (m14)', () => {
     expect(st.margin!).toBeGreaterThanOrEqual(0.04);
   });
 });
+
+describe('Uppdrag – Stormbron & höga skåp (m15)', () => {
+  const m = mission('m15');
+  const all = missionItems(m);
+  const tall = all.filter((i) => i.mass === 500);
+  const heavy = all.filter((i) => i.mass === 1250);
+
+  it('spelpremisser: våt asfalt, stormvind, gummimatta μ = 0,6, XL-skåp och 0 spännband', () => {
+    expect(m.road).toBe('wet');
+    expect(m.defaultWind).toBe('storm');
+    expect(m.securing).toEqual({ frictionId: 'rubber', body: 'XL', stf_daN: 500, maxStraps: 0 });
+    expect(tall).toHaveLength(6);
+    expect(heavy).toHaveLength(6);
+  });
+
+  it('tunga 1 250 kg-pallar längst fram överlastar framaxeln A1 (> 9 000 kg), och glipa framför 2,0 m elskåp kräver band p.g.a. tipprisk', () => {
+    const heavyFirst = rows([...heavy, ...tall], 0);
+    const a1HeavyFirst = analyze(CMO123, heavyFirst, { roadClass: 'BK1', lifted: [], samples: 0 }).axles[0]!.load;
+    expect(a1HeavyFirst).toBeGreaterThan(9000);
+    expect(stateOf(m, heavyFirst).passed).toBe(false);
+
+    // Lämna 0,4 m glipa framför elskåpen (u = 0,40..5,20 m): elskåpen (b_u/d = 0,6 < 0,8) kan tippa framåt → kräver band (> 0)!
+    const gapped = [...tall, ...heavy].map((it, k) => ({
+      ...it,
+      loaded: true,
+      u: 0.4 + Math.floor(k / 3) * 1.2,
+      v: 0.025 + (k % 3) * 0.8,
+    }));
+    const stGapped = stateOf(m, gapped);
+    expect(stGapped.objectives.find((o) => o.id === 'straps')!.done).toBe(false);
+    expect(stGapped.passed).toBe(false);
+  });
+
+  it('höga elskåp i två täta rader mot framstammen + tunga baspallar tätt bakom ger 0 band, lagliga axlar och centrerad TP → klarat', () => {
+    const solved = rows([...tall, ...heavy], 0);
+    const st = stateOf(m, solved);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+  });
+});

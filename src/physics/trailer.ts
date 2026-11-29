@@ -293,6 +293,10 @@ export interface TrailerStepTruckInput {
   gradePct: number;
   /** ESC/RSP påsläppt (stabiliserar även släpets boggibroms vid häftig pendling) */
   escEnabled: boolean;
+  /** Yttre aerodynamisk sidvind på släpets skåp i släpets lokala ram (+vänster, +framåt, krängmoment) */
+  windLatForce_N?: number;
+  windLongForce_N?: number;
+  windRollTorque_Nm?: number;
 }
 
 /**
@@ -377,6 +381,9 @@ export function stepTrailer(
 
     // Boggiskrubb från släpets 2 ostyrda axlar (arm = bogieSpread / 2 per axel)
     const scrubArm = axleLoad_kg * (spec.bogieSpread_m / 2);
+    const windLat = trk.windLatForce_N ?? 0;
+    const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
+    const mWindHitch = -windCpDist * windLat;
 
     const sub = 2;
     const h = dt / sub;
@@ -388,7 +395,7 @@ export function stepTrailer(
       // Släpets egen EBS/ESC-dämpning vid kraftig pendling (TSM – Trailer Stability Mitigation)
       const psiDot = rT - trk.yawRate;
       const mTsm = trk.escEnabled && Math.abs(psiDot) > 0.12 && vTLong > 7 ? clamp(-psiDot * 140_000, -180_000, 180_000) : 0;
-      rTDot = (-spec.hitchToAxle_m * fy + spec.mass_kg * spec.hitchToCog_m * aHLatT + mScrub + mTsm) / Math.max(2000, iH);
+      rTDot = (-spec.hitchToAxle_m * fy + spec.mass_kg * spec.hitchToCog_m * aHLatT + mScrub + mTsm + mWindHitch) / Math.max(2000, iH);
       rT = clamp(rT + rTDot * h, -2.5, 2.5);
       fyT = fy;
       if (fyMax > 1 && Math.abs(fy) / fyMax > 0.88) skidding = true;
@@ -398,7 +405,9 @@ export function stepTrailer(
     // Krypfart & backning: ren kinematisk ledekvation r_t = v_hitch_lat / L_t (ger äkta inskärning & backningsvikning!)
     rT = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vTLatHitch / spec.hitchToAxle_m, -2.5, 2.5) : 0;
     ayT = vTLong * rT;
-    fyT = (spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * ayT;
+    const windLat = trk.windLatForce_N ?? 0;
+    const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
+    fyT = (spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * ayT - (windCpDist / spec.hitchToAxle_m) * windLat;
   }
 
   let heading = wrapAngle(prev.heading + rT * dt);
@@ -412,9 +421,10 @@ export function stepTrailer(
   }
   const jackknifeWarn = Math.abs(psi) >= TRAILER_MODEL.jackknifeWarn_rad;
 
-  // Släpets 1-DOF krängningspendel (P-delta)
+  // Släpets 1-DOF krängningspendel (P-delta + eventuell sidvind på skåpet)
   const mRoll =
-    spec.mass_kg * hArm * (ayT * Math.cos(roll) + G * Math.sin(roll)) -
+    spec.mass_kg * hArm * (ayT * Math.cos(roll) + G * Math.sin(roll)) +
+    (trk.windRollTorque_Nm ?? 0) -
     spec.rollStiffness_NmPerRad * roll -
     spec.rollDamping_NmsPerRad * rollRate;
   rollRate = clamp(rollRate + (mRoll / Math.max(500, spec.ixx_kgm2)) * dt, -3.5, 3.5);
@@ -424,11 +434,12 @@ export function stepTrailer(
   const tipped = wl.rollRatio >= 1.0 || Math.abs(roll) >= 0.24;
 
   // Krafter som släpet skickar tillbaka på dragbilens dragkrok:
-  // Längsled: släpets rull-/luft-/backmotstånd + släpets EBS-broms (släpmassans tröghet hanteras exakt via externalMass_kg!)
+  // Längsled: släpets rull-/luft-/backmotstånd + släpets EBS-broms + vind (släpmassans tröghet hanteras exakt via externalMass_kg!)
   const dirSign = Math.abs(vTLong) > 0.05 ? Math.sign(vTLong) : 0;
-  const fTLongOnTruck = -gradeF - dirSign * (resistF + brakeF);
-  // Sidled i släpets ram: F_hitch_on_trailer_lat = m_t·ay_t − fyT → på dragbilen är den motsatt!
-  const fTLatOnTruck = clamp(-(spec.mass_kg * ayT - fyT), -spec.mass_kg * G * 0.5, spec.mass_kg * G * 0.5);
+  const fTLongOnTruck = -gradeF + (trk.windLongForce_N ?? 0) - dirSign * (resistF + brakeF);
+  // Sidled i släpets ram: F_hitch_on_trailer_lat = m_t·ay_t − fyT − windLat → på dragbilen är den motsatt!
+  const windLatAll = trk.windLatForce_N ?? 0;
+  const fTLatOnTruck = clamp(-(spec.mass_kg * ayT - fyT - windLatAll), -spec.mass_kg * G * 0.6, spec.mass_kg * G * 0.6);
   // Rotera tillbaka till dragbilens lokala ram (f, l) via ψ
   const hitchLongForce_N = fTLongOnTruck * cosP - fTLatOnTruck * sinP;
   const hitchLatForce_N = fTLongOnTruck * sinP + fTLatOnTruck * cosP;

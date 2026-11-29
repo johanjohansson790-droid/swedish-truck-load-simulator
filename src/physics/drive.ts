@@ -22,6 +22,7 @@
  * färd mot −X; framåtriktningen är (−cos h, sin h). Positionen avser den effektiva bakaxeln (girningscentrum).
  */
 import { axleCorneringStiffness, CHASSIS_MODEL } from './inertia';
+import { PNEUMATIC_MODEL, stepPneumatics } from './pneumatics';
 import { G } from './units';
 
 export const DRIVE_TEST = {
@@ -147,6 +148,10 @@ export interface DriveState {
   shiftTimer?: number;
   /** Färdbromstemperatur [°C] */
   brakeTemp_C?: number;
+  /** Tryckluftstankens tryck [bar], bromscylindertryck (0–1) och kompressortillstånd (används när `usePneumatics` är aktivt) */
+  airPressure_bar?: number;
+  brakeChamber?: number;
+  compressorOn?: boolean;
 }
 
 export interface DriveInput {
@@ -181,9 +186,13 @@ export interface DriveInput {
   externalLongForce_N?: number;
   /** Yttre hållkraft vid stillastående i backe (t.ex. släpets EBS-broms + rullmotstånd) [N] */
   externalHoldForce_N?: number;
-  /** Yttre sidokraft [N] (+vänster) och girmoment [Nm] (+vänster) från släpvagnens dragkrok */
+  /** Yttre sidokraft [N] (+vänster) och girmoment [Nm] (+vänster) från släpvagnens dragkrok eller sidvind */
   externalLatForce_N?: number;
   externalYawTorque_Nm?: number;
+  /** Aktivera realistiskt 2-krets tryckluftsbromssystem (svälltid, luftförbrukning, kompressor och fjäderbroms < 4,5 bar) */
+  usePneumatics?: boolean;
+  /** Om släp är tillkopplat (ökar luftförbrukningen vid bromsansättning med 35 %) */
+  hasTrailer?: boolean;
 }
 
 export interface LiveAxleWheels {
@@ -253,6 +262,11 @@ export interface DriveOutput {
   gradePct: number;
   /** Dragbilens giracceleration ṙ [rad/s²] (används bl.a. av släpvagnsmodellen) */
   yawAcc: number;
+  /** Förrådstryck i tryckluftstankarna [bar], lågtrycksvarning (< 6 bar), fjäderbroms (< 4,5 bar) och kompressor */
+  airPressure_bar: number;
+  lowAirWarn: boolean;
+  springBrakeActive: boolean;
+  compressorOn: boolean;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -447,6 +461,30 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     }
   }
 
+  // Pneumatiskt 2-kretssystem (svälltid, luftförbrukning vid bromspumpning, kompressorladdning och fjäderbroms < 4,5 bar)
+  let airPressure_bar: number = s.airPressure_bar ?? PNEUMATIC_MODEL.nominalPressure_bar;
+  let brakeChamber = s.brakeChamber ?? 0;
+  let compressorOn = s.compressorOn ?? false;
+  let lowAirWarn = false;
+  let springBrakeActive = false;
+  if (ch && inp.usePneumatics) {
+    const pneu = stepPneumatics(
+      { tankPressure_bar: airPressure_bar, chamberDemand: brakeChamber, compressorOn },
+      brakeIn,
+      gb.rpm,
+      !!inp.hasTrailer,
+      dt,
+    );
+    airPressure_bar = pneu.state.tankPressure_bar;
+    brakeChamber = pneu.state.chamberDemand;
+    compressorOn = pneu.state.compressorOn;
+    lowAirWarn = pneu.lowPressureWarn;
+    springBrakeActive = pneu.springBrakeActive;
+    brakeIn = pneu.effectiveBrake;
+    if (springBrakeActive) throttleIn = 0;
+  }
+  const airCap = ch && inp.usePneumatics ? clamp(airPressure_bar / 6.5, 0.15, 1) : 1;
+
   // Friktionscirkel för färdbroms + termisk fading (i 4-DOF-läget)
   const availBrakeA = Math.sqrt(Math.max(0, lim * lim - ay0 * ay0));
   const brakeF = brakeIn * fade * lim * m;
@@ -598,7 +636,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
 
       const capF = p.mu * gFront * nFront * G;
       // Under RSP-ingrepp bromsas ytterframhjulet hårt → mättar framaxelns friktionscirkel och begränsar sidokraften (kontrollerad understyrning)
-      const fxFrontEff = rspActive ? Math.min(capF * 0.96, Math.max(fxFront, capF * (0.65 + 0.3 * rspIntensity))) : fxFront;
+      const fxFrontEff = rspActive ? Math.min(capF * 0.96, Math.max(fxFront, capF * (0.65 + 0.3 * rspIntensity) * airCap)) : fxFront;
       const fyFMax = Math.sqrt(Math.max(0, capF * capF - Math.min(capF, Math.abs(fxFrontEff)) ** 2));
       const capD = p.mu * gDrive * nDrive * G;
       const fyDMax = Math.sqrt(Math.max(0, capD * capD - Math.min(capD, Math.abs(fxDrive)) ** 2));
@@ -749,6 +787,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       rpm: gb.rpm,
       shiftTimer: gb.shiftTimer,
       brakeTemp_C,
+      airPressure_bar,
+      brakeChamber,
+      compressorOn,
     };
 
     const betaRad = Math.abs(nv) > 0.5 ? Math.atan2(vy, Math.abs(nv)) : 0;
@@ -819,6 +860,10 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         rspActive,
         gradePct,
         yawAcc,
+        airPressure_bar,
+        lowAirWarn,
+        springBrakeActive,
+        compressorOn,
       },
     };
   }
@@ -976,6 +1021,10 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       rspActive: false,
       gradePct,
       yawAcc: 0,
+      airPressure_bar,
+      lowAirWarn,
+      springBrakeActive,
+      compressorOn,
     },
   };
 }

@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.31.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5).
+Version **0.32.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5).
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -11,18 +11,20 @@ Version **0.31.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. 
   (1972:435).
 * **Provkör bilen – solo eller som 40+ tons ledat ekipage med 3D-skåpkärra – på en komplett provbana** (P) med 4-DOF
   realtidsfysik (3D-tröghetstensor, 2:a ordningens krängningspendel, däckens lastkänslighet, motstyrning vid sladd,
-  12-stegs automat/manuell I-Shift-växellåda `Q`/`Z`/`M`, termisk bromsfading, elektroniska stödsystem
-  **ESC/RSP/ASR/ABS** (`E`) med ventilpulsljud, körbar backlutning `0 % / +10 % / −8 %` och live stödaxelväxling `L`),
-  **tvåvägskopplad lastfysik**, **Housner-vätskeskvalp i delvis fyllda IBC-tankar** (med synligt skvalpande blå vätska
-  och genomsikt med `X`) samt **kopplingsbar 2-axlig centralaxelkärra** (typsläp 12 t / 18 t med äkta bakåtförstärkning
-  RWA, inskärning, knäckvarning och egen krängningspendel). På gården finns snabbstartsbanor med automatisk
-  bedömningsmotor och sparade personbästa för ISO-älgtest, 0–80 m bromsprov, R 16 m kurvcirkel och 5-portars slalom,
-  fysiska vägbulor, fällbara koner, 3D-hjullyft, 6-hjuls + släp-telemetri, fyra körkameror (`C`) och steglös analog
-  touch-ratt på iPad.
-* Det finns fjorton uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar*,
-  *Framaxelfällan*, *Snedlast & kurvstabilitet*, *Halvfulla vätsketankar* (IBC) och *Skåp med kärra – stödlastfällan*.
-  En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive tröghets-, skvalp-,
-  ekipage- (RWA/inskärning) och krängningspendelanalys, live-förhandsgranskning av lossningsstopp i 3D, exporterbart
+  12-stegs automat/manuell I-Shift-växellåda `Q`/`Z`/`M`, **2-krets tryckluftsbromssystem** med svälltid, luftförbrukning
+  och automatisk fjäderbroms `< 4,5 bar`, termisk bromsfading, elektroniska stödsystem **ESC/RSP/ASR/ABS** (`E`),
+  **sidvind & stormbyar** `0 / 14 / 21 m/s`, körbar backlutning `0 % / +10 % / −8 %` och live stödaxelväxling `L`),
+  **tvåvägskopplad lastfysik** (glidning, sid- och framåttippning, ändlig klämkraft och fallande travat gods),
+  **Housner-vätskeskvalp i delvis fyllda IBC-tankar** (med synligt skvalpande blå vätska och genomsikt med `X`) samt
+  **kopplingsbar 2-axlig centralaxelkärra** (typsläp 12 t / 18 t med äkta bakåtförstärkning RWA, inskärning och
+  knäckvarning). På gården finns 5 snabbstartsbanor med automatisk bedömningsmotor och sparade personbästa för
+  ISO-älgtest, 0–80 m bromsprov, R 16 m kurvcirkel, 5-portars slalom och **Backficka B2**, 1:a-persons hyttinteriör med
+  animerad ratt, hyttfjädring och **live-backspegel**, fysiska vägbulor, fällbara koner och steglös touch-ratt på iPad.
+* Det finns femton uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar*,
+  *Framaxelfällan*, *Snedlast & kurvstabilitet*, *Halvfulla vätsketankar* (IBC), *Skåp med kärra – stödlastfällan* och
+  *Stormbron & höga skåp*.
+  En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive tröghets-, ramvridnings-,
+  sidvinds-, skvalp-, ekipage- (RWA/inskärning) och krängningspendelanalys, live-förhandsgranskning av lossningsstopp i 3D, exporterbart
   svenskt beräkningsbesked (`.txt`) och kombinationskontroll för fordonståg enligt TrF 4 kap. 13 § och UNECE R55
   (D/Dc/V).
 * Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas och surrningspunkternas

@@ -171,6 +171,10 @@ export interface DriveAudioState {
   rpm?: number;
   /** Aktiv ABS/ESC/RSP-bromsventilpulsering */
   absEscPulse?: boolean;
+  /** Lågt lufttryck i bromstankarna (< 6 bar – varningssignal i hytten) */
+  lowAirWarn?: boolean;
+  /** Vindstyrka utomhus [m/s] för vindbrus mot skåp och hytt */
+  windSpeed_ms?: number;
 }
 
 export interface DriveAudio {
@@ -198,8 +202,11 @@ export function createDriveAudio(): DriveAudio {
   let skidSrc: AudioBufferSourceNode | null = null;
   let skidFilter: BiquadFilterNode | null = null;
   let skidGain: GainNode | null = null;
+  let windFilter: BiquadFilterNode | null = null;
+  let windGain: GainNode | null = null;
   let lastBeep = 0;
   let lastAbsPulse = 0;
+  let lastAirWarn = 0;
   let wasBrakingFast = false;
 
   const ensureStart = () => {
@@ -265,6 +272,15 @@ export function createDriveAudio(): DriveAudio {
       skidGain = a.createGain();
       skidGain.gain.value = 0.0001;
       skidSrc.connect(skidFilter).connect(skidGain).connect(master);
+
+      // Lågfrekvent vindbrus (återanvänder brusbufferten via eget lågpassfilter)
+      windFilter = a.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 260;
+      windFilter.Q.value = 0.7;
+      windGain = a.createGain();
+      windGain.gain.value = 0.0001;
+      skidSrc.connect(windFilter).connect(windGain).connect(master);
 
       const now = a.currentTime;
       eng1.start(now);
@@ -338,6 +354,21 @@ export function createDriveAudio(): DriveAudio {
         tone(135, 0.045, 'triangle', 0.04, 0, 85);
       }
 
+      // Hyttens lågtrycksvarnare vid bromslufttryck < 6,0 bar
+      if (s.lowAirWarn && now - lastAirWarn > 0.85) {
+        lastAirWarn = now;
+        tone(940, 0.14, 'square', 0.035);
+        tone(740, 0.14, 'square', 0.035, 0.15);
+      }
+
+      // Vindbrus i kuling / storm + fartvind
+      if (windFilter && windGain) {
+        const wEff = Math.hypot(s.windSpeed_ms ?? 0, spd * 0.55);
+        const wInt = wEff > 9 ? Math.min(1, (wEff - 9) / 22) : 0;
+        windFilter.frequency.setTargetAtTime(210 + wInt * 240, now, 0.12);
+        windGain.gain.setTargetAtTime(wInt > 0 ? 0.032 * wInt : 0.0001, now, 0.14);
+      }
+
       // Tryckluftspys när bilen bromsas ned till stillastående
       if (s.brake > 0.15 && spd > 1.5) wasBrakingFast = true;
       else if (wasBrakingFast && spd < 0.08) {
@@ -361,7 +392,7 @@ export function createDriveAudio(): DriveAudio {
     } catch {
       /* redan stoppat */
     }
-    master = eng1 = eng2 = engFilter = engGain = turboOsc = turboGain = retOsc = retGain = skidSrc = skidFilter = skidGain = null;
+    master = eng1 = eng2 = engFilter = engGain = turboOsc = turboGain = retOsc = retGain = skidSrc = skidFilter = skidGain = windFilter = windGain = null;
   };
 
   return { update, dispose };

@@ -391,8 +391,31 @@ tunga 22,5"-skåpbilar enligt UMTRI/Gillespie; påverkar aldrig laglighetskontro
   `r_t = v_hitch_lat / L_t` med knäckvarning vid `45°` och fysiskt stopp vid `70°`.
 * **Manuell I-Shift-växling (`manualGear`):** Låter föraren låsa vald växel (`1–12`) för högre varvtal och maximal
   `VEB+`-effekt i nedförsbackar med 40+ t tågvikt, med inbyggt övervarvningsskydd vid `2 450 rpm`.
-  Momentjämvikt kring det yttre hjulet ger a_y/g = (T/2) / (h + (h − h_r)·R_φ). Hela massan antas kränga, vilket är
-  försiktigt.
+
+## Pneumatiska tryckluftsbromsar, stormbyar, ramvridning & utökad lastfysik (v0.32)
+
+* **2-krets tryckluftsbromssystem (`src/physics/pneumatics.ts`, UNECE R13-typvärden):**
+  * Första ordningens svälltid i bromscylindrarna: `τ_apply = 0,18 s` och `τ_release = 0,14 s`.
+  * Varje positiv tryckökning `Δu_broms` drar `0,58 bar · Δu_broms` (`×1,35` med släp) ur förrådstankarna (`10,5 bar`
+    nominellt). Kompressorregulatorn arbetar med hysteres `9,4–10,8 bar` och varvtalsskalad laddhastighet
+    `0,16 · (rpm / 1 500) bar/s`.
+  * Under `6,5 bar` takas färdbromstrycket proportionellt (`p / 6,5`), under `6,0 bar` tänds lågtrycksvarning, och
+    under `4,5 bar` går den mekaniska **fjäderbromsen** automatiskt in upp mot `0,38` bromsandel samtidigt som
+    gaspådraget kopplas ur.
+* **Aerodynamisk sidvind & stormbyar (`src/physics/wind.ts`, SAE J1252 / Hucho):**
+  * Ur relativ luftflödesvektor `(v_rel,long, v_air,lat)` beräknas `F_y,vind = ½·ρ·A_sida·V_rel²·C_s(β)` där
+    `C_s(β) = C_s90·sin β·(0,75 + 0,25·|sin β|)`.
+  * Ger direkt krängningsmoment `M_φ = −F_y,vind·(z_cp − z_r)` och girmoment `M_z = −F_y,vind·(x_cp − x_G)` på både
+    dragbil och tillkopplad skåpkärra.
+* **2-sektions torsionsmodell för chassiram (`torsionalRolloverThreshold` i `src/physics/stability.ts`):**
+  * Löser det kopplade 2×2-systemet `(k_f,eff + K_frame)·φ_f − K_frame·φ_r = M_f,sprung(a_y)` och
+    `−K_frame·φ_f + (k_r,eff + K_frame)·φ_r = M_r,sprung(a_y)` med P-delta-avstyvning `k_eff = k − N·g·h_s` och
+    uppskattad ramvridstyvhet `K_frame = 320 kNm/rad` (UMTRI). Saknas spårvidd på någon aktiv axel returneras `null`.
+* **Framåttippning, ändlig klämkraft & fallande travat gods (`src/physics/cargoDynamics.ts`):**
+  * Längsgående tippning `pitchTiltRad` när `|−a_u| > g_n,eff · (b_u / d)` och fri glipa finns framför/bakom kollit.
+  * Faktisk klämkraft `F_clamp = 2·n·sin α·F_T` ger ändlig normalacceleration `g_n,eff = g_n + F_clamp / m`.
+  * Travade kollin (`w > 0`) med `< 35 %` horisontellt bärande överlapp accelererar nedåt i tyngdkraften till lägre
+    stöd eller flakgolv (`w = 0`) och avger krängnings- och slagimpuls vid nedslag.
 * **Bromsfördelning:** `brakeLimit`. Axel i låser när s_i·m·a > μ·g·N_i(a). N_i(a) räknas ur fysikmotorn och är inte
   linjär för boggin med lastberoende fördelning, så gränsen söks med bisektion. Resultatet gäller utan ABS/EBS.
 

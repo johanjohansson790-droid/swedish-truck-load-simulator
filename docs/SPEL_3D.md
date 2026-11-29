@@ -208,6 +208,7 @@ optimerarens kandidater.
 | 12 | Snedlast & kurvstabilitet | Medel | 6 × 1 100 kg (1,6 m) + 6 × 350 kg, blandat på kajen | Allt lastat, ingen överlast, symmetrisk lastning i bredd (`|y_G| ≤ 30 mm`) för jämn kurvstabilitet |
 | 13 | Halvfulla vätsketankar | Svår | 4 × IBC-tank (60 % vätska, 660 kg, 1,2×1,0 m) + 6 × 900 kg maskinpall, blandat på kajen | Allt lastat, ingen överlast, symmetrisk lastning i bredd (`|y_G| ≤ 30 mm`) för att tämja vätskeskvalp i kurva |
 | 14 | Skåp med kärra – stödlastfällan | Svår | 6 × 1 100 kg + 6 × 700 kg, blandat på kajen; förutsättning: 1 000 kg stödlast 8,6 m bakom A1 från 12 t typsläp | Allt lastat, ingen överlast, minst 4 % marginal trots stödlastens hävstång (+1 574 kg på boggin); provkörning startar med 12 t kärra |
+| 15 | Stormbron & höga skåp | Svår | 6 × 500 kg elskåp (2,0 m, TP 1,0 m) + 6 × 1 250 kg baspall, blandat på kajen; förutsättning: våt asfalt, storm 21 m/s, gummimatta μ 0,6, EN 12642 kod XL, 0 spännband | Allt lastat, ingen överlast, säkrat utan spännband (förstängning ≤ 15 cm så 2 m-skåpen inte tippar, lätta skåp först så A1 ≤ 9 000 kg) och centrerat `|y_G| ≤ 25 mm` |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

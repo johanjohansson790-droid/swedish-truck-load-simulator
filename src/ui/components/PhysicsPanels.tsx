@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { analyzeWithCouplingLoad, type Analysis } from '../../analysis';
 import type { RoadClass } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
-import type { Rollover, WheelLoad } from '../../physics/stability';
+import { FRAME_TORSION_MODEL, type Rollover, type TorsionalRollover, type WheelLoad } from '../../physics/stability';
 import {
   BLOCKING_MAX_FREE,
   formFitCapacity,
@@ -34,6 +34,7 @@ import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../..
 import { CHASSIS_MODEL, type HandlingMetrics } from '../../physics/inertia';
 import { SLOSH_MODEL, type SloshSummary } from '../../physics/slosh';
 import { TRAILER_MODEL, type TrailerAnalytics } from '../../physics/trailer';
+import { WIND_MODEL, type CrosswindSummary } from '../../physics/wind';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -502,6 +503,7 @@ export function DynamicsPanel({
     uphill: { slopePct: number; r: UphillSpeed | null }[];
     rollRigid: number | null;
     rollWith: number | null;
+    rollTorsion: TorsionalRollover;
     brake: { decel: number; axle: string } | null;
     roadMu: number;
     turning: EuTurningCheck | null;
@@ -513,6 +515,7 @@ export function DynamicsPanel({
     handlingLifted: HandlingMetrics | null;
     slosh: SloshSummary;
     trailers: TrailerAnalytics[];
+    crosswind: CrosswindSummary;
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
   cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
@@ -908,11 +911,23 @@ export function DynamicsPanel({
             <td className="r num">{g(rollover?.rightTurn ?? null)}</td>
             <td className="r small muted">{rollover?.rightAxle ? `${rollover.rightAxle} lyfter först` : ''}</td>
           </tr>
+          {vehicleDyn.rollTorsion.leftTurn !== null && vehicleDyn.rollTorsion.rightTurn !== null && (
+            <tr>
+              <td>Med ramvridning &amp; fjädring (uppsk.)</td>
+              <td className="r num">
+                {g(Math.min(vehicleDyn.rollTorsion.leftTurn, vehicleDyn.rollTorsion.rightTurn))}
+              </td>
+              <td className="r small muted">
+                {vehicleDyn.rollTorsion.reductionPct !== null ? `−${nf(vehicleDyn.rollTorsion.reductionPct, 0)} % · ` : ''}
+                ramvridn. {nf(vehicleDyn.rollTorsion.twistAtLift_deg ?? 0, 1)}°
+              </td>
+            </tr>
+          )}
         </tbody>
       </table>
       <div className="small muted">
         Sidoacceleration då första hjulsidan avlastas helt, ur fysikmotorns hjullaster. Fjädring, däck och ramens vridning gör den verkliga tippgränsen{' '}
-        <strong>lägre</strong> – värdet är en övre gräns. Tomviktens tyngdpunktshöjd är uppskattad.
+        <strong>lägre</strong> – raden <em>Med ramvridning &amp; fjädring</em> visar {FRAME_TORSION_MODEL.source.toLowerCase()}.
       </div>
 
       <h3>Tröghet, krängningspendel &amp; köregenskaper (4-DOF)</h3>
@@ -1001,6 +1016,20 @@ export function DynamicsPanel({
                     </td>
                   </tr>
                 )}
+                <tr className={vehicleDyn.crosswind.rollPenalty22_g >= 0.08 ? 'over' : ''}>
+                  <td>Sidvindskänslighet (80 km/h · {nf(vehicleDyn.crosswind.sideArea_m2, 0)} m² skåp)</td>
+                  <td className="r num">
+                    <strong>
+                      {nf(vehicleDyn.crosswind.force15_kN, 1)} / {nf(vehicleDyn.crosswind.force22_kN, 1)} kN
+                    </strong>{' '}
+                    <span className="small muted">(15 / 22 m/s)</span>
+                    <div className="small muted">
+                      minskar tippmarginal i läkurva med ≈ {nf(vehicleDyn.crosswind.rollPenalty22_g, 2)} g · gir{' '}
+                      {vehicleDyn.crosswind.yawMomentPer15_kNm >= 0 ? '+' : '−'}
+                      {nf(Math.abs(vehicleDyn.crosswind.yawMomentPer15_kNm), 1)} kNm
+                    </div>
+                  </td>
+                </tr>
                 {vehicleDyn.slosh.tankCount > 0 && (
                   <tr className="over">
                     <td>Vätskeskvalp &amp; fri-yta-effekt (IBC)</td>
@@ -1027,7 +1056,7 @@ export function DynamicsPanel({
               </div>
             )}
             <div className="small muted">
-              {CHASSIS_MODEL.source}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, gupp, vätskeskvalp och tvåvägs lastförskjutning.
+              {CHASSIS_MODEL.source}; {WIND_MODEL.source.toLowerCase()}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, backficka B2, gupp, tryckluftsbroms, stormbyar, vätskeskvalp och tvåvägs lastförskjutning.
             </div>
             {vehicleDyn.trailers.length > 0 && (
               <>

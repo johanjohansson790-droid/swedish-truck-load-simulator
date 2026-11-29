@@ -183,6 +183,9 @@ export interface TruckModel {
   reverseLamp: THREE.MeshStandardMaterial;
   doors: { left: THREE.Object3D; right: THREE.Object3D };
   panels: CutPanel[];
+  /** Förarplats (ratt, instrumentbräda och A-stolpar) som visas i 1:a-persons hyttvy */
+  cabInterior: THREE.Group;
+  steeringWheel: THREE.Object3D;
 }
 
 function tyreGeometry(cache: Cache, R: number, w: number) {
@@ -465,7 +468,53 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   const last = geo.wheels.at(-1)!;
   for (const s of [-1, 1]) body.add(mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false));
 
-  return { rig, body, axles, doors, panels, rearLamp, headLamp, headBeam: beamMat, markerLamp, reverseLamp };
+  // --- 1:a-persons förarplats (visas i Hyttvy under provkörning) ---
+  const cabInterior = new THREE.Group();
+  cabInterior.visible = false;
+  const dashMat = cache.std(0x161a20, { roughness: 0.78, metalness: 0.12 });
+  const rimLeather = cache.std(0x111418, { roughness: 0.55, metalness: 0.18 });
+  const dashScreen = cache.std(0x0b1624, { emissive: 0x1f6feb, emissiveIntensity: 0.55, roughness: 0.25 });
+  const eyeX = -fo - 0.1;
+  // Instrumentbräda + kombiinstrumentkåpa + A-stolpar + övre solskyddsram
+  cabInterior.add(mesh(cache.box(0.36, 0.18, cabW - 0.16), dashMat, eyeX - 0.66, 2.0, 0, false));
+  cabInterior.add(mesh(cache.box(0.22, 0.12, 0.46), dashMat, eyeX - 0.6, 2.11, 0.52, false));
+  cabInterior.add(mesh(cache.box(0.02, 0.09, 0.38), dashScreen, eyeX - 0.49, 2.1, 0.52, false));
+  // Sidodisplay / infotainmentskärm till höger om ratten
+  const sideDisp = mesh(cache.box(0.03, 0.14, 0.24), dashScreen, eyeX - 0.56, 2.12, 0.12, false);
+  sideDisp.rotation.y = 0.28;
+  cabInterior.add(sideDisp);
+  // A-stolpar och vindruteram
+  for (const s of [-1, 1]) {
+    const pillar = mesh(cache.box(0.09, 0.92, 0.085), dashMat, eyeX - 0.62, 2.44, s * 1.12, false);
+    pillar.rotation.z = -0.14;
+    cabInterior.add(pillar);
+  }
+  cabInterior.add(mesh(cache.box(0.18, 0.07, 2.32), dashMat, eyeX - 0.58, 2.86, 0, false));
+  // Rattstång och ratt (roterar kring lokal X med rattutslaget!)
+  const wheelMount = new THREE.Group();
+  wheelMount.position.set(eyeX - 0.48, 2.09, 0.52);
+  wheelMount.rotation.z = 0.52;
+  cabInterior.add(wheelMount);
+  wheelMount.add(mesh(cache.cyl(0.038, 0.24, 12).clone().rotateZ(Math.PI / 2), dashMat, -0.11, 0, 0, false));
+  const steeringWheel = new THREE.Group();
+  const torusGeo = cache.get('steerTorus', () => {
+    const tg = new THREE.TorusGeometry(0.215, 0.02, 12, 36);
+    tg.rotateY(Math.PI / 2);
+    return tg;
+  });
+  steeringWheel.add(mesh(torusGeo, rimLeather, 0, 0, 0, false));
+  // Gul 12-slagsmarkering överst på rattkransen
+  steeringWheel.add(mesh(cache.box(0.044, 0.026, 0.03), cache.std(0xf0b429, { roughness: 0.45 }), 0, 0.215, 0, false));
+  // Rattnav + 3 ekrar + diagonal kromlist
+  steeringWheel.add(mesh(cache.cyl(0.068, 0.042, 18).clone().rotateZ(Math.PI / 2), dashMat, 0, 0, 0, false));
+  steeringWheel.add(mesh(cache.box(0.046, 0.012, 0.11), chrome, 0.004, 0, 0, false));
+  steeringWheel.add(mesh(cache.box(0.022, 0.036, 0.4), dashMat, 0, -0.015, 0, false));
+  steeringWheel.add(mesh(cache.box(0.022, 0.19, 0.038), dashMat, 0, -0.105, 0, false));
+  wheelMount.add(steeringWheel);
+  noPick(cabInterior);
+  body.add(cabInterior);
+
+  return { rig, body, axles, doors, panels, rearLamp, headLamp, headBeam: beamMat, markerLamp, reverseLamp, cabInterior, steeringWheel };
 }
 
 /** Dörrarna: 0 = stängda, 1 = helt öppna (270°, mot skåpets sidor). */
@@ -1080,6 +1129,45 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
       const sz = b.z0 + ((i + 0.5) * bl) / stripes;
       g.add(mesh(cache.box(bw * 0.92, b.height_m + 0.006, 0.24), yellow, bx0, b.height_m / 2, sz, false));
     }
+  }
+
+  // 5. Backficka B2 (z = −16 m, x = +2..+13,5 m, bredd 3,40 m) för precisionsbackning med spegel / släp
+  const bayZ = -16;
+  const bayHalfW = 1.7;
+  for (const s of [-1, 1]) {
+    const sideLn = mesh(cache.plane(11.5, 0.14), yellow, 7.75, 0.006, bayZ + s * bayHalfW, false);
+    sideLn.rotation.x = -Math.PI / 2;
+    g.add(sideLn);
+  }
+  const backLn = mesh(cache.plane(0.18, bayHalfW * 2 + 0.14), yellow, 13.5, 0.006, bayZ, false);
+  backLn.rotation.x = -Math.PI / 2;
+  g.add(backLn);
+  const centerDash = mesh(cache.plane(7.5, 0.08), white, 6.2, 0.005, bayZ, false);
+  centerDash.rotation.x = -Math.PI / 2;
+  g.add(centerDash);
+  // Gummistoppbalk i fickans bakkant + asfaltmärkning "B2"
+  g.add(mesh(cache.box(0.28, 0.22, 3.1), darkBump, 13.75, 0.11, bayZ));
+  for (const sz of [-1.1, 0, 1.1]) {
+    g.add(mesh(cache.box(0.3, 0.23, 0.34), yellow, 13.75, 0.115, bayZ + sz, false));
+  }
+  const b2Mark = mesh(
+    cache.plane(2.4, 1.2),
+    cache.m('dmark|B2', () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture('B2'), transparent: true, depthWrite: false })),
+    3.2,
+    0.007,
+    bayZ,
+    false,
+  );
+  b2Mark.rotation.x = -Math.PI / 2;
+  b2Mark.rotation.z = -Math.PI / 2;
+  g.add(b2Mark);
+  for (const [cx, cz] of [
+    [2.0, bayZ - bayHalfW - 0.08],
+    [2.0, bayZ + bayHalfW + 0.08],
+    [8.0, bayZ - bayHalfW - 0.08],
+    [8.0, bayZ + bayHalfW + 0.08],
+  ] as [number, number][]) {
+    addCone(cx, cz);
   }
 
   noPick(g);

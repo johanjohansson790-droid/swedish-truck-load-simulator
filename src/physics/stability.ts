@@ -10,6 +10,7 @@
 import { analyze, type Analysis, type AnalyzeOptions } from '../analysis';
 import type { CargoItem } from '../cargo/types';
 import type { VehicleProfile } from '../vehicles/types';
+import { CHASSIS_MODEL } from './inertia';
 import { G } from './units';
 
 export interface RolloverAxle {
@@ -111,4 +112,134 @@ export function rolloverWithRoll(rigid: number | null, cogHeight_m: number | nul
   const h = cogHeight_m;
   const R = (rollRate_degPerG * Math.PI) / 180;
   return (rigid * h) / (h + Math.max(0, h - rollAxisHeight_m) * R);
+}
+
+export const FRAME_TORSION_MODEL = {
+  /** Uppskattad vridstyvhet för chassiram + hjälpram mellan framaxel och bakboggi [Nm/rad] (UMTRI tunga skåpbilar) */
+  torsionalStiffness_NmPerRad: 320_000,
+  source: '2-sektions torsionsmodell för chassiram + fjädring (UMTRI / Winkler, uppskattade styvheter – ej registerdata)',
+} as const;
+
+export interface TorsionalRollover {
+  /** Sidoacceleration [m/s²] vid första hjullyft inklusive fjädringskrängning, P-delta och ramvridning */
+  leftTurn: number | null;
+  rightTurn: number | null;
+  leftAxle: string | null;
+  rightAxle: string | null;
+  /** Ramens vridvinkel |φ_bak − φ_fram| vid första hjullyft [°], null om okänd */
+  twistAtLift_deg: number | null;
+  /** Procentuell sänkning av tippgränsen jämfört med helt stel modell [%] */
+  reductionPct: number | null;
+}
+
+/**
+ * 2-sektions kvasistatisk tippgräns med fjädringskrängning, P-delta och ändlig ramvridstyvhet `K_frame` (UMTRI):
+ *   (k_f,eff + K_frame)·φ_f − K_frame·φ_r = M_f,sprung(a_y)
+ *   −K_frame·φ_f + (k_r,eff + K_frame)·φ_r = M_r,sprung(a_y)
+ * Den betydligt styvare bakboggin tar en oproportionerligt stor andel av krängningsmomentet, medan ramens torsionsfjäder
+ * `K_frame` låter bak- och framram vrida sig olika mycket beroende på var i skåpet lasten står.
+ * Returnerar null om spårvidd saknas på någon aktiv axel ("kan inte fastställas").
+ */
+export function torsionalRolloverThreshold(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: Opts,
+  frameStiffness_NmPerRad: number = FRAME_TORSION_MODEL.torsionalStiffness_NmPerRad,
+): TorsionalRollover {
+  const rigid = rolloverThreshold(v, items, o);
+  if (rigid.leftTurn === null || rigid.rightTurn === null) {
+    return { leftTurn: null, rightTurn: null, leftAxle: null, rightAxle: null, twistAtLift_deg: null, reductionPct: null };
+  }
+
+  const a0 = analyze(v, items, { ...o, samples: 0 });
+  const a1 = analyze(v, items, { ...o, samples: 0, quasiStatic: { gradeRad: 0, ax: 0, ay: 1 } });
+  const active0 = a0.axles.filter((x) => !x.lifted);
+  if (active0.length < 2) {
+    return { leftTurn: null, rightTurn: null, leftAxle: null, rightAxle: null, twistAtLift_deg: null, reductionPct: null };
+  }
+
+  const perAxle = active0.map((x, idx) => {
+    const y = a1.axles.find((q) => q.id === x.id);
+    const def = v.axles.find((q) => q.id === x.id);
+    const track_m = def?.trackWidth_mm != null ? def.trackWidth_mm / 1000 : null;
+    if (!y || x.left === null || y.left === null || track_m === null || track_m <= 0) return null;
+    const m0 = (x.load / 2 - x.left) * G * track_m;
+    const s = (x.left - y.left) * G * track_m;
+    const isFront = idx === 0;
+    const kSusp = isFront
+      ? CHASSIS_MODEL.rollStiffness_NmPerRad.front
+      : def?.driven
+        ? CHASSIS_MODEL.rollStiffness_NmPerRad.drive
+        : CHASSIS_MODEL.rollStiffness_NmPerRad.tag;
+    return { id: x.id, load_kg: x.load, track_m, m0, s, isFront, kSusp };
+  });
+  if (perAxle.some((p) => p === null)) {
+    return { leftTurn: null, rightTurn: null, leftAxle: null, rightAxle: null, twistAtLift_deg: null, reductionPct: null };
+  }
+  const rows = perAxle as NonNullable<(typeof perAxle)[number]>[];
+
+  const zR = v.dynamics?.rollAxisHeight_mm != null ? v.dynamics.rollAxisHeight_mm / 1000 : CHASSIS_MODEL.defaultRollAxisHeight_m;
+  const zG = a0.cog ? a0.cog.z / 1000 : 1.5;
+  const fu = Math.min(0.55, Math.max(0.1, zR / Math.max(0.3, zG)));
+  const fs = 1 - fu;
+  const hArm = Math.max(0, zG - zR);
+
+  const frontRows = rows.filter((r) => r.isFront);
+  const rearRows = rows.filter((r) => !r.isFront);
+  const nFront = frontRows.reduce((acc, r) => acc + r.load_kg, 0);
+  const nRear = rearRows.reduce((acc, r) => acc + r.load_kg, 0);
+  const kF = frontRows.reduce((acc, r) => acc + r.kSusp, 0);
+  const kR = rearRows.reduce((acc, r) => acc + r.kSusp, 0);
+
+  const kFEff = Math.max(0.25 * kF, kF - nFront * G * hArm);
+  const kREff = Math.max(0.25 * kR, kR - nRear * G * hArm);
+  const K = Math.max(1_000, frameStiffness_NmPerRad);
+  const det = (kFEff + K) * (kREff + K) - K * K;
+
+  const solve2 = (mf: number, mr: number) => ({
+    phiF: (mf * (kREff + K) + mr * K) / det,
+    phiR: (mr * (kFEff + K) + mf * K) / det,
+  });
+
+  const m0F = fs * frontRows.reduce((acc, r) => acc + r.m0, 0);
+  const m0R = fs * rearRows.reduce((acc, r) => acc + r.m0, 0);
+  const sF = fs * frontRows.reduce((acc, r) => acc + r.s, 0);
+  const sR = fs * rearRows.reduce((acc, r) => acc + r.s, 0);
+
+  const phi0 = solve2(m0F, m0R);
+  const phiS = solve2(sF, sR);
+
+  let leftTurn: number | null = null;
+  let rightTurn: number | null = null;
+  let leftAxle: string | null = null;
+  let rightAxle: string | null = null;
+
+  for (const r of rows) {
+    const p0 = r.isFront ? phi0.phiF : phi0.phiR;
+    const pS = r.isFront ? phiS.phiF : phiS.phiR;
+    const mGround0 = fu * r.m0 + r.kSusp * p0;
+    const sGround = fu * r.s + r.kSusp * pS;
+    const denom = G * r.track_m;
+    const left0 = r.load_kg / 2 - mGround0 / denom;
+    const right0 = r.load_kg / 2 + mGround0 / denom;
+    const slope = -sGround / denom;
+    const lt = zeroAt(left0, slope);
+    const rt = zeroAt(right0, slope);
+    if (lt !== null && (leftTurn === null || lt < leftTurn)) {
+      leftTurn = lt;
+      leftAxle = r.id;
+    }
+    if (rt !== null && (rightTurn === null || rt < rightTurn)) {
+      rightTurn = rt;
+      rightAxle = r.id;
+    }
+  }
+
+  const minRigid = Math.min(rigid.leftTurn, rigid.rightTurn);
+  const minTors = leftTurn !== null && rightTurn !== null ? Math.min(leftTurn, rightTurn) : null;
+  const twistAtLift_deg =
+    minTors !== null ? (Math.abs(phi0.phiR - phi0.phiF + (phiS.phiR - phiS.phiF) * minTors) * 180) / Math.PI : null;
+  const reductionPct = minTors !== null && minRigid > 1e-6 ? Math.max(0, ((minRigid - minTors) / minRigid) * 100) : null;
+
+  return { leftTurn, rightTurn, leftAxle, rightAxle, twistAtLift_deg, reductionPct };
 }

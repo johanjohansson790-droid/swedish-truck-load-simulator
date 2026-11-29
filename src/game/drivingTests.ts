@@ -4,13 +4,14 @@
  *  2. 0–80 m Nödbromsprov: startlinje vid x = −22, z = 0
  *  3. Kurvcirkel (R 16 m Skidpad): centrum (−56, −20), 270° varv
  *  4. 5-portars Slalom (girtröghet I_zz): x = −26 → −98 längs z = −46
+ *  5. Backficka B2 (precisionsbackning med spegel / släp): z = −16, x = +2 → +13,5
  *
  * Mäter ingångsfart, stoppsträcka, högsta krängning, max sidoacceleration, sladdvinkel β, hjullyft,
  * fällda koner och om godset förskjuts – och sparar personbästa lokalt.
  */
 import { G } from '../physics/units';
 
-export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom';
+export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock';
 
 export interface TrackStartPreset {
   id: TrackId;
@@ -67,6 +68,16 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     startV: 9.7, // 35 km/h rullande ansats
     hint: 'Växla höger/vänster om de 5 gula konerna – mäter girtröghet I_zz!',
   },
+  {
+    id: 'reverse_dock',
+    label: 'Backficka B2',
+    short: 'Backprov',
+    frontX: -14,
+    frontZ: -13.2,
+    heading: 0,
+    startV: 0,
+    hint: 'Backa in rakt i den gula lastfickan B2 (z = −16) med hjälp av backspegeln och stanna helt!',
+  },
 ];
 
 export interface DrivingTestResult {
@@ -101,6 +112,10 @@ export interface TrackTelemetrySample {
   conesKnocked: number;
   shiftedCount: number;
   tippedCargoCount: number;
+  /** Bakändans läge (bilens eller tillkopplat släps bakkant) och kurs [rad] för Backficka B2 */
+  rearX?: number;
+  rearZ?: number;
+  headingRad?: number;
 }
 
 interface ActiveRun {
@@ -164,7 +179,7 @@ export function updateTrackRecord(
 ): { records: TrackRecords; isNewRecord: boolean } {
   if (!res.passed || !(res.metricValue > 0)) return { records, isNewRecord: false };
   const prev = records[res.kind];
-  const lowerBetter = res.kind === 'brake' || res.kind === 'slalom';
+  const lowerBetter = res.kind === 'brake' || res.kind === 'slalom' || res.kind === 'reverse_dock';
   const better = !prev || (lowerBetter ? res.metricValue < prev.value - 1e-6 : res.metricValue > prev.value + 1e-6);
   if (!better) return { records, isNewRecord: false };
   return {
@@ -199,13 +214,15 @@ export function stepDrivingTests(
   }
 
   let active = prev.active ? { ...prev.active } : null;
+  const rearX = s.rearX ?? s.frontX + 8.8;
+  const rearZ = s.rearZ ?? s.frontZ;
 
   // Starta ett prov automatiskt när bilen passerar någon av banornas ingångsportar
-  if (!active && cooldown <= 0 && s.v >= 2.8) {
+  if (!active && cooldown <= 0) {
     const baseRun = (kind: Exclude<TrackId, 'dock'>): ActiveRun => ({
       kind,
       t: 0,
-      entryV: s.v,
+      entryV: Math.abs(s.v),
       startCones: s.conesKnocked,
       startShifted: s.shiftedCount,
       startTippedCargo: s.tippedCargoCount,
@@ -226,24 +243,29 @@ export function stepDrivingTests(
       slalomSwitches: 0,
     });
 
-    // 1. Älgtestets ingångsport (x = −26, z ≈ +22)
-    if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ - 22) <= 3.2) {
-      active = baseRun('moose');
-    }
-    // 2. Bromsprovets 0 m-linje (x = −22, z ≈ 0, fart ≥ 25 km/h)
-    else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ) <= 4.0 && s.v >= 6.9) {
-      active = baseRun('brake');
-    }
-    // 3. Slalom ingångsport (x = −26, z ≈ −46)
-    else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
-      active = baseRun('slalom');
-    }
-    // 4. Kurvcirkel R 16 m kring (−56, −20)
-    else {
-      const dist = Math.hypot(s.frontX + 56, s.frontZ + 20);
-      if (Math.abs(dist - 16) <= 3.0 && s.v >= 4.0) {
-        active = baseRun('circle');
+    if (s.v >= 2.8) {
+      // 1. Älgtestets ingångsport (x = −26, z ≈ +22)
+      if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ - 22) <= 3.2) {
+        active = baseRun('moose');
       }
+      // 2. Bromsprovets 0 m-linje (x = −22, z ≈ 0, fart ≥ 25 km/h)
+      else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ) <= 4.0 && s.v >= 6.9) {
+        active = baseRun('brake');
+      }
+      // 3. Slalom ingångsport (x = −26, z ≈ −46)
+      else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
+        active = baseRun('slalom');
+      }
+      // 4. Kurvcirkel R 16 m kring (−56, −20)
+      else {
+        const dist = Math.hypot(s.frontX + 56, s.frontZ + 20);
+        if (Math.abs(dist - 16) <= 3.0 && s.v >= 4.0) {
+          active = baseRun('circle');
+        }
+      }
+    } else if (s.v <= -0.35 && rearX >= -4.5 && rearX <= 6.5 && Math.abs(rearZ + 16) <= 5.5) {
+      // 5. Backficka B2 (startar när bakändan backar in mot fickans förzon vid z ≈ −16)
+      active = baseRun('reverse_dock');
     }
   }
 
@@ -259,8 +281,12 @@ export function stepDrivingTests(
   const conesHit = Math.max(0, s.conesKnocked - active.startCones);
   const cargoMoved = s.shiftedCount > active.startShifted || s.tippedCargoCount > active.startTippedCargo;
 
-  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov)
-  if (active.t > 25 || (active.kind !== 'brake' && s.v < 0.8 && active.t > 1.5)) {
+  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov och backprov)
+  const maxRunT = active.kind === 'reverse_dock' ? 95 : 25;
+  if (
+    active.t > maxRunT ||
+    (active.kind !== 'brake' && active.kind !== 'reverse_dock' && s.v < 0.8 && active.t > 1.5)
+  ) {
     return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
   }
 
@@ -391,6 +417,45 @@ export function stepDrivingTests(
       return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
     }
     if (s.frontZ > -34 || s.frontZ < -58) return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+  }
+
+  // ---- 5. BACKFICKA B2 (PRECISIONSBACKNING) ----
+  if (active.kind === 'reverse_dock') {
+    if (rearX < -12 || Math.abs(rearZ + 16) > 9.5) {
+      return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+    }
+    const hitStopBeam = rearX > 13.85;
+    if ((rearX >= 10.4 && Math.abs(s.v) <= 0.06 && active.t > 1.2) || hitStopBeam) {
+      const latErr = Math.abs(rearZ + 16);
+      let hRad = s.headingRad ?? 0;
+      while (hRad > Math.PI) hRad -= 2 * Math.PI;
+      while (hRad < -Math.PI) hRad += 2 * Math.PI;
+      const angErrDeg = Math.abs((hRad * 180) / Math.PI);
+      const passed = !hitStopBeam && latErr <= 0.45 && angErrDeg <= 7.0 && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (hitStopBeam) fails.push('backade in i stoppbalken');
+      if (latErr > 0.45) fails.push(`sidofel ${Math.round(latErr * 100)} cm (krav ≤ 45 cm)`);
+      if (angErrDeg > 7.0) fails.push(`sned vinkel ${fmt1(angErrDeg)}° (krav ≤ 7°)`);
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'reverse_dock',
+        title: 'Backficka B2',
+        passed,
+        headline: passed ? `GODKÄND på ${fmt1(active.t)} s` : `Underkänd (${fmt1(active.t)} s)`,
+        detail: passed
+          ? `Sidofel ±${Math.round(latErr * 100)} cm · vinkel ${fmt1(angErrDeg)}° · ${fmt1(13.5 - rearX)} m till stoppbalk.`
+          : `${fails.join(', ')}.`,
+        metricValue: passed ? active.t : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
   }
 
   return { state: { active, lastResult: prev.lastResult, cooldown }, completed: null };

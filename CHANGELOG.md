@@ -1,5 +1,51 @@
 # Versionshistorik
 
+## 0.32.0 – 2026-11-30
+
+Djupgående realismslyft genom hela simulatorn: pneumatiskt 2-krets tryckluftsbromssystem (EBS-svälltid, luftförbrukning vid bromspumpning, kompressorregulator och automatisk fjäderbroms under `4,5 bar`), aerodynamisk sidvinds- och stormbymodell (`0 / 14 / 21 m/s`) med krängmoment och weathercocking-girmoment på både skåpbil och släpkärra, 2-sektions torsionsmodell för chassiramens vridning (`torsionalRolloverThreshold`), utökad realtids-lastfysik (framåttippning under inbromsning, ändlig klämkraft från överfallssurrning och fallande travat gods), 1:a-persons 3D-hyttinteriör med animerad ratt, 4-punkts hyttfjädring och horisontellt spegelvänd live-backspegel, ett femte automatiskt körprov (**Backficka B2**) samt ett femtonde uppdrag (*Stormbron & höga skåp*).
+
+**Pneumatiskt tryckluftsbromssystem & aerodynamiska stormbyar** (`src/physics/pneumatics.ts`, `src/physics/wind.ts`, `src/physics/drive.ts`, `src/physics/trailer.ts`, `src/ui/sound.ts`)
+
+* **2-krets tryckluftsbroms enligt UNECE R13 / EBS (`stepPneumatics`).** Modellerar bromscylindrarnas exponentiella
+  svälltid (`τ_apply = 0,18 s`, `τ_release = 0,14 s`), förrådstryck (`10,5 bar` nominellt, `×1,35` luftåtgång med
+  tillkopplat släp), varvtalsstyrd kompressorregulator (`9,4 → 10,8 bar`), lågtrycksvarning med hyttsummer under
+  `6,0 bar`, proportionellt begränsat färdbromstryck under `6,5 bar` samt automatisk mekanisk **fjäderbroms** (med
+  gasfrånkoppling) om tanktrycket pumpas ned under `4,5 bar`.
+* **Aerodynamisk sidvind & turbulenta vindbyar (`computeWindForces`, `gustAtTime`, `analyzeCrosswind`).** Beräknar
+  vektoriell relativ vindhastighet `V_rel` mot skåpets sidoyta (`~34–38 m²` för bil + `~28 m²` för 2-axlig skåpkärra),
+  sidokraft `F_y`, krängningsmoment kring krängaxeln och aerodynamiskt girmoment kring tyngdpunkten (weathercocking
+  mot vinden vid baktill liggande tryckcentrum/släp, medvindsgir vid baktung solo-bil). Kan växlas live i
+  provkörningen (**Vind 0** / **Vind 14** / **Storm 21**) med vindbrus i Web Audio och egen analysrad i Dynamikfliken.
+
+**Ramvridning (torsion) & uppgraderad realtids-lastfysik** (`src/physics/stability.ts`, `src/physics/cargoDynamics.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **2-sektions torsionsmodell för chassiram (`torsionalRolloverThreshold`).** Kopplar främre och bakre fjädringssektion
+  via ramens vridstyvhet (`K_frame ≈ 320 kNm/rad`, UMTRI) inklusive P-delta-avstyvning, så att boggins högre
+  krängstyvhet och ramens vridvinkel `|φ_bak − φ_fram|` sänker gränsen för första hjullyft med `~8–25 %` jämfört med
+  stel balk (returnerar `null` om spårvidd saknas).
+* **Framåttippning, ändlig klämkraft & tyngdkraftsfall i skåpet (`stepCargoDyn`).**
+  * Höga, smala kollin som står utan förstängning framåt tippar nu fysiskt framåt (`pitchTiltRad`) vid hård
+    inbromsning även på gummimatta där de inte glider, medan framstam eller tät grannpall förstänger dem.
+  * Överfallssurrade rader simuleras med sin faktiska vertikala klämkraft `F_clamp = 2·n·sin α·F_T` (`clampForces_N`).
+  * Travade övre pallar (`w > 0`) vars underlag glider undan (`< 35 %` bärande yta) accelererar nedåt i tyngdkraften
+    och slår i skåpgolvet med verklig krängnings- och slagimpuls.
+
+**3D-hyttinteriör, live-backspegel, Backficka B2 & uppdrag 15** (`src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`, `src/game/drivingTests.ts`, `src/game/missions.ts`)
+
+* **1:a-persons förarplats & 4-punkts hyttfjädring (`cabInterior`, `steeringWheel`).** I *Hyttvy* (`C`) syns A-stolpar,
+  instrumentbräda och ratt med gul 12-slagsmarkering som vrids i realtid (`13,5×` hjulvinkeln), medan hytten fjädrar
+  mjukt i nigning och krängning över ramen vid inbromsning och vägbulor.
+* **Horisontellt spegelvänd live-backspegel (`mirrorCam`).** Visas automatiskt i *Hyttvy*, i backväxel och med
+  tillkopplat släp så att föraren ser skåpsidan, släpets ledvinkel `ψ`, koner och backfickans linjer på riktigt.
+* **5:e automatiskt körprov: *Backficka B2* (`reverse_dock`).** Gulmålad `3,40 × 11,5 m` lastficka vid `z = −16 m` med
+  koner och gummistoppbalk: mäter tid (`s`, med sparat personbästa), sidofel (`≤ 45 cm`), vinkelfel (`≤ 7°`) och
+  konkontakt – fungerar både för ensam bil och med tillkopplad 2-axlig skåpkärra!
+* **Uppdrag 15: *Stormbron & höga skåp* (Svår).** `6 × 500 kg` höga elskåp (`2,0 m`, TP `1,0 m`) + `6 × 1 250 kg`
+  baspallar på gummimatta (`μ = 0,6`), EN 12642 `XL`-skåp och `0` spännband i regn och `21 m/s` stormbyar: tunga pallar
+  längst fram överlastar `A1` (`> 9 000 kg`), medan glipor `> 15 cm` får elskåpen att tippa.
+
+**Tester:** 894 (+14, 33 testfiler).
+
 ## 0.31.0 – 2026-11-29
 
 Ledat tungt ekipage i 3D och realtid: tvåvägskopplad centralaxel-skåpkärra (12 t / 18 t typsläp) med äkta bakåtförstärkning (Rearward Amplification, RWA), geometrisk inskärning, backningsvikning (knäckvarning/knäckstopp), släpets egen krängningspendel och 3D-hjullyft, manuell I-Shift-växling (`Q`/`Z`/`M`) för stark VEB+ i nedförsbacke, sparade personbästa för alla fyra körprov, ABS/ESC-ventilpulseringsljud samt ett fjortonde uppdrag (*Skåp med kärra – stödlastfällan*).

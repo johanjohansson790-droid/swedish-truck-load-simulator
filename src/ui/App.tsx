@@ -62,14 +62,15 @@ import { euTurningCircle, turningScrub } from '../physics/turning';
 import { computeHandlingMetrics } from '../physics/inertia';
 import { analyzeSlosh } from '../physics/slosh';
 import { analyzeTrailerCombination, TRAILER_PRESETS } from '../physics/trailer';
-import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll } from '../physics/stability';
+import { analyzeCrosswind } from '../physics/wind';
+import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll, torsionalRolloverThreshold } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.31.0';
+const VERSION = '0.32.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -442,6 +443,19 @@ export function App() {
     const trailers = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18].map((sp) =>
       analyzeTrailerCombination(gross, wbM, hitchM, sp),
     );
+    const rollTorsion = torsionalRolloverThreshold(vehicle, deferredItems, heavyOpts);
+    const lengthM = (vehicle.dimensions?.length_mm ?? 9900) / 1000;
+    const heightM = (vehicle.dimensions?.height_mm ?? 4000) / 1000;
+    const trackM = ((vehicle.axles.find((x) => x.driven)?.trackWidth_mm ?? 1830) + (vehicle.axles[0]!.trackWidth_mm ?? 2050)) / 2000;
+    const crosswind = analyzeCrosswind(
+      lengthM,
+      heightM,
+      lengthM * 0.42,
+      handling.mass.a_m,
+      handling.mass.cog.z - handling.mass.rollArm_m,
+      gross,
+      trackM,
+    );
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
@@ -454,6 +468,7 @@ export function App() {
       uphill: [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: uphillBalanceSpeed(vehicle, deferredItems, heavyOpts, slopePct, roadMu) })),
       rollRigid: rigid,
       rollWith: rolloverWithRoll(rigid, rollover.cogHeight, dyn?.rollRate_degPerG ?? null, dyn?.rollAxisHeight_mm != null ? dyn.rollAxisHeight_mm / 1000 : null),
+      rollTorsion,
       brake: brakeLimit(vehicle, deferredItems, heavyOpts, roadMu, dyn?.brakeShares ?? null),
       roadMu,
       turning: euTurningCircle(vehicle, axleMap, heavyOpts.lifted),
@@ -466,6 +481,7 @@ export function App() {
         tag && liftedAn?.ok ? computeHandlingMetrics(vehicle, deferredItems, liftedAn, [...heavyOpts.lifted, tag.id]) : null,
       slosh: analyzeSlosh(deferredItems, gross, floorH, handling.mass.cog.z - handling.mass.rollArm_m),
       trailers,
+      crosswind,
     };
   }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {
@@ -631,6 +647,7 @@ export function App() {
       limF,
       limR,
       defaultTrailer: mission?.defaultTrailer,
+      defaultWind: mission?.defaultWind,
     });
     setSideOpen(false);
     setNotice(

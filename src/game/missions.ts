@@ -16,6 +16,7 @@ import { DIRS, frictionOption, securingAnalysis, type BodyStrength, type Dir, ty
 import type { TrailerPresetId } from '../physics/trailer';
 import type { PointLoad } from '../physics/types';
 import { kgToN } from '../physics/units';
+import type { WindPresetId } from '../physics/wind';
 import { openSides, SIDE_NAME, unloadSequence, type AccessSide } from './access';
 
 export type Difficulty = 'Lätt' | 'Medel' | 'Svår';
@@ -65,6 +66,8 @@ export interface Mission {
   couplingPos_m?: number;
   /** Förvalt typsläp i 3D-provkörningen för detta uppdrag */
   defaultTrailer?: TrailerPresetId;
+  /** Förvald sidvind i 3D-provkörningen för detta uppdrag */
+  defaultWind?: WindPresetId;
   /** Tips som visas i uppdragsrutan */
   tip: string;
   vehicleId: string;
@@ -420,6 +423,32 @@ export const MISSIONS: Mission[] = [
     goals: { allLoaded: true, minMargin: 0.04 },
     mixed: true,
     parSeconds: 210,
+    parMoves: 12,
+  },
+  {
+    id: 'm15',
+    title: 'Stormbron & höga skåp',
+    difficulty: 'Svår',
+    road: 'wet',
+    defaultWind: 'storm',
+    briefing:
+      'Stormvarning på högbron (21 m/s sidvind i byarna och våt vägbana)! På kajen står 6 höga elskåp à 500 kg (höjd 2,0 m, tyngdpunkt 1,0 m) ' +
+      'och 6 tunga baspallar à 1 250 kg blandat. Förutsättning: gummimatta på hela golvet (μ = 0,6 med intyg), EN 12642 kod XL-skåp och 0 spännband tillgängliga. ' +
+      'Lasta allt utan överlast, säkra lasten helt med förstängning + friktion (≤ 15 cm glipa så elskåpen inte tippar!) och centrera tyngdpunkten inom 25 mm i sidled.',
+    summary: '6 höga 2,0 m elskåp + 6 tunga 1 250 kg-pallar utan spännband i storm och regn – förstäng mot tippning och akta framaxeln.',
+    tip: 'Tunga 1 250 kg-pallar längst fram överlastar framaxeln A1 (9 000 kg)! Ställ de 6 lätta höga elskåpen i två täta rader om 3 kloss mot framstammen och de 6 tunga pallarna tätt bakom dem, centrerat i bredd – och provkör (P) i 21 m/s stormvind!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 500, count: 6, height: 2.0, cogHeight: 1.0, name: 'Elskåp 2m' },
+      { kind: 'EUR', mass: 1250, count: 6, height: 1.2, cogHeight: 0.6, name: 'Baspall' },
+    ],
+    securing: { frictionId: 'rubber', body: 'XL', stf_daN: 500, maxStraps: 0 },
+    goals: { allLoaded: true, maxLateralCog_mm: 25 },
+    mixed: true,
+    parSeconds: 230,
     parMoves: 12,
   },
 ];

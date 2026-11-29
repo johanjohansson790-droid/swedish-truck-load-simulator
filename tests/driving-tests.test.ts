@@ -30,10 +30,11 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 5 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
-    expect(TRACK_PRESETS.map((p) => p.id)).toEqual(['dock', 'moose', 'brake', 'circle', 'slalom']);
+  it('alla 6 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+    expect(TRACK_PRESETS.map((p) => p.id)).toEqual(['dock', 'moose', 'brake', 'circle', 'slalom', 'reverse_dock']);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);
+    expect(TRACK_PRESETS.find((p) => p.id === 'reverse_dock')!.startV).toBe(0);
   });
 
   it('ISO Älgtest: korrekt dubbel undanmanöver utan koner eller lastförskjutning ger GODKÄND', () => {
@@ -160,5 +161,32 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(formatTrackRecord('brake', b2.records.brake!.value)).toContain('19,2 m');
     // Underkänt prov får aldrig slå rekordet
     expect(updateTrackRecord(b2.records, mk('brake', false, 12.0)).isNewRecord).toBe(false);
+    // Backprov B2: kortare tid i sekunder vinner rekordet
+    const rev1 = updateTrackRecord(b2.records, mk('reverse_dock', true, 18.4));
+    expect(rev1.isNewRecord).toBe(true);
+    expect(updateTrackRecord(rev1.records, mk('reverse_dock', true, 21.0)).isNewRecord).toBe(false);
+    expect(updateTrackRecord(rev1.records, mk('reverse_dock', true, 14.2)).isNewRecord).toBe(true);
+  });
+
+  it('Backficka B2 (reverse_dock): godkänner rak centrerad backning före stoppbalken och underkänner sned/påkörd ficka', () => {
+    let st = initDrivingTests();
+    // Börja backa in i förzonen (v = −1,4 m/s, bakända vid x = 1,5, z = −15,7)
+    ({ state: st } = stepDrivingTests(st, S({ frontX: -7.3, frontZ: -15.5, rearX: 1.5, rearZ: -15.7, headingRad: 0.05, v: -1.4 }), 0.5));
+    expect(st.active?.kind).toBe('reverse_dock');
+    // Backa in till x = 12,1 m, z = −15,85 m (sidofel 15 cm ≤ 45 cm, kurs 2,3° ≤ 7°) och stanna
+    ({ state: st } = stepDrivingTests(st, S({ frontX: 3.3, frontZ: -15.85, rearX: 12.1, rearZ: -15.85, headingRad: 0.04, v: -0.8 }), 6.0));
+    const ok = stepDrivingTests(st, S({ frontX: 3.3, frontZ: -15.85, rearX: 12.1, rearZ: -15.85, headingRad: 0.04, v: 0 }), 1.0);
+    expect(ok.completed).not.toBeNull();
+    expect(ok.completed!.passed).toBe(true);
+    expect(ok.completed!.headline).toContain('GODKÄND');
+    expect(ok.completed!.metricValue).toBeCloseTo(7.5, 4);
+
+    // Kör för långt in i stoppbalken (rearX > 13,85 m) och för långt åt sidan → underkänd
+    let stBad = initDrivingTests();
+    ({ state: stBad } = stepDrivingTests(stBad, S({ frontX: -7, frontZ: -15, rearX: 2.0, rearZ: -15.0, headingRad: 0.2, v: -1.5 }), 1.0));
+    const bad = stepDrivingTests(stBad, S({ frontX: 5.2, frontZ: -15.0, rearX: 14.0, rearZ: -15.0, headingRad: 0.2, v: -0.5 }), 5.0);
+    expect(bad.completed!.passed).toBe(false);
+    expect(bad.completed!.detail).toContain('stoppbalken');
+    expect(bad.completed!.detail).toContain('sidofel');
   });
 });
