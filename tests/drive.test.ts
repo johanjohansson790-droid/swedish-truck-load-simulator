@@ -2,7 +2,7 @@
  * Provkörningens realtidsfysik (src/physics/drive.ts) mot handräkning.
  */
 import { describe, expect, it } from 'vitest';
-import { DRIVE_TEST, forwardVector, stepDrive, type DriveCarParams, type DriveInput, type DriveState } from '../src/physics/drive';
+import { brakeFadeFactor, DRIVE_TEST, forwardVector, stepDrive, type DriveCarParams, type DriveInput, type DriveState } from '../src/physics/drive';
 
 const g = 9.80665;
 const P: DriveCarParams = {
@@ -341,5 +341,146 @@ describe('Dynamiskt framaxelgrepp och telemetri (v0.25)', () => {
     expect(tagDown.rearLatLimit_mps2).toBeGreaterThan(0.8);
     expect(tagDown.skidding).toBe(false);
     expect(tagDown.skidMode).toBe('none');
+  });
+});
+
+describe('4-DOF chassi, växellåda, bromsvärme, älgtest-översläng och tvåvägskoppling (v0.29)', () => {
+  const P4: DriveCarParams = {
+    mass_kg: 24000,
+    power_kW: 345,
+    driveLoad_kg: 10500,
+    driveLoadPerAx: 420,
+    frontLoad_kg: 7500,
+    frontLoadPerAx: -650,
+    rearNonDrivenLoad_kg: 6000,
+    rearNonDrivenLoadPerAx: 230,
+    wheelbase: 5.3,
+    mu: 0.8,
+    frontArea: 11.1,
+    rolloverAy: null,
+    wheelLiftAy: null,
+    cargoAy: null,
+    cargoAx: null,
+    engineBrake_kW: 327,
+    chassis: {
+      a_m: 3.65,
+      b_m: 1.65,
+      izz_kgm2: 185000,
+      ixx_kgm2: 42000,
+      iyy_kgm2: 195000,
+      rollArm_m: 0.95,
+      cogHeight_m: 1.67,
+      cogY_m: 0,
+      rollStiffness_NmPerRad: 1_680_000,
+      frontRollStiffnessShare: 0.23,
+      rollDamping_NmsPerRad: 75_000,
+      frontTrack_m: 2.05,
+      rearTrack_m: 1.83,
+      frontTwin: false,
+      driveTwin: true,
+      tagTwin: false,
+      tagSteered: true,
+      scrubArm_kgm: 0,
+      engineBrakeCurve: [
+        { rpm: 2100, kW: 327 },
+        { rpm: 2300, kW: 357 },
+      ],
+    },
+  };
+
+  it('12-stegs automatlåda växlar upp vid acceleration och växlar ned till högt varvtal med VEB+', () => {
+    let st: DriveState = { ...S0, gear: 1, rpm: 650, brakeTemp_C: 40 };
+    let out = stepDrive(st, I({ throttle: 1 }), P4, 0.01).out;
+    for (let k = 0; k < 2200; k++) ({ state: st, out } = stepDrive(st, I({ throttle: 1 }), P4, 0.01));
+    expect(st.v).toBeGreaterThan(18);
+    expect(out.gear).toBeGreaterThanOrEqual(9);
+    expect(out.rpm).toBeGreaterThan(900);
+    expect(out.rpm).toBeLessThan(2000);
+
+    // Aktivera VEB+: automatlådan växlar ned för högre motorvarvtal utan att värma färdbromsarna!
+    const gearBefore = out.gear;
+    const tempBefore = out.brakeTemp_C;
+    for (let k = 0; k < 150; k++) ({ state: st, out } = stepDrive(st, I({ retarder: true }), P4, 0.01));
+    expect(out.retarderActive).toBe(true);
+    expect(out.gear).toBeLessThan(gearBefore);
+    expect(out.rpm).toBeGreaterThan(1700);
+    expect(out.brakeTemp_C).toBeLessThanOrEqual(tempBefore + 0.01);
+  });
+
+  it('termisk bromsfading: upprepade hårda färdbromsningar värmer bromsarna över 320 °C och sänker brakeFade', () => {
+    expect(brakeFadeFactor(200)).toBe(1);
+    expect(brakeFadeFactor(485)).toBeCloseTo(0.775, 3);
+    expect(brakeFadeFactor(700)).toBe(0.55);
+
+    // Fem nödstopp från 24 m/s (86 km/h) i rad värmer skivorna ordentligt
+    let temp = 40;
+    for (let runIdx = 0; runIdx < 5; runIdx++) {
+      let st: DriveState = { ...S0, v: 24, gear: 12, rpm: 1200, brakeTemp_C: temp };
+      for (let k = 0; k < 400 && st.v > 0.1; k++) {
+        const r = stepDrive(st, I({ brake: 1 }), P4, 0.01);
+        st = r.state;
+      }
+      temp = st.brakeTemp_C ?? temp;
+    }
+    expect(temp).toBeGreaterThan(330);
+    const faded = stepDrive({ ...S0, v: 20, brakeTemp_C: temp }, I({ brake: 1 }), P4, 0.01).out;
+    expect(faded.brakeFade).toBeLessThan(1);
+  });
+
+  it('krängningspendel: snabb dubbel undanmanöver (älgtest) ger tydlig dynamisk översläng över stadig kurva i samma fart', () => {
+    const ch = P4.chassis!;
+    const kEff = ch.rollStiffness_NmPerRad - P4.mass_kg * g * ch.rollArm_m;
+    const steerCmd = 0.12; // realistiskt älgtest vid 15 m/s (54 km/h, stadig kurva ≈ 0,32 g – linjärt däckgrepp)
+
+    // Fall 1: stadig vänstersväng (4 s) – krängningen ställer in sig nära statisk jämvikt φ_eq = M·h_s·a_y / k_φ,eff
+    let stSteady: DriveState = { ...S0, v: 15, gear: 10, rpm: 1300 };
+    let steadyOut = stepDrive(stSteady, I({ throttle: 0.08, steer: steerCmd }), P4, 0.005).out;
+    for (let k = 0; k < 800; k++) {
+      ({ state: stSteady, out: steadyOut } = stepDrive(stSteady, I({ throttle: 0.08, steer: steerCmd }), P4, 0.005));
+      stSteady.v = 15;
+    }
+    const steadyEq = (P4.mass_kg * ch.rollArm_m * steadyOut.ay) / kEff;
+    expect(steadyOut.rollRad).toBeCloseTo(steadyEq, 2);
+
+    // Fall 2: dubbel undanmanöver i exakt samma fart 15 m/s – etablerad högerkurva följt av snabbt motkast till vänster
+    let stMoose: DriveState = { ...S0, v: 15, gear: 10, rpm: 1300 };
+    for (let k = 0; k < 400; k++) {
+      const r = stepDrive(stMoose, I({ throttle: 0.08, steer: -steerCmd }), P4, 0.005);
+      stMoose = { ...r.state, v: 15 };
+    }
+    let moosePeakRoll = 0;
+    for (let k = 0; k < 400; k++) {
+      const r = stepDrive(stMoose, I({ throttle: 0.08, steer: steerCmd }), P4, 0.005);
+      stMoose = { ...r.state, v: 15 };
+      moosePeakRoll = Math.max(moosePeakRoll, r.out.rollRad);
+    }
+    // Dynamisk översläng i motfas: toppkrängningen ska tydligt överstiga stadig kurva i samma fart och rattutslag (+10 %+)
+    expect(moosePeakRoll).toBeGreaterThan(steadyOut.rollRad * 1.08);
+  });
+
+  it('tvåvägskoppling: förskjuten last (cogShiftY_m) och väggimpuls flyttar hjullaster och lutar skåpet', () => {
+    // Förskjutning åt höger (cogShiftY_m = −0,12 m) belastar höger hjulpar och lutar skåpet åt höger (rollRad > 0)
+    let st: DriveState = { ...S0, v: 0, roll: 0, rollRate: 0 };
+    let out = stepDrive(st, I({ cogShiftY_m: -0.12 }), P4, 0.005).out;
+    for (let k = 0; k < 400; k++) ({ state: st, out } = stepDrive(st, I({ cogShiftY_m: -0.12 }), P4, 0.005));
+    expect(out.rollRad).toBeGreaterThan(0.01);
+    expect(out.wheelLoads.drive.right_kg).toBeGreaterThan(out.wheelLoads.drive.left_kg + 1200);
+    // Väggslagimpuls ger omedelbar ökning av rollRate
+    const hit = stepDrive({ ...S0, v: 10 }, I({ rollImpulse_Nms: 4000 }), P4, 0.005);
+    expect(hit.state.rollRate!).toBeGreaterThan(0.05);
+  });
+
+  it('2-DOF däckdynamik: motstyrning häver bakvagnssladd snabbare än att hålla kvar ratten in i kurvan', () => {
+    // Bilen ligger i en vänstersladd (yawRate = +0,45 rad/s, bakvagnen ute åt höger vy = −2,2 m/s) på halt underlag
+    const slideStart: DriveState = { ...S0, v: 14, steer: 0.15, vy: -2.2, yawRate: 0.45, gear: 9, rpm: 1300 };
+    const pWet = { ...P4, mu: 0.35 };
+    let stKeep = { ...slideStart };
+    let stCounter = { ...slideStart };
+    for (let k = 0; k < 160; k++) {
+      stKeep = stepDrive(stKeep, I({ steer: 0.6 }), pWet, 0.005).state;
+      stCounter = stepDrive(stCounter, I({ steer: -0.6 }), pWet, 0.005).state;
+    }
+    // Under 0,8 s motstyrning bromsas girhastigheten tydligt ned jämfört med att fortsätta styra inåt
+    expect(stCounter.yawRate!).toBeLessThan(stKeep.yawRate! - 0.15);
   });
 });

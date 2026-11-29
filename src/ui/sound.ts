@@ -102,6 +102,19 @@ export const sfx = {
   },
   /** Pall ställs ned */
   place: () => tone(150, 0.13, 'triangle', 0.22, 0, 70),
+  /** Tung smäll när osäkrat gods slår i skåpvägg eller framstam (intensity 0–1) */
+  cargoImpact: (intensity = 0.7) => {
+    const k = Math.max(0.2, Math.min(1, intensity));
+    tone(95 + k * 25, 0.18 + k * 0.12, 'triangle', 0.18 * k, 0, 34);
+    hiss(0.14 + k * 0.1, 0.08 * k, 420);
+  },
+  /** Fjädringsduns vid farthinder / ojämnhet */
+  bump: (intensity = 0.6) => {
+    const k = Math.max(0.2, Math.min(1, intensity));
+    tone(78, 0.14, 'sine', 0.16 * k, 0, 38);
+  },
+  /** Plastkon fälls på provbanan */
+  cone: () => tone(360, 0.09, 'triangle', 0.09, 0, 170),
   /** Pall lyfts */
   lift: () => tone(260, 0.06, 'triangle', 0.06, 0, 330),
   /** Går inte */
@@ -154,6 +167,8 @@ export interface DriveAudioState {
   skidding: boolean;
   wheelspin: boolean;
   snowOrIce: boolean;
+  /** Faktiskt motorvarvtal från växellådsmodellen [rpm] (valfritt) */
+  rpm?: number;
 }
 
 export interface DriveAudio {
@@ -174,6 +189,8 @@ export function createDriveAudio(): DriveAudio {
   let eng2: OscillatorNode | null = null;
   let engFilter: BiquadFilterNode | null = null;
   let engGain: GainNode | null = null;
+  let turboOsc: OscillatorNode | null = null;
+  let turboGain: GainNode | null = null;
   let retOsc: OscillatorNode | null = null;
   let retGain: GainNode | null = null;
   let skidSrc: AudioBufferSourceNode | null = null;
@@ -210,6 +227,14 @@ export function createDriveAudio(): DriveAudio {
       eng2.frequency.value = 23;
       eng2.connect(engFilter);
 
+      // Turbo-vissling vid last och högt varvtal
+      turboGain = a.createGain();
+      turboGain.gain.value = 0.0001;
+      turboOsc = a.createOscillator();
+      turboOsc.type = 'sine';
+      turboOsc.frequency.value = 1400;
+      turboOsc.connect(turboGain).connect(master);
+
       // Hjälpbroms (VEB+): råare kompressionston genom bandpassfilter
       const retFilter = a.createBiquadFilter();
       retFilter.type = 'bandpass';
@@ -241,6 +266,7 @@ export function createDriveAudio(): DriveAudio {
       const now = a.currentTime;
       eng1.start(now);
       eng2.start(now);
+      turboOsc.start(now);
       retOsc.start(now);
       skidSrc.start(now);
       started = true;
@@ -256,29 +282,36 @@ export function createDriveAudio(): DriveAudio {
       return;
     }
     ensureStart();
-    if (!started || !ctx || !master || !eng1 || !eng2 || !engFilter || !engGain || !retOsc || !retGain || !skidFilter || !skidGain) return;
+    if (!started || !ctx || !master || !eng1 || !eng2 || !engFilter || !engGain || !turboOsc || !turboGain || !retOsc || !retGain || !skidFilter || !skidGain) return;
     try {
       const now = ctx.currentTime;
       master.gain.setTargetAtTime(1, now, 0.08);
       const spd = Math.abs(s.speed_ms);
-      // Illustrativ 12-stegs växellåda för motorljudets tonhöjd (650–1 850 varv)
-      let rpm = 650;
-      if (s.reverse) {
-        rpm = 700 + Math.min(1, spd / 2.5) * 750;
-      } else {
-        const gearSpeeds = [2.2, 3.6, 5.2, 7.0, 9.0, 11.2, 13.6, 16.0, 18.5, 21.0, 23.2, 25.5];
-        let g = 0;
-        while (g < gearSpeeds.length - 1 && spd > gearSpeeds[g]!) g++;
-        const lo = g === 0 ? 0 : gearSpeeds[g - 1]! * 0.72;
-        const hi = gearSpeeds[g]!;
-        const frac = Math.max(0, Math.min(1, (spd - lo) / Math.max(0.5, hi - lo)));
-        rpm = 650 + frac * 1150 + s.throttle * 180;
+      // Använd faktiskt motorvarvtal från drive.ts växellåda när det finns
+      let rpm = s.rpm ?? 650;
+      if (s.rpm === undefined) {
+        if (s.reverse) {
+          rpm = 700 + Math.min(1, spd / 2.5) * 750;
+        } else {
+          const gearSpeeds = [2.2, 3.6, 5.2, 7.0, 9.0, 11.2, 13.6, 16.0, 18.5, 21.0, 23.2, 25.5];
+          let g = 0;
+          while (g < gearSpeeds.length - 1 && spd > gearSpeeds[g]!) g++;
+          const lo = g === 0 ? 0 : gearSpeeds[g - 1]! * 0.72;
+          const hi = gearSpeeds[g]!;
+          const frac = Math.max(0, Math.min(1, (spd - lo) / Math.max(0.5, hi - lo)));
+          rpm = 650 + frac * 1150 + s.throttle * 180;
+        }
       }
-      const fBase = 32 + (rpm / 2000) * 62;
-      eng1.frequency.setTargetAtTime(fBase, now, 0.06);
-      eng2.frequency.setTargetAtTime(fBase * 0.5, now, 0.06);
-      engFilter.frequency.setTargetAtTime(175 + s.throttle * 340 + (rpm / 2000) * 160, now, 0.07);
+      const fBase = 32 + (rpm / 2200) * 68;
+      eng1.frequency.setTargetAtTime(fBase, now, 0.05);
+      eng2.frequency.setTargetAtTime(fBase * 0.5, now, 0.05);
+      engFilter.frequency.setTargetAtTime(175 + s.throttle * 340 + (rpm / 2200) * 180, now, 0.07);
       engGain.gain.setTargetAtTime(0.065 + s.throttle * 0.065 + Math.min(0.03, spd * 0.002), now, 0.08);
+
+      // Turbo-vissling när motorn laddar hårt
+      const boost = s.throttle > 0.25 && rpm > 1050 ? s.throttle * Math.min(1, (rpm - 1000) / 900) : 0;
+      turboOsc.frequency.setTargetAtTime(1250 + (rpm / 2200) * 1450, now, 0.09);
+      turboGain.gain.setTargetAtTime(boost > 0 ? 0.008 * boost : 0.0001, now, 0.12);
 
       // Hjälpbroms (VEB+)
       retOsc.frequency.setTargetAtTime(fBase * 1.45, now, 0.05);
@@ -312,13 +345,14 @@ export function createDriveAudio(): DriveAudio {
     try {
       eng1?.stop();
       eng2?.stop();
+      turboOsc?.stop();
       retOsc?.stop();
       skidSrc?.stop();
       master?.disconnect();
     } catch {
       /* redan stoppat */
     }
-    master = eng1 = eng2 = engFilter = engGain = retOsc = retGain = skidSrc = skidFilter = skidGain = null;
+    master = eng1 = eng2 = engFilter = engGain = turboOsc = turboGain = retOsc = retGain = skidSrc = skidFilter = skidGain = null;
   };
 
   return { update, dispose };

@@ -5,13 +5,13 @@ import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
 import type { Measurement } from '../calibration/calibration';
-import { cargoSpaceOf, defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
+import { cargoSpaceOf, DEFAULT_FLOOR_HEIGHT_M, defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
 import { coachTip, MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { weigh, type Weighing } from '../game/weighing';
-import type { DepartPlan, Quality, TimeOfDay } from './three/Scene3D';
+import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
@@ -59,6 +59,7 @@ import {
   type RoadSurface,
 } from '../physics/road';
 import { euTurningCircle, turningScrub } from '../physics/turning';
+import { computeHandlingMetrics } from '../physics/inertia';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
@@ -66,7 +67,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.28.0';
+const VERSION = '0.29.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -223,7 +224,7 @@ export function App() {
   const [brakeTest, setBrakeTest] = useState<{ id: number; newU: Record<string, number> } | null>(null);
   const [curveTest, setCurveTest] = useState<{ id: number; side: 'left' | 'right'; newV: Record<string, number> } | null>(null);
   const [previewUnloadStop, setPreviewUnloadStop] = useState<number | null>(null);
-  const [testDrive, setTestDrive] = useState<{ id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string; kF: number; kR: number; limF: number; limR: number } | null>(null);
+  const [testDrive, setTestDrive] = useState<TestDriveSpec | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [camSlot, setCamSlot] = useState<HTMLDivElement | null>(null);
 
@@ -436,6 +437,9 @@ export function App() {
       energy: cruiseEnergyBudget(vehicle, gross, 80, 0),
       wear: roadWearEsal(baseAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))),
       wearLifted: liftedAn?.ok ? roadWearEsal(liftedAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))) : null,
+      handling: computeHandlingMetrics(vehicle, deferredItems, baseAn, heavyOpts.lifted),
+      handlingLifted:
+        tag && liftedAn?.ok ? computeHandlingMetrics(vehicle, deferredItems, liftedAn, [...heavyOpts.lifted, tag.id]) : null,
     };
   }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {
@@ -472,82 +476,143 @@ export function App() {
     );
   };
 
-  // ---------- Provkörning på gården ----------
+  // ---------- Provkörning på gården (4-DOF chassi + tvåvägs lastfysik) ----------
   const startTestDrive = () => {
     if (depart || testDrive) return;
-    const a = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 });
-    const driven = new Set(vehicle.axles.filter((x) => x.driven).map((x) => x.id));
-    const driveLoad = a.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
-    // Samma kvasistatiska fall som kF/kR vid körningen till vågen: axellast vid 1 m/s² framåt minus stillastående.
-    const acc = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
-    const driveLoadAcc = acc.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
-    const driveLoadPerAx = acc.ok ? driveLoadAcc - driveLoad : 0;
-    // Nigning: samma kF/kR och gränser som körningen till vågen (ax = 1 m/s² minus stillastående).
-    const loadOf = (an: typeof a, id: string) => an.axles.find((x) => x.id === id)?.load ?? 0;
-    const a1id = vehicle.axles[0]!.id;
-    const rearOf = (an: typeof a) => vehicle.axles.slice(1).reduce((sum, x) => sum + loadOf(an, x.id), 0);
-    const nonDrivenRearIds = vehicle.axles.slice(1).filter((x) => !x.driven).map((x) => x.id);
-    const nonDrivenRearOf = (an: typeof a) =>
-      an.axles.filter((x) => nonDrivenRearIds.includes(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
-    const rearNonDrivenLoad = nonDrivenRearOf(a);
-    const rearNonDrivenLoadPerAx = acc.ok ? nonDrivenRearOf(acc) - rearNonDrivenLoad : 0;
-    const kF = loadOf(acc, a1id) - loadOf(a, a1id);
-    const kR = rearOf(acc) - rearOf(a);
-    const limF = vehicle.axles[0]!.technicalMax_kg ?? 10000;
-    const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
-    const wheelbase = (a.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
-    const rollLeft = rollover.leftTurn === null ? null : rollEst ? Math.min(rollover.leftTurn, rollEst.chosen * G) : rollover.leftTurn;
-    const rollRight = rollover.rightTurn === null ? null : rollEst ? Math.min(rollover.rightTurn, rollEst.chosen * G) : rollover.rightTurn;
-    const rolloverAy = rollLeft === null || rollRight === null ? null : Math.min(rollLeft, rollRight);
+    const dims = vehicle.dimensions;
+    const frontArea = ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000);
+    const a1 = vehicle.axles[0]!;
+    const driveAx = vehicle.axles.find((x) => x.driven) ?? vehicle.axles[1] ?? a1;
+    const tagAx = vehicle.axles.find((x) => !x.driven && x.id !== a1.id) ?? null;
     const cLeft = cargoDirectionLimit(scenario.items, securing, 'left', lashed);
     const cRight = cargoDirectionLimit(scenario.items, securing, 'right', lashed);
     const cFwd = cargoForwardLimit(scenario.items, securing, lashed);
-    const dims = vehicle.dimensions;
-    const rr = vehicle.dynamics?.rollRate_degPerG ?? null;
-    setTestDrive({
-      id: Date.now(),
-      params: {
+    const cargoAyLim = cargoLateralLimit(scenario.items, securing, lashed)?.ay ?? null;
+
+    const buildParamsFor = (liftedList: string[]) => {
+      const opts = { roadClass: scenario.roadClass, lifted: liftedList };
+      const a = analyze(vehicle, scenario.items, { ...opts, samples: 0 });
+      const acc = analyze(vehicle, scenario.items, { ...opts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
+      const driven = new Set(vehicle.axles.filter((x) => x.driven).map((x) => x.id));
+      const loadOf = (an: typeof a, id: string) => an.axles.find((x) => x.id === id)?.load ?? 0;
+      const rearOf = (an: typeof a) => vehicle.axles.slice(1).reduce((sum, x) => sum + loadOf(an, x.id), 0);
+      const nonDrivenRearIds = vehicle.axles.slice(1).filter((x) => !x.driven).map((x) => x.id);
+      const nonDrivenRearOf = (an: typeof a) =>
+        an.axles.filter((x) => nonDrivenRearIds.includes(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
+
+      const driveLoad = a.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
+      const driveLoadPerAx = acc.ok ? acc.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0) - driveLoad : 0;
+      const rearNonDrivenLoad = nonDrivenRearOf(a);
+      const rearNonDrivenLoadPerAx = acc.ok ? nonDrivenRearOf(acc) - rearNonDrivenLoad : 0;
+      const kF = loadOf(acc, a1.id) - loadOf(a, a1.id);
+      const kR = rearOf(acc) - rearOf(a);
+      const wheelbase = (a.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
+
+      const rollFor = rolloverThreshold(vehicle, scenario.items, opts);
+      const est = vehicle.dynamics?.rolloverEstimate ?? null;
+      const tagUp = vehicle.axles.some((x) => x.liftable && liftedList.includes(x.id));
+      const estRange = est ? (tagUp ? est.tagLifted : est.tagDown) : null;
+      const estChosen = estRange ? (dynAdj.rollG === null ? estRange.g : Math.min(estRange.max, Math.max(estRange.min, dynAdj.rollG))) : null;
+      const rollLeft = rollFor.leftTurn === null ? null : estChosen !== null ? Math.min(rollFor.leftTurn, estChosen * G) : rollFor.leftTurn;
+      const rollRight = rollFor.rightTurn === null ? null : estChosen !== null ? Math.min(rollFor.rightTurn, estChosen * G) : rollFor.rightTurn;
+      const rolloverAy = rollLeft === null || rollRight === null ? null : Math.min(rollLeft, rollRight);
+
+      const handling = computeHandlingMetrics(vehicle, scenario.items, a, liftedList);
+      const axleMap = Object.fromEntries(a.axles.map((x) => [x.id, x.load]));
+      const scrub = turningScrub(vehicle, axleMap, liftedList, roadMu);
+      const scrubArm_kgm = scrub && roadMu > 1e-6 ? scrub.scrubMoment_Nm / (roadMu * G) : 0;
+
+      const params: DriveCarParams = {
         mass_kg: a.gross.nominal,
         power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW,
         driveLoad_kg: driveLoad,
         driveLoadPerAx,
-        frontLoad_kg: loadOf(a, a1id),
+        frontLoad_kg: loadOf(a, a1.id),
         frontLoadPerAx: kF,
         rearNonDrivenLoad_kg: rearNonDrivenLoad,
         rearNonDrivenLoadPerAx,
         wheelbase,
         mu: roadMu,
-        // Frontarea ur registrets bredd × höjd (annars antagen 2,55 × 4,0 m)
-        frontArea: ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000),
+        frontArea,
         rolloverAy,
         rolloverLeftAy: rollLeft,
         rolloverRightAy: rollRight,
-        wheelLiftAy: rollEst?.firstWheel != null ? rollEst.firstWheel * G : null,
-        cargoAy: cargoLateralLimit(scenario.items, securing, lashed)?.ay ?? null,
+        wheelLiftAy: tagUp && est?.tagLifted.firstWheelLift_g != null ? est.tagLifted.firstWheelLift_g * G : null,
+        cargoAy: cargoAyLim,
         cargoLeftAy: cLeft?.accel ?? null,
         cargoRightAy: cRight?.accel ?? null,
         cargoAx: cFwd?.ax ?? null,
         engineBrake_kW: vehicle.powertrain?.engineBrake_kW ?? null,
-      },
-      rollDegPerG: rr ?? 6,
-      rollSource: rr !== null ? `profilens ${rr.toLocaleString('sv-SE')} °/g` : 'antagen 6 °/g',
-      kF,
-      kR,
+        chassis: {
+          a_m: handling.mass.a_m,
+          b_m: handling.mass.b_m,
+          izz_kgm2: handling.mass.izz_kgm2,
+          ixx_kgm2: handling.mass.ixx_kgm2,
+          iyy_kgm2: handling.mass.iyy_kgm2,
+          rollArm_m: handling.mass.rollArm_m,
+          cogHeight_m: handling.mass.cog.z,
+          cogY_m: handling.mass.cog.y,
+          rollStiffness_NmPerRad: handling.rollStiffness_NmPerRad,
+          frontRollStiffnessShare: handling.frontRollStiffnessShare,
+          rollDamping_NmsPerRad: handling.rollDamping_NmsPerRad,
+          frontTrack_m: (a1.trackWidth_mm ?? 2050) / 1000,
+          rearTrack_m: (driveAx.trackWidth_mm ?? 1830) / 1000,
+          frontTwin: a1.twinTyres === true,
+          driveTwin: driveAx.twinTyres === true,
+          tagTwin: tagAx?.twinTyres === true,
+          tagSteered: tagAx?.steered === true,
+          scrubArm_kgm,
+          engineBrakeCurve: vehicle.dynamics?.engineBrakeCurve ?? null,
+        },
+      };
+      return { params, handling, kF, kR };
+    };
+
+    const cur = buildParamsFor(heavyOpts.lifted);
+    const liftableTag = !mission?.liftLocked ? vehicle.axles.find((x) => x.liftable && !x.driven) ?? null : null;
+    let altLifted: TestDriveSpec['altLifted'] = null;
+    if (liftableTag) {
+      const initiallyLifted = heavyOpts.lifted.includes(liftableTag.id);
+      const otherList = initiallyLifted ? heavyOpts.lifted.filter((x) => x !== liftableTag.id) : [...heavyOpts.lifted, liftableTag.id];
+      const other = buildParamsFor(otherList);
+      altLifted = {
+        axleId: liftableTag.id,
+        initiallyLifted,
+        paramsWhenLifted: initiallyLifted ? cur.params : other.params,
+        paramsWhenDown: initiallyLifted ? other.params : cur.params,
+      };
+    }
+
+    const limF = a1.technicalMax_kg ?? 10000;
+    const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
+    const floorHeight_m = vehicle.cargoSpace.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : vehicle.cargoSpace.floorHeight_mm / 1000;
+
+    setTestDrive({
+      id: Date.now(),
+      params: cur.params,
+      altLifted,
+      cargoMu: mu,
+      barU: securing.bar?.u ?? null,
+      floorHeight_m,
+      rollDegPerG: cur.handling.rollGradient_degPerG,
+      rollSource: cur.handling.rollSource,
+      kF: cur.kF,
+      kR: cur.kR,
       limF,
       limR,
     });
     setSideOpen(false);
     setNotice(
-      `Provkörning: ${ROAD[road].label.toLowerCase()}, tippgräns ${rolloverAy === null ? 'okänd' : `${(rolloverAy / G).toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g`}. Kurvcirkeln (R 16 m) ligger bortom vågen.`,
+      `Provkörning (4-DOF): ${ROAD[road].label.toLowerCase()} · krängning ${cur.handling.rollGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g · K_us ${cur.handling.understeerGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g. Älgtest till vänster, gupp rakt fram, kurvcirkel & slalom till höger.`,
     );
   };
   const onDriveEvent = (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => {
-    if (e === 'cargo-left' || e === 'cargo-right') curveTestRun(e === 'cargo-left' ? 'left' : 'right');
-    else if (e === 'cargo-forward') brakeTestRun();
-    else if (e === 'tipped') {
+    if (e === 'tipped') {
       sfx.error();
-      setNotice('Bilen välte – sidoaccelerationen nådde tippgränsen. R: börja om, Esc: avsluta.', 'error');
-    } else setNotice('Krock – bilen stannade mot ett hinder.', 'warn');
+      setNotice('Bilen välte! Krängningen passerade tippgränsen. R: börja om · Esc: avsluta.', 'error');
+    } else if (e === 'collision') {
+      setNotice('Krock – bilen stannade mot ett hinder.', 'warn');
+    }
   };
 
   // ---------- Åtgärder ----------
@@ -818,7 +883,7 @@ export function App() {
           key={quality}
           quality={quality}
           vehicle={vehicle}
-          items={scenario.items}
+          items={previewUnloadStop !== null ? items : scenario.items}
           preview={preview}
           selectedId={hist.selectedId}
           analysis={analysis}

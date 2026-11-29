@@ -378,3 +378,30 @@ describe('Uppdrag – Framaxelfällan (m11)', () => {
     expect(st.passed).toBe(true);
   });
 });
+
+describe('Uppdrag – Snedlast & kurvstabilitet (m12)', () => {
+  const m = mission('m12');
+  const all = missionItems(m);
+  const heavy = all.filter((i) => i.mass === 1100);
+  const light = all.filter((i) => i.mass === 350);
+
+  it('tunga pallar längs vänster vägg + lätta längs höger vägg är viktlagligt men ger > 30 mm snedlast → inte klarat', () => {
+    const skewed = [
+      ...heavy.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v: 0.025 })),
+      ...light.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v: 1.625 })),
+    ];
+    const st = stateOf(m, skewed);
+    expect(st.objectives.find((o) => o.id === 'legal')!.done).toBe(true);
+    const lat = st.objectives.find((o) => o.id === 'lateral')!;
+    expect(lat.done).toBe(false);
+    expect(lat.detail).toContain('åt vänster');
+    expect(st.passed).toBe(false);
+  });
+
+  it('symmetriska rader (tre tunga per rad, tre lätta per rad) ger centrerad tyngdpunkt → klarat', () => {
+    const sym = rows([...heavy, ...light]);
+    const st = stateOf(m, sym);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+  });
+});

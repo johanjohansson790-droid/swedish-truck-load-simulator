@@ -21,8 +21,9 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { analyze, type Analysis } from '../../analysis';
+import { initCargoDyn, stepCargoDyn } from '../../physics/cargoDynamics';
 import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
-import { forwardVector, stepDrive, type DriveCarParams, type DriveState } from '../../physics/drive';
+import { forwardVector, stepDrive, type DriveCarParams, type DriveState, type LiveAxleWheels } from '../../physics/drive';
 import { ackermannAngles, rearSteerAngle } from '../../physics/turning';
 import { capacityProfile, type CapacityResult } from '../../capacity';
 import { canPlace, clampToSpace, snapCm } from '../../cargo/collision';
@@ -82,6 +83,28 @@ export interface DepartPlan {
   gross: number | null;
 }
 
+/** Inställningar och 4-DOF chassidata för provkörningen på gården */
+export interface TestDriveSpec {
+  id: number;
+  params: DriveCarParams;
+  /** Alternativ parameteruppsättning för att kunna lyfta/sänka stödaxeln live under provkörningen */
+  altLifted?: {
+    axleId: string;
+    initiallyLifted: boolean;
+    paramsWhenLifted: DriveCarParams;
+    paramsWhenDown: DriveCarParams;
+  } | null;
+  cargoMu: number;
+  barU: number | null;
+  floorHeight_m: number;
+  rollDegPerG: number;
+  rollSource: string;
+  kF: number;
+  kR: number;
+  limF: number;
+  limR: number;
+}
+
 export interface Scene3DProps {
   vehicle: VehicleProfile;
   /** Bekräftat läge */
@@ -114,8 +137,8 @@ export interface Scene3DProps {
   road?: RoadSurface;
   /** Tid på dygnet */
   timeOfDay?: TimeOfDay;
-  /** Provkörning på gården (null = av). rollDegPerG styr den illustrativa krängningen. kF/kR är axellastens förändring per m/s². */
-  testDrive?: { id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string; kF: number; kR: number; limF: number; limR: number } | null;
+  /** Provkörning på gården (null = av). */
+  testDrive?: TestDriveSpec | null;
   /** Händelser under provkörningen: gods glider, välter, krock */
   onDriveEvent?: (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => void;
   onDriveEnd?: () => void;
@@ -326,6 +349,12 @@ export default function Scene3D(props: Scene3DProps) {
     ax: number;
     ay: number;
     rollRatio: number | null;
+    rollDeg: number;
+    betaDeg: number;
+    gear: number;
+    rpm: number;
+    brakeTemp_C: number;
+    brakeFade: number;
     skidding: boolean;
     skidMode: 'none' | 'understeer' | 'oversteer';
     wheelspin: boolean;
@@ -334,14 +363,25 @@ export default function Scene3D(props: Scene3DProps) {
     reverse: boolean;
     radius: number;
     cargo: string | null;
+    shiftedCount: number;
+    tippedCargoCount: number;
+    conesKnocked: number;
     gripUsage: number;
     retarderActive: boolean;
     dynFront_kg: number | null;
     dynDrive_kg: number;
+    wheelLoads: { front: LiveAxleWheels; drive: LiveAxleWheels; tag: LiveAxleWheels | null };
+    tagLiftedLive: boolean;
     lastStop: { kmh: number; dist_m: number } | null;
   } | null>(null);
   const [driveCam, setDriveCam] = useState<DriveCam>('chase');
   const driveCamRef = useRef<DriveCam>('chase');
+  const [xrayBox, setXrayBox] = useState(false);
+  const xrayBoxRef = useRef(false);
+  const toggleXrayBox = () => {
+    xrayBoxRef.current = !xrayBoxRef.current;
+    setXrayBox(xrayBoxRef.current);
+  };
   const cycleDriveCam = () => {
     const next = DRIVE_CAMS[(DRIVE_CAMS.indexOf(driveCamRef.current) + 1) % DRIVE_CAMS.length]!;
     driveCamRef.current = next;
@@ -357,6 +397,7 @@ export default function Scene3D(props: Scene3DProps) {
     brake: false,
     retarder: false,
     toggleReverse: false,
+    toggleTagLift: false,
     steerAnalog: null as number | null,
   });
   useEffect(() => {
@@ -1334,33 +1375,109 @@ export default function Scene3D(props: Scene3DProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.timeOfDay, vehicle.id, quality]);
 
-  // ---------- Provkörning: spelaren kör bilen på gården (realtidsfysik i src/physics/drive.ts) ----------
+  // ---------- Provkörning: spelaren kör bilen på gården (4-DOF realtidsfysik + levande lastfysik) ----------
   useEffect(() => {
     const t = three.current;
     const td = props.testDrive;
     if (!t || !td) return;
-    const p = td.params;
-    const L = p.wheelbase;
+    let curParams: DriveCarParams = td.params;
+    let tagLiftedLive = td.altLifted ? td.altLifted.initiallyLifted : false;
+    const refOffset = () => (curParams.chassis ? curParams.chassis.a_m : curParams.wheelbase);
     const g = geo;
-    // Utgångsläge: bilen vid kajen, kursen mot −X
-    const start: DriveState = { x: L, z: 0, heading: 0, v: 0, steer: 0 };
-    let st = { ...start };
+    const initRoll = td.params.chassis
+      ? (-td.params.mass_kg * G * td.params.chassis.cogY_m) /
+        Math.max(100_000, td.params.chassis.rollStiffness_NmPerRad - td.params.mass_kg * G * td.params.chassis.rollArm_m)
+      : 0;
+    // Utgångsläge: bilen vid kajen, kursen mot −X (i 4-DOF är st.x/st.z tyngdpunkten vid x = a_m → A1 = 0)
+    const makeStart = (): DriveState => ({
+      x: refOffset(),
+      z: 0,
+      heading: 0,
+      v: 0,
+      steer: 0,
+      vy: 0,
+      yawRate: 0,
+      roll: initRoll,
+      rollRate: 0,
+      pitch: 0,
+      pitchRate: 0,
+      gear: 1,
+      rpm: 650,
+      shiftTimer: 0,
+      brakeTemp_C: 40,
+    });
+    let st = makeStart();
     let reverse = false;
     let tipped = false;
     let travelled = 0;
     let last = performance.now();
     let hudAt = 0;
+    let lastImpactAudio = 0;
+    let lastBumpAudio = 0;
+    let conesKnocked = 0;
+    let prevFrontBump = -1;
+    let prevRearBump = -1;
     const lastEvent: Record<string, number> = {};
     const keys = new Set<string>();
     const base = { tSagF: t.anim.tSagF, tSagR: t.anim.tSagR, tRoll: t.anim.tRoll };
+
+    // Initiera realtids-lastfysik i skåpet med tvåvägskoppling
+    const sp0 = cargoSpaceOf(propsRef.current.vehicle);
+    const makeCargoDyn = () =>
+      initCargoDyn({
+        items: propsRef.current.items,
+        space: sp0,
+        mu: td.cargoMu,
+        lashed: propsRef.current.lashed ?? new Set<string>(),
+        barU: td.barU,
+        floorHeight_m: td.floorHeight_m,
+        rollAxisHeight_m: (td.params.chassis ? td.params.chassis.cogHeight_m - td.params.chassis.rollArm_m : 0.72),
+        totalVehicleMass_kg: td.params.mass_kg,
+      });
+    let cargoDyn = makeCargoDyn();
+    let pendingRollImp = 0;
+    let pendingPitchImp = 0;
+
+    // Spara pallarnas ursprungspositioner så de alltid återställs vid R eller avslut
+    const origPalletPos = new Map<string, { x: number; y: number; z: number }>();
+    for (const ci of cargoDyn.items) {
+      const pal = t.pallets.get(ci.id);
+      if (pal) origPalletPos.set(ci.id, { x: pal.position.x, y: pal.position.y, z: pal.position.z });
+    }
+    const resetPalletsAndCones = () => {
+      cargoDyn = makeCargoDyn();
+      pendingRollImp = 0;
+      pendingPitchImp = 0;
+      for (const [id, pos] of origPalletPos) {
+        const pal = t.pallets.get(id);
+        if (pal) {
+          pal.position.set(pos.x, pos.y, pos.z);
+          pal.rotation.x = 0;
+        }
+      }
+      for (const c of t.yard.cones) {
+        c.knocked = false;
+        c.mesh.rotation.set(0, 0, 0);
+        c.mesh.position.y = 0;
+      }
+      conesKnocked = 0;
+    };
+
     t.labels.visible = false;
     t.info.clear();
     t.marker.visible = false;
     t.driving = true;
-    for (const pnl of t.truck.panels) {
-      pnl.mesh.material = pnl.solid;
-      pnl.mesh.castShadow = true;
-    }
+    xrayBoxRef.current = false;
+    setXrayBox(false);
+    const applyPanelMat = (xray: boolean) => {
+      for (const pnl of t.truck.panels) {
+        pnl.mesh.material = xray ? pnl.ghost : pnl.solid;
+        pnl.mesh.castShadow = !xray;
+      }
+    };
+    applyPanelMat(false);
+    let lastXray = false;
+
     setDoors(t.truck, 0);
     t.dock.lip.rotation.z = -Math.PI / 2;
     t.controls.enabled = false;
@@ -1373,6 +1490,20 @@ export default function Scene3D(props: Scene3DProps) {
       if (axleById.get(ax.id)?.steered !== true) continue;
       for (const sp of ax.spinners) sp.rotation.order = 'YZX';
     }
+    const isAxleLiftedNow = (id: string) =>
+      td.altLifted && id === td.altLifted.axleId ? tagLiftedLive : propsRef.current.lifted.includes(id);
+    const syncTagVisual = () => {
+      if (!td.altLifted) return;
+      const ax = t.truck.axles.find((x) => x.id === td.altLifted!.axleId);
+      if (ax) ax.group.position.y = ax.R + (tagLiftedLive ? 0.22 : 0);
+    };
+    const doToggleTagLift = () => {
+      if (!td.altLifted) return;
+      tagLiftedLive = !tagLiftedLive;
+      curParams = tagLiftedLive ? td.altLifted.paramsWhenLifted : td.altLifted.paramsWhenDown;
+      syncTagVisual();
+      sfx.air();
+    };
     // Däckspår vid sladd: två märken per läge, högst 240 stycken i en ringbuffert.
     const skidGroup = new THREE.Group();
     t.scene.add(skidGroup);
@@ -1429,12 +1560,12 @@ export default function Scene3D(props: Scene3DProps) {
       t.scene.add(sprayPoints);
     }
     const placeSkid = (s: DriveState) => {
-      const lifted = propsRef.current.lifted;
-      const driveAx = t.truck.axles.find((ax) => axleById.get(ax.id)?.driven === true && !lifted.includes(ax.id));
+      const driveAx = t.truck.axles.find((ax) => axleById.get(ax.id)?.driven === true && !isAxleLiftedNow(ax.id));
       if (!driveAx) return;
       const [fx, fz] = forwardVector(s.heading);
-      const rx = s.x + L * fx;
-      const rz = s.z + L * fz;
+      const off = refOffset();
+      const rx = s.x + off * fx;
+      const rz = s.z + off * fz;
       const c = Math.cos(s.heading);
       const sn = Math.sin(s.heading);
       for (const sp of driveAx.spinners) {
@@ -1468,9 +1599,9 @@ export default function Scene3D(props: Scene3DProps) {
     // Bilens hörn i världen (för krockkontroll)
     const corners = (s: DriveState) => {
       const [fx, fz] = forwardVector(s.heading);
-      const ox = s.x + L * fx;
-      const oz = s.z + L * fz;
-      // Riggen är vriden h kring Y: lokal (x, z) → (x·cos h + z·sin h, −x·sin h + z·cos h)
+      const off = refOffset();
+      const ox = s.x + off * fx;
+      const oz = s.z + off * fz;
       const c = Math.cos(s.heading);
       const sn = Math.sin(s.heading);
       const pts: [number, number][] = [];
@@ -1481,7 +1612,39 @@ export default function Scene3D(props: Scene3DProps) {
     const hits = (s: DriveState) => {
       const pts = corners(s);
       const obs = [...t.yard.obstacles, { x0: t.dock.area.x0 + 0.05, x1: t.dock.area.x1, z0: t.dock.area.z0, z1: t.dock.area.z1 }];
-      return pts.some(([x, z]) => Math.abs(x) > 105 || Math.abs(z) > 105 || obs.some((o) => x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1));
+      return pts.some(([x, z]) => x < -175 || x > 115 || Math.abs(z) > 142 || obs.some((o) => x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1));
+    };
+    // Kontrollera fällbara koner och vägbulor längs banan
+    const checkCones = (s: DriveState) => {
+      const [fx, fz] = forwardVector(s.heading);
+      const off = refOffset();
+      const ox = s.x + off * fx;
+      const oz = s.z + off * fz;
+      const c = Math.cos(s.heading);
+      const sn = Math.sin(s.heading);
+      const halfW = g.extWidth / 2 + 0.16;
+      for (const cone of t.yard.cones) {
+        if (cone.knocked) continue;
+        const dx = cone.x - ox;
+        const dz = cone.z - oz;
+        // Projektion till bilens lokala system (+lx bakåt, +lz vänster)
+        const lx = dx * c - dz * sn;
+        const lz = dx * sn + dz * c;
+        if (lx >= -g.frontOverhang - 0.15 && lx <= g.rearEnd + 0.15 && Math.abs(lz) <= halfW) {
+          cone.knocked = true;
+          cone.mesh.rotation.set(0, s.heading, -Math.PI / 2);
+          cone.mesh.position.y = 0.16;
+          conesKnocked++;
+          sfx.cone();
+        }
+      }
+    };
+    const findBumpAt = (wx: number, wz: number): number => {
+      for (let i = 0; i < t.yard.bumps.length; i++) {
+        const b = t.yard.bumps[i]!;
+        if (wx >= b.x0 && wx <= b.x1 && wz >= b.z0 && wz <= b.z1) return i;
+      }
+      return -1;
     };
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
@@ -1494,17 +1657,18 @@ export default function Scene3D(props: Scene3DProps) {
         }
         if (k === 'r' && !e.repeat) {
           if (tipped) {
-            st = { ...start };
+            st = makeStart();
             tipped = false;
+            resetPalletsAndCones();
             t.anim.tRoll = base.tRoll;
           } else if (Math.abs(st.v) < 0.3) reverse = !reverse;
         }
-        if (k === 'c' && !e.repeat) {
-          cycleDriveCam();
-        }
+        if (k === 'c' && !e.repeat) cycleDriveCam();
+        if (k === 'x' && !e.repeat) toggleXrayBox();
+        if (k === 'l' && !e.repeat) doToggleTagLift();
         keys.add(k);
       } else keys.delete(k);
-      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b', 'c'].includes(k)) {
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b', 'c', 'x', 'l'].includes(k)) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -1515,117 +1679,224 @@ export default function Scene3D(props: Scene3DProps) {
     const camTgt = t.controls.target.clone();
     let raf = 0;
     const step = (now: number) => {
-      // Upp till 0,1 s per bildruta (fysiken räknas ändå i delsteg om högst 5 ms)
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
+      if (xrayBoxRef.current !== lastXray) {
+        lastXray = xrayBoxRef.current;
+        applyPanelMat(lastXray);
+      }
       const has = (...ks: string[]) => ks.some((x) => keys.has(x));
       const tc = touchCtrlRef.current;
       if (tc.toggleReverse) {
         tc.toggleReverse = false;
         if (tipped) {
-          st = { ...start };
+          st = makeStart();
           tipped = false;
+          resetPalletsAndCones();
           t.anim.tRoll = base.tRoll;
         } else if (Math.abs(st.v) < 0.3) {
           reverse = !reverse;
         }
       }
+      if (tc.toggleTagLift) {
+        tc.toggleTagLift = false;
+        doToggleTagLift();
+      }
       const keySteer = (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0);
       const touchSteer = tc.steerAnalog !== null ? tc.steerAnalog : (tc.left ? 1 : 0) - (tc.right ? 1 : 0);
-      const inp = {
+      const baseInp = {
         throttle: !tipped && (has('w', 'arrowup') || tc.throttle) ? 1 : 0,
         brake: has('s', 'arrowdown', ' ') || tc.brake ? 1 : 0,
         steer: keySteer !== 0 ? keySteer : touchSteer,
         reverse,
         retarder: has('b') || tc.retarder,
       };
-      // Fysiken i delsteg om 5 ms
-      let out = stepDrive(st, { ...inp, throttle: 0, brake: 0 }, p, 1e-4).out;
+      // Fysiken i delsteg om högst 5 ms med tvåvägskoppling: drive ↔ cargoDynamics + vägbulor
+      let out = stepDrive(st, { ...baseInp, throttle: 0, brake: 0 }, curParams, 1e-4).out;
+      let maxStepImpact = 0;
       for (let k = 0, n = Math.max(1, Math.ceil(dt / 0.005)); k < n; k++) {
-        const r = stepDrive(st, inp, p, dt / n);
+        const subDt = dt / n;
+        // Kontrollera om fram- eller bakaxeln passerar en fysisk vägbula (tidsfördröjd impuls mellan axlarna!)
+        const [bfx, bfz] = forwardVector(st.heading);
+        const off = refOffset();
+        const frontWx = st.x + off * bfx;
+        const frontWz = st.z + off * bfz;
+        const rearWx = st.x - (curParams.wheelbase - off) * bfx;
+        const rearWz = st.z - (curParams.wheelbase - off) * bfz;
+        const fb = findBumpAt(frontWx, frontWz);
+        const rb = findBumpAt(rearWx, rearWz);
+        const spdAbs = Math.abs(st.v);
+        if (fb !== -1 && fb !== prevFrontBump && spdAbs > 1.0) {
+          const b = t.yard.bumps[fb]!;
+          const intensity = Math.min(1, spdAbs / 14);
+          pendingPitchImp -= curParams.mass_kg * b.height_m * Math.min(10, spdAbs) * 1.1; // nos slår uppåt
+          if (b.side !== 'full') {
+            pendingRollImp += (b.side === 'left' ? 1 : -1) * curParams.mass_kg * b.height_m * Math.min(12, spdAbs) * 0.9;
+          }
+          if (now - lastBumpAudio > 140) {
+            lastBumpAudio = now;
+            sfx.bump(intensity);
+          }
+        }
+        if (rb !== -1 && rb !== prevRearBump && spdAbs > 1.0) {
+          const b = t.yard.bumps[rb]!;
+          const intensity = Math.min(1, spdAbs / 14);
+          pendingPitchImp += curParams.mass_kg * b.height_m * Math.min(10, spdAbs) * 1.3; // bak slår uppåt → nos dyker
+          if (b.side !== 'full') {
+            pendingRollImp += (b.side === 'left' ? 1 : -1) * curParams.mass_kg * b.height_m * Math.min(12, spdAbs) * 1.15;
+          }
+          if (now - lastBumpAudio > 140) {
+            lastBumpAudio = now;
+            sfx.bump(intensity);
+          }
+        }
+        prevFrontBump = fb;
+        prevRearBump = rb;
+
+        const r = stepDrive(
+          st,
+          {
+            ...baseInp,
+            cogShiftX_m: cargoDyn.cogShiftX_m,
+            cogShiftY_m: cargoDyn.cogShiftY_m,
+            rollImpulse_Nms: pendingRollImp,
+            pitchImpulse_Nms: pendingPitchImp,
+          },
+          curParams,
+          subDt,
+        );
+        pendingRollImp = 0;
+        pendingPitchImp = 0;
+
         if (hits(r.state) && !hits(st)) {
-          st = { ...st, v: 0 };
+          st = { ...st, v: 0, vy: 0, yawRate: 0 };
           fire('collision');
           break;
         }
-        const stepDs = Math.abs((st.v + r.state.v) / 2) * (dt / n);
-        travelled += ((st.v + r.state.v) / 2) * (dt / n);
+        const stepDs = Math.abs((st.v + r.state.v) / 2) * subDt;
+        travelled += ((st.v + r.state.v) / 2) * subDt;
         sinceMark += stepDs;
         st = r.state;
         out = r.out;
+
+        // Stega realtids-lastfysiken i skåpet och skicka ev. väggimpuls tillbaka in i nästa chassisteg
+        const cStep = stepCargoDyn(
+          cargoDyn,
+          { ax: out.ax, ay: out.ay, rollRad: out.rollRad, pitchRad: out.pitchRad },
+          subDt,
+        );
+        cargoDyn = cStep.state;
+        pendingRollImp += cStep.rollImpulse_Nms;
+        pendingPitchImp += cStep.pitchImpulse_Nms;
+        if (cStep.impactForce_N > maxStepImpact) maxStepImpact = cStep.impactForce_N;
+
+        checkCones(st);
+
         if ((out.skidding || out.wheelspin) && sinceMark >= 0.35) {
           placeSkid(st);
           sinceMark %= 0.35;
         } else if (sinceMark > 0.35) sinceMark = 0.35;
         if (out.tipped && !tipped) {
           tipped = true;
-          st = { ...st, v: 0 };
+          st = { ...st, v: 0, vy: 0, yawRate: 0 };
           fire('tipped');
           sfx.error();
         }
-        if (out.cargoSlide) fire(`cargo-${out.cargoSlide}` as 'cargo-left');
       }
-      // Bilen i scenen: riggens origo är framaxeln = girningscentrum + L framåt
+      if (maxStepImpact > 2400 && now - lastImpactAudio > 200) {
+        lastImpactAudio = now;
+        sfx.cargoImpact(Math.min(1, maxStepImpact / 22000));
+      }
+
+      // Synka 3D-pallarnas verkliga läge och tippvinkel i skåpet i realtid
+      for (const ci of cargoDyn.items) {
+        const pal = t.pallets.get(ci.id);
+        if (!pal || pal.parent !== t.truck.body) continue;
+        const liftY = Math.abs(Math.sin(ci.tiltRad)) * ci.lv * 0.44;
+        pal.position.set(front + ci.u + ci.lu / 2, floorY + ci.w + liftY, W / 2 - (ci.v + ci.lv / 2));
+        pal.rotation.x = -ci.tiltRad;
+      }
+
+      // Bilen i scenen: riggens origo är framaxeln A1
       const [fx, fz] = forwardVector(st.heading);
+      const offNow = refOffset();
       slipVis += (out.slipRad - slipVis) * Math.min(1, dt * 8);
-      t.truck.rig.position.set(st.x + L * fx, 0, st.z + L * fz);
-      t.truck.rig.rotation.y = st.heading + slipVis;
+      t.truck.rig.position.set(st.x + offNow * fx, 0, st.z + offNow * fz);
+      t.truck.rig.rotation.y = curParams.chassis ? st.heading : st.heading + slipVis;
       t.follow(t.truck.rig.position.x, t.truck.rig.position.z);
-      // Kontinuerligt Web Audio-körljud (motor, VEB+, sladd/hjulspinn, backvarnare)
+
+      // Kontinuerligt Web Audio-körljud med faktiskt motorvarvtal från växellådan
       const rdNow = propsRef.current.road ?? 'dry';
       driveAudio.update({
         speed_ms: st.v,
-        throttle: inp.throttle,
-        brake: inp.brake,
+        throttle: baseInp.throttle,
+        brake: baseInp.brake,
         reverse,
         retarderActive: out.retarderActive,
         skidding: out.skidding,
         wheelspin: out.wheelspin,
         snowOrIce: rdNow === 'snow' || rdNow === 'ice',
+        rpm: out.rpm,
       });
-      // Automatisk bromssträckemätare: registrerar stoppsträckan när bilen bromsas till stopp från ≥ 15 km/h
-      if (inp.brake > 0.25 && st.v >= 4.17 && !brakeRun) {
+
+      // Automatisk bromssträckemätare (registrerar stoppsträckan vid full inbromsning från ≥ 15 km/h)
+      if (baseInp.brake > 0.25 && st.v >= 4.17 && !brakeRun) {
         brakeRun = { x0: st.x, z0: st.z, v0: st.v };
       } else if (brakeRun) {
-        if (inp.brake < 0.05 || inp.throttle > 0 || st.v < -0.05) brakeRun = null;
+        if (baseInp.brake < 0.05 || baseInp.throttle > 0 || st.v < -0.05) brakeRun = null;
         else if (st.v <= 0.05) {
           lastStop = { kmh: Math.round(brakeRun.v0 * 3.6), dist_m: Math.hypot(st.x - brakeRun.x0, st.z - brakeRun.z0) };
           brakeRun = null;
         }
       }
+
       const a1Track = ((a1 ? axleById.get(a1.id)?.trackWidth_mm : null) ?? 2050) / 1000;
-      const ack = ackermannAngles(st.steer, L, a1Track);
+      const ack = ackermannAngles(st.steer, curParams.wheelbase, a1Track);
       for (const ax of t.truck.axles) {
-        if (propsRef.current.lifted.includes(ax.id)) continue;
+        if (isAxleLiftedNow(ax.id)) continue;
         for (const sp of ax.spinners) {
           sp.rotation.z = travelled / ax.R;
           if (ax === a1) sp.rotation.y = sp.position.z >= 0 ? ack.leftRad : ack.rightRad;
           else if (ax.x > 0 && axleById.get(ax.id)?.steered === true) {
-            sp.rotation.y = rearSteerAngle(ack.turnRadius_m, L, ax.x, st.steer);
+            // Verklig medstyrande stödaxel dämpar ut styrutslaget över 40 km/h
+            const fadeSteer = Math.max(0, Math.min(1, 1 - (Math.abs(st.v) - 5) / 7));
+            sp.rotation.y = rearSteerAngle(ack.turnRadius_m, curParams.wheelbase, ax.x, st.steer) * fadeSteer;
           }
         }
       }
-      // Krängning (illustrativ, td.rollDegPerG) och nigning; vid vältning lutar skåpet kraftigt
-      const rollRad = ((td.rollDegPerG * Math.PI) / 180) * (out.ay / G);
-      t.anim.tRoll = tipped ? (out.ay >= 0 ? -0.45 : 0.45) : base.tRoll - rollRad;
-      // Nigning ur fysikmotorns lastöverföring, samma SAG_DYN som körningen till vågen.
-      t.anim.tSagF = base.tSagF + (td.limF > 1e-6 ? ((td.kF * out.ax) / td.limF) * SAG_DYN : 0);
-      t.anim.tSagR = base.tSagR + (td.limR > 1e-6 ? ((td.kR * out.ax) / td.limR) * SAG_DYN : 0);
-      t.truck.rearLamp.emissiveIntensity = inp.brake > 0 ? 2.5 : 0.35;
+
+      // 4-DOF krängning och nigning drivs direkt av fysikmotorn (ingen dubbel fjäderfördröjning!)
+      if (curParams.chassis) {
+        const targetRoll = tipped ? (out.rollRad >= 0 ? -0.48 : 0.48) : -out.rollRad;
+        t.anim.roll = targetRoll;
+        t.anim.tRoll = targetRoll;
+        const halfL = curParams.wheelbase * 0.5;
+        const pitchSag = Math.sin(out.pitchRad) * halfL;
+        t.anim.sagF = base.tSagF + pitchSag;
+        t.anim.tSagF = t.anim.sagF;
+        t.anim.sagR = base.tSagR - pitchSag;
+        t.anim.tSagR = t.anim.sagR;
+      } else {
+        const rollRad = ((td.rollDegPerG * Math.PI) / 180) * (out.ay / G);
+        t.anim.tRoll = tipped ? (out.ay >= 0 ? -0.45 : 0.45) : base.tRoll - rollRad;
+        t.anim.tSagF = base.tSagF + (td.limF > 1e-6 ? ((td.kF * out.ax) / td.limF) * SAG_DYN : 0);
+        t.anim.tSagR = base.tSagR + (td.limR > 1e-6 ? ((td.kR * out.ax) / td.limR) * SAG_DYN : 0);
+      }
+
+      t.truck.rearLamp.emissiveIntensity = baseInp.brake > 0 ? 2.5 : 0.35;
       t.truck.reverseLamp.emissiveIntensity = reverse ? 2.2 : 0;
       if (sprayPos && sprayVel && sprayLife && sprayAlpha && sprayPoints) {
         const spraying = Math.abs(st.v) > 3 || out.wheelspin || out.skidding;
         if (spraying) {
-          const lifted = propsRef.current.lifted;
-          const driveAx = t.truck.axles.find((ax) => axleById.get(ax.id)?.driven === true && !lifted.includes(ax.id));
+          const driveAx = t.truck.axles.find((ax) => axleById.get(ax.id)?.driven === true && !isAxleLiftedNow(ax.id));
           if (driveAx) {
             const travel = st.v < 0 ? -1 : 1;
             const bx = fx * travel;
             const bz = fz * travel;
             const c = Math.cos(st.heading);
             const sn = Math.sin(st.heading);
-            const rx = st.x + L * fx;
-            const rz = st.z + L * fz;
+            const rx = st.x + offNow * fx;
+            const rz = st.z + offNow * fz;
             const spd = Math.abs(st.v);
             for (const sp of driveAx.spinners) {
               const i = sprayCursor;
@@ -1661,6 +1932,7 @@ export default function Scene3D(props: Scene3DProps) {
         attrs.position!.needsUpdate = true;
         attrs.aAlpha!.needsUpdate = true;
       }
+
       // Körkamera (C växlar): följekamera, hyttvy, hjulvy eller ovanifrån
       const rp = t.truck.rig.position;
       const camMode = driveCamRef.current;
@@ -1703,13 +1975,19 @@ export default function Scene3D(props: Scene3DProps) {
         t.camera.updateProjectionMatrix();
       }
       t.kick();
-      if (now - hudAt > 100) {
+      if (now - hudAt > 90) {
         hudAt = now;
         setTestHud({
           v: st.v,
           ax: out.ax,
           ay: out.ay,
           rollRatio: out.rollRatio,
+          rollDeg: (out.rollRad * 180) / Math.PI,
+          betaDeg: (out.betaRad * 180) / Math.PI,
+          gear: out.gear,
+          rpm: out.rpm,
+          brakeTemp_C: out.brakeTemp_C,
+          brakeFade: out.brakeFade,
           skidding: out.skidding,
           skidMode: out.skidMode,
           wheelspin: out.wheelspin,
@@ -1718,10 +1996,15 @@ export default function Scene3D(props: Scene3DProps) {
           reverse,
           radius: out.radius,
           cargo: out.cargoSlide,
+          shiftedCount: cargoDyn.shiftedCount,
+          tippedCargoCount: cargoDyn.tippedCount,
+          conesKnocked,
           gripUsage: out.gripUsage,
           retarderActive: out.retarderActive,
           dynFront_kg: out.dynFront_kg,
           dynDrive_kg: out.dynDrive_kg,
+          wheelLoads: out.wheelLoads,
+          tagLiftedLive,
           lastStop,
         });
       }
@@ -1731,9 +2014,16 @@ export default function Scene3D(props: Scene3DProps) {
     return () => {
       cancelAnimationFrame(raf);
       driveAudio.dispose();
-      touchCtrlRef.current = { left: false, right: false, throttle: false, brake: false, retarder: false, toggleReverse: false, steerAnalog: null };
+      resetPalletsAndCones();
+      // Återställ stödaxelns visuella höjd till scenariot
+      if (td.altLifted) {
+        const ax = t.truck.axles.find((x) => x.id === td.altLifted!.axleId);
+        if (ax) ax.group.position.y = ax.R + (propsRef.current.lifted.includes(ax.id) ? 0.22 : 0);
+      }
+      touchCtrlRef.current = { left: false, right: false, throttle: false, brake: false, retarder: false, toggleReverse: false, toggleTagLift: false, steerAnalog: null };
       setTouchPressed({ left: false, right: false, throttle: false, brake: false, retarder: false });
       setAnalogSteer(0);
+      setXrayBox(false);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
       setTestHud(null);
@@ -2445,19 +2735,49 @@ export default function Scene3D(props: Scene3DProps) {
           },
           onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
         });
+        const rpmPct = Math.max(0, Math.min(100, ((testHud.rpm - 600) / 1800) * 100));
+        const rpmCol = testHud.rpm >= 2150 ? '#f85149' : testHud.rpm >= 1800 ? '#d29922' : '#58a6ff';
+        const brkCol = testHud.brakeTemp_C >= 320 ? '#f85149' : testHud.brakeTemp_C >= 220 ? '#d29922' : '#3fb950';
+        const wheelColor = (kg: number, halfRef: number) =>
+          kg <= 10 ? '#f85149' : kg < halfRef * 0.35 ? '#d29922' : kg > halfRef * 1.45 ? '#f85149' : '#3fb950';
+        const wl = testHud.wheelLoads;
+        const fRef = Math.max(1000, (wl.front.left_kg + wl.front.right_kg) / 2);
+        const dRef = Math.max(1000, (wl.drive.left_kg + wl.drive.right_kg) / 2);
+        const tRef = wl.tag ? Math.max(800, (wl.tag.left_kg + wl.tag.right_kg) / 2) : 1000;
+        const t1k = (kg: number) => (kg <= 10 ? '0,0' : (kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
         return (
           <>
           <div className={`test-hud num ${touchUi ? 'touch-top' : ''}`} aria-live="off">
             <div className="th-head">
-              <div>
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="th-speed">
                   <strong>{Math.round(Math.abs(testHud.v) * 3.6)}</strong> km/h{' '}
-                  <span className="th-gear">{testHud.reverse ? 'R' : 'D'}</span>
+                  <span className="th-gear">{testHud.gear < 0 ? 'R' : `D${testHud.gear}`}</span>
                   {testHud.retarderActive && <span className="th-veb">VEB+</span>}
                 </div>
-                <button className="btn ghost small th-cam" onClick={cycleDriveCam} title="Byt körkamera (C)">
-                  {DRIVE_CAM_LABEL[driveCam]} <kbd>C</kbd>
-                </button>
+                <div className="th-rpm" title="Motorvarvtal (12-stegs växellåda)">
+                  <i style={{ width: `${rpmPct}%`, background: rpmCol }} />
+                  <span>{Math.round(testHud.rpm)} rpm</span>
+                </div>
+                <div className="th-btns">
+                  <button className="btn ghost small th-cam" onClick={cycleDriveCam} title="Byt körkamera (C)">
+                    {DRIVE_CAM_LABEL[driveCam]} <kbd>C</kbd>
+                  </button>
+                  <button className={`btn ghost small th-cam ${xrayBox ? 'sel' : ''}`} onClick={toggleXrayBox} title="Genomskinliga skåpväggar för att se lasten röra sig (X)">
+                    Skåp {xrayBox ? 'genomsikt' : 'tätt'} <kbd>X</kbd>
+                  </button>
+                  {props.testDrive.altLifted && (
+                    <button
+                      className={`btn ghost small th-cam ${testHud.tagLiftedLive ? 'sel' : ''}`}
+                      onClick={() => {
+                        touchCtrlRef.current.toggleTagLift = true;
+                      }}
+                      title="Lyft/sänk stödaxeln live under körning (L)"
+                    >
+                      {props.testDrive.altLifted.axleId} {testHud.tagLiftedLive ? 'uppe' : 'nere'} <kbd>L</kbd>
+                    </button>
+                  )}
+                </div>
               </div>
               <svg className="th-gcircle" viewBox="-42 -42 84 84" aria-label="Friktionscirkel (G-kraft)">
                 <circle r="34" fill="rgba(255,255,255,0.03)" stroke="rgba(160,180,200,0.45)" strokeWidth="1.2" strokeDasharray="3 3" />
@@ -2473,35 +2793,90 @@ export default function Scene3D(props: Scene3DProps) {
                 </text>
               </svg>
             </div>
-            <div className="th-row">
-              <span className="muted">Sidoacc.</span>{' '}
-              <strong>{(Math.abs(testHud.ay) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
+            <div className="th-chassis">
+              <svg className="th-wheels" viewBox="0 0 130 74" aria-label="Dynamiska hjullaster per axel">
+                {/* Chassiram ovanifrån (fronten uppåt) */}
+                <rect x="44" y="6" width="42" height="62" rx="4" fill="rgba(255,255,255,0.04)" stroke="rgba(160,180,200,0.28)" strokeWidth="1" />
+                <line x1="40" y1="18" x2="90" y2="18" stroke="rgba(160,180,200,0.4)" strokeWidth="1.5" />
+                <line x1="40" y1="45" x2="90" y2="45" stroke="rgba(160,180,200,0.4)" strokeWidth="2" />
+                <line x1="40" y1="60" x2="90" y2="60" stroke="rgba(160,180,200,0.28)" strokeWidth="1.5" strokeDasharray={wl.tag ? undefined : '2 2'} />
+                {/* A1 framhjul */}
+                <rect x="34" y="12" width="7" height="12" rx="1.5" fill={wheelColor(wl.front.left_kg, fRef)} opacity={wl.front.left_kg <= 10 ? 0.35 : 0.9} stroke={wl.front.left_kg <= 10 ? '#f85149' : 'none'} />
+                <rect x="89" y="12" width="7" height="12" rx="1.5" fill={wheelColor(wl.front.right_kg, fRef)} opacity={wl.front.right_kg <= 10 ? 0.35 : 0.9} stroke={wl.front.right_kg <= 10 ? '#f85149' : 'none'} />
+                <text x="31" y="21" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(wl.front.left_kg)}</text>
+                <text x="99" y="21" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(wl.front.right_kg)}</text>
+                <text x="65" y="21" textAnchor="middle" fontSize="7" fill="#8b98a8">A1</text>
+                {/* A2 drivaxel (dubbelmontage) */}
+                <rect x="31" y="39" width="10" height="12" rx="1.5" fill={wheelColor(wl.drive.left_kg, dRef)} opacity={wl.drive.left_kg <= 10 ? 0.35 : 0.9} stroke={wl.drive.left_kg <= 10 ? '#f85149' : 'none'} />
+                <rect x="89" y="39" width="10" height="12" rx="1.5" fill={wheelColor(wl.drive.right_kg, dRef)} opacity={wl.drive.right_kg <= 10 ? 0.35 : 0.9} stroke={wl.drive.right_kg <= 10 ? '#f85149' : 'none'} />
+                <text x="28" y="48" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(wl.drive.left_kg)}</text>
+                <text x="102" y="48" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(wl.drive.right_kg)}</text>
+                <text x="65" y="48" textAnchor="middle" fontSize="7" fill="#8b98a8">A2</text>
+                {/* A3 stödaxel (om aktiv) */}
+                {wl.tag ? (
+                  <>
+                    <rect x="34" y="54" width="7" height="12" rx="1.5" fill={wheelColor(wl.tag.left_kg, tRef)} opacity={wl.tag.left_kg <= 10 ? 0.35 : 0.9} stroke={wl.tag.left_kg <= 10 ? '#f85149' : 'none'} />
+                    <rect x="89" y="54" width="7" height="12" rx="1.5" fill={wheelColor(wl.tag.right_kg, tRef)} opacity={wl.tag.right_kg <= 10 ? 0.35 : 0.9} stroke={wl.tag.right_kg <= 10 ? '#f85149' : 'none'} />
+                    <text x="31" y="63" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(wl.tag.left_kg)}</text>
+                    <text x="99" y="63" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(wl.tag.right_kg)}</text>
+                    <text x="65" y="63" textAnchor="middle" fontSize="7" fill="#8b98a8">A3</text>
+                  </>
+                ) : (
+                  <text x="65" y="63" textAnchor="middle" fontSize="6.5" fill="#6f7d8e">A3 LYFT</text>
+                )}
+              </svg>
+              <div className="th-rollbox" title="Skåpets dynamiska krängningsvinkel (4-DOF pendel)">
+                <svg viewBox="-36 -30 72 52" className="th-rollsvg" aria-label="Krängningshorisont">
+                  <line x1="-32" y1="16" x2="32" y2="16" stroke="rgba(160,180,200,0.4)" strokeWidth="1" />
+                  <g transform={`rotate(${Math.max(-25, Math.min(25, testHud.rollDeg))}, 0, 14)`}>
+                    <rect x="-13" y="-14" width="26" height="24" rx="2" fill="rgba(88,166,255,0.2)" stroke={Math.abs(testHud.rollDeg) > 8 ? '#f85149' : '#79b8ff'} strokeWidth="1.5" />
+                    <line x1="0" y1="-14" x2="0" y2="10" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
+                  </g>
+                </svg>
+                <div className="th-rollval">
+                  <strong>{Math.abs(testHud.rollDeg).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}°</strong>
+                  <span className="muted"> krängn.</span>
+                </div>
+                <div className="small muted">
+                  β {Math.abs(testHud.betaDeg).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}°
+                </div>
+              </div>
             </div>
             {testHud.rollRatio !== null && (
-              <div className="th-bar" title="Andel av tippgränsen i aktuell kurvriktning">
+              <div className="th-bar" title="Dynamisk tippgränsandel (krängningspendel + hjullast)">
                 <i style={{ width: `${Math.min(100, testHud.rollRatio * 100)}%`, background: testHud.rollRatio >= 0.9 ? '#f85149' : testHud.rollRatio >= 0.7 ? '#d29922' : '#3fb950' }} />
                 <span>{Math.round(testHud.rollRatio * 100)} % av tippgränsen</span>
               </div>
             )}
             <div className="th-row">
-              <span className="muted">{testHud.ax < -0.05 ? 'Inbromsning' : 'Acceleration'}</span>{' '}
-              <strong>{(Math.abs(testHud.ax) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
+              <span className="muted">Sidoacc. / {testHud.ax < -0.05 ? 'Broms' : 'Acc.'}</span>{' '}
+              <strong>
+                {(Math.abs(testHud.ay) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} /{' '}
+                {(Math.abs(testHud.ax) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g
+              </strong>
             </div>
             <div className="th-row">
-              <span className="muted">Grepp (friktionscirkel)</span> <strong>{Math.min(100, Math.round(testHud.gripUsage * 100))} %</strong>
+              <span className="muted">Färdbroms / Grepp</span>{' '}
+              <span>
+                <strong style={{ color: brkCol }}>{Math.round(testHud.brakeTemp_C)} °C</strong>
+                {testHud.brakeFade < 0.99 && <span className="th-fade"> FADING {Math.round(testHud.brakeFade * 100)}%</span>}
+                {' · '}
+                <strong>{Math.min(100, Math.round(testHud.gripUsage * 100))} %</strong>
+              </span>
             </div>
-            {testHud.dynFront_kg !== null && (
+            <div className="th-row small">
+              <span className="muted">Last i skåpet</span>{' '}
+              <strong style={{ color: testHud.tippedCargoCount > 0 ? '#f85149' : testHud.shiftedCount > 0 ? '#d29922' : '#3fb950' }}>
+                {testHud.tippedCargoCount > 0
+                  ? `${testHud.tippedCargoCount} tippade · ${testHud.shiftedCount} förskjutna`
+                  : testHud.shiftedCount > 0
+                    ? `${testHud.shiftedCount} kollin förskjutna`
+                    : 'Stilla / säkrad'}
+              </strong>
+            </div>
+            {testHud.conesKnocked > 0 && (
               <div className="th-row small">
-                <span className="muted">A1 / driv dyn.</span>{' '}
-                <strong>
-                  {(testHud.dynFront_kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} /{' '}
-                  {(testHud.dynDrive_kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} t
-                </strong>
-              </div>
-            )}
-            {Number.isFinite(testHud.radius) && Math.abs(testHud.v) > 0.5 && (
-              <div className="th-row">
-                <span className="muted">Kurvradie</span> <strong>{Math.round(testHud.radius)} m</strong>
+                <span className="muted">Koner fällda (älgtest/slalom)</span> <strong style={{ color: '#d29922' }}>{testHud.conesKnocked}</strong>
               </div>
             )}
             {testHud.lastStop && (
@@ -2512,19 +2887,18 @@ export default function Scene3D(props: Scene3DProps) {
             )}
             <div className="th-warn">
               {testHud.tipped && <div className="bad">Bilen välte! R: börja om · Esc: avsluta</div>}
-              {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter!</div>}
+              {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter från marken!</div>}
               {testHud.skidding && (
                 <div className="bad">
-                  {testHud.skidMode === 'oversteer' ? 'Bakvagnssladd (överstyrning)!' : 'Understyrning – framvagnen glider!'}
+                  {testHud.skidMode === 'oversteer' ? 'Bakvagnssladd – styr emot!' : 'Understyrning – framvagnen plogar!'}
                 </div>
               )}
               {testHud.wheelspin && <div className="warn">Hjulspinn – drivgreppet räcker inte</div>}
-              {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
+              {testHud.brakeFade < 0.99 && <div className="warn">Överhettade färdbromsar – använd VEB+!</div>}
             </div>
             <div className="small muted">
-              {touchUi ? 'Håll in gas/broms och styr samtidigt · VEB+ motorbromsar drivaxeln' : 'W/↑ gas · S/↓/mellanslag broms · B hjälpbroms · A/D styr · C kamera · R back · Esc avsluta'}
+              {touchUi ? 'Älgtest (vänster), gupp (rakt), kurvcirkel & slalom (höger)' : 'W/S gas/broms · B VEB+ · A/D styr · C kamera · X genomsikt · L stödaxel · R back · Esc'}
             </div>
-            <div className="small muted">Krängning illustrativ ({props.testDrive.rollSource}).</div>
           </div>
           {touchUi && (
             <div className="touch-drive" aria-label="Pekskärmsstyrning för provkörning">

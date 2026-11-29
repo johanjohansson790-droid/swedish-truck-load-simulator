@@ -1,5 +1,58 @@
 # Versionshistorik
 
+## 0.29.0 – 2026-11-29
+
+Stort fysik- och spelkänslelyft för hur lasten påverkar lastbilen i realtid: 3D-tröghetstensor och krängningspendel, 4-DOF realtids-chassi- och däckdynamik (slipvinklar, däckens lastkänslighet, fungerande motstyrning, 12-stegs växellåda och termisk bromsfading), tvåvägskopplad realtids-lastfysik i skåpet (glidning, tippning och väggslagimpulser tillbaka i chassit), komplett provbana på gården med ISO-älgtest, slalom, fysiska vägbulor och fällbara koner, 6-hjuls live-telemetri samt ett tolfte uppdrag (*Snedlast & kurvstabilitet*).
+
+**3D-tröghetstensor, krängningspendel & köregenskaper** (`src/physics/inertia.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Exakt 3D-tröghetstensor (`computeMassProperties`).** Beräknar totalmassa, 3D-tyngdpunkt `(x_G, y_G, z_G)` samt
+  gir-, krängnings- och nigningströghetsmoment (`I_zz`, `I_xx`, `I_yy`) och polaritetskvot `κ_z = I_zz / (M·a·b)` ur
+  fordonsprofilen och varje enskilt placerat kolli (Steiners sats), så att skillnaden mellan koncentrerad mittlast och
+  utspridd "hantellast" både syns i Dynamikfliken och känns direkt i ratten.
+* **Krängningspendel & styrbalans (`computeHandlingMetrics`).** Beräknar P-delta-avstyvad krängstyvhet
+  `k_φ,eff = k_φ − M·g·h_s`, egenfrekvens `f_φ` [Hz], dämpkvot `ζ_φ`, dynamisk krängningsgradient [°/g], statisk
+  snedlutning `φ_0`, dynamisk undanmanöver-översläng (älgtest) samt understyrningsgradient `K_us` [°/g] (SAE J670) med
+  22,5"-radialdäckens lastkänslighet – inklusive direkt jämförelse med upplyft stödaxel A3.
+
+**Tvåvägskopplad realtids-lastfysik i skåpet** (`src/physics/cargoDynamics.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Fysisk glidning, kollision och tippning per kolli (`stepCargoDyn`).** Varje osurrat kolli simuleras på skåpets
+  lutande golv (`a_v = a_y·cos φ + g·sin φ`, `a_u = a_x − g·sin θ`) med Coulomb-friktion, pall-mot-pall-kedjekollisioner
+  och fysisk vältning av höga tippkänsliga pallar.
+* **Tvåvägskoppling tillbaka in i lastbilen.** Kollisioner mot sidoväggar och framstam matar en verklig
+  krängnings-/nigningsimpuls (`J = m·Δv·h_c`) tillbaka in i chassits 4-DOF-oscillator och spelar ett kraftberoende
+  smäll-ljud (`sfx.cargoImpact`). Förskjutna och tippade pallar flyttar ekipagets tyngdpunkt `(Δx_G, Δy_G)` i realtid,
+  vilket direkt ändrar axeltryck, snedlutning och tippgräns. Med tangent **X** (eller knappen *Skåp genomsikt*) syns
+  godset arbeta live inifrån skåpet under körningen.
+
+**4-DOF chassi-, däck-, växellåds- & bromsvärmemotor** (`src/physics/drive.ts`, `src/ui/sound.ts`)
+
+* **2-DOF dynamisk sidodynamik + 2:a ordningens krängning & nigning.** Fiala/tanh-däckkrafter med sidolastkänslighet,
+  äkta driftvinkel `β`, fungerande **motstyrning** som häver bakvagnssladd, boggiskrubbmoment, krängningsresonans vid
+  snabb dubbel undanmanöver samt dynamiska 4/6-hjulslaster med verkligt hjullyft när inre hjulet når 0 kg.
+* **12-stegs automatlåda (I-Shift-modell) & termisk bromsfading.** Realistiska växelutväxlingar med automatiska
+  växlingar, varvtal (`rpm`) som driver både Web Audio-motor-/turboljudet och varvtalsberoende VEB+-effekt (med
+  nedväxling vid motorbroms), samt färdbromstemperatur (`brakeTemp_C`) som överhettar och fadar över 320 °C medan VEB+
+  håller färdbromsarna kalla.
+* **Live stödaxelväxling (`L`).** På fordon med olåst lyftbar stödaxel (t.ex. CMO123 i fritt läge) kan A3 lyftas och
+  sänkas direkt under provkörningen med omedelbar effekt på drivgrepp, rullstyvhet, stabilitet och 3D-axelhöjd.
+
+**Provbana, 6-hjuls telemetri-HUD & uppdrag 12** (`src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`, `src/game/missions.ts`, `src/ui/styles/app.css`)
+
+* **Komplett trafikövningsplats på gården (300 × 300 m).** Utöver kurvcirkeln (R 16 m) och 0–80 m bromsprovbana finns
+  nu ett **ISO 3888-2 älgtest (dubbel undanmanöver)**, en **5-portars slalomkorridor**, tre **fysiska vägbulor** (en hel
+  och två växelvisa ensidiga som skickar tidsfördröjda nignings- och krängningsimpulser genom framaxel och boggi) samt
+  **fällbara koner** som välter vid träff.
+* **6-hjuls live-telemetri i provkörnings-HUD:en.** Visar 6-hjuls SVG-chassidiagram med live-vikter i ton och
+  hjullyftindikering, lutande krängningshorisont (`°`) och driftvinkel `β`, växel (`D1–D12 / R`) + RPM-stapel,
+  färdbromstemperatur med fading-varning, laststatus i skåpet och fällda koner.
+* **Uppdrag 12: *Snedlast & kurvstabilitet* (Medel).** 6 tunga, höga maskinpallar (`1 100 kg`, `1,6 m`) + 6 lätta
+  pallar (`350 kg`) blandat på kajen: kräver symmetrisk lastning i sidled (`|y_G| ≤ 30 mm`) för jämn kurvstabilitet.
+* **3D-stoppvyn (fix).** Förhandsgranskning av lossningsstopp döljer nu även de lossade pallarna direkt i 3D-skåpet.
+
+**Tester:** 850 (+17, 29 testfiler).
+
 ## 0.28.0 – 2026-11-29
 
 Direktsurrning och kontroll av golvets surrningspunkter enligt TSFS 2017:25 15 § / EN 12640, lossningssäker optimerare med sidoförstängningsviktning, interaktiv 3D-förhandsgranskning av lossningsstopp, steglös analog touch-ratt och snabbknappar för väglag/dygnstid, exporterbart svenskt beräkningsbesked samt ett elfte uppdrag (*Framaxelfällan*).

@@ -324,6 +324,34 @@ fastställas".
   utan motorspecifika bränsleantaganden, och `roadWearEsal` beräknar relativt vägslitage enligt AASHO:s
   fjärdepotensregel `Σ (N_i / 10 t)⁴`.
 * **Krängning:** `rolloverWithRoll`. Tyngdpunkten flyttas (h − h_r)·φ utåt, där φ = R_φ·a_y/g.
+
+## 3D-tröghetstensor, 4-DOF chassi och tvåvägs lastfysik (v0.29)
+
+Tre samverkande moduler (`src/physics/inertia.ts`, `src/physics/cargoDynamics.ts` och `src/physics/drive.ts`) kopplar
+ihop hur lastens 3D-placering direkt styr fordonets dynamik i realtid (uppskattade chassi- och däckparametrar för
+tunga 22,5"-skåpbilar enligt UMTRI/Gillespie; påverkar aldrig laglighetskontrollen):
+
+* **3D-tröghetstensor (`computeMassProperties`):** Med Steiners sats (parallellaxelsatsen) summeras tom bil och varje
+  placerat kolli (`I = m·(a²+b²)/12 + m·d²`) till girtröghetsmoment `I_zz`, krängningströghetsmoment `I_xx` (kring
+  krängaxeln `z_r`) och nigningströghetsmoment `I_yy`. Polaritetskvoten `κ_z = I_zz / (M·a·b)` skiljer koncentrerad
+  mittlast (`κ_z < 0,95`) från utspridd hantellast (`κ_z > 1,10`).
+* **Krängningspendel och styrbalans (`computeHandlingMetrics`):** Gravitationsavstyvningen `k_φ,eff = k_φ − M·g·h_s`
+  ger egenfrekvensen `f_φ = (1/2π)·√(k_φ,eff / I_xx)`, dämpkvoten `ζ_φ`, dynamisk krängningsgradient `R_φ`, statisk
+  snedlutning `φ_0 = M·g·y_G / k_φ,eff` och dynamisk undanmanöver-översläng. Däckens lastkänslighet
+  `C_α(N) = c_0·N·g·(1 − λ·N/N_ref)` ger SAE J670-understyrningsgradienten `K_us = W_f/C_αf − W_r/C_αr` [°/g].
+* **4-DOF realtids-chassidynamik (`stepDrive` med `chassis`):**
+  * 2-DOF sidodynamik (`v_y`, girhastighet `r`) med Fiala/tanh-däckkrafter, lastkänslighet över vänster/höger hjul,
+    friktionsellips per axel, boggiskrubb, äkta driftvinkel `β` och fungerande motstyrning (mjukt blandad mot exakt
+    Ackermann vid krypfart `< 1,5 m/s` och backning).
+  * 2:a ordningens krängnings- och nigningsoscillatorer (`φ, φ̇, θ, θ̇`) som ger live 4/6-hjulslaster, hjullyft när
+    inre hjulet når 0 kg och dynamisk tippning vid undanmanöver-översläng.
+  * 12-stegs automatlåda (I-Shift-modell med nedväxling vid VEB+ och varvtalsberoende motorbromskurva) samt termisk
+    färdbromsmodell (`brakeTemp_C`) med linjär bromsfading från 320 °C ned mot 55 % vid 650 °C.
+* **Tvåvägskopplad lastfysik i skåpet (`stepCargoDyn`):** Varje osurrat kolli accelererar på skåpets lutande golv
+  (`a_v = a_y·cos φ + g·sin φ`, `a_u = a_x − g·sin θ`) mot golvfriktionen `μ·g_n`, kolliderar med grannkollin och
+  väggar, och höga kollin tippar fysiskt över när `|a_v| > g_n·b/d`. Väggsmällar skickar en krängnings-/nigningsimpuls
+  `J = m·Δv·h_c` tillbaka in i chassit, och all glidning/tippning uppdaterar fordonets tyngdpunkt `(Δx_G, Δy_G)` i
+  realtid.
   Momentjämvikt kring det yttre hjulet ger a_y/g = (T/2) / (h + (h − h_r)·R_φ). Hela massan antas kränga, vilket är
   försiktigt.
 * **Bromsfördelning:** `brakeLimit`. Axel i låser när s_i·m·a > μ·g·N_i(a). N_i(a) räknas ur fysikmotorn och är inte

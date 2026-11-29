@@ -670,6 +670,22 @@ export function buildDock(geo: TruckGeometry, cache: Cache): DockModel {
   return { group: g, x0, lip, panels, slot, area: { x0, x1: x0 + depth, z0, z1 } };
 }
 
+export interface YardCone {
+  x: number;
+  z: number;
+  mesh: THREE.Group;
+  knocked: boolean;
+}
+
+export interface YardBump {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+  height_m: number;
+  side: 'full' | 'left' | 'right';
+}
+
 export interface YardModel {
   group: THREE.Group;
   /** Vågens mitt (x) */
@@ -684,16 +700,22 @@ export interface YardModel {
   obstacles: { x0: number; x1: number; z0: number; z1: number }[];
   /** Provbanans kurvcirkel: mitt och radie [m] */
   course: { x: number; z: number; r: number };
+  /** Fällbara koner på provbanan (älgtest, slalom och kurvcirkel) */
+  cones: YardCone[];
+  /** Fysiska vägbulor / farthinder som ger nignings- och krängningsimpulser */
+  bumps: YardBump[];
 }
 
 export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Texture): YardModel {
   const g = new THREE.Group();
   const groundMat = new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.97 });
-  const ground = mesh(new THREE.PlaneGeometry(220, 220), groundMat, 0, 0, 0);
+  const ground = mesh(new THREE.PlaneGeometry(300, 300), groundMat, -30, 0, 0);
   ground.rotation.x = -Math.PI / 2;
   ground.castShadow = false;
   g.add(ground);
   const white = cache.std(0xd9dde1, { roughness: 0.9 });
+  const yellow = cache.std(0xe8b422, { roughness: 0.7 });
+  const darkBump = cache.std(0x23272c, { roughness: 0.85 });
   // Inriktningslinjer för backning mot kajen
   for (const z of [-(geo.extWidth / 2 + 0.55), geo.extWidth / 2 + 0.55]) {
     const ln = mesh(cache.plane(30, 0.12), white, geo.rearEnd - 15, 0.004, z, false);
@@ -717,7 +739,7 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
   const display = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const board = mesh(cache.box(2.6, 1.3, 0.12), [cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), display, cache.std(0x222222)], bx, 3.45, 3.4);
   g.add(board);
-  // Belysningsstolpar längs gården
+  // Belysningsstolpar längs kajinfarten
   for (const x of [-30, -6, geo.rearEnd + 2])
     for (const z of [-7.5]) {
       g.add(mesh(cache.cyl(0.08, 7, 10), cache.std(0x59626c, { metalness: 0.5 }), x, 3.5, z));
@@ -726,50 +748,53 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
   const obstacles: YardModel['obstacles'] = [];
   for (const x of [-30, -6, geo.rearEnd + 2]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -7.65, z1: -7.35 });
   for (const dx of [-1.1, 1.1]) obstacles.push({ x0: bx + dx - 0.1, x1: bx + dx + 0.1, z0: 3.3, z1: 3.5 });
-  // Bakgrund: andra byggnader med fönster som tänds på kväll och natt
+  // Bakgrund: byggnader i gårdens ytterkant med fönster som tänds på kväll och natt
   const windowMat = new THREE.MeshStandardMaterial({ color: 0x263442, emissive: 0xffd28a, emissiveIntensity: 0, roughness: 0.25, metalness: 0.5 });
   for (const [x, z, w, h, d] of [
-    [-45, -32, 40, 9, 18],
-    [10, -40, 30, 12, 14],
-    [40, 30, 36, 10, 20],
-    [-60, 25, 30, 8, 16],
+    [-58, -68, 44, 9, 18],
+    [16, -64, 32, 12, 14],
+    [46, 36, 36, 10, 20],
+    [-64, 58, 38, 9, 16],
   ] as [number, number, number, number, number][]) {
     g.add(mesh(cache.box(w, h, d), cache.std(0x58606a, { roughness: 0.9 }), x, h / 2, z, false));
-    // Fönsterband mot gården
     const sideZ = z < 0 ? z + d / 2 + 0.04 : z - d / 2 - 0.04;
     for (let wx = x - w / 2 + 3.5; wx <= x + w / 2 - 3.5; wx += 5.2) {
       g.add(mesh(cache.box(2.6, 1.4, 0.06), windowMat, wx, Math.min(h - 2.2, 5.2), sideZ, false));
     }
     obstacles.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 });
   }
-  // Bromsprovmarkeringar längs raksträckan (0 m, 20 m, 40 m, 60 m) för visuell kontroll av stoppsträcka
+  // Bromsprovbana längs raksträckan (0 m – 80 m) med startlinje vid −22 m
+  const startLn = mesh(cache.plane(0.35, 6.2), yellow, -22, 0.006, 0, false);
+  startLn.rotation.x = -Math.PI / 2;
+  g.add(startLn);
   for (const [dist, x] of [
     ['0 m', -22],
     ['20 m', -42],
     ['40 m', -62],
     ['60 m', -82],
+    ['80 m', -102],
   ] as [string, number][]) {
     const m = mesh(
       cache.plane(2.4, 1.2),
       cache.m(`dmark|${dist}`, () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture(dist), transparent: true, depthWrite: false })),
       x,
       0.007,
-      4.8,
+      4.2,
       false,
     );
     m.rotation.x = -Math.PI / 2;
     m.rotation.z = -Math.PI / 2;
     g.add(m);
   }
-  // Enkla barrträd längs gårdens ytterkant (utanför körbanan) för bättre djup- och fartkänsla
+  // Barrträd längs ytterkanterna för djup- och fartkänsla
   const trunkMat = cache.std(0x4a3525, { roughness: 0.95 });
   const pineMat = cache.std(0x23422b, { roughness: 0.9 });
   const trunkGeo = cache.cyl(0.22, 1.8, 7);
   const crown1 = cache.get('pineC1', () => new THREE.ConeGeometry(1.7, 3.8, 7));
   const crown2 = cache.get('pineC2', () => new THREE.ConeGeometry(1.25, 3.0, 7));
   for (const [tx, tz, sc] of [
-    [-82, -26, 1.1], [-72, -29, 0.95], [-18, -26, 1.05], [-10, -28, 0.9], [32, -32, 1.15],
-    [-86, 16, 1.0], [-36, 28, 1.15], [-26, 30, 0.95], [14, 28, 1.05], [64, 24, 1.1],
+    [-118, -52, 1.1], [-94, -56, 0.95], [-18, -56, 1.05], [-8, -58, 0.9], [42, -52, 1.15],
+    [-122, 42, 1.0], [-98, 48, 1.15], [-28, 48, 0.95], [14, 46, 1.05], [70, 32, 1.1],
   ] as [number, number, number][]) {
     const tr = new THREE.Group();
     tr.position.set(tx, 0, tz);
@@ -777,25 +802,85 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
     tr.add(mesh(trunkGeo, trunkMat, 0, 0.9, 0, false), mesh(crown1, pineMat, 0, 3.4, 0, false), mesh(crown2, pineMat, 0, 5.2, 0, false));
     g.add(tr);
   }
-  // Provbana: målad kurvcirkel (R 16 m) med koner, mellan byggnaderna bortom vågen
-  const course = { x: -50, z: -2, r: 16 };
+
+  // Hjälpare för fällbara trafikkoner
+  const coneMat = cache.std(0xff6a00, { roughness: 0.55 });
+  const coneBaseMat = cache.std(0x1f2328, { roughness: 0.85 });
+  const bandMat = cache.std(0xf5f5f5, { roughness: 0.35, emissive: 0xd8dce0, emissiveIntensity: 0.25 });
+  const coneGeo = cache.get('yardCone', () => new THREE.ConeGeometry(0.16, 0.52, 12));
+  const coneFootGeo = cache.box(0.36, 0.04, 0.36);
+  const coneBandGeo = cache.cyl(0.112, 0.06, 12);
+  const cones: YardCone[] = [];
+  const addCone = (cx: number, cz: number) => {
+    const cg = new THREE.Group();
+    cg.position.set(cx, 0, cz);
+    cg.add(mesh(coneFootGeo, coneBaseMat, 0, 0.02, 0, false), mesh(coneGeo, coneMat, 0, 0.28, 0), mesh(coneBandGeo, bandMat, 0, 0.34, 0, false));
+    g.add(cg);
+    cones.push({ x: cx, z: cz, mesh: cg, knocked: false });
+  };
+
+  // 1. Provbana: målad kurvcirkel (R 16 m) med fällbara koner söder om raksträckan
+  const course = { x: -56, z: -20, r: 16 };
   const paint = cache.std(0xf2f2f2, { roughness: 0.85 });
   const ring = mesh(new THREE.RingGeometry(course.r - 0.08, course.r + 0.08, 128), paint, course.x, 0.006, course.z, false);
   ring.rotation.x = -Math.PI / 2;
   ring.receiveShadow = true;
   g.add(ring);
-  const cone = cache.std(0xff6a00, { roughness: 0.6 });
-  const band = cache.std(0xf5f5f5, { roughness: 0.4, emissive: 0xd8dce0, emissiveIntensity: 0.25 });
   for (let k = 0; k < 12; k++) {
     const a = (k / 12) * Math.PI * 2;
-    for (const rr of [course.r - 2.2, course.r + 2.2]) {
-      const cx = course.x + Math.cos(a) * rr;
-      const cz = course.z + Math.sin(a) * rr;
-      const c = mesh(new THREE.ConeGeometry(0.16, 0.5, 14), cone, cx, 0.25, cz);
-      g.add(c);
-      g.add(mesh(cache.cyl(0.115, 0.06, 14), band, cx, 0.3, cz, false));
+    for (const rr of [course.r - 2.3, course.r + 2.3]) {
+      addCone(course.x + Math.cos(a) * rr, course.z + Math.sin(a) * rr);
     }
   }
+
+  // 2. ISO 3888-2 Dubbel undanmanöver ("Älgtest") norr om raksträckan (z = +22 m → +26,2 m → +22 m)
+  const addLane = (x0: number, x1: number, zCenter: number, halfW: number) => {
+    const len = Math.abs(x1 - x0);
+    const xm = (x0 + x1) / 2;
+    for (const s of [-1, 1]) {
+      const ln = mesh(cache.plane(len, 0.14), white, xm, 0.006, zCenter + s * halfW, false);
+      ln.rotation.x = -Math.PI / 2;
+      g.add(ln);
+    }
+    const steps = Math.max(2, Math.round(len / 5));
+    for (let i = 0; i <= steps; i++) {
+      const cx = x0 + ((x1 - x0) * i) / steps;
+      addCone(cx, zCenter - halfW);
+      addCone(cx, zCenter + halfW);
+    }
+  };
+  addLane(-26, -42, 22, 1.85);   // Ingångskorridor (bredd 3,7 m)
+  addLane(-56, -70, 26.2, 2.0);  // Undanmanöverfil (+4,2 m sidoförskjutning)
+  addLane(-84, -100, 22, 2.05);  // Återgångskorridor
+
+  // 3. Slalomkorridor (5 portar var 18:e m) längs z = −46 m för att testa girtröghet I_zz och motstyrning
+  for (const sx of [-26, -44, -62, -80, -98]) {
+    addCone(sx, -46);
+    const slMark = mesh(cache.plane(0.5, 5.2), yellow, sx, 0.006, -46, false);
+    slMark.rotation.x = -Math.PI / 2;
+    g.add(slMark);
+  }
+
+  // 4. Fysiska vägbulor / farthinder längs z = +8,5 m (1 hel + 2 växelvisa ensidiga för att testa fjädring & krängningspendel)
+  const bumps: YardBump[] = [
+    { x0: -59.0, x1: -57.4, z0: 6.2, z1: 11.2, height_m: 0.11, side: 'full' },
+    { x0: -76.8, x1: -75.2, z0: 8.6, z1: 11.2, height_m: 0.12, side: 'left' },
+    { x0: -91.8, x1: -90.2, z0: 6.2, z1: 8.8, height_m: 0.12, side: 'right' },
+  ];
+  for (const b of bumps) {
+    const bw = b.x1 - b.x0;
+    const bl = b.z1 - b.z0;
+    const bx0 = (b.x0 + b.x1) / 2;
+    const bz0 = (b.z0 + b.z1) / 2;
+    const bg = mesh(cache.box(bw, b.height_m, bl), darkBump, bx0, b.height_m / 2, bz0, false);
+    g.add(bg);
+    const stripes = Math.max(2, Math.floor(bl / 0.65));
+    for (let i = 0; i < stripes; i++) {
+      const sz = b.z0 + ((i + 0.5) * bl) / stripes;
+      g.add(mesh(cache.box(bw * 0.92, b.height_m + 0.006, 0.24), yellow, bx0, b.height_m / 2, sz, false));
+    }
+  }
+
   noPick(g);
-  return { group: g, scaleX, display, groundMat, windowMat, obstacles, course };
+  return { group: g, scaleX, display, groundMat, windowMat, obstacles, course, cones, bumps };
 }

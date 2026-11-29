@@ -73,6 +73,8 @@ export interface Mission {
     unloadOrder?: boolean;
     /** Bilen ska kunna starta i en uppförsbacke med lutningen pct [%] på väglaget */
     startGrade?: { pct: number; surface: RoadSurface };
+    /** Största tillåtna sidoförskjutning av ekipagets tyngdpunkt |y_G| [mm] (symmetrisk lastning för kurvstabilitet) */
+    maxLateralCog_mm?: number;
   };
   /** Lasten ska säkras enligt TSFS 2017:25 med dessa förutsättningar */
   securing?: SecuringPremise;
@@ -330,6 +332,28 @@ export const MISSIONS: Mission[] = [
     parSeconds: 220,
     parMoves: 12,
   },
+  {
+    id: 'm12',
+    title: 'Snedlast & kurvstabilitet',
+    difficulty: 'Medel',
+    briefing:
+      '12 pallar blandat på kajen: 6 tunga, höga maskinpallar à 1 100 kg (1,6 m) och 6 lätta kartongpallar à 350 kg. ' +
+      'Lasta allt utan överlast och håll fordonets tyngdpunkt centrerad i sidled (högst 30 mm från mittlinjen) så att bilen inte får farlig snedlutning i kurvor.',
+    summary: '6 tunga höga pallar + 6 lätta blandat på kajen – lasta symmetriskt i bredd för jämn kurvstabilitet.',
+    tip: 'Ställ de tunga pallarna i jämna rader om tre (eller spegelvänt vänster/höger). Sidoförskjuten last sänker kurvans tippgräns rejält – provkör gärna älgtestet (P) efteråt!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 1100, count: 6, height: 1.6, cogHeight: 0.8, name: 'Tung' },
+      { kind: 'EUR', mass: 350, count: 6, height: 1.2, cogHeight: 0.6, name: 'Lätt' },
+    ],
+    goals: { allLoaded: true, maxLateralCog_mm: 30 },
+    mixed: true,
+    parSeconds: 210,
+    parMoves: 12,
+  },
 ];
 
 export interface Objective {
@@ -490,6 +514,16 @@ export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], 
       detail: g === null ? (loaded.length ? 'kan inte fastställas' : 'inget lastat') : `klarar ${g.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %`,
     });
   }
+  if (m.goals.maxLateralCog_mm !== undefined) {
+    const lat = a.cog ? Math.abs(a.cog.y) : null;
+    const side = a.cog && a.cog.y > 0.5 ? 'åt vänster' : a.cog && a.cog.y < -0.5 ? 'åt höger' : '';
+    obj.push({
+      id: 'lateral',
+      text: `Symmetrisk last i bredd (tyngdpunkt ≤ ${m.goals.maxLateralCog_mm} mm från mitten)`,
+      done: loaded.length > 0 && lat !== null && lat <= m.goals.maxLateralCog_mm + 1e-6,
+      detail: lat === null ? 'kan inte fastställas' : `${Math.round(lat)} mm ${side}`.trim(),
+    });
+  }
   const ms = missionSecuring(m, v, items);
   if (ms) obj.push(...securingObjectives(m, ms, loaded.length));
   return { objectives: obj, passed: obj.every((o) => o.done), margin, status };
@@ -522,6 +556,8 @@ export function coachTip(m: Mission, st: MissionState, loadedCount: number): str
       return 'Greppet räcker inte för backen. Vad bär drivaxeln? Axlar- och Dynamikflikarna (D) visar hur lasten fördelas och hur brant bilen klarar.';
     case 'straps':
       return 'För många band. Bara riktningar utan förstängning behöver surras – fyll bredden och börja vid framstammen.';
+    case 'lateral':
+      return 'Lasten är sned i sidled. Fördela tunga och lätta pallar symmetriskt mellan vänster och höger sida – Dynamikfliken (D) visar lutning och kurvgräns.';
     default:
       return next.id.startsWith('order')
         ? 'Gods till ett tidigare stopp måste kunna tas ut utan att något annat flyttas. Lasta det sist, närmast öppningen.'

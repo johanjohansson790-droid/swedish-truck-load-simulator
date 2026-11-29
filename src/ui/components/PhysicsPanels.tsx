@@ -31,6 +31,7 @@ import {
   type UphillSpeed,
 } from '../../physics/road';
 import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../../physics/turning';
+import { CHASSIS_MODEL, type HandlingMetrics } from '../../physics/inertia';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -506,6 +507,8 @@ export function DynamicsPanel({
     energy: CruiseEnergyBudget | null;
     wear: RoadWearEsal;
     wearLifted: RoadWearEsal | null;
+    handling: HandlingMetrics;
+    handlingLifted: HandlingMetrics | null;
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
   cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
@@ -907,6 +910,101 @@ export function DynamicsPanel({
         Sidoacceleration då första hjulsidan avlastas helt, ur fysikmotorns hjullaster. Fjädring, däck och ramens vridning gör den verkliga tippgränsen{' '}
         <strong>lägre</strong> – värdet är en övre gräns. Tomviktens tyngdpunktshöjd är uppskattad.
       </div>
+
+      <h3>Tröghet, krängningspendel &amp; köregenskaper (4-DOF)</h3>
+      {(() => {
+        const h = vehicleDyn.handling;
+        const hl = vehicleDyn.handlingLifted;
+        const m = h.mass;
+        const cargoIxxPct = m.ixx_kgm2 > 0 ? Math.round((m.cargoIxx_kgm2 / m.ixx_kgm2) * 100) : 0;
+        const cargoIzzPct = m.izz_kgm2 > 0 ? Math.round((m.cargoIzz_kgm2 / m.izz_kgm2) * 100) : 0;
+        const kappaNote =
+          m.gyrationRatio < 0.95 ? 'koncentrerad mittlast' : m.gyrationRatio > 1.1 ? 'utspridd hantellast (trög gir)' : 'balanserad längdspridning';
+        const steadyRollG =
+          vehicleDyn.rollEst?.chosen ??
+          (vehicleDyn.rollWith != null ? vehicleDyn.rollWith / G : vehicleDyn.rollRigid != null ? vehicleDyn.rollRigid / G : null);
+        const mooseG = steadyRollG !== null ? steadyRollG / h.doubleLaneOvershoot : null;
+        return (
+          <>
+            <table className="checks phys-table">
+              <tbody>
+                <tr>
+                  <td>Girtröghet I_zz · polaritetskvot κ_z</td>
+                  <td className="r num">
+                    <strong>{Math.round(m.izz_kgm2 / 1000).toLocaleString('sv-SE')} t·m²</strong> · κ {nf(m.gyrationRatio, 2)}
+                    <div className="small muted">
+                      lasten står för {cargoIzzPct} % · {kappaNote}
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td>Krängningströghet I_xx (kring krängaxeln)</td>
+                  <td className="r num">
+                    <strong>{nf(m.ixx_kgm2 / 1000, 1)} t·m²</strong>
+                    <div className="small muted">lasten står för {cargoIxxPct} % (hävarm h_s {nf(m.rollArm_m, 2)} m)</div>
+                  </td>
+                </tr>
+                <tr>
+                  <td>Krängningspendel (egenfrekvens · dämpning)</td>
+                  <td className="r num">
+                    <strong>
+                      {nf(h.rollFreq_Hz, 2)} Hz · ζ {nf(h.rollDampingRatio, 2)}
+                    </strong>
+                    <div className="small muted">
+                      krängning {nf(h.rollGradient_degPerG, 1)} °/g · älgtest-översläng ×{nf(h.doubleLaneOvershoot, 2)}
+                    </div>
+                  </td>
+                </tr>
+                {mooseG !== null && (
+                  <tr className={mooseG < 0.32 ? 'over' : ''}>
+                    <td>Dynamisk undanmanövergräns (älgtest)</td>
+                    <td className="r num">
+                      <strong>≈ {nf(mooseG, 2)} g</strong>
+                      <div className="small muted">stadig kurva {nf(steadyRollG!, 2)} g ÷ översläng {nf(h.doubleLaneOvershoot, 2)}</div>
+                    </td>
+                  </tr>
+                )}
+                <tr className={Math.abs(h.staticRoll_deg) > 0.6 ? 'over' : ''}>
+                  <td>Statisk snedlutning (sidoförskjutning y_G)</td>
+                  <td className="r num">
+                    <strong>
+                      {Math.abs(h.staticRoll_deg) < 0.05
+                        ? '0,0° (centrerad)'
+                        : `${nf(Math.abs(h.staticRoll_deg), 2)}° åt ${h.staticRoll_deg > 0 ? 'vänster' : 'höger'}`}
+                    </strong>
+                    <div className="small muted">y_G = {Math.round(m.cog.y * 1000).toLocaleString('sv-SE')} mm</div>
+                  </td>
+                </tr>
+                <tr className={h.understeerGradient_degPerG < 0 ? 'over' : ''}>
+                  <td>Styrbalans (understyrningsgradient K_us)</td>
+                  <td className="r num">
+                    <strong>
+                      {h.understeerGradient_degPerG >= 0 ? '+' : '−'}
+                      {nf(Math.abs(h.understeerGradient_degPerG), 2)} °/g
+                    </strong>
+                    <div className="small muted">{h.balanceLabel}</div>
+                  </td>
+                </tr>
+                {hl && (
+                  <tr className={hl.understeerGradient_degPerG < 0 ? 'over' : ''}>
+                    <td>Med stödaxeln upplyft (jämförelse)</td>
+                    <td className="r num">
+                      K_us {hl.understeerGradient_degPerG >= 0 ? '+' : '−'}
+                      {nf(Math.abs(hl.understeerGradient_degPerG), 2)} °/g · {nf(hl.rollGradient_degPerG, 1)} °/g
+                      <div className="small muted">
+                        {hl.balanceLabel} · f_φ {nf(hl.rollFreq_Hz, 2)} Hz
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            <div className="small muted">
+              {CHASSIS_MODEL.source}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, gupp och tvåvägs lastförskjutning.
+            </div>
+          </>
+        );
+      })()}
       <h3>Axeltryck vid inbromsning</h3>
       <table className="checks phys-table">
         <thead>

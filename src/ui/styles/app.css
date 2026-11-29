@@ -633,3 +633,71 @@ td > kbd { margin-left: 0; }
   box-shadow: 0 2px 10px rgba(88,166,255,.6);
   pointer-events: none;
 }
+
+/* 4-DOF chassi- och 6-hjulstelemetri i provkörnings-HUD */
+.test-hud { width: 312px; }
+.test-hud .th-rpm {
+  position: relative;
+  height: 13px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: rgba(255,255,255,.07);
+  overflow: hidden;
+  border: 1px solid rgba(255,255,255,.09);
+}
+.test-hud .th-rpm i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  opacity: .75;
+  transition: width 80ms linear;
+}
+.test-hud .th-rpm span {
+  position: relative;
+  display: block;
+  text-align: right;
+  padding-right: 6px;
+  font-size: 9.5px;
+  line-height: 11px;
+  color: #e6edf3;
+  font-weight: 600;
+}
+.test-hud .th-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.test-hud .th-btns .th-cam { margin-top: 0; padding: 2px 6px; font-size: 10.5px; }
+.test-hud .th-chassis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: rgba(255,255,255,.035);
+  border: 1px solid rgba(255,255,255,.08);
+}
+.test-hud .th-wheels { width: 158px; height: 86px; flex-shrink: 0; }
+.test-hud .th-rollbox {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.test-hud .th-rollsvg { width: 76px; height: 54px; }
+.test-hud .th-rollval { font-size: 12px; line-height: 1.1; }
+.test-hud .th-fade {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(248,81,73,.25);
+  color: #ff948d;
+  font-size: 10px;
+  font-weight: 700;
+}
