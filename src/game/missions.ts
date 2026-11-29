@@ -309,6 +309,27 @@ export const MISSIONS: Mission[] = [
     parSeconds: 160,
     parMoves: 6,
   },
+  {
+    id: 'm11',
+    title: 'Framaxelfällan',
+    difficulty: 'Svår',
+    briefing:
+      'Två kunder med kaj: 6 tunga pallar à 1 300 kg till slutkunden (stopp 2) och 6 pallar à 800 kg till första kunden (stopp 1). ' +
+      'Se upp för framaxelfällan: gods bakom boggin avlastar framaxeln vid avgång – när stopp 1 lossas kan A1 slå i sin tekniska gräns 9 000 kg!',
+    summary: 'Två stopp (6 × 1 300 kg + 6 × 800 kg) där framaxeln riskerar överlast när bakre stoppet lossats.',
+    tip: 'Ställer du de tunga pallarna ända fram mot framstammen ser A1 laglig ut vid avgång tack vare motvikten bakom boggin, men går över 9 t efter stopp 1. Lämna ett avstånd framåt och kolla Lossningsfliken (D).',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 1300, count: 6, stop: 2, name: 'Stopp 2' },
+      { kind: 'EUR', mass: 800, count: 6, stop: 1, name: 'Stopp 1' },
+    ],
+    goals: { allLoaded: true, unloadOrder: true },
+    parSeconds: 220,
+    parMoves: 12,
+  },
 ];
 
 export interface Objective {

@@ -41,10 +41,17 @@ export function OptimizerPanel({ vehicle, items, roadClass, lifted, onApply }: {
             <div key={p.id} className="plan">
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <strong>{p.title}</strong>
-                <span className={`chip ${p.analysis.evaluation?.legal ?? 'indeterminate'}`}>{statusText[p.analysis.evaluation?.legal ?? 'indeterminate']}</span>
+                <div className="row" style={{ gap: 4 }}>
+                  {p.items.some((i) => i.loaded && i.stop !== null) && (
+                    <span className={`chip ${p.metrics.allUnloadStepsLegal ? 'ok' : 'over'}`}>
+                      {p.metrics.allUnloadStepsLegal ? 'Alla stopp OK' : 'Överlast vid lossning'}
+                    </span>
+                  )}
+                  <span className={`chip ${p.analysis.evaluation?.legal ?? 'indeterminate'}`}>{statusText[p.analysis.evaluation?.legal ?? 'indeterminate']}</span>
+                </div>
               </div>
               <div className="small muted">{p.description}</div>
-              <MiniTop vehicle={vehicle} items={p.items} />
+              <MiniTop vehicle={vehicle} items={p.items} cargoCog={p.analysis.cargoCog} />
               <div className="small num">
                 {p.analysis.axles
                   .filter((a) => !a.lifted)
@@ -77,7 +84,9 @@ export function OptimizerPanel({ vehicle, items, roadClass, lifted, onApply }: {
   );
 }
 
-function MiniTop({ vehicle, items }: { vehicle: VehicleProfile; items: CargoItem[] }) {
+const PLAN_STOP_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#79c0ff'];
+
+function MiniTop({ vehicle, items, cargoCog }: { vehicle: VehicleProfile; items: CargoItem[]; cargoCog: { x: number; y: number } | null }) {
   const cs = vehicle.cargoSpace;
   return (
     <svg viewBox={`-50 -50 ${cs.length_mm + 100} ${cs.width_mm + 100}`} width="100%" style={{ margin: '6px 0' }} aria-hidden>
@@ -87,8 +96,12 @@ function MiniTop({ vehicle, items }: { vehicle: VehicleProfile; items: CargoItem
         .map((i) => {
           const lu = (i.rotated ? i.width : i.length) * 1000;
           const lv = (i.rotated ? i.length : i.width) * 1000;
-          return <rect key={i.id} x={i.u * 1000 + 10} y={cs.width_mm - i.v * 1000 - lv + 10} width={lu - 20} height={lv - 20} fill="#c08a4a" />;
+          const fill = i.stop !== null ? PLAN_STOP_COLORS[(i.stop - 1) % PLAN_STOP_COLORS.length]! : '#c08a4a';
+          return <rect key={i.id} x={i.u * 1000 + 12} y={cs.width_mm - i.v * 1000 - lv + 12} width={lu - 24} height={lv - 24} rx={30} fill={fill} opacity={0.9} />;
         })}
+      {cargoCog && (
+        <circle cx={cargoCog.x - cs.front_mm} cy={cs.width_mm / 2 - cargoCog.y} r={95} fill="#ff8a3d" stroke="#0d1117" strokeWidth={24} />
+      )}
     </svg>
   );
 }

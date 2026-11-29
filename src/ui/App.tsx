@@ -1,5 +1,6 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { analyze } from '../analysis';
+import { formatLoadReport } from '../report';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
@@ -65,7 +66,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.27.0';
+const VERSION = '0.28.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -221,6 +222,8 @@ export function App() {
   const [dynAdj, setDynAdj] = useState<{ rpm: number | null; rollG: number | null }>(() => readJson('stls.dynadj.v1', { rpm: null, rollG: null }));
   const [brakeTest, setBrakeTest] = useState<{ id: number; newU: Record<string, number> } | null>(null);
   const [curveTest, setCurveTest] = useState<{ id: number; side: 'left' | 'right'; newV: Record<string, number> } | null>(null);
+  const [previewUnloadStop, setPreviewUnloadStop] = useState<number | null>(null);
+  const [testDrive, setTestDrive] = useState<{ id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string; kF: number; kR: number; limF: number; limR: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [camSlot, setCamSlot] = useState<HTMLDivElement | null>(null);
 
@@ -273,10 +276,17 @@ export function App() {
   const reachFilter = (it: CargoItem) =>
     accessSides ? (u: number, v: number, rotated: boolean = it.rotated) => canReachPlace(it, u, v, scenario.items, space, accessSides, rotated).ok : undefined;
 
-  const items: CargoItem[] = useMemo(
-    () => (preview ? scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i)) : scenario.items),
-    [scenario.items, preview],
-  );
+  useEffect(() => {
+    setPreviewUnloadStop(null);
+  }, [scenario.items, depart, testDrive]);
+
+  const items: CargoItem[] = useMemo(() => {
+    if (preview) return scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
+    if (previewUnloadStop !== null) {
+      return scenario.items.map((i) => (i.loaded && i.stop !== null && i.stop <= previewUnloadStop ? { ...i, loaded: false } : i));
+    }
+    return scenario.items;
+  }, [scenario.items, preview, previewUnloadStop]);
   // Under dragning: snabb analys utan Monte Carlo. Annars full analys med osäkerhetsband.
   const analysis = useMemo(
     () => analyze(vehicle, items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles, samples: preview ? 0 : 200 }),
@@ -334,8 +344,9 @@ export function App() {
         lc_daN: effSec.topLc ?? null,
         deformable: effSec.deformable,
         loop: effSec.loop ? { lc_daN: effSec.loopLc } : null,
+        anchorLc_daN: effSec.anchorLc ?? null,
       }),
-    [deferredItems, space, securing, effSec.stf, effSec.topLc, effSec.deformable, effSec.loop, effSec.loopLc],
+    [deferredItems, space, securing, effSec.stf, effSec.topLc, effSec.deformable, effSec.loop, effSec.loopLc, effSec.anchorLc],
   );
   const lashed = useMemo(() => (effSec.lashOn ? lashedIds(lashing) : new Set<string>()), [effSec.lashOn, lashing]);
   const roadMu = ROAD[road].mu;
@@ -462,7 +473,6 @@ export function App() {
   };
 
   // ---------- Provkörning på gården ----------
-  const [testDrive, setTestDrive] = useState<{ id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string; kF: number; kR: number; limF: number; limR: number } | null>(null);
   const startTestDrive = () => {
     if (depart || testDrive) return;
     const a = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 });
@@ -959,6 +969,58 @@ export function App() {
                       { label: 'Fil', heading: true },
                       { label: 'Exportera scenario (JSON)', icon: 'unload', onSelect: () => downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario) },
                       { label: 'Importera scenario (JSON)…', icon: 'folder', onSelect: () => fileRef.current?.click() },
+                      { label: 'Beräkningsbesked', heading: true },
+                      {
+                        label: 'Kopiera beräkningsbesked',
+                        icon: 'plan',
+                        onSelect: () => {
+                          const txt = formatLoadReport({
+                            version: VERSION,
+                            scenarioName: scenario.name,
+                            vehicle,
+                            roadClass: scenario.roadClass,
+                            lifted: scenario.liftedAxles,
+                            items: scenario.items,
+                            analysis: analyze(vehicle, scenario.items, { ...heavyOpts, samples: 200 }),
+                            securing,
+                            lashing,
+                            stf_daN: effSec.stf,
+                            needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
+                            unload,
+                          });
+                          navigator.clipboard?.writeText(txt).then(
+                            () => setNotice('Beräkningsbesked kopierat till urklipp.', 'ok'),
+                            () => setNotice('Kunde inte kopiera till urklipp – välj Exportera beräkningsbesked (.txt).', 'warn'),
+                          );
+                        },
+                      },
+                      {
+                        label: 'Exportera beräkningsbesked (.txt)',
+                        icon: 'save',
+                        onSelect: () => {
+                          const txt = formatLoadReport({
+                            version: VERSION,
+                            scenarioName: scenario.name,
+                            vehicle,
+                            roadClass: scenario.roadClass,
+                            lifted: scenario.liftedAxles,
+                            items: scenario.items,
+                            analysis: analyze(vehicle, scenario.items, { ...heavyOpts, samples: 200 }),
+                            securing,
+                            lashing,
+                            stf_daN: effSec.stf,
+                            needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
+                            unload,
+                          });
+                          const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}_besked.txt`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        },
+                      },
                       ...(saved.length ? [{ label: 'Radera', heading: true } as MenuItem] : []),
                       ...saved.map(
                         (x): MenuItem => ({
@@ -979,6 +1041,36 @@ export function App() {
               )}
             </div>
             <div className="tb-group">
+              <button
+                className="btn"
+                onClick={() => {
+                  if (mission?.road) {
+                    setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[mission.road].label.toLowerCase()}.`);
+                    return;
+                  }
+                  const order: RoadSurface[] = ['dry', 'wet', 'snow', 'ice'];
+                  const next = order[(order.indexOf(road) + 1) % order.length]!;
+                  setRoad(next);
+                  setNotice(`Väglag: ${ROAD[next].label.toLowerCase()} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}).`);
+                }}
+                title="Byt väglag (V)"
+                aria-label="Byt väglag"
+              >
+                {({ dry: 'Torrt', wet: 'Vått', snow: 'Snö', ice: 'Is' } as const)[road]}
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  const order: TimeOfDay[] = ['day', 'evening', 'night'];
+                  const next = order[(order.indexOf(timeOfDay) + 1) % order.length]!;
+                  setTimeOfDay(next);
+                  setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
+                }}
+                title="Byt tid på dygnet (N)"
+                aria-label="Byt tid på dygnet"
+              >
+                {({ day: '☀ Dag', evening: '◐ Kväll', night: '☾ Natt' } as const)[timeOfDay]}
+              </button>
               <button className="btn icon" onClick={() => setMenu('info')} title="Hjälp och inställningar (F1)" aria-label="Hjälp och inställningar">
                 <Icon name="help" />
               </button>
@@ -1018,6 +1110,16 @@ export function App() {
             />
           </header>
           <LiveStrip analysis={analysis} risk={risk} />
+          {previewUnloadStop !== null && (
+            <div className="toast info" style={{ marginTop: 4 }}>
+              <span>
+                👁 Förhandsgranskar i 3D: <strong>Efter stopp {previewUnloadStop}</strong>
+              </span>
+              <button className="btn small" onClick={() => setPreviewUnloadStop(null)}>
+                Återgå till Avgång
+              </button>
+            </div>
+          )}
           {saveName !== null && (
             <form
               className="row panel savebar"
@@ -1183,6 +1285,8 @@ export function App() {
                     <UnloadingPanel
                       vehicle={vehicle}
                       plan={unload}
+                      previewStop={previewUnloadStop}
+                      onPreviewStop={setPreviewUnloadStop}
                       onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
                     />
                   </div>

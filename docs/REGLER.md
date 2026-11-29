@@ -202,6 +202,13 @@ tippning i sidled: m = 2·n·F_T·sin α / (g·(c_y·h/w − 1)·f_s)
   Appens val ger aldrig färre band än något av dem.
 * Formlerna är kontrollerade mot riktlinjernas räkneexempel: 16,0 t i sidled och 2,0 t framåt med två band
   (ekv. 10), 8,9 och 8,1 t mot tippning (ekv. 16) och 8,2 t med grimma (ekv. 35).
+* **Direktsurrning och surrningspunkter i golvet (TSFS 2017:25 15 § / EN 12640, v0.28):** `directDiagonalSliding`
+  beräknar symmetrisk diagonalsurrning (även vid `μ = 0`), och `lashingPlan` kontrollerar bandkraften mot skåpets
+  märkta surrningspunktskapacitet `LC_fästpunkt` (`min(LC_band, LC_fästpunkt)` för grimma). Är fästpunktens märkning
+  okänd när spännband behövs redovisas `"kan inte fastställas"`.
+* **Beräkningsbesked (`src/report.ts`, v0.28):** Exporterar ett läsbart svenskt planeringsunderlag med förbehåll,
+  axeltryck, osäkerhetsband, lossningsförlopp och lastsäkringsplan där alla okända gränser uttryckligen skrivs ut som
+  `"kan inte fastställas"`.
 
 Kontrollen ingår inte i laglighetsbedömningen av vikterna. Den ersätter inte lastsäkringsprotokoll eller intyg enligt
 11–13 §§.
@@ -252,4 +259,5 @@ precis enligt 4 kap. 13 § andra stycket andra meningen.
 * Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga
   begränsningar (tjäle) och krav på däckens bärförmåga.
-* Direktsurrning, spärrbalkar mellan rader och lastsäkringsprotokoll (grimma framåt finns i planen och 3D sedan v0.25).
+* Mellanliggande spärrbalkar mellan rader i 3D och formellt lastsäkringsintyg enligt 11–13 §§ (grimma framåt,
+  symmetrisk direktsurrning, 15 § surrningspunktskontroll och textrapport finns sedan v0.25–v0.28).

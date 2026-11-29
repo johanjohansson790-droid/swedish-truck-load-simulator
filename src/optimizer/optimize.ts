@@ -9,6 +9,8 @@ import { boxesOverlap } from '../cargo/collision';
 import { cargoSpaceOf } from '../cargo/scenario';
 import type { RoadClass } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
+import { BLOCKING_MAX_FREE } from '../physics/securing';
+import { unloadingPlan } from '../unloading';
 import type { VehicleProfile } from '../vehicles/types';
 import { dims, layoutRows, packRows, round, type Orientation } from '../cargo/packing';
 
@@ -28,6 +30,12 @@ export interface PlanMetrics {
   frontGapMm: number;
   rearGapMm: number;
   unloadOrderOk: boolean;
+  /** true om inga överlaster eller obestämda gränser uppstår efter något lossningsstopp */
+  allUnloadStepsLegal: boolean;
+  /** Största överlast [kg] över hela lossningsrundan (inkl. efter del-lossning) */
+  worstUnloadOverloadKg: number;
+  /** Andel av lasten som står i rader med ≤ 15 cm fritt i sidled (sidoförstängda enligt TSFS 16 §) */
+  sideBlockedShare: number;
 }
 
 export interface Plan {
@@ -70,7 +78,13 @@ function sortItems(items: CargoItem[], s: SortStrategy): CargoItem[] {
   return arr.map((it, k) => ({ it, k })).sort((a, b) => stopKey(a.it) - stopKey(b.it) || a.k - b.k).map((o) => o.it);
 }
 
-export function planMetrics(v: VehicleProfile, a: Analysis, items: CargoItem[], spaceLength: number): PlanMetrics {
+export function planMetrics(
+  v: VehicleProfile,
+  a: Analysis,
+  items: CargoItem[],
+  spaceLength: number,
+  opts?: { roadClass: RoadClass; lifted: string[]; spaceWidth?: number },
+): PlanMetrics {
   let minAbs = Infinity;
   let minRel = Infinity;
   let over = 0;
@@ -86,6 +100,44 @@ export function planMetrics(v: VehicleProfile, a: Analysis, items: CargoItem[], 
   const u0 = loaded.length ? Math.min(...loaded.map((i) => i.u)) : 0;
   const u1 = loaded.length ? Math.max(...loaded.map((i) => i.u + dims(i, i.rotated).du)) : 0;
   const sd = steerAndDrive(v, a);
+
+  let allUnloadStepsLegal = true;
+  let worstUnloadOverloadKg = over;
+  if (opts && loaded.some((i) => i.stop !== null)) {
+    const up = unloadingPlan(v, loaded, { roadClass: opts.roadClass, lifted: opts.lifted });
+    if (up) {
+      allUnloadStepsLegal = up.problems.length === 0;
+      for (const st of up.steps) {
+        let stepOver = 0;
+        for (const c of st.analysis.evaluation?.checks ?? []) {
+          if (c.category === 'advisory' || c.isMinimum || c.limit === null) continue;
+          if (c.value.nominal > c.limit) stepOver += c.value.nominal - c.limit;
+        }
+        worstUnloadOverloadKg = Math.max(worstUnloadOverloadKg, stepOver);
+      }
+    }
+  }
+
+  const spaceW = opts?.spaceWidth ?? v.cargoSpace.width_mm / 1000;
+  let sideBlockedMass = 0;
+  const totalMass = loaded.reduce((s, i) => s + i.mass, 0);
+  if (loaded.length && spaceW > 0) {
+    // Gruppera kollin med samma u-start i rader och kontrollera om totala sidogapet ≤ 15 cm
+    const byRow = new Map<number, CargoItem[]>();
+    for (const it of loaded) {
+      const key = Math.round(it.u * 100);
+      const arr = byRow.get(key) ?? [];
+      arr.push(it);
+      byRow.set(key, arr);
+    }
+    for (const row of byRow.values()) {
+      const usedW = row.reduce((s, it) => s + dims(it, it.rotated).dv, 0);
+      if (spaceW - usedW <= BLOCKING_MAX_FREE + 1e-6) {
+        sideBlockedMass += row.reduce((s, it) => s + it.mass, 0);
+      }
+    }
+  }
+
   return {
     minAxleMarginKg: minAbs,
     minRelMargin: minRel,
@@ -96,6 +148,9 @@ export function planMetrics(v: VehicleProfile, a: Analysis, items: CargoItem[], 
     frontGapMm: u0 * 1000,
     rearGapMm: (spaceLength - u1) * 1000,
     unloadOrderOk: unloadOrderOk(loaded),
+    allUnloadStepsLegal,
+    worstUnloadOverloadKg,
+    sideBlockedShare: totalMass > 0 ? sideBlockedMass / totalMass : 0,
   };
 }
 
@@ -123,11 +178,14 @@ export function balancedScore(m: PlanMetrics, minSteer: number, minDrive: number
   return (
     m.minRelMargin * 100 -
     m.overloadKg * 1 -
+    m.worstUnloadOverloadKg * 1.5 -
     Math.max(0, minSteer - m.steerShare) * 500 -
     Math.max(0, minDrive - m.driveShare) * 500 -
     m.lateralOffsetMm / 20 -
-    m.frontGapMm / 200 -
-    (m.unloadOrderOk ? 0 : 1000)
+    m.frontGapMm / 200 +
+    m.sideBlockedShare * 2 -
+    (m.unloadOrderOk ? 0 : 1000) -
+    (m.allUnloadStepsLegal ? 0 : 600)
   );
 }
 
@@ -159,7 +217,7 @@ export function generateCandidates(inp: OptimizeInput): Plan[] {
           const items = [...fixed, ...placed, ...unloaded];
           const a = analyze(v, items, { roadClass: inp.roadClass, lifted: inp.lifted, samples: 0, shareBands: false });
           if (!a.ok) continue;
-          const m = planMetrics(v, a, items, space.length);
+          const m = planMetrics(v, a, items, space.length, { roadClass: inp.roadClass, lifted: inp.lifted, spaceWidth: space.width });
           plans.push({
             id: `${orientation}-${sort}-${partialRowFirst ? 'pf' : 'pl'}-${offset}`,
             title: '',
@@ -190,6 +248,9 @@ function describe(p: Plan, minSteer: number, minDrive: number): Plan {
   else pros.push(`Drivaxelandel ${(m.driveShare * 100).toFixed(1).replace('.', ',')} %.`);
   if (m.lateralOffsetMm > 20) cons.push(`Lateral obalans: tyngdpunkt ${Math.round(m.lateralOffsetMm)} mm från centrumlinjen.`);
   if (!m.unloadOrderOk) cons.push('Lossningsordningen respekteras inte.');
+  if (!m.allUnloadStepsLegal) cons.push(`Överlast uppstår under lossningsrundan (upp till ${Math.round(m.worstUnloadOverloadKg)} kg).`);
+  else if (p.items.some((i) => i.loaded && i.stop !== null)) pros.push('Laglig genom hela lossningsrundan (efter varje stopp).');
+  if (m.sideBlockedShare >= 0.99) pros.push('Full bredd (≤ 15 cm fritt) – förstängd i sidled enligt TSFS 16 §.');
   const orient = p.params.orientation === 'length' ? 'längsgående pallar' : 'tvärgående pallar';
   return { ...p, pros, cons, description: `${orient}, förskjutning ${Math.round(p.params.offset * 1000)} mm från framstammen` };
 }
@@ -209,10 +270,12 @@ export function optimize(inp: OptimizeInput): { plans: Plan[]; evaluated: number
     const best = pool.reduce((a, b) => (score(b) > score(a) ? b : a));
     return { ...describe(best, minSteer, minDrive), title };
   };
-  // Finns planer utan överlast (juridisk eller känd teknisk gräns) visas bara sådana.
-  const legal = (p: Plan) => p.metrics.overloadKg === 0;
-  const nLegal = cands.filter(legal).length;
-  const base = nLegal > 0 ? legal : () => true;
+  // Finns planer som klarar både avgång och alla lossningsstopp visas bara sådana; annars avgångslagliga.
+  const fullLegal = (p: Plan) => p.metrics.overloadKg === 0 && p.metrics.allUnloadStepsLegal;
+  const departLegal = (p: Plan) => p.metrics.overloadKg === 0;
+  const nFull = cands.filter(fullLegal).length;
+  const nLegal = cands.filter(departLegal).length;
+  const base = nFull > 0 ? fullLegal : nLegal > 0 ? departLegal : () => true;
   const both = (f: (p: Plan) => boolean) => (p: Plan) => base(p) && f(p);
   const minGap = Math.min(...cands.filter(base).map((p) => p.metrics.frontGapMm));
   const balanced = (p: Plan) => balancedScore(p.metrics, minSteer, minDrive);

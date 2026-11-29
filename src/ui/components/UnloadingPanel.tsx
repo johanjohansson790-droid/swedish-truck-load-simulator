@@ -6,8 +6,21 @@ import { statusColor, statusText } from './format';
 
 const t2 = (kg: number) => (kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-/** Axeltryck, boggitryck och bruttovikt efter varje lossningsstopp. */
-export const UnloadingPanel = memo(function UnloadingPanel({ vehicle, plan, onAutoStops }: { vehicle: VehicleProfile; plan: UnloadPlan | null; onAutoStops: () => void }) {
+/** Axeltryck, boggitryck och bruttovikt efter varje lossningsstopp – med valfri 3D-förhandsgranskning per stopp. */
+export const UnloadingPanel = memo(function UnloadingPanel({
+  vehicle,
+  plan,
+  onAutoStops,
+  previewStop = null,
+  onPreviewStop,
+}: {
+  vehicle: VehicleProfile;
+  plan: UnloadPlan | null;
+  onAutoStops: () => void;
+  /** Aktivt stopp som förhandsgranskas i 3D-vyn (null = avgång / normalvy) */
+  previewStop?: number | null;
+  onPreviewStop?: (stop: number | null) => void;
+}) {
   if (!plan)
     return (
       <div className="small muted col" style={{ gap: 8 }}>
@@ -30,6 +43,16 @@ export const UnloadingPanel = memo(function UnloadingPanel({ vehicle, plan, onAu
   );
   return (
     <div className="col" style={{ gap: 8 }}>
+      {previewStop !== null && onPreviewStop && (
+        <div className="notice info small row" style={{ justifyContent: 'space-between' }}>
+          <span>
+            Förhandsgranskar i 3D: <strong>Efter stopp {previewStop}</strong>
+          </span>
+          <button className="btn small" onClick={() => onPreviewStop(null)}>
+            Återgå till Avgång
+          </button>
+        </div>
+      )}
       {plan.problems.length > 0 && (
         <div className="notice err">
           {plan.problems
@@ -62,10 +85,26 @@ export const UnloadingPanel = memo(function UnloadingPanel({ vehicle, plan, onAu
                 .reduce<CheckStatus>((w, c) => worst(w, c.status), 'ok');
               const legal = a.evaluation?.legal ?? 'indeterminate';
               const techOver = (a.evaluation?.checks ?? []).some((c) => c.category === 'technical' && c.limit !== null && c.status === 'over');
+              const active = s.stop === previewStop;
               return (
-                <tr key={s.label}>
+                <tr
+                  key={s.label}
+                  onClick={onPreviewStop ? () => onPreviewStop(active ? null : s.stop) : undefined}
+                  style={
+                    onPreviewStop
+                      ? {
+                          cursor: 'pointer',
+                          background: active ? 'rgba(88,166,255,.14)' : undefined,
+                        }
+                      : undefined
+                  }
+                  title={onPreviewStop ? 'Klicka för att förhandsgranska detta läge i 3D' : undefined}
+                >
                   <td>
-                    <strong>{s.label}</strong>
+                    <strong>
+                      {active ? '👁 ' : ''}
+                      {s.label}
+                    </strong>
                     <div className="msg">
                       {s.stop === null ? `${s.remaining} kollin lastade` : `Lossas: ${s.unloaded.join(', ')} · ${s.remaining} kvar`}
                       {s.canLift.length > 0 && ` · ${s.canLift.join(', ')} kan lyftas`}
@@ -94,7 +133,10 @@ export const UnloadingPanel = memo(function UnloadingPanel({ vehicle, plan, onAu
           </tbody>
         </table>
       </div>
-      <div className="small muted">Ton. Stödaxelns läge (nere/lyft) enligt toppraden. Kollin utan stopp antas ligga kvar hela rundan.</div>
+      <div className="small muted">
+        Ton. {onPreviewStop ? 'Klicka på ett stopp för att förhandsgranska axeltryck och kvarvarande last i 3D. ' : ''}Stödaxelns läge (nere/lyft)
+        enligt toppraden. Kollin utan stopp antas ligga kvar hela rundan.
+      </div>
     </div>
   );
 });

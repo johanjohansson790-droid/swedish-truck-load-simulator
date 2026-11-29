@@ -347,3 +347,34 @@ describe('Uppdrag – Höga maskinpallar (tipprisk i sidled)', () => {
     expect(stateOf(m, mid).passed).toBe(false);
   });
 });
+
+describe('Uppdrag – Framaxelfällan (m11)', () => {
+  const m = mission('m11');
+  const all = missionItems(m);
+  const s2 = all.filter((i) => i.stop === 2);
+  const s1 = all.filter((i) => i.stop === 1);
+
+  it('stopp 2 kloss mot framstammen + stopp 1 längst bak är lagligt vid avgång men ger överlast på A1 (> 9 000 kg) efter stopp 1', () => {
+    const trap = [
+      ...s2.map((it, k) => ({ ...it, loaded: true, u: Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 })),
+      ...s1.map((it, k) => ({ ...it, loaded: true, u: 4.8 + Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 })),
+    ];
+    const st = stateOf(m, trap);
+    expect(st.objectives.find((o) => o.id === 'legal')!.done).toBe(true);
+    expect(st.objectives.find((o) => o.id === 'order1')!.done).toBe(true);
+    const stepsObj = st.objectives.find((o) => o.id === 'steps')!;
+    expect(stepsObj.done).toBe(false);
+    expect(stepsObj.detail).toContain('Efter stopp 1');
+    expect(st.passed).toBe(false);
+  });
+
+  it('bakåtförskjutet paket (0,8 m från framstammen) håller A1 ≤ 9 000 kg både vid avgång och efter stopp 1 → klarat', () => {
+    const good = [
+      ...s2.map((it, k) => ({ ...it, loaded: true, u: 0.8 + Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 })),
+      ...s1.map((it, k) => ({ ...it, loaded: true, u: 3.2 + Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 })),
+    ];
+    const st = stateOf(m, good);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+  });
+});

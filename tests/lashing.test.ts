@@ -8,6 +8,7 @@ import type { CargoItem } from '../src/cargo/types';
 import {
   combinedForwardSliding,
   crossRows,
+  directDiagonalSliding,
   lashedIds,
   LASHING,
   lashingPlan,
@@ -178,5 +179,55 @@ describe('Grimma framåt i planen', () => {
     expect(plan.rows[0]!.tipping).toBe(1);
     expect(plan.rows[0]!.loops).toBe(0);
     expect(plan.rows[0]!.total).toBe(1);
+  });
+});
+
+describe('Direktsurrning (diagonalsurrning) och surrningspunkter (15 § / EN 12640)', () => {
+  it('direktsurrning med ett symmetriskt par (LC 2 000 daN, α 30°, β 45°) håller 3 122,3 kg även på oljig yta (μ = 0)', () => {
+    // Handräknat: m = 2·1·20 000·cos 30°·cos 45° / (9,80665·0,8) = 10 000·√6 / (9,80665·0,8) ≈ 3 122,27 kg
+    const m0 = directDiagonalSliding({ pairs: 1, fr_N: 20000, mu: 0, alphaRad: deg(30), betaRad: deg(45), c: 0.8 });
+    expect(m0).toBeCloseTo((10000 * Math.sqrt(6)) / (9.80665 * 0.8), 6);
+    // Med μ = 0,3: hold = 0,3·0,75·0,5 + √6/4, nämnare = 9,80665·(0,8 − 0,225)
+    const m3 = directDiagonalSliding({ pairs: 1, fr_N: 20000, mu: 0.3, alphaRad: deg(30), betaRad: deg(45), c: 0.8 });
+    expect(m3).toBeCloseTo((40000 * (0.1125 + Math.sqrt(6) / 4)) / (9.80665 * 0.575), 6);
+    expect(directDiagonalSliding({ pairs: 1, fr_N: 20000, mu: 0.8, alphaRad: deg(30), betaRad: deg(45), c: 0.5 })).toBe(Infinity);
+    expect(directDiagonalSliding({ pairs: 0, fr_N: 20000, mu: 0.3, alphaRad: deg(30), betaRad: deg(45), c: 0.8 })).toBe(0);
+  });
+
+  it('surrningspunkt med lägre LC (500 daN) än grimman (2 000 daN) takar FR till min(LC_band, LC_fästpunkt) och ökar antalet grimmor', () => {
+    // Rad 3 × 700 = 2 100 kg, förstängd åt sidorna mot väggarna och bakåt med spärrbalk
+    const items = [P('L', 3, 0.025), P('M', 3, 0.825), P('R', 3, 1.625)];
+    const sec = securingAnalysis(items, space, { mu: 0.2, bar: { count: 2, capacity_daN: 800 } });
+    const unknownAnchor = lashingPlan(items, space, sec, { stf_daN: 500, loop: { lc_daN: 2000 } });
+    expect(unknownAnchor.anchorCheck.ok).toBeNull();
+    expect(unknownAnchor.anchorCheck.capacity_N).toBeNull();
+    expect(unknownAnchor.rows[0]!.loops).toBe(1);
+
+    const strongAnchor = lashingPlan(items, space, sec, { stf_daN: 500, loop: { lc_daN: 2000 }, anchorLc_daN: 2000 });
+    expect(strongAnchor.anchorCheck).toMatchObject({ demand_N: 20000, capacity_N: 20000, ok: true, loopCappedByAnchor: false });
+    expect(strongAnchor.rows[0]!.loops).toBe(1);
+
+    // Med 500 daN i golvet klarar en grimma bara 1 508,4 kg framåt → 2 grimmor krävs för 2 100 kg
+    const weakAnchor = lashingPlan(items, space, sec, { stf_daN: 500, loop: { lc_daN: 2000 }, anchorLc_daN: 500 });
+    expect(weakAnchor.anchorCheck).toMatchObject({ demand_N: 5000, capacity_N: 5000, ok: true, loopCappedByAnchor: true });
+    expect(weakAnchor.rows[0]!.loops).toBe(2);
+
+    // Även vid μ = 0 blir planen genomförbar när sidorna och bakåt är förstängda och grimma tar framåtkraften
+    const secZero = securingAnalysis(items, space, { mu: 0, bar: { count: 2, capacity_daN: 1000 } });
+    const zeroLoop = lashingPlan(items, space, secZero, { stf_daN: 500, loop: { lc_daN: 2000 }, anchorLc_daN: 2000 });
+    expect(zeroLoop.feasible).toBe(true);
+    expect(zeroLoop.rows[0]!.loops).toBe(1);
+  });
+
+  it('överbelastad fästpunkt (0,5·LC = 1 000 daN vid tippsurrning mot 800 daN i golvet) ger anchorCheck.ok = false; 0 band ger ok = true', () => {
+    const blocked = [P('L', 0, 0.425), P('R', 0, 1.225)];
+    expect(lashingPlan(blocked, space, securingAnalysis(blocked, space, { mu: 0.6 }), { stf_daN: 400 }).anchorCheck.ok).toBe(true);
+
+    const tall = [P('T', 3, 0.825, { height: 2.0, cogHeight: 1.0, mass: 500 })];
+    const sec = securingAnalysis(tall, space, { mu: 0.6 });
+    const over = lashingPlan(tall, space, sec, { stf_daN: 500, lc_daN: 2000, anchorLc_daN: 800 });
+    expect(over.anchorCheck).toMatchObject({ demand_N: 10000, capacity_N: 8000, ok: false });
+    const ok = lashingPlan(tall, space, sec, { stf_daN: 500, lc_daN: 2000, anchorLc_daN: 1000 });
+    expect(ok.anchorCheck).toMatchObject({ demand_N: 10000, capacity_N: 10000, ok: true });
   });
 });

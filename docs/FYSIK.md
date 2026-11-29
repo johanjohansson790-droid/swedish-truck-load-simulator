@@ -273,6 +273,12 @@ Reglerna och källorna beskrivs i [REGLER.md](REGLER.md#lastsäkring-tsfs-201725
   `lashingPlan` låter befintliga överfallssurrningar bidra med sin framåtfriktion (ekv. 10) så att grimman (ekv. 35)
   endast dimensioneras för återstående massa framåt enligt avsnitt 6.2.4 (`2,0 + 8,2 = 10,2 t`). När bandets LC anges
   prövar `topOverTippingDual` både `c_y = 0,5` med `F_T = STF` och `c_y = 0,6` med `F_T = 0,5·LC` enligt avsnitt 6.2.6.
+* **Direktsurrning och surrningspunkternas hållfasthet (v0.28):** `directDiagonalSliding` beräknar glidkapaciteten för
+  symmetriska diagonalpar `m = 2·pairs·F_R·(μ·f_μ·sin α + cos α·cos β) / (g·(c − μ·f_μ·c_z))` med
+  `F_R = min(LC_band, LC_fästpunkt)`, vilket även fungerar vid `μ = 0`. `lashingPlan` prövar surrningspunkternas
+  kapacitet i golvet enligt TSFS 2017:25 15 § och EN 12640 (`anchorCheck`): för grimma takas `F_R` till
+  `min(LC_band, LC_fästpunkt)`, för överfallssurrning jämförs fästpunktskraften (`F_T` eller `0,5·LC` vid tippsurrning)
+  med fästpunktens `LC`, och saknas fästpunktens märkning blir `ok = null` ("kan inte fastställas").
 * **Provbromsning och provsväng** (`slideForward`, `slideSideways`) är illustrationer. Kollin som kräver säkring eller
   har tipprisk och inte är surrade glider tills de tar emot ett annat kolli eller väggen.
 

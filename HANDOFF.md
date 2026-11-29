@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.27.0, 2026-11-29)
+# Överlämning – Lastsimulator (v0.28.0, 2026-11-29)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -21,8 +21,8 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | --- | --- |
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
-| Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts` |
-| Tester | Vitest: `npm test`, 825 tester, alla gröna i v0.27.0 |
+| Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
+| Tester | Vitest: `npm test`, 833 tester (27 testfiler), alla gröna i v0.28.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |

@@ -3,21 +3,22 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.27.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5).
+Version **0.28.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5).
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
 * Varje uppdrag avslutas med kontrollvägning på en axelvåg. Vid överlast räknas överlastavgiften ut enligt lag
   (1972:435).
-* **Provkör bilen själv på gården** (P) med realtidsfysik, motor-/VEB+-/sladdljud, fyra körkameror (C) och levande
-  G-kraftscirkel: tippgräns, understyrning, sladd och osäkrat gods som glider eller tippar. Spelet har dag, kväll och
-  natt (N) samt grafiknivån Ultra.
-* Det finns tio uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken* och *Höga maskinpallar*
-  (tipprisk i sidled). En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive
-  kombinationskontroll för fordonståg enligt TrF 4 kap. 13 § och UNECE R55 (D/Dc).
-* Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas hållfasthet, formsluten
-  kapacitet och spännband/grimmor enligt EN 12195-1. Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka,
-  bromsvärme, kurvgräns och vädret i scenen.
+* **Provkör bilen själv på gården** (P) med realtidsfysik, steglös analog touch-ratt på iPad, motor-/VEB+-/sladdljud,
+  fyra körkameror (C) och levande G-kraftscirkel: tippgräns, understyrning, sladd och osäkrat gods som glider eller
+  tippar. Spelet har dag, kväll och natt (N) samt grafiknivån Ultra.
+* Det finns elva uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar* och
+  *Framaxelfällan* (delavlastning som överbelastar framaxeln). En instruktör i uppdragsrutan visar nästa steg. Fritt
+  läge har alla planeringsverktyg inklusive live-förhandsgranskning av varje lossningsstopp i 3D, exporterbart svenskt
+  beräkningsbesked (`.txt`) och kombinationskontroll för fordonståg enligt TrF 4 kap. 13 § och UNECE R55 (D/Dc/V).
+* Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas och surrningspunkternas
+  hållfasthet (15 § / EN 12640 / EN 12642), formsluten kapacitet samt överfallssurrning, grimma och direktsurrning enligt
+  EN 12195-1. Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka, bromsvärme, kurvgräns och vädret i scenen.
 * Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). EAO533 (Scania R520 6×2*4) finns också.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och

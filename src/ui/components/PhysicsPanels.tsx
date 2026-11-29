@@ -63,6 +63,8 @@ export interface SecuringSettings {
   loop: boolean;
   /** Grimmans LC [daN] enligt etiketten */
   loopLc: number;
+  /** Märkt LC [daN] på skåpets surrningspunkter i golvet (TSFS 2017:25 15 § / EN 12640), null/utelämnad = okänd */
+  anchorLc?: number | null;
 }
 
 /** Lastsäkring enligt TSFS 2017:25 med surrning enligt EN 12195-1. */
@@ -340,6 +342,22 @@ export function SecuringPanel({
                 </select>
               </label>
             )}
+            <label className="field">
+              <span>Surrningspunkt LC i golvet (15 §)</span>
+              <select
+                value={settings.anchorLc ?? ''}
+                disabled={dis}
+                onChange={(e) => onSettings({ anchorLc: e.target.value === '' ? null : Number(e.target.value) })}
+                aria-label="Surrningspunkt LC"
+              >
+                <option value="">Okänd (kontrollera i skåpet)</option>
+                {[800, 1000, 2000, 4000].map((v) => (
+                  <option key={v} value={v}>
+                    {v.toLocaleString('sv-SE')} daN
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           {!plan.feasible ? (
             <div className="notice err small">Med μ = 0 ger överfallssurrning ingen friktion. Använd förstängning eller direktsurrning.</div>
@@ -383,6 +401,15 @@ export function SecuringPanel({
               <div className="small">
                 Totalt <strong>{Number.isFinite(plan.total) ? plan.total : '∞'} band</strong> med STF {settings.stf} daN
                 {settings.deformable ? ' (halverad förspänning)' : ''} och μ {nf(plan.mu)}.
+              </div>
+              <div className={`small ${plan.anchorCheck.ok === false ? 'over' : 'muted'}`}>
+                <strong>Surrningspunkter (15 §):</strong> kraft {daN(plan.anchorCheck.demand_N)} per punkt ·{' '}
+                {plan.anchorCheck.capacity_N === null
+                  ? 'hållfasthet okänd (kan inte fastställas – se märkning enligt EN 12640)'
+                  : plan.anchorCheck.ok
+                    ? `✓ av ${daN(plan.anchorCheck.capacity_N)}${plan.anchorCheck.loopCappedByAnchor ? ' (grimman takad av fästpunktens LC)' : ''}`
+                    : `✗ överskrider märkt ${daN(plan.anchorCheck.capacity_N)}`}
+                .
               </div>
               {plan.forwardHeavy > 0 && (
                 <div className="notice small">

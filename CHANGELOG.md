@@ -1,5 +1,48 @@
 # Versionshistorik
 
+## 0.28.0 – 2026-11-29
+
+Direktsurrning och kontroll av golvets surrningspunkter enligt TSFS 2017:25 15 § / EN 12640, lossningssäker optimerare med sidoförstängningsviktning, interaktiv 3D-förhandsgranskning av lossningsstopp, steglös analog touch-ratt och snabbknappar för väglag/dygnstid, exporterbart svenskt beräkningsbesked samt ett elfte uppdrag (*Framaxelfällan*).
+
+**Lastsäkring: direktsurrning & 15 § surrningspunkter** (`src/physics/lashing.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Symmetrisk diagonalsurrning (`directDiagonalSliding`).** Räknar enligt EN 12195-1 ut hur stor lastvikt `pairs`
+  symmetriska diagonalpar med `F_R = min(LC_band, LC_fästpunkt)` håller mot glidning – även på friktionslösa/oljiga ytor
+  (`μ = 0`).
+* **Surrningspunkternas hållfasthet i golvet (`anchorCheck`, TSFS 2017:25 15 § / EN 12640).** Säkringspanelen låter
+  användaren ange märkt `LC` på golvets surrningspunkter (`Okänd`, `800`, `1 000`, `2 000`, `4 000 daN`). För grimma
+  takas tillåten kraft automatiskt till `min(LC_band, LC_fästpunkt)` och ökar bandantalet vid behov; vid överbelastad
+  fästpunkt flaggas felet, och saknas uppgift redovisas uttryckligen `"kan inte fastställas"`. Planen blir även
+  genomförbar vid `μ = 0` när sidor/bakåt är förstängda och grimma tar framåtkraften.
+
+**Lossningssäker optimerare & 3D-förhandsgranskning av stopp** (`src/optimizer/optimize.ts`, `src/ui/components/OptimizerPanel.tsx`, `src/ui/components/UnloadingPanel.tsx`, `src/ui/App.tsx`)
+
+* **Kontroll av samtliga delavlastningar i optimeraren.** `PlanMetrics` prövar hela `unloadingPlan` (`allUnloadStepsLegal`,
+  `worstUnloadOverloadKg`) och gynnar sidoförstängda rader (`sideBlockedShare` ≤ 15 cm enligt 16 §), så att planer där
+  bakre stopp avlastar framaxeln vid avgång men orsakar överlast på A1 efter lossning sållas bort. Miniskissen i
+  optimeringsdialogen färgkodar pallarna per stopp och ritar tyngdpunkten.
+* **Klicka på ett stopp i Lossningspanelen för live-3D-vy.** Att klicka på en rad i *Lossningsförlopp* visar hur lasten,
+  axeltrycksskyltarna, fjädringen och tyngdpunkten ser ut direkt i 3D efter det stoppet, utan att ändra scenariot.
+
+**iPad Pro / pekskärm & topprad** (`src/ui/three/Scene3D.tsx`, `src/ui/App.tsx`, `src/ui/styles/app.css`)
+
+* **Steglös analog touch-ratt i provkörningen.** Ovanför `◀ / ▶`-knapparna på pekskärm finns ett dragreglage
+  (`◀ Dra för steglös ratt ▶`) med dödzon i mitten och automatisk återfjädring vid släpp för mjuka kurvradier på iPad Pro.
+* **Snabbknappar i toppraden.** Direktknappar för väglag (`Torrt` / `Vått` / `Snö` / `Is`) och dygnstid
+  (`☀ Dag` / `◐ Kväll` / `☾ Natt`) utan tangentbord.
+
+**Svenskt beräkningsbesked & uppdrag 11 (*Framaxelfällan*)** (`src/report.ts`, `src/game/missions.ts`, `src/ui/App.tsx`)
+
+* **Kopiera eller exportera beräkningsbesked (`.txt`).** Under *Arkiv* kan ett komplett svenskt planeringsunderlag
+  kopieras eller laddas ned med förbehåll, axeltryck och 95 %-band, juridisk/teknisk utvärdering (med `"kan inte fastställas"`
+  för okända gränser), lossningsförlopp, lastsäkringsplan inkl. 15 § fästpunktskontroll samt pallkoordinater i cm.
+* **Uppdrag 11: *Framaxelfällan* (Svår).** `6 × 1 300 kg` (stopp 2) + `6 × 800 kg` (stopp 1) på CMO123: att ställa
+  stopp 2 kloss mot framstammen och stopp 1 längst bak är lagligt vid avgång (`A1 ≈ 7,4 t`), men när stopp 1 lossas
+  försvinner hävstången bakom boggin och A1 passerar sin tekniska gräns 9 000 kg (`≈ 9,2 t`) om inte lastpaketet
+  förskjuts bakåt.
+
+**Tester:** 833 (+8, 27 testfiler).
+
 ## 0.27.0 – 2026-11-29
 
 Fullt pekskärms- och PWA-stöd för iPad Pro 13" (M5) vid sidan av Windows-appen: multitouch-reglage i provkörningen, automatisk GitHub Pages-publicering för installation på hemskärmen, Web Audio-upplåsning i iPadOS Safari, safe-area-marginaler och Apple M-chip-detektion.

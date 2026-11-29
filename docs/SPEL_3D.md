@@ -32,7 +32,8 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
   lossning med truck hos kund utan kaj. I fritt läge kan du välja *Pallyft bakifrån*, *Bak + öppningsbar sida* eller
   *Fri placering* (planering utan åtkomstregel).
 * **Lossning stopp för stopp** prövas fysiskt. Vid varje stopp måste stoppets pallar kunna tas ut genom stoppets
-  öppning utan att annat gods flyttas.
+  öppning utan att annat gods flyttas. Klickar man på ett stopp i fliken *Lossning* förhandsgranskas bilen, axeltrycken
+  och tyngdpunkten efter det stoppet direkt i 3D (v0.28).
 
 ### Kontrollvägning – "vågen säger ifrån"
 
@@ -129,8 +130,10 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * **P** (eller knappen **Provkör**) startar en provkörning på gården.
   * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, R backväxel, **C** byt körkamera och
     Esc avslutar.
-  * **Pekskärm på iPad / surfplatta (v0.27):** på pekskärmsenheter visas multitouch-pedaler för styrning (`◀` / `▶`),
-    gas, broms, `VEB+`, växel (`D / R` eller `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra samtidigt.
+  * **Pekskärm på iPad / surfplatta (v0.27–v0.28):** på pekskärmsenheter visas en steglös analog touch-ratt med
+    återfjädring samt multitouch-pedaler för styrning (`◀` / `▶`), gas, broms, `VEB+`, växel (`D / R` eller
+    `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra mjukt samtidigt. Toppraden har även direktknappar för
+    väglag och dygnstid.
   * **Fyra körkameror (v0.25):** Följekamera (fartberoende synfält 40–47°), Hyttvy (följer hyttens fjädring och
     krängning), Hjulvy (visar framhjulens och styrande stödaxelns utslag samt stänk) och Ovanifrån.
   * **Levande G-kraftscirkel och stoppsträcka (v0.25):** HUD:en visar en SVG-friktionscirkel med väglagets gräns
@@ -185,6 +188,7 @@ optimerarens kandidater.
 | 8 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar), blandat på kajen | Allt lastat, ingen överlast (bara ordningen avgör) |
 | 9 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
 | 10 | Höga maskinpallar | Svår | 6 × 600 kg (höjd 1,9 m, tyngdpunkt 0,95 m); förutsättningar: friktionsmatta μ 0,6, EN 12642 kod L, STF 500 daN | Allt lastat, ingen överlast, säkrat utan spännband (förstängning mot framstam och sidoväggar mot tipprisk i sidled) |
+| 11 | Framaxelfällan | Svår | 6 × 1 300 kg (stopp 2) + 6 × 800 kg (stopp 1), båda med kaj | Allt lastat, rätt lossningsordning bakifrån, ingen överlast varken vid avgång eller efter att stopp 1 lossats (undvik överlast > 9 000 kg på A1 när bakre motvikten försvinner) |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

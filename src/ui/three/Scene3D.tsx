@@ -349,7 +349,16 @@ export default function Scene3D(props: Scene3DProps) {
   };
   const [touchUi, setTouchUi] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches);
   const [touchPressed, setTouchPressed] = useState({ left: false, right: false, throttle: false, brake: false, retarder: false });
-  const touchCtrlRef = useRef({ left: false, right: false, throttle: false, brake: false, retarder: false, toggleReverse: false });
+  const [analogSteer, setAnalogSteer] = useState(0);
+  const touchCtrlRef = useRef({
+    left: false,
+    right: false,
+    throttle: false,
+    brake: false,
+    retarder: false,
+    toggleReverse: false,
+    steerAnalog: null as number | null,
+  });
   useEffect(() => {
     if (touchUi || typeof window === 'undefined') return;
     const onPtr = (e: PointerEvent) => {
@@ -1521,10 +1530,12 @@ export default function Scene3D(props: Scene3DProps) {
           reverse = !reverse;
         }
       }
+      const keySteer = (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0);
+      const touchSteer = tc.steerAnalog !== null ? tc.steerAnalog : (tc.left ? 1 : 0) - (tc.right ? 1 : 0);
       const inp = {
         throttle: !tipped && (has('w', 'arrowup') || tc.throttle) ? 1 : 0,
         brake: has('s', 'arrowdown', ' ') || tc.brake ? 1 : 0,
-        steer: (has('a', 'arrowleft') || tc.left ? 1 : 0) - (has('d', 'arrowright') || tc.right ? 1 : 0),
+        steer: keySteer !== 0 ? keySteer : touchSteer,
         reverse,
         retarder: has('b') || tc.retarder,
       };
@@ -1720,8 +1731,9 @@ export default function Scene3D(props: Scene3DProps) {
     return () => {
       cancelAnimationFrame(raf);
       driveAudio.dispose();
-      touchCtrlRef.current = { left: false, right: false, throttle: false, brake: false, retarder: false, toggleReverse: false };
+      touchCtrlRef.current = { left: false, right: false, throttle: false, brake: false, retarder: false, toggleReverse: false, steerAnalog: null };
       setTouchPressed({ left: false, right: false, throttle: false, brake: false, retarder: false });
+      setAnalogSteer(0);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
       setTestHud(null);
@@ -2531,6 +2543,52 @@ export default function Scene3D(props: Scene3DProps) {
                   >
                     {testHud.tipped ? '↺ Räta upp' : testHud.reverse ? 'Växel: R (byt)' : 'Växel: D (back)'}
                   </button>
+                </div>
+                <div
+                  className="td-slider"
+                  role="slider"
+                  aria-label="Steglös rattstyrning"
+                  aria-valuemin={-100}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(-analogSteer * 100)}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      /* äldre webbläsare */
+                    }
+                    const r = e.currentTarget.getBoundingClientRect();
+                    const raw = ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1;
+                    const sVal = Math.abs(raw) < 0.06 ? 0 : Math.max(-1, Math.min(1, -raw));
+                    touchCtrlRef.current.steerAnalog = sVal;
+                    setAnalogSteer(sVal);
+                  }}
+                  onPointerMove={(e) => {
+                    if (touchCtrlRef.current.steerAnalog === null) return;
+                    const r = e.currentTarget.getBoundingClientRect();
+                    const raw = ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1;
+                    const sVal = Math.abs(raw) < 0.06 ? 0 : Math.max(-1, Math.min(1, -raw));
+                    touchCtrlRef.current.steerAnalog = sVal;
+                    setAnalogSteer(sVal);
+                  }}
+                  onPointerUp={() => {
+                    touchCtrlRef.current.steerAnalog = null;
+                    setAnalogSteer(0);
+                  }}
+                  onPointerCancel={() => {
+                    touchCtrlRef.current.steerAnalog = null;
+                    setAnalogSteer(0);
+                  }}
+                  onLostPointerCapture={() => {
+                    touchCtrlRef.current.steerAnalog = null;
+                    setAnalogSteer(0);
+                  }}
+                >
+                  <span className="td-slider-lbl">◀ Dra för steglös ratt ▶</span>
+                  <i className="td-slider-mid" />
+                  <b className="td-slider-knob" style={{ left: `${50 - analogSteer * 44}%` }} />
                 </div>
                 <div className="td-pedals">
                   <button type="button" className={`td-pad td-steer ${touchPressed.left ? 'pressed' : ''}`} aria-label="Styr vänster" {...bindHold('left')}>

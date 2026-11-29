@@ -80,6 +80,27 @@ export function loopLashingForward(p: { n: number; fr_N: number; mu: number; alp
 }
 
 /**
+ * Symmetrisk diagonalsurrning (direktsurrning enligt EN 12195-1): lastvikt [kg] som `pairs` symmetriska par
+ * (= 2·pairs diagonala band) med tillåten kraft `fr_N = min(LC_band, LC_fästpunkt)` per part hindrar från att glida i
+ * en riktning med horisontalkoefficient `c`. Fungerar även på friktionslösa/oljiga ytor (μ = 0).
+ */
+export function directDiagonalSliding(p: {
+  pairs: number;
+  fr_N: number;
+  mu: number;
+  alphaRad: number;
+  betaRad: number;
+  c: number;
+}): number {
+  if (p.pairs <= 0 || p.fr_N <= 0) return 0;
+  const den = G * (p.c - p.mu * LASHING.fMu * LASHING.cz);
+  if (den <= 1e-12) return Infinity;
+  const hold = p.mu * LASHING.fMu * Math.sin(p.alphaRad) + Math.cos(p.alphaRad) * Math.cos(p.betaRad);
+  if (hold <= 1e-12) return 0;
+  return (2 * p.pairs * p.fr_N * hold) / den;
+}
+
+/**
  * EU-riktlinjerna avsnitt 6.2.4: samlad lastvikt [kg] som hindras från att glida framåt av både överfallssurrningar
  * (ekv. 10) och surrningar med grimma (ekv. 35) tillsammans.
  */
@@ -140,6 +161,17 @@ export interface LashingRow {
   governing: Dir | 'tipping' | null;
 }
 
+export interface AnchorPointCheck {
+  /** Största kraft på en enskild surrningspunkt i golvet [N] (0 om inga band används) */
+  demand_N: number;
+  /** Märkt kapacitet LC på skåpets surrningspunkter [N], null = okänd (15 §) */
+  capacity_N: number | null;
+  /** true = klarar (eller inga band behövs), false = fästpunkten överbelastas, null = fästpunktens hållfasthet okänd */
+  ok: boolean | null;
+  /** true om grimmans effektiva kraft FR takades av en svagare surrningspunkt (min(LC_band, LC_fästpunkt)) */
+  loopCappedByAnchor: boolean;
+}
+
 export interface LashingPlan {
   rows: LashingRow[];
   total: number;
@@ -147,8 +179,10 @@ export interface LashingPlan {
   forwardHeavy: number;
   ft_N: number;
   mu: number;
-  /** false om μ = 0 (överfallssurrning ger ingen friktion) */
+  /** false om μ = 0 och ingen grimma används (överfallssurrning ger ingen friktion) */
   feasible: boolean;
+  /** Kontroll av fordonets surrningspunkter i golvet enligt TSFS 2017:25 15 § och EN 12640 */
+  anchorCheck: AnchorPointCheck;
 }
 
 /**
@@ -201,10 +235,15 @@ export function lashingPlan(
     deformable?: boolean;
     /** Grimma framåt med bandets LC [daN] */
     loop?: { lc_daN: number } | null;
+    /** Märkt LC [daN] på skåpets surrningspunkter i golvet (TSFS 2017:25 15 § / EN 12640), null/utelämnad = okänd */
+    anchorLc_daN?: number | null;
   },
 ): LashingPlan {
   const ft_N = daN(o.stf_daN) * (o.deformable ? 0.5 : 1);
   const topLc_N = o.lc_daN != null && o.lc_daN > 0 ? daN(o.lc_daN) * (o.deformable ? 0.5 : 1) : null;
+  const anchorLc_N = o.anchorLc_daN != null && o.anchorLc_daN > 0 ? daN(o.anchorLc_daN) : null;
+  const rawLoopFr_N = o.loop ? daN(o.loop.lc_daN) : 0;
+  const effLoopFr_N = o.loop ? (anchorLc_N !== null ? Math.min(rawLoopFr_N, anchorLc_N) : rawLoopFr_N) : 0;
   const mu = sec.mu;
   const byId = new Map(sec.items.map((r) => [r.id, r] as const));
   const rows: LashingRow[] = crossRows(items).map((list, index) => {
@@ -264,20 +303,33 @@ export function lashingPlan(
           ? topOverSliding({ n: top, mu, alphaRad: alpha, ft_N, c: req('forward'), fs: LASHING.fs.forward })
           : 0;
       const remForward = Math.max(0, massNeeding.forward - heldByTop);
-      loops = lashingsFor(remForward, loopLashingForward({ n: 1, fr_N: daN(o.loop.lc_daN), mu, alphaRad: g.alpha, betaRad: g.beta }));
+      loops = lashingsFor(remForward, loopLashingForward({ n: 1, fr_N: effLoopFr_N, mu, alphaRad: g.alpha, betaRad: g.beta }));
       if (loops > 0 && governing === null) governing = 'forward';
     }
     const total = top + loops;
     return { index: index + 1, ids: list.map((i) => i.id), u0, u1, v0, v1, height, mass: list.reduce((s, i) => s + i.mass, 0), alpha, massNeeding, sliding, tipping, loops, loopAlpha, loopBeta, total, governing };
   });
   const total = rows.reduce((s, r) => s + r.total, 0);
+  const usedTop = rows.some((r) => r.total - r.loops > 0);
+  const usedTip = rows.some((r) => r.tipping > 0);
+  const usedLoop = rows.some((r) => r.loops > 0);
+  const topDemand_N = !usedTop ? 0 : usedTip && topLc_N !== null ? Math.max(ft_N, 0.5 * topLc_N) : ft_N;
+  const demand_N = Math.max(topDemand_N, usedLoop ? effLoopFr_N : 0);
+  const loopCappedByAnchor = usedLoop && anchorLc_N !== null && anchorLc_N < rawLoopFr_N - 1e-6;
+  const anchorOk: boolean | null = total === 0 ? true : anchorLc_N === null ? null : topDemand_N <= anchorLc_N + 1e-6;
   return {
     rows,
     total,
     forwardHeavy: o.loop ? 0 : rows.filter((r) => r.sliding.forward > Math.max(r.sliding.left, r.sliding.right, r.sliding.backward, r.tipping, 0) && r.sliding.forward >= 3).length,
     ft_N,
     mu,
-    feasible: mu > 1e-9,
+    feasible: mu > 1e-9 || (!!o.loop && rows.every((r) => Number.isFinite(r.total))),
+    anchorCheck: {
+      demand_N,
+      capacity_N: anchorLc_N,
+      ok: anchorOk,
+      loopCappedByAnchor,
+    },
   };
 }
 

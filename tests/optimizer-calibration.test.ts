@@ -5,6 +5,7 @@ import { checkPlacement } from '../src/cargo/collision';
 import { cargoSpaceOf, defaultScenarioEAO533, makePallet } from '../src/cargo/scenario';
 import { optimize, packRows, unloadOrderOk } from '../src/optimizer/optimize';
 import { cloneProfile } from '../src/vehicles/registry';
+import { CMO123 } from '../src/vehicles/profiles/CMO123';
 import { EAO533 } from '../src/vehicles/profiles/EAO533';
 
 describe('Optimering', () => {
@@ -62,6 +63,19 @@ describe('Optimering', () => {
     ];
     const r = optimize({ vehicle: EAO533, items, roadClass: 'BK1', lifted: [] });
     for (const p of r.plans) expect(unloadOrderOk(p.items)).toBe(true);
+  });
+  it('framaxelfällan vid delavlastning: optimeraren undviker kloss mot framstammen när stopp 1 bak avlastar A1', () => {
+    const items = [
+      ...Array.from({ length: 6 }, (_, i) => ({ ...makePallet('EUR', 1300, 0, 0, `Stopp 2 #${i + 1}`), stop: 2 })),
+      ...Array.from({ length: 6 }, (_, i) => ({ ...makePallet('EUR', 800, 0, 0, `Stopp 1 #${i + 1}`), stop: 1 })),
+    ];
+    const r = optimize({ vehicle: CMO123, items, roadClass: 'BK1', lifted: [] });
+    expect(r.plans.length).toBeGreaterThan(0);
+    const best = r.plans[0]!;
+    expect(best.metrics.overloadKg).toBe(0);
+    expect(best.metrics.allUnloadStepsLegal).toBe(true);
+    expect(best.metrics.worstUnloadOverloadKg).toBe(0);
+    expect(best.metrics.frontGapMm).toBeGreaterThan(100);
   });
   it('för långt gods → inga planer', () => {
     const items = Array.from({ length: 20 }, () => makePallet('EUR', 500));
