@@ -604,6 +604,10 @@ export interface YardModel {
   display: THREE.MeshBasicMaterial;
   /** Gårdens markmaterial (väglaget ändrar textur, färg och glans) */
   groundMat: THREE.MeshStandardMaterial;
+  /** Hinder på gården (byggnader, stolpar) som rektanglar i marknivå [m] – för provkörningen */
+  obstacles: { x0: number; x1: number; z0: number; z1: number }[];
+  /** Provbanans kurvcirkel: mitt och radie [m] */
+  course: { x: number; z: number; r: number };
 }
 
 export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Texture): YardModel {
@@ -643,14 +647,38 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
       g.add(mesh(cache.cyl(0.08, 7, 10), cache.std(0x59626c, { metalness: 0.5 }), x, 3.5, z));
       g.add(mesh(cache.box(0.8, 0.12, 0.35), cache.std(0xfff2d0, { emissive: 0xffe2a0, emissiveIntensity: 1.2 }), x, 7.0, z + 0.3, false));
     }
+  const obstacles: YardModel['obstacles'] = [];
+  for (const x of [-30, -6, geo.rearEnd + 2]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -7.65, z1: -7.35 });
+  for (const dx of [-1.1, 1.1]) obstacles.push({ x0: bx + dx - 0.1, x1: bx + dx + 0.1, z0: 3.3, z1: 3.5 });
   // Bakgrund: andra byggnader
   for (const [x, z, w, h, d] of [
     [-45, -32, 40, 9, 18],
     [10, -40, 30, 12, 14],
     [40, 30, 36, 10, 20],
     [-60, 25, 30, 8, 16],
-  ] as [number, number, number, number, number][])
+  ] as [number, number, number, number, number][]) {
     g.add(mesh(cache.box(w, h, d), cache.std(0x58606a, { roughness: 0.9 }), x, h / 2, z, false));
+    obstacles.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 });
+  }
+  // Provbana: målad kurvcirkel (R 16 m) med koner, mellan byggnaderna bortom vågen
+  const course = { x: -50, z: -2, r: 16 };
+  const paint = cache.std(0xf2f2f2, { roughness: 0.85 });
+  const ring = mesh(new THREE.RingGeometry(course.r - 0.08, course.r + 0.08, 128), paint, course.x, 0.006, course.z, false);
+  ring.rotation.x = -Math.PI / 2;
+  ring.receiveShadow = true;
+  g.add(ring);
+  const cone = cache.std(0xff6a00, { roughness: 0.6 });
+  const band = cache.std(0xf5f5f5, { roughness: 0.5 });
+  for (let k = 0; k < 12; k++) {
+    const a = (k / 12) * Math.PI * 2;
+    for (const rr of [course.r - 2.2, course.r + 2.2]) {
+      const cx = course.x + Math.cos(a) * rr;
+      const cz = course.z + Math.sin(a) * rr;
+      const c = mesh(new THREE.ConeGeometry(0.16, 0.5, 14), cone, cx, 0.25, cz);
+      g.add(c);
+      g.add(mesh(cache.cyl(0.115, 0.06, 14), band, cx, 0.3, cz, false));
+    }
+  }
   noPick(g);
-  return { group: g, scaleX, display, groundMat };
+  return { group: g, scaleX, display, groundMat, obstacles, course };
 }

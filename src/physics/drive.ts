@@ -1,0 +1,154 @@
+/**
+ * Provkörning på gården: realtidsfysik för en lastbil som spelaren kör själv.
+ *
+ * Längsled (samma modell som körningen till vågen, src/physics/longitudinal.ts):
+ *   drivkraft  min(η·P / v, μ·N_driv·g)·gaspådrag
+ *   motstånd   C_rr·m·g + ½·ρ·C_d·A·v²
+ *   broms      ≤ μ·g (ABS antas hålla hjulen vid friktionsgränsen)
+ * Sidled (kinematisk cykelmodell, rimlig vid låga sidoaccelerationer):
+ *   girhastighet r = v·tan δ / L, sidoacceleration a_y = v·r
+ *   Om a_y skulle överstiga μ·g glider bilen utåt (understyrning): r begränsas till μ·g / v.
+ * Bedömningar varje steg (ingen förenkling åt det milda hållet):
+ *   - tippning när |a_y| ≥ tippgränsen (appens stela gräns eller lägre extern uppskattning)
+ *   - hjullyft när |a_y| ≥ hjullyftgränsen (om känd)
+ *   - osäkrat gods glider när |a_y| eller inbromsningen överstiger godsets gräns
+ *
+ * Koordinater som i 3D-scenen: X bakåt (bilen står med fronten mot −X), Z åt vänster. Kursvinkeln h = 0 betyder
+ * färd mot −X; framåtriktningen är (−cos h, sin h). Positionen avser den effektiva bakaxeln (girningscentrum).
+ */
+import { G } from './units';
+
+export const DRIVE_TEST = {
+  /** Luftens densitet [kg/m³] */
+  rho: 1.2,
+  /** Luftmotståndskoefficient (UPPSKATTAD, skåpbil) */
+  cd: 0.6,
+  /** Drivlinans verkningsgrad (uppskattad, samma som longitudinal.ts) */
+  eta: 0.9,
+  /** Rullmotstånd (uppskattat) */
+  crr: 0.007,
+  /** Största hjulvinkel fram [rad] (ANTAGANDE ≈ 40°, styrgeometrin är okänd) */
+  maxSteer: (40 * Math.PI) / 180,
+  /** Hur fort ratten vrids [rad/s hjulvinkel] */
+  steerRate: 0.7,
+  /** Högsta fart framåt [m/s] (90 km/h) och bakåt [m/s] */
+  vMax: 25,
+  vReverse: 2.5,
+} as const;
+
+export interface DriveCarParams {
+  mass_kg: number;
+  power_kW: number;
+  /** Statisk last på drivande axlar [kg] */
+  driveLoad_kg: number;
+  /** Effektivt axelavstånd (framaxel – girningscentrum) [m] */
+  wheelbase: number;
+  /** Friktionstal däck–väg */
+  mu: number;
+  /** Frontarea [m²] (ur bredd × höjd) */
+  frontArea: number;
+  /** Tippgräns [m/s²], null = okänd */
+  rolloverAy: number | null;
+  /** Sidoacceleration då första hjulet lyfter [m/s²], null = okänd */
+  wheelLiftAy: number | null;
+  /** Godsets gräns i sidled respektive vid inbromsning [m/s²], null = allt säkrat */
+  cargoAy: number | null;
+  cargoAx: number | null;
+}
+
+export interface DriveState {
+  x: number;
+  z: number;
+  heading: number;
+  /** Fart [m/s], negativ = backar */
+  v: number;
+  /** Hjulvinkel [rad], positiv = vänster */
+  steer: number;
+}
+
+export interface DriveInput {
+  /** 0–1 */
+  throttle: number;
+  /** 0–1 */
+  brake: number;
+  /** −1 (höger) … 1 (vänster) */
+  steer: number;
+  /** Backväxel */
+  reverse: boolean;
+}
+
+export interface DriveOutput {
+  /** Längsacceleration [m/s²] (positiv = ökar farten framåt) */
+  ax: number;
+  /** Sidoacceleration [m/s²] (positiv = vänsterkurva) */
+  ay: number;
+  /** Andel av tippgränsen (|a_y| / gräns), null om okänd */
+  rollRatio: number | null;
+  /** Bilen glider (greppet räcker inte i kurvan) */
+  skidding: boolean;
+  wheelLift: boolean;
+  tipped: boolean;
+  /** Osäkrat gods glider i sidled ('left'/'right' = åt vilket håll) eller framåt */
+  cargoSlide: 'left' | 'right' | 'forward' | null;
+  /** Kurvradie [m] (Infinity rakt fram) */
+  radius: number;
+}
+
+const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
+
+export const forwardVector = (h: number): [number, number] => [-Math.cos(h), Math.sin(h)];
+
+export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt: number): { state: DriveState; out: DriveOutput } {
+  const q = DRIVE_TEST;
+  const m = p.mass_kg;
+  // Ratt: hjulvinkeln följer spelaren med begränsad hastighet
+  const target = clamp(inp.steer, -1, 1) * q.maxSteer;
+  const steer = s.steer + clamp(target - s.steer, -q.steerRate * dt, q.steerRate * dt);
+  // Längsled
+  const v = s.v;
+  const speed = Math.abs(v);
+  const dir = inp.reverse ? -1 : 1;
+  const traction = p.mu * p.driveLoad_kg * G;
+  const powerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
+  const drive = clamp(inp.throttle, 0, 1) * Math.min(powerForce, traction);
+  const resist = q.crr * m * G + 0.5 * q.rho * q.cd * p.frontArea * v * v;
+  const brakeF = clamp(inp.brake, 0, 1) * p.mu * m * G;
+  // Krafter längs färdriktningen: drivkraft åt vald växel, motstånd och broms mot rörelsen
+  let nv: number;
+  if (speed > 1e-3) {
+    nv = v + ((dir * drive - Math.sign(v) * (resist + brakeF)) / m) * dt;
+    // Broms och motstånd kan stoppa bilen men inte vända den; bara drivkraften åt rätt håll kan det
+    if (Math.sign(nv) !== Math.sign(v) && !(drive > 0 && Math.sign(nv) === dir)) nv = 0;
+  } else {
+    const net = drive - resist - brakeF;
+    nv = net > 0 ? (dir * net * dt) / m : 0;
+  }
+  nv = clamp(nv, -q.vReverse, q.vMax);
+  const ax = (nv - v) / dt;
+  // Sidled
+  let r = Math.abs(steer) > 1e-6 ? (nv * Math.tan(steer)) / p.wheelbase : 0;
+  let ay = nv * r;
+  const lim = p.mu * G;
+  let skidding = false;
+  if (Math.abs(ay) > lim && Math.abs(nv) > 0.1) {
+    r = (Math.sign(r) * lim) / Math.abs(nv);
+    ay = nv * r;
+    skidding = true;
+  }
+  const heading = s.heading + r * dt;
+  const [fx, fz] = forwardVector((s.heading + heading) / 2);
+  const ds = ((v + nv) / 2) * dt;
+  const state: DriveState = { x: s.x + fx * ds, z: s.z + fz * ds, heading, v: nv, steer };
+  const aay = Math.abs(ay);
+  const rollRatio = p.rolloverAy ? aay / p.rolloverAy : null;
+  const tipped = p.rolloverAy !== null && aay >= p.rolloverAy;
+  const wheelLift = p.wheelLiftAy !== null && aay >= p.wheelLiftAy;
+  // Gods: i en vänsterkurva (a_y > 0) verkar tröghetskraften åt höger
+  let cargoSlide: DriveOutput['cargoSlide'] = null;
+  if (p.cargoAy !== null && aay > p.cargoAy) cargoSlide = ay > 0 ? 'right' : 'left';
+  else if (p.cargoAx !== null && nv > 0 && -ax > p.cargoAx) cargoSlide = 'forward';
+  return {
+    state,
+    out: { ax, ay, rollRatio, skidding, wheelLift, tipped, cargoSlide, radius: Math.abs(steer) > 1e-6 ? p.wheelbase / Math.tan(Math.abs(steer)) : Infinity },
+  };
+}

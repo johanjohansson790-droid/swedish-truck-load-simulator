@@ -124,10 +124,20 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * Packad snö ger snötäckt gård och snöfall.
 * Is är blank.
 
+### Provkörning och tid på dygnet (v0.19)
+
+* **P** startar en provkörning på gården.
+  * Styrning: W/↑ gas, S/↓/mellanslag broms, A/D styr, R backväxel och Esc avslutar.
+  * Fysiken räknas i realtid: grepp, sladd, tippgräns och osäkrat gods. Se [FYSIK.md](FYSIK.md#provkörning-srcphysicsdrivets-v019).
+  * Kurvcirkeln med R 16 m ligger bortom vågen.
+* **N** byter mellan dag, kväll och natt. På natten lyser gatlyktor, kajbelysningen och bilens strålkastare.
+
 ### Grafiknivå
 
 Välj under Hjälp → Inställningar:
 
+* *Ultra:* standard i Windows-appen med eget grafikkort. 8× MSAA, skuggkarta 8192, GTAO med 24 sampel och full
+  anisotrop filtrering.
 * *Hög:* ambient occlusion (GTAO), glöd, MSAA och skuggkarta 4096.
 * *Medel:* skuggor.
 * *Låg:* utan skuggor.

@@ -342,6 +342,8 @@ const KEYS: [string, string][] = [
   ['D', 'Visa/dölj detaljpanelen (flikar: Status, Axlar, Säkring, Dynamik, Lossning, Gods, Regler)'],
   ['L', 'Visa lastsäkring i 3D (grön ✔ = förstängd, gul = friktion, röd ! = kräver säkring, blå = surrad, blå band = spännband)'],
   ['K', 'Provsväng 0,5 g – osäkrat gods glider i sidled'],
+  ['N', 'Tid på dygnet: dag, kväll, natt'],
+  ['P', 'Provkör på gården: W/↑ gas, S/↓/mellanslag broms, A/D styr, R backväxel (eller börja om efter vältning), Esc avsluta'],
   ['V', 'Byt väglag: torrt, vått, snö, is (påverkar grepp, stoppsträcka, kurvgräns och vädret)'],
   ['F11', 'Helskärm'],
   ['Esc', 'Avmarkera / meny'],

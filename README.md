@@ -3,12 +3,14 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.18.0** är helt i 3D och gjord för Windows-PC med mus och tangentbord.
+Version **0.19.0** är ett Windows-spel i 3D för mus och tangentbord. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
 * Varje uppdrag avslutas med kontrollvägning på en axelvåg. Vid överlast räknas överlastavgiften ut enligt lag
   (1972:435).
+* **Provkör bilen själv på gården** (P) med realtidsfysik: tippgräns, sladd och osäkrat gods som glider. Spelet har
+  dag, kväll och natt (N) och grafiknivån Ultra.
 * Det finns nio uppdrag med poäng och stjärnor, bland annat ett där lasten ska säkras enligt föreskrifterna med få
   spännband. En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg.
 * Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas hållfasthet och antal

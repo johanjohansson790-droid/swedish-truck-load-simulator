@@ -21,6 +21,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { analyze, type Analysis } from '../../analysis';
 import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
+import { forwardVector, stepDrive, type DriveCarParams, type DriveState } from '../../physics/drive';
 import { capacityProfile, type CapacityResult } from '../../capacity';
 import { canPlace, clampToSpace, snapCm } from '../../cargo/collision';
 import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
@@ -37,8 +38,41 @@ import { sfx } from '../sound';
 import { buildDock, buildPallet, buildPalletJack, buildTruck, buildYard, Cache, palletKey, setDoors, truckGeometry, updateCutaway, type DockModel, type TruckModel, type YardModel } from './models';
 import { asphaltTexture, ledCanvas, snowTexture } from './textures';
 
-/** Grafiknivå: låg (ingen skugga), medel (skuggor), hög (skarpa skuggor, ambient occlusion, glöd, kantutjämning) */
-export type Quality = 'low' | 'medium' | 'high';
+/**
+ * Grafiknivå: låg (ingen skugga), medel (skuggor), hög (skarpa skuggor, ambient occlusion, glöd, kantutjämning),
+ * ultra (för speldatorer med eget grafikkort, t.ex. RTX 3070: 8× MSAA, skuggkarta 8192, fler AO-sampel, speglingar
+ * i våt asfalt och is, tätare nederbörd).
+ */
+export type Quality = 'low' | 'medium' | 'high' | 'ultra';
+
+/** Tid på dygnet (ljussättning). */
+export type TimeOfDay = 'day' | 'evening' | 'night';
+
+/** Ljussättning per tid på dygnet. Natten: solen under horisonten, svagt månljus, tända gatlyktor och strålkastare. */
+const TOD: Record<
+  TimeOfDay,
+  {
+    skyDir: [number, number, number];
+    turbidity: number;
+    rayleigh: number;
+    lightDir: [number, number, number];
+    lightColor: number;
+    lightI: number;
+    hemiSky: number;
+    hemiGround: number;
+    hemiI: number;
+    env: number;
+    envGround: number;
+    exposure: number;
+    fog: number;
+    lamps: number;
+    head: number;
+  }
+> = {
+  day: { skyDir: [-18, 34, 22], turbidity: 3.5, rayleigh: 1.4, lightDir: [-18, 34, 22], lightColor: 0xfff1dc, lightI: 2.4, hemiSky: 0xdbe8f5, hemiGround: 0x3a3f45, hemiI: 0.65, env: 0.55, envGround: 0x3a3e44, exposure: 0.95, fog: 0xc4d2de, lamps: 0, head: 0 },
+  evening: { skyDir: [-40, 3.2, 16], turbidity: 7, rayleigh: 2.6, lightDir: [-40, 6, 16], lightColor: 0xffa860, lightI: 1.5, hemiSky: 0xe8b894, hemiGround: 0x2a2629, hemiI: 0.32, env: 0.4, envGround: 0x2a2a2e, exposure: 1.05, fog: 0x9c8584, lamps: 40, head: 60 },
+  night: { skyDir: [-10, -5, 12], turbidity: 2, rayleigh: 0.6, lightDir: [14, 30, -10], lightColor: 0x9fb4ff, lightI: 0.22, hemiSky: 0x22304a, hemiGround: 0x0a0c0f, hemiI: 0.14, env: 0.12, envGround: 0x0c0e12, exposure: 1.15, fog: 0x0b1119, lamps: 85, head: 240 },
+};
 
 /** Vad vågen ska visa när bilen kör iväg (null = kör bara iväg) */
 export interface DepartPlan {
@@ -76,6 +110,13 @@ export interface Scene3DProps {
   bar?: { u: number; count: number } | null;
   /** Väglag: markens utseende, nederbörd och greppet vid körningen till vågen */
   road?: RoadSurface;
+  /** Tid på dygnet */
+  timeOfDay?: TimeOfDay;
+  /** Provkörning på gården (null = av). rollDegPerG styr den illustrativa krängningen. */
+  testDrive?: { id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string } | null;
+  /** Händelser under provkörningen: gods glider, välter, krock */
+  onDriveEvent?: (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => void;
+  onDriveEnd?: () => void;
   camSlot?: HTMLElement | null;
   onSelect: (id: string | null) => void;
   onPreview: (id: string, u: number, v: number) => void;
@@ -231,6 +272,11 @@ interface Three {
   info: THREE.Group;
   straps: THREE.Group;
   bars: THREE.Group;
+  /** Provkörning pågår */
+  driving?: boolean;
+  setTimeOfDay: (tod: TimeOfDay) => void;
+  /** Låt solens skuggkamera följa en punkt (provkörning) */
+  follow: (x: number, z: number) => void;
   /** Nederbörd (regn/snö) som animeras i varje bildruta, null = uppehåll */
   weather: { obj: THREE.Object3D; update: (dt: number) => void } | null;
   asphalt: THREE.Texture;
@@ -264,6 +310,18 @@ export default function Scene3D(props: Scene3DProps) {
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [tip, setTip] = useState<{ text: string; bad: boolean } | null>(null);
   const [driveHud, setDriveHud] = useState<{ v: number; a: number; a1: number; rear: number } | null>(null);
+  const [testHud, setTestHud] = useState<{
+    v: number;
+    ax: number;
+    ay: number;
+    rollRatio: number | null;
+    skidding: boolean;
+    wheelLift: boolean;
+    tipped: boolean;
+    reverse: boolean;
+    radius: number;
+    cargo: string | null;
+  } | null>(null);
   // Programvarurendering (dator utan grafikkort/drivrutin): hög nivå blir för tung – använd högst medel.
   const [softwareGL] = useState(() => {
     try {
@@ -276,7 +334,9 @@ export default function Scene3D(props: Scene3DProps) {
       return false;
     }
   });
-  const quality: Quality = softwareGL && props.quality === 'high' ? 'medium' : (props.quality ?? 'high');
+  const quality: Quality = softwareGL && (props.quality === 'high' || props.quality === 'ultra') ? 'medium' : (props.quality ?? 'high');
+  const hq = quality === 'high' || quality === 'ultra';
+  const ultra = quality === 'ultra';
 
   const three = useRef<Three | null>(null);
   const propsRef = useRef(props);
@@ -312,12 +372,12 @@ export default function Scene3D(props: Scene3DProps) {
     const mount = mountRef.current!;
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: quality !== 'high', alpha: false, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({ antialias: !hq, alpha: false, powerPreference: 'high-performance' });
     } catch {
       setWebglError('Spelet kräver WebGL (3D-grafik), som inte är tillgängligt i den här webbläsaren. Uppdatera grafikdrivrutinen eller prova Edge/Chrome.');
       return;
     }
-    renderer.setPixelRatio(quality === 'low' ? 1 : Math.min(window.devicePixelRatio, quality === 'high' ? 2 : 1.5));
+    renderer.setPixelRatio(quality === 'low' ? 1 : Math.min(window.devicePixelRatio, hq ? 2 : 1.5));
     renderer.shadowMap.enabled = quality !== 'low';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -339,26 +399,31 @@ export default function Scene3D(props: Scene3DProps) {
     su.sunPosition!.value.copy(sunDir);
     scene.add(sky);
     scene.fog = new THREE.Fog(0xc4d2de, 80, 300);
-    // Miljöreflektioner från samma himmel (lack, glas, metall)
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envScene = new THREE.Scene();
-    const envSky = new Sky();
-    envSky.scale.setScalar(100);
-    Object.assign(envSky.material.uniforms.sunPosition!.value, sunDir);
-    for (const k of ['turbidity', 'rayleigh', 'mieCoefficient', 'mieDirectionalG'] as const) envSky.material.uniforms[k]!.value = su[k]!.value;
-    envScene.add(envSky);
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 32), new THREE.MeshBasicMaterial({ color: 0x3a3e44 }));
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -1;
-    envScene.add(ground);
-    const envRT = pmrem.fromScene(envScene, 0.02);
-    scene.environment = envRT.texture;
+    // Miljöreflektioner från samma himmel (lack, glas, metall). Byggs om när tiden på dygnet ändras.
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    const buildEnv = (groundColor: number) => {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new THREE.Scene();
+      const envSky = new Sky();
+      envSky.scale.setScalar(100);
+      envSky.material.uniforms.sunPosition!.value.copy(su.sunPosition!.value);
+      for (const k of ['turbidity', 'rayleigh', 'mieCoefficient', 'mieDirectionalG'] as const) envSky.material.uniforms[k]!.value = su[k]!.value;
+      envScene.add(envSky);
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 32), new THREE.MeshBasicMaterial({ color: groundColor }));
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.y = -1;
+      envScene.add(ground);
+      envRT?.dispose();
+      envRT = pmrem.fromScene(envScene, 0.02);
+      scene.environment = envRT.texture;
+      pmrem.dispose();
+      envSky.material.dispose();
+      envSky.geometry.dispose();
+      ground.geometry.dispose();
+      (ground.material as THREE.Material).dispose();
+    };
+    buildEnv(0x3a3e44);
     scene.environmentIntensity = 0.55;
-    pmrem.dispose();
-    envSky.material.dispose();
-    envSky.geometry.dispose();
-    ground.geometry.dispose();
-    (ground.material as THREE.Material).dispose();
 
     const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
     camera.layers.enable(OVERLAY);
@@ -370,11 +435,12 @@ export default function Scene3D(props: Scene3DProps) {
     controls.screenSpacePanning = false;
 
     // Ljus: dagsljus + kajens belysning + skåpets innerbelysning
-    scene.add(new THREE.HemisphereLight(0xdbe8f5, 0x3a3f45, 0.65));
+    const hemi = new THREE.HemisphereLight(0xdbe8f5, 0x3a3f45, 0.65);
+    scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
     sun.position.copy(new THREE.Vector3(rearEnd - 2, 0, 0).add(sunDir.clone().multiplyScalar(45)));
     sun.castShadow = quality !== 'low';
-    const sm = quality === 'high' ? 4096 : 2048;
+    const sm = ultra ? 8192 : hq ? 4096 : 2048;
     sun.shadow.mapSize.set(sm, sm);
     sun.shadow.bias = -0.0003;
     sun.shadow.normalBias = 0.02;
@@ -398,8 +464,49 @@ export default function Scene3D(props: Scene3DProps) {
       scene.add(l);
     }
     const asphalt = asphaltTexture();
+    // Ultra: full anisotrop filtrering (skarp asfalt även långt bort)
+    if (ultra) asphalt.anisotropy = renderer.capabilities.getMaxAnisotropy();
     const yard = buildYard(geo, cache, asphalt);
     scene.add(yard.group);
+    // Gatlyktor (tänds på kvällen och natten) och bilens strålkastare
+    const lampLights = [-30, -6, rearEnd + 2].map((x) => {
+      const l = new THREE.PointLight(0xffd7a0, 0, 34, 1.3);
+      l.position.set(x, 6.8, -7.2);
+      scene.add(l);
+      return l;
+    });
+    const headLights = [-1, 1].map((sd) => {
+      const l = new THREE.SpotLight(0xfff3dc, 0, 70, 0.42, 0.55, 1.2);
+      l.position.set(-geo.frontOverhang + 0.05, 1.05, sd * 0.95);
+      l.target.position.set(-30, -0.5, sd * 1.5);
+      truck.body.add(l, l.target);
+      return l;
+    });
+    // Tid på dygnet: himmel, sol/måne, omgivningsljus, dimma, miljöreflektioner och belysning
+    let lightDir = sunDir.clone();
+    const follow = (x: number, z: number) => {
+      sun.position.set(x, 0, z).add(lightDir.clone().multiplyScalar(45));
+      sun.target.position.set(x, 0, z);
+    };
+    const setTimeOfDay = (tod: TimeOfDay) => {
+      const c = TOD[tod];
+      su.sunPosition!.value.copy(new THREE.Vector3(...c.skyDir).normalize());
+      su.turbidity!.value = c.turbidity;
+      su.rayleigh!.value = c.rayleigh;
+      lightDir = new THREE.Vector3(...c.lightDir).normalize();
+      sun.color.setHex(c.lightColor);
+      sun.intensity = c.lightI;
+      hemi.color.setHex(c.hemiSky);
+      hemi.groundColor.setHex(c.hemiGround);
+      hemi.intensity = c.hemiI;
+      scene.environmentIntensity = c.env;
+      renderer.toneMappingExposure = c.exposure;
+      if (scene.fog instanceof THREE.Fog) scene.fog.color.setHex(c.fog);
+      for (const l of lampLights) l.intensity = c.lamps;
+      for (const l of headLights) l.intensity = c.head;
+      buildEnv(c.envGround);
+      follow(truck.rig.position.x + rearEnd - 2, truck.rig.position.z);
+    };
     const setDisplay = (lines: { text: string; color?: string; size?: number }[]) => {
       const old = yard.display.map;
       const t = new THREE.CanvasTexture(ledCanvas(lines));
@@ -431,19 +538,20 @@ export default function Scene3D(props: Scene3DProps) {
 
     // Efterbehandling (hög nivå): kantutjämning (MSAA), ambient occlusion i skrymslen och svag glöd i lampor
     let composer: EffectComposer | null = null;
-    if (quality === 'high') {
-      const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    if (hq) {
+      const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: ultra ? 8 : 4 });
       composer = new EffectComposer(renderer, rt);
       composer.addPass(new RenderPass(scene, camera));
       const ao = new GTAOPass(scene, camera, 1, 1);
-      ao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1.2, scale: 1.0 });
+      ao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: ultra ? 24 : 16 });
       ao.blendIntensity = 0.85;
       composer.addPass(ao);
       composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.16, 0.4, 0.95));
       composer.addPass(new OutputPass());
     }
     const render = () => {
-      updateCutaway(truck.panels, camera, truck.rig.position.x);
+      // Genomskärningen gäller lastningen vid kajen; under provkörning visas skåpet helt
+      if (!three.current?.driving) updateCutaway(truck.panels, camera, truck.rig.position.x);
       updateCutaway(dock.panels, camera, 0);
       if (composer) {
         // Skyltar och markörer (lager 1) ritas efter efterbehandlingen så att de förblir skarpa
@@ -661,7 +769,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, weather: null, asphalt, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, weather: null, setTimeOfDay, follow, asphalt, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -761,6 +869,7 @@ export default function Scene3D(props: Scene3DProps) {
 
     const onDown = (e: PointerEvent) => {
       const P = propsRef.current;
+      if (P.testDrive) return;
       if (P.depart) {
         if (anim.seq && !anim.seq.done) finishSequence();
         return;
@@ -830,7 +939,7 @@ export default function Scene3D(props: Scene3DProps) {
       const d = dragRef.current;
       pointer(e);
       if (!d) {
-        if (e.pointerType === 'mouse' && !propsRef.current.depart) {
+        if (e.pointerType === 'mouse' && !propsRef.current.depart && !propsRef.current.testDrive) {
           const o = pick();
           const id = (o?.userData.itemId as string | undefined) ?? null;
           renderer.domElement.style.cursor = id ? 'grab' : '';
@@ -1021,7 +1130,7 @@ export default function Scene3D(props: Scene3DProps) {
         if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
         else mat?.dispose?.();
       });
-      envRT.dispose();
+      (envRT as THREE.WebGLRenderTarget | null)?.dispose();
       composer?.dispose();
       cache.dispose();
       renderer.dispose();
@@ -1081,6 +1190,202 @@ export default function Scene3D(props: Scene3DProps) {
     return () => window.removeEventListener('keydown', onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vehicle.id]);
+
+  // ---------- Tid på dygnet ----------
+  useEffect(() => {
+    const t = three.current;
+    if (!t) return;
+    t.setTimeOfDay(props.timeOfDay ?? 'day');
+    t.kick();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.timeOfDay, vehicle.id, quality]);
+
+  // ---------- Provkörning: spelaren kör bilen på gården (realtidsfysik i src/physics/drive.ts) ----------
+  useEffect(() => {
+    const t = three.current;
+    const td = props.testDrive;
+    if (!t || !td) return;
+    const p = td.params;
+    const L = p.wheelbase;
+    const g = geo;
+    // Utgångsläge: bilen vid kajen, kursen mot −X
+    const start: DriveState = { x: L, z: 0, heading: 0, v: 0, steer: 0 };
+    let st = { ...start };
+    let reverse = false;
+    let tipped = false;
+    let travelled = 0;
+    let last = performance.now();
+    let hudAt = 0;
+    const lastEvent: Record<string, number> = {};
+    const keys = new Set<string>();
+    const base = { tSagF: t.anim.tSagF, tRoll: t.anim.tRoll };
+    t.labels.visible = false;
+    t.info.clear();
+    t.marker.visible = false;
+    t.driving = true;
+    for (const pnl of t.truck.panels) {
+      pnl.mesh.material = pnl.solid;
+      pnl.mesh.castShadow = true;
+    }
+    setDoors(t.truck, 0);
+    t.dock.lip.rotation.z = -Math.PI / 2;
+    t.controls.enabled = false;
+    const a1 = t.truck.axles[0];
+    if (a1) for (const sp of a1.spinners) sp.rotation.order = 'YZX';
+    sfx.air();
+    sfx.engine();
+    const fire = (e: Parameters<NonNullable<Scene3DProps['onDriveEvent']>>[0]) => {
+      const now = performance.now();
+      if (now - (lastEvent[e] ?? -1e9) < 3000) return;
+      lastEvent[e] = now;
+      propsRef.current.onDriveEvent?.(e);
+    };
+    // Bilens hörn i världen (för krockkontroll)
+    const corners = (s: DriveState) => {
+      const [fx, fz] = forwardVector(s.heading);
+      const ox = s.x + L * fx;
+      const oz = s.z + L * fz;
+      // Riggen är vriden h kring Y: lokal (x, z) → (x·cos h + z·sin h, −x·sin h + z·cos h)
+      const c = Math.cos(s.heading);
+      const sn = Math.sin(s.heading);
+      const pts: [number, number][] = [];
+      for (const lx of [-g.frontOverhang, g.rearEnd])
+        for (const lz of [-g.extWidth / 2, g.extWidth / 2]) pts.push([ox + lx * c + lz * sn, oz - lx * sn + lz * c]);
+      return pts;
+    };
+    const hits = (s: DriveState) => {
+      const pts = corners(s);
+      const obs = [...t.yard.obstacles, { x0: t.dock.area.x0 + 0.05, x1: t.dock.area.x1, z0: t.dock.area.z0, z1: t.dock.area.z1 }];
+      return pts.some(([x, z]) => Math.abs(x) > 105 || Math.abs(z) > 105 || obs.some((o) => x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1));
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (e.type === 'keydown') {
+        if (k === 'escape') {
+          e.preventDefault();
+          propsRef.current.onDriveEnd?.();
+          return;
+        }
+        if (k === 'r' && !e.repeat) {
+          if (tipped) {
+            st = { ...start };
+            tipped = false;
+            t.anim.tRoll = base.tRoll;
+          } else if (Math.abs(st.v) < 0.3) reverse = !reverse;
+        }
+        keys.add(k);
+      } else keys.delete(k);
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r'].includes(k)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
+    const camPos = t.camera.position.clone();
+    const camTgt = t.controls.target.clone();
+    let raf = 0;
+    const step = (now: number) => {
+      // Upp till 0,1 s per bildruta (fysiken räknas ändå i delsteg om högst 5 ms)
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const has = (...ks: string[]) => ks.some((x) => keys.has(x));
+      const inp = {
+        throttle: !tipped && has('w', 'arrowup') ? 1 : 0,
+        brake: has('s', 'arrowdown', ' ') ? 1 : 0,
+        steer: (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0),
+        reverse,
+      };
+      // Fysiken i delsteg om 5 ms
+      let out = stepDrive(st, { ...inp, throttle: 0, brake: 0 }, p, 1e-4).out;
+      for (let k = 0, n = Math.max(1, Math.ceil(dt / 0.005)); k < n; k++) {
+        const r = stepDrive(st, inp, p, dt / n);
+        if (hits(r.state) && !hits(st)) {
+          st = { ...st, v: 0 };
+          fire('collision');
+          break;
+        }
+        travelled += ((st.v + r.state.v) / 2) * (dt / n);
+        st = r.state;
+        out = r.out;
+        if (out.tipped && !tipped) {
+          tipped = true;
+          st = { ...st, v: 0 };
+          fire('tipped');
+          sfx.error();
+        }
+        if (out.cargoSlide) fire(`cargo-${out.cargoSlide}` as 'cargo-left');
+      }
+      // Bilen i scenen: riggens origo är framaxeln = girningscentrum + L framåt
+      const [fx, fz] = forwardVector(st.heading);
+      t.truck.rig.position.set(st.x + L * fx, 0, st.z + L * fz);
+      t.truck.rig.rotation.y = st.heading;
+      t.follow(t.truck.rig.position.x, t.truck.rig.position.z);
+      for (const ax of t.truck.axles) {
+        if (propsRef.current.lifted.includes(ax.id)) continue;
+        for (const sp of ax.spinners) {
+          sp.rotation.z = travelled / ax.R;
+          if (ax === a1) sp.rotation.y = st.steer;
+        }
+      }
+      // Krängning (illustrativ, td.rollDegPerG) och nigning; vid vältning lutar skåpet kraftigt
+      const rollRad = ((td.rollDegPerG * Math.PI) / 180) * (out.ay / G);
+      t.anim.tRoll = tipped ? (out.ay >= 0 ? -0.45 : 0.45) : base.tRoll - rollRad;
+      t.anim.tSagF = base.tSagF + Math.max(-0.04, Math.min(0.06, -out.ax * 0.008));
+      t.truck.rearLamp.emissiveIntensity = inp.brake > 0 ? 2.5 : 0.35;
+      // Följande kamera bakom och över bilen
+      const rp = t.truck.rig.position;
+      const behind = g.rearEnd + 10;
+      const desired = new THREE.Vector3(rp.x - fx * behind * (st.v < -0.1 ? -0.6 : 1), 5.2, rp.z - fz * behind * (st.v < -0.1 ? -0.6 : 1));
+      const look = new THREE.Vector3(rp.x + fx * 6, 1.6, rp.z + fz * 6);
+      const k = 1 - Math.exp(-dt * 3.5);
+      camPos.lerp(desired, k);
+      camTgt.lerp(look, k);
+      t.camera.position.copy(camPos);
+      t.controls.target.copy(camTgt);
+      t.camera.lookAt(camTgt);
+      t.kick();
+      if (now - hudAt > 100) {
+        hudAt = now;
+        setTestHud({
+          v: st.v,
+          ax: out.ax,
+          ay: out.ay,
+          rollRatio: out.rollRatio,
+          skidding: out.skidding,
+          wheelLift: out.wheelLift,
+          tipped,
+          reverse,
+          radius: out.radius,
+          cargo: out.cargoSlide,
+        });
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
+      setTestHud(null);
+      t.driving = false;
+      t.truck.rig.position.set(0, 0, 0);
+      t.truck.rig.rotation.y = 0;
+      t.follow(rearEnd - 2, 0);
+      for (const ax of t.truck.axles) for (const sp of ax.spinners) sp.rotation.set(0, 0, 0);
+      t.anim.tRoll = base.tRoll;
+      t.anim.tSagF = base.tSagF;
+      t.truck.rearLamp.emissiveIntensity = 0.35;
+      t.controls.enabled = true;
+      t.labels.visible = true;
+      t.marker.visible = true;
+      setDoors(t.truck, 1);
+      t.dock.lip.rotation.z = 0;
+      setCamera('snett');
+      t.kick();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.testDrive?.id]);
 
   // ---------- Avfärd och vägning ----------
   useEffect(() => {
@@ -1534,7 +1839,7 @@ export default function Scene3D(props: Scene3DProps) {
       const yH = 16;
       const rnd = (a: number, b: number) => a + Math.random() * (b - a);
       if (road === 'wet') {
-        const N = quality === 'high' ? 2400 : 1400;
+        const N = ultra ? 4000 : quality === 'high' ? 2400 : 1400;
         const pos = new Float32Array(N * 6);
         const len = 0.45;
         for (let i = 0; i < N; i++) {
@@ -1567,7 +1872,7 @@ export default function Scene3D(props: Scene3DProps) {
           },
         };
       } else {
-        const N = quality === 'high' ? 3000 : 1800;
+        const N = ultra ? 5000 : quality === 'high' ? 3000 : 1800;
         const pos = new Float32Array(N * 3);
         const phase = new Float32Array(N);
         for (let i = 0; i < N; i++) {
@@ -1643,7 +1948,7 @@ export default function Scene3D(props: Scene3DProps) {
     const t = three.current;
     if (!t) return;
     t.info.clear();
-    const id = props.depart ? null : (hoverId ?? selectedId);
+    const id = props.depart || props.testDrive ? null : (hoverId ?? selectedId);
     const it = id ? items.find((i) => i.id === id) : null;
     const g = it ? t.pallets.get(it.id) : null;
     if (!it || !g) return void t.render();
@@ -1661,7 +1966,7 @@ export default function Scene3D(props: Scene3DProps) {
     t.info.add(overlay(s));
     t.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoverId, selectedId, items, props.depart]);
+  }, [hoverId, selectedId, items, props.depart, props.testDrive]);
 
   const cams = (
     <div className="scene3d-cams" role="group" aria-label="Kameravinkel">
@@ -1686,6 +1991,39 @@ export default function Scene3D(props: Scene3DProps) {
       {props.camSlot ? createPortal(cams, props.camSlot) : cams}
       {tip && <div className={`zone-tip ${tip.bad ? 'bad' : ''}`}>{tip.text}</div>}
       {props.depart && <div className="skip-tip">Enter, mellanslag eller klick: hoppa till resultatet</div>}
+      {props.testDrive && testHud && (
+        <div className="test-hud num" aria-live="off">
+          <div className="th-speed">
+            <strong>{Math.round(Math.abs(testHud.v) * 3.6)}</strong> km/h <span className="th-gear">{testHud.reverse ? 'R' : 'D'}</span>
+          </div>
+          <div className="th-row">
+            <span className="muted">Sidoacc.</span> <strong>{(Math.abs(testHud.ay) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
+          </div>
+          {testHud.rollRatio !== null && (
+            <div className="th-bar" title="Andel av tippgränsen">
+              <i style={{ width: `${Math.min(100, testHud.rollRatio * 100)}%`, background: testHud.rollRatio >= 0.9 ? '#f85149' : testHud.rollRatio >= 0.7 ? '#d29922' : '#3fb950' }} />
+              <span>{Math.round(testHud.rollRatio * 100)} % av tippgränsen</span>
+            </div>
+          )}
+          <div className="th-row">
+            <span className="muted">{testHud.ax < -0.05 ? 'Inbromsning' : 'Acceleration'}</span>{' '}
+            <strong>{(Math.abs(testHud.ax) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
+          </div>
+          {Number.isFinite(testHud.radius) && Math.abs(testHud.v) > 0.5 && (
+            <div className="th-row">
+              <span className="muted">Kurvradie</span> <strong>{Math.round(testHud.radius)} m</strong>
+            </div>
+          )}
+          <div className="th-warn">
+            {testHud.tipped && <div className="bad">Bilen välte! R: börja om · Esc: avsluta</div>}
+            {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter!</div>}
+            {testHud.skidding && <div className="bad">Sladd – greppet räcker inte</div>}
+            {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
+          </div>
+          <div className="small muted">W/↑ gas · S/↓/mellanslag broms · A/D styr · R backväxel · Esc avsluta</div>
+          <div className="small muted">Krängning illustrativ ({props.testDrive.rollSource}).</div>
+        </div>
+      )}
       {props.depart && driveHud && (
         <div className="drive-hud num" aria-live="off">
           <div>

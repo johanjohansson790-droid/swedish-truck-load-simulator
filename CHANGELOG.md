@@ -1,5 +1,53 @@
 # Versionshistorik
 
+## 0.19.0 – 2026-11-29
+
+Från och med nu är spelet ett **Windows-spel**. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.
+
+**Provkörning på gården** (P, eller Verktyg → Provkör på gården)
+
+* Du kör själv: W/↑ gas, S/↓/mellanslag broms, A/D styr, R backväxel och Esc avslutar. Kameran följer bilen.
+* Realtidsfysiken finns i `src/physics/drive.ts`. Den räknas i delsteg om högst 5 ms.
+  * Drivkraften är begränsad av effekt och grepp: η·P/v eller μ·N_driv·g. Drivaxeltrycket kommer ur fysikmotorn.
+  * Motstånden är rullmotstånd och luftmotstånd. Frontarean räknas ur registrets bredd × höjd, och C_d = 0,6 är
+    uppskattat.
+  * Bromsningen är högst μ·g, eftersom ABS antas hålla hjulen vid friktionsgränsen.
+  * Svängningen följer en kinematisk cykelmodell med det effektiva axelavståndet ur fysikmotorn: r = v·tan δ / L.
+    Om a_y skulle överstiga μ·g blir det sladd, och bilen glider utåt.
+* Bedömningarna görs varje steg:
+  * Tippning sker vid tippgränsen. Gränsen är den lägsta av appens stela gräns och den valda externa uppskattningen.
+  * Hjullyft visas när den externa uppskattningen anger en gräns för det.
+  * Osäkrat gods glider i sidled eller framåt, och pallarna rör sig i 3D.
+  * Vid krock stannar bilen mot byggnader, stolpar och kajen.
+* Mätarna visar fart, växel, sidoacceleration, en stapel för andelen av tippgränsen, acceleration eller
+  inbromsning, kurvradie och varningar.
+* En målad kurvcirkel med R 16 m och koner ligger bortom vågen.
+* Framhjulen styr synligt, och hjul på en lyft axel snurrar inte. Bilen nigar vid inbromsning, kränger illustrativt
+  i kurvor (6 °/g om profilen saknar krängvinkel) och välter vid tippgränsen. R börjar om efter en vältning.
+* Solens skuggkamera följer bilen, och skåpet visas helt utan genomskärning.
+
+**Grafik**
+
+* **Ultra** ger 8× MSAA, skuggkarta 8192, GTAO med 24 sampel, full anisotrop filtrering och tätare nederbörd. Den
+  är standard i Windows-appen när ett eget grafikkort hittas.
+* **Tid på dygnet** (N, eller Hjälp → Inställningar):
+  * Dag.
+  * Kväll: låg varm sol och tända lyktor.
+  * Natt: månljus, gatlyktor, kajbelysning och strålkastare på bilen.
+
+  Himlen, omgivningsljuset, dimman och miljöreflektionerna byggs om för varje läge.
+
+**Windows**
+
+* Electron ber om det kraftfulla grafikkortet (`force_high_performance_gpu`), och renderingen stryps inte i
+  bakgrunden.
+* Inställningarna visar vilket grafikkort som används. Om det är processorns inbyggda grafik förklarar de hur man byter
+  till RTX-kortet i Windows. Se `docs/WINDOWS.md`.
+
+**Tester:** 787 (+11): körfysiken mot handräkning (friktionsbegränsad start, is, broms μ·g, kurvradie L/tan δ,
+a_y = v²/R, sladd vid μ·g, ordningen gods → hjullyft → tippning, gods framåt vid inbromsning, backväxel,
+rattens hastighet) och igenkänning av grafikkort (RTX 3070 Laptop, Ryzens Radeon, SwiftShader).
+
 ## 0.18.0 – 2026-11-29
 
 Dynamikdata för CMO123 är införda som **justerbara grundvärden**. Profilen har nu revision 3. Värdena är

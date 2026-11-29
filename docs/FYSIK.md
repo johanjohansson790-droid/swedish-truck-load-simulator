@@ -302,3 +302,26 @@ fastställas".
   försiktigt.
 * **Bromsfördelning:** `brakeLimit`. Axel i låser när s_i·m·a > μ·g·N_i(a). N_i(a) räknas ur fysikmotorn och är inte
   linjär för boggin med lastberoende fördelning, så gränsen söks med bisektion. Resultatet gäller utan ABS/EBS.
+
+## Provkörning (`src/physics/drive.ts`, v0.19)
+
+Realtidsfysiken räknas i delsteg om högst 5 ms.
+
+**Längsled.** Drivkraften är min(η·P/v, μ·N_driv·g)·gaspådrag. Motståndet är C_rr·m·g + ½·ρ·C_d·A·v². Bromsningen
+är högst μ·g, eftersom ABS antas. Broms och motstånd kan stoppa bilen men inte vända den. Backväxeln ger högst
+2,5 m/s.
+
+**Sidled.** Kinematisk cykelmodell: girhastigheten r = v·tan δ / L och a_y = v·r. L är det effektiva axelavståndet
+ur fysikmotorn, så boggins belastningscentrum ingår, och med lyft stödaxel blir L avståndet till A2. Om a_y > μ·g
+begränsas r till μ·g/v (understyrning). Modellen gäller vid måttliga sidoaccelerationer. Däckens sidokrafter och
+fördröjning ingår inte.
+
+**Gränser varje steg.**
+
+* Tippning vid |a_y| ≥ tippgränsen. Gränsen är den lägsta av den stela gränsen och den valda externa uppskattningen.
+* Hjullyft vid den externa uppskattningens gräns för första hjulet.
+* Osäkrat gods glider vid |a_y| > godsets gräns, ur `cargoLateralLimit`. Framåt glider det när inbromsningen är
+  större än μ_gods·g och något kolli saknar säkring framåt.
+
+**Antaganden.** Största hjulvinkel 40°, eftersom styrgeometrin är okänd. C_d = 0,6. Krängningen i 3D är illustrativ
+med 6 °/g, om profilen inte har en krängvinkel.

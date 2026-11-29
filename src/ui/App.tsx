@@ -10,7 +10,7 @@ import type { CargoItem } from '../cargo/types';
 import { coachTip, MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { weigh, type Weighing } from '../game/weighing';
-import type { DepartPlan, Quality } from './three/Scene3D';
+import type { DepartPlan, Quality, TimeOfDay } from './three/Scene3D';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
@@ -33,6 +33,10 @@ import { VehiclePanel } from './components/VehiclePanel';
 import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog, WeighingReport } from './components/GameMenus';
 import { Icon } from './components/Icon';
 import { MenuButton, type MenuItem } from './components/MenuButton';
+import type { DriveCarParams } from '../physics/drive';
+import { DRIVE_DEFAULTS } from '../physics/longitudinal';
+import { GpuNotice } from './components/GpuNotice';
+import { gpuInfo, isDesktopApp } from './three/gpu';
 import { DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
 import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
 import { lashedIds, lashingPlan } from '../physics/lashing';
@@ -44,7 +48,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.18.0';
+const VERSION = '0.19.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -152,7 +156,10 @@ export function App() {
   const [depart, setDepart] = useState<DepartPlan | null>(null);
   const [freeWeighing, setFreeWeighing] = useState<Weighing | null>(null);
   const [accessMode, setAccessMode] = useState<AccessMode>(() => readJson<AccessMode>('stls.access.v1', 'rear'));
-  const [quality, setQuality] = useState<Quality>(() => readJson<Quality>('stls.quality.v1', 'high'));
+  // Windows-appen på en speldator (eget grafikkort) startar på Ultra; annars Hög
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(() => readJson<TimeOfDay>('stls.tod.v1', 'day'));
+  useEffect(() => void writeJson('stls.tod.v1', timeOfDay), [timeOfDay]);
+  const [quality, setQuality] = useState<Quality>(() => readJson<Quality>('stls.quality.v1', isDesktopApp() && gpuInfo().discrete ? 'ultra' : 'high'));
   const [sideOpen, setSideOpen] = useState<boolean>(() => readJson('stls.side.v1', typeof window === 'undefined' || window.innerWidth > 1100));
   const [muted, setMutedState] = useState(isMuted());
   const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
@@ -384,8 +391,8 @@ export function App() {
     );
   };
   /** Provsväng 0,5 g: kurvan väljs så att tröghetskraften trycker godset åt den sida där flest kollin saknar stöd. */
-  const curveTestRun = () => {
-    const side: 'left' | 'right' = securing.needs.right > securing.needs.left ? 'right' : 'left';
+  const curveTestRun = (forced?: 'left' | 'right') => {
+    const side: 'left' | 'right' = forced ?? (securing.needs.right > securing.needs.left ? 'right' : 'left');
     const newV = Object.fromEntries(slideSideways(scenario.items, space, securing, side, lashed));
     const moving = Object.entries(newV).filter(([id, v]) => Math.abs((scenario.items.find((i) => i.id === id)?.v ?? v) - v) > 0.01).length;
     setBrakeTest(null);
@@ -397,6 +404,51 @@ export function App() {
         : `Provsväng 0,5 g (${turn}): inga pallar glider.`,
       moving ? 'warn' : 'ok',
     );
+  };
+
+  // ---------- Provkörning på gården ----------
+  const [testDrive, setTestDrive] = useState<{ id: number; params: DriveCarParams; rollDegPerG: number; rollSource: string } | null>(null);
+  const startTestDrive = () => {
+    if (depart || testDrive) return;
+    const a = analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 });
+    const driven = new Set(vehicle.axles.filter((x) => x.driven).map((x) => x.id));
+    const driveLoad = a.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
+    const wheelbase = (a.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
+    const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
+    const rolloverAy = rigid === null ? null : rollEst ? Math.min(rigid, rollEst.chosen * G) : rigid;
+    const unsecuredFwd = securing.items.some((r) => r.status.forward === 'needs' && !lashed.has(r.id));
+    const dims = vehicle.dimensions;
+    const rr = vehicle.dynamics?.rollRate_degPerG ?? null;
+    setTestDrive({
+      id: Date.now(),
+      params: {
+        mass_kg: a.gross.nominal,
+        power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW,
+        driveLoad_kg: driveLoad,
+        wheelbase,
+        mu: roadMu,
+        // Frontarea ur registrets bredd × höjd (annars antagen 2,55 × 4,0 m)
+        frontArea: ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000),
+        rolloverAy,
+        wheelLiftAy: rollEst?.firstWheel != null ? rollEst.firstWheel * G : null,
+        cargoAy: cargoLateralLimit(scenario.items, securing, lashed)?.ay ?? null,
+        cargoAx: unsecuredFwd ? securing.mu * G : null,
+      },
+      rollDegPerG: rr ?? 6,
+      rollSource: rr !== null ? `profilens ${rr.toLocaleString('sv-SE')} °/g` : 'antagen 6 °/g',
+    });
+    setSideOpen(false);
+    setNotice(
+      `Provkörning: ${ROAD[road].label.toLowerCase()}, tippgräns ${rolloverAy === null ? 'okänd' : `${(rolloverAy / G).toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g`}. Kurvcirkeln (R 16 m) ligger bortom vågen.`,
+    );
+  };
+  const onDriveEvent = (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => {
+    if (e === 'cargo-left' || e === 'cargo-right') curveTestRun(e === 'cargo-left' ? 'left' : 'right');
+    else if (e === 'cargo-forward') brakeTestRun();
+    else if (e === 'tipped') {
+      sfx.error();
+      setNotice('Bilen välte – sidoaccelerationen nådde tippgränsen. R: börja om, Esc: avsluta.', 'error');
+    } else setNotice('Krock – bilen stannade mot ett hinder.', 'warn');
   };
 
   // ---------- Åtgärder ----------
@@ -550,6 +602,20 @@ export function App() {
   keyState.current = { hist, scenario, vehicle, menu, mission };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Under provkörningen styr 3D-scenen tangentbordet
+      if (testDrive) return;
+      if ((e.key === 'n' || e.key === 'N') && !menu && !isField(e.target) && !e.ctrlKey && !e.metaKey) {
+        const order: TimeOfDay[] = ['day', 'evening', 'night'];
+        const next = order[(order.indexOf(timeOfDay) + 1) % order.length]!;
+        setTimeOfDay(next);
+        setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
+        return;
+      }
+      if ((e.key === 'p' || e.key === 'P') && !menu && !depart && !isField(e.target)) {
+        e.preventDefault();
+        startTestDrive();
+        return;
+      }
       const { hist: h, scenario: s, vehicle: v, menu: mn, mission: ms } = keyState.current;
       const field = isField(e.target);
       const ctrl = e.ctrlKey || e.metaKey;
@@ -653,7 +719,14 @@ export function App() {
           brakeTest={brakeTest}
           curveTest={curveTest}
           road={road}
-          keysEnabled={menu === null && !depart}
+          keysEnabled={menu === null && !depart && !testDrive}
+          testDrive={testDrive}
+          timeOfDay={timeOfDay}
+          onDriveEvent={onDriveEvent}
+          onDriveEnd={() => {
+            setTestDrive(null);
+            setNotice('Provkörningen avslutad – bilen står vid kajen igen.');
+          }}
           onSelect={(id) => dispatch({ type: 'select', id })}
           onPreview={(id, u, v) => setPreview({ id, u, v })}
           onCommit={(id, u, v) => {
@@ -761,7 +834,8 @@ export function App() {
                       { label: 'Fordon, vägning och kalibrering', icon: 'truck', onSelect: () => setMenu('veh') },
                       { label: 'Kör till vågen (simulerad)', icon: 'scale', disabled: !!depart, onSelect: weighFree },
                       { label: 'Provbromsa 0,8 g', icon: 'brake', disabled: !!depart, onSelect: brakeTestRun },
-                      { label: 'Provsväng 0,5 g', icon: 'curve', disabled: !!depart, onSelect: curveTestRun },
+                      { label: 'Provsväng 0,5 g', icon: 'curve', disabled: !!depart, onSelect: () => curveTestRun() },
+                      { label: 'Provkör på gården', icon: 'truck', hint: 'P', disabled: !!depart, onSelect: startTestDrive },
                     ]}
                   />
                   <MenuButton
@@ -963,7 +1037,7 @@ export function App() {
                       show3d={showSecuring}
                       onShow3d={setShowSecuring}
                       onBrakeTest={brakeTestRun}
-                      onCurveTest={curveTestRun}
+                      onCurveTest={() => curveTestRun()}
                       busy={!!depart}
                       payload={payload}
                     />
@@ -1028,8 +1102,8 @@ export function App() {
           )}
         </aside>
 
-        <div className="hud-cams" ref={setCamSlot} />
-        <div className="hud-bottom">
+        <div className="hud-cams" ref={setCamSlot} hidden={!!testDrive} />
+        <div className="hud-bottom" hidden={!!testDrive}>
           {ended ? null : selected && selected.loaded ? (
             <SelectionBar
               key={selected.id}
@@ -1177,11 +1251,21 @@ export function App() {
               <label className="field" style={{ maxWidth: 360 }}>
                 <span>Grafiknivå</span>
                 <select value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
+                  <option value="ultra">Ultra – speldator (t.ex. RTX 3070): 8× kantutjämning, skuggkarta 8192, speglingar</option>
                   <option value="high">Hög – skarpa skuggor, ambient occlusion, glöd, kantutjämning</option>
                   <option value="medium">Medel – skuggor, utan efterbehandling</option>
                   <option value="low">Låg – utan skuggor (äldre datorer)</option>
                 </select>
               </label>
+              <label className="field" style={{ maxWidth: 360, marginTop: 8 }}>
+                <span>Tid på dygnet</span>
+                <select value={timeOfDay} onChange={(e) => setTimeOfDay(e.target.value as TimeOfDay)}>
+                  <option value="day">Dag</option>
+                  <option value="evening">Kväll – låg sol, gatlyktor och strålkastare tända</option>
+                  <option value="night">Natt – månljus, gatlyktor, kajbelysning och strålkastare</option>
+                </select>
+              </label>
+              <GpuNotice />
             </div>
             <ControlsHelp />
             <InfoPanel />

@@ -6,6 +6,13 @@
 const { app, BrowserWindow, Menu, shell } = require('electron');
 const path = require('node:path');
 
+// Bärbara speldatorer har ofta två grafikkort (t.ex. Ryzen-processorns inbyggda Radeon och ett RTX-kort).
+// Be Chromium om det kraftfulla kortet; spelet ber dessutom om "high-performance" när 3D-vyn skapas.
+// Windows kan ändå välja: då anges kortet under Inställningar → System → Skärm → Grafik (visas i spelets inställningar).
+app.commandLine.appendSwitch('force_high_performance_gpu');
+// Grafikkortet får inte strypas när fönstret tappar fokus mitt i en körning
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

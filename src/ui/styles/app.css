@@ -494,3 +494,15 @@ td > kbd { margin-left: 0; }
 .start-progress span { display: block; height: 100%; background: linear-gradient(90deg, #f0b45a, #58a6ff); border-radius: 4px; }
 .mcard .mc-top .diff { margin-left: auto; }
 .mcard.done { border-color: rgba(63,185,80,.45); }
+
+/* Provkörning */
+.test-hud { position: absolute; right: 16px; bottom: 16px; width: 290px; padding: 12px 14px; border-radius: 10px; background: rgba(11,15,20,.82); backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.08); display: flex; flex-direction: column; gap: 6px; z-index: 5; }
+.test-hud .th-speed { font-size: 15px; color: var(--muted); }
+.test-hud .th-speed strong { font-size: 40px; color: var(--text); line-height: 1; }
+.test-hud .th-gear { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 4px; background: rgba(88,166,255,.18); color: #cfe3ff; font-weight: 700; }
+.test-hud .th-row { display: flex; justify-content: space-between; font-size: 14px; }
+.test-hud .th-bar { position: relative; height: 18px; border-radius: 4px; background: rgba(255,255,255,.07); overflow: hidden; font-size: 11px; }
+.test-hud .th-bar i { position: absolute; inset: 0 auto 0 0; transition: width .1s linear; }
+.test-hud .th-bar span { position: relative; padding-left: 6px; line-height: 18px; }
+.test-hud .th-warn .bad { color: #ff7b72; font-weight: 700; }
+.test-hud .th-warn .warn { color: #e3b341; font-weight: 600; }
