@@ -29,6 +29,21 @@ function ac(): AudioContext | null {
   }
 }
 
+// iOS / iPadOS Safari kräver att AudioContext väcks under en direkt användargest (touch/pekare/tangent).
+if (typeof window !== 'undefined') {
+  const unlock = () => {
+    const a = ac();
+    if (a && a.state === 'running') {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('touchstart', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+    }
+  };
+  window.addEventListener('pointerdown', unlock, true);
+  window.addEventListener('touchstart', unlock, true);
+  window.addEventListener('keydown', unlock, true);
+}
+
 function tone(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0.12, when = 0, slideTo?: number) {
   const a = ac();
   if (!a) return;

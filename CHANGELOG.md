@@ -1,5 +1,32 @@
 # Versionshistorik
 
+## 0.27.0 – 2026-11-29
+
+Fullt pekskärms- och PWA-stöd för iPad Pro 13" (M5) vid sidan av Windows-appen: multitouch-reglage i provkörningen, automatisk GitHub Pages-publicering för installation på hemskärmen, Web Audio-upplåsning i iPadOS Safari, safe-area-marginaler och Apple M-chip-detektion.
+
+**iPad Pro & pekskärmsstyrning** (`src/ui/three/Scene3D.tsx`, `src/ui/App.tsx`, `src/ui/styles/app.css`, `src/ui/components/GameMenus.tsx`)
+
+* **Multitouch-reglage i provkörningen.** På pekskärmsenheter (`pointer: coarse` eller vid beröring) visas ergonomiska
+  tumkluster i nederhörnen med separat pekarkaptur (`setPointerCapture`) per knapp så att gas/broms/VEB+ och
+  vänster/höger styrning kan hållas in samtidigt, plus knappar för fram-/backväxel (`D / R`, eller `↺ Räta upp` efter
+  vältning) och avslut. Kör-HUD:en med G-kraftscirkeln flyttas automatiskt upp ovanför höger tumkluster.
+* **Direktknapp för provkörning i uppdrag.** En **Provkör**-knapp visas nu i toppfältet under uppdrag så att provkörning
+  kan startas utan tangentbord.
+* **Safe-area och helskärm på iPadOS.** HUD och pekreglage respekterar `env(safe-area-inset-*)` runt rundade hörn och
+  hemindikatorn, och `toggleFullscreen` hanterar WebKit-prefix samt visar tips om *Dela → Lägg till på hemskärmen* på
+  iPad Safari.
+
+**PWA, ljud, GPU & GitHub Pages** (`index.html`, `vite.config.ts`, `src/ui/sound.ts`, `src/ui/three/gpu.ts`, `.github/workflows/pages.yml`)
+
+* **GitHub Pages-arbetsflöde (`pages.yml`).** Bygger och publicerar PWA-utgåvan (`dist/` med dynamisk `STLS_BASE`,
+  `start_url`/`scope` i manifestet samt `404.html`) automatiskt vid push till `main`.
+* **iPadOS PWA-helskärm & Web Audio.** `apple-mobile-web-app-capable` och `black-translucent`-statusfält i `index.html`,
+  samt automatisk upplåsning av `AudioContext` vid första fingertryck i Safari.
+* **Apple Silicon-detektion.** `classifyGpu` känner igen `Apple M`-chip som högprestanda och flaggar aldrig `Apple GPU`
+  på iPadOS som svag integrerad PC-grafik.
+
+**Tester:** 825 (+1, 26 testfiler).
+
 ## 0.26.0 – 2026-11-29
 
 Fördjupad fysik över hela simulatorn: kinematisk Ackermann-styrgeometri, boggiskrubb, svepbredd och EU-vändcirkel (12,50 / 5,30 m), tvågruppers friktionscirkel med understyrning respektive bakvagnssladd (överstyrning) i provkörningen, UNECE R55 V-värde och stödlastens hävstångsverkan på dragbilen, mekanisk energibudget på hjulen och vägslitagefaktor samt samverkan mellan överfallssurrning och grimma, dubbel tippkontroll och tvålagers formsluten stapling ur EU-riktlinjerna.

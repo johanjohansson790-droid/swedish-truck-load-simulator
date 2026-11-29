@@ -324,6 +324,7 @@ export function WeighingReport({ weighing: w }: { weighing: Weighing }) {
 }
 
 const KEYS: [string, string][] = [
+  ['Pekskärm (iPad / platta)', 'Dra pall med fingret, dubbeltryck för att rotera, nyp/dra för kamera. I provkörningen visas skärmpedaler för gas, broms, VEB+, växel och styrning.'],
   ['Vänster musknapp på pall', 'Pallyften hämtar pallen – släpp i skåpet eller på kajen. Vägen in måste vara fri (lasta framifrån och bakåt).'],
   ['Dubbelklick på pall', 'Rotera 90°'],
   ['Vänster musknapp i tomrum', 'Rotera kameran'],

@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-29, v0.26.0 (`npm test`, Vitest 2.1.9, Node 22): **824 tester, 824 godkända, 0 underkända.**
+Körning 2026-11-29, v0.27.0 (`npm test`, Vitest 2.1.9, Node 22): **825 tester, 825 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -26,7 +26,7 @@ Körning 2026-11-29, v0.26.0 (`npm test`, Vitest 2.1.9, Node 22): **824 tester, 
 | `tests/vehicle-dynamics.test.ts` | 9 | CMO123 VEB+: 327/357 kW ger 66/72 km/h (8 %, 25 t), inget märkt verifierat; extern tippgräns 0,46 (0,34–0,57) / 0,41 (0,34–0,54) validerar, felaktigt spann nekas; Motorbroms 26 t/300 kW/8 % mot formeln, okänd effekt → null; tippgräns med krängning 0,60 → 0,577 g (h 1,5, h_r 0,8, 5 °/g), 0 °/g = stel; bromsfördelning: vid gränsen s·m·a = μ·g·N(a) på låsande axel, ideal fördelning ger μ·g; validering av summa 100 % |
 | `tests/drive.test.ts` | 20 | Provkörning: tvågruppers sidogrepp med VEB+ i kurva på is (upplyft stödaxel → `oversteer`, nedfälld stödaxel stabiliserar), framaxelunderstyrning vid gaspådrag (`understeer`), `gripUsage` och `retarderActive`; asymmetrisk tippgräns och sidoförstängning; friktionsellips på osäkrat gods; friktionscirkel på drivaxeln och vid broms; dynamisk drivaxellast; start, is, broms, backväxel, kurva, sladd och varningsordning |
 | `tests/turning.test.ts` | 5 | Styrgeometri och svepbredd: Ackermann-identiteten `cot δ_y − cot δ_i = T/L`, medstyrande stöd-/pusheraxel, boggiskrubb (CMO123 = 0, stel 6×4 = handräknat moment och μ-oberoende styraxelkvot, okänd styrbarhet → null) samt EU:s vändcirkelprov 12,50 / 5,30 m på CMO123 (inre radie 8,362 m, korridor 4,138 m, bakutsväng 66,6 cm) |
-| `tests/gpu.test.ts` | 1 | Grafikkort: RTX 3070 Laptop = eget, Ryzens Radeon(TM) Graphics = inbyggt, Radeon RX = eget, SwiftShader = programvara |
+| `tests/gpu.test.ts` | 2 | Grafikkort: RTX 3070 Laptop och Apple M5 = eget/högprestanda, Apple GPU på iPadOS ej integrerad PC-grafik, Ryzens Radeon(TM) Graphics = inbyggt, Radeon RX = eget, SwiftShader = programvara |
 | `tests/models.test.ts` | 5 | 3D-modellens mått: däckdiameter 385/55 R22,5 = 995 mm, 315/70 R22,5 = 1 012,5 mm; CMO123 bakkant 8 676 mm, främre överhäng 1 225 mm; EAO533 främre överhäng 1 455 mm |
 | `tests/missions.test.ts` | 32 | Uppdrag: alla 10 lösbara (inkl. *Höga maskinpallar*: två rader om tre mot framstammen förstänger i sidled → 0 tipprisk, 0 band → klarat; två filer mitt i skåpet → 6 tippande kollin trots friktionsmatta, 3 band → inte klarat; *Vinterbacken* med A3 lyft); tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; *Säkrad last*; instruktören; spärrbalk; poäng handräknade (980 p/3★, 650 p/1★), rekord |
 | `tests/regulations-source.test.ts` | 10 | Varje rad i bilaga 1–4, släpvagnstabellen och alla 4 rader i TrF 4 kap. 13 § 1 st jämförs automatiskt med den sparade författningstexten |

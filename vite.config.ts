@@ -3,9 +3,11 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// `base` kan sättas via env vid framtida publicering (t.ex. GitHub Pages: /swedish-truck-load-simulator/).
+const base = process.env.STLS_BASE ?? './';
+
+// `base` kan sättas via env vid publicering (t.ex. GitHub Pages: /swedish-truck-load-simulator/).
 export default defineConfig({
-  base: process.env.STLS_BASE ?? './',
+  base,
   plugins: [
     react(),
     // STLS_NO_PWA=1: bygge utan service worker (t.ex. för inbäddad enfilsversion)
@@ -17,6 +19,8 @@ export default defineConfig({
         short_name: 'Lastsimulator',
         description: 'Lastplanering och axeltrycksberäkning för svenska tunga fordon',
         lang: 'sv',
+        start_url: base,
+        scope: base,
         theme_color: '#0d1117',
         background_color: '#0d1117',
         display: 'standalone',

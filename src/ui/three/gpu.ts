@@ -15,7 +15,7 @@ export interface GpuInfo {
 export function classifyGpu(name: string | null): GpuInfo {
   const n = name ?? '';
   const software = /swiftshader|llvmpipe|software|basic render/i.test(n);
-  const discrete = /\b(RTX|GTX|Quadro)\b|Radeon\s+(RX|Pro)|\bArc\b/i.test(n);
+  const discrete = /\b(RTX|GTX|Quadro)\b|Radeon\s+(RX|Pro)|\bArc\b|\bApple\s+M\d/i.test(n);
   const integrated = !discrete && !software && /Radeon\(TM\) Graphics|Radeon Graphics|Vega\s*\d|Intel\(R\)\s*(UHD|Iris|HD)|Intel.*Graphics/i.test(n);
   return { renderer: name, software, integrated, discrete };
 }

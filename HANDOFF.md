@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.26.0, 2026-11-29)
+# Överlämning – Lastsimulator (v0.27.0, 2026-11-29)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -10,8 +10,9 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 * Spelet bygger på en verklig fysikmotor och verifierade svenska regler.
 * Standardfordonet är **CMO123**: en Volvo FM 6×2 med lyftbar stödaxel och isolerat skåp med öppningsbar
   vänstersida. EAO533 finns också.
-* **Målmaskinen** är en bärbar dator med AMD Ryzen 7 5800H och NVIDIA RTX 3070 Laptop GPU. Från v0.19 är det
-  ägarens uttryckliga beslut att spelet är ett Windows-spel, och inget annat.
+* **Målmaskiner** är dels en bärbar Windows-dator med AMD Ryzen 7 5800H och NVIDIA RTX 3070 Laptop GPU, dels
+  ägarens **iPad Pro 13" (M5)** via PWA / Safari (återaktiverat med fullt multitouch-stöd och GitHub Pages i v0.27 på
+  ägarens begäran).
 * Ägaren skriver på svenska. Svara, dokumentera och skriv commit-meddelanden på svenska.
 
 ## Teknik
@@ -21,8 +22,9 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts` |
-| Tester | Vitest: `npm test`, 824 tester, alla gröna i v0.26.0 |
+| Tester | Vitest: `npm test`, 825 tester, alla gröna i v0.27.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
+| iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
 
 **Kommandon:**
@@ -60,8 +62,9 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 
 ## Beslut som bara finns i chatthistoriken
 
-* **Webbversionen är pausad.** Tidigare publicerades en fristående HTML-version för webbläsare och iPad. Från v0.19
-  ska bara Windows-appen utvecklas.
+* **iPad Pro 13" (M5) + Windows-app.** Från v0.19 till v0.26 var webbversionen pausad till förmån för Windows-appen;
+  i v0.27 bad ägaren om stöd för sin iPad Pro 13" (M5) med multitouch-reglage i provkörningen och automatisk
+  GitHub Pages-publicering (PWA). Både Windows-appen och iPad/PWA underhålls nu.
 * **Grafikkortet.**
   * Ultra är standard när ett eget grafikkort hittas.
   * `desktop/main.cjs` ber om det kraftfulla kortet med växeln `force_high_performance_gpu`. Den har inte provats på

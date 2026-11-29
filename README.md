@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.26.0** är ett Windows-spel i 3D för mus och tangentbord. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.
+Version **0.27.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5).
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -37,6 +37,12 @@ Programmet är inte kodsignerat. Windows SmartScreen kan därför visa "Windows 
 `%APPDATA%\Lastsimulator`. Se [docs/WINDOWS.md](docs/WINDOWS.md).
 
 Det går också att öppna `dist-single/lastsimulator.html` direkt i Edge eller Chrome (bygg med `npm run build:single`).
+
+## Spela på iPad Pro / surfplatta (PWA)
+
+1. Öppna GitHub Pages-sidan (`https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/`) i **Safari** på iPaden.
+2. Tryck på **Dela → Lägg till på hemskärmen** för att installera spelet i helskärm med offline-stöd.
+3. Under *Hjälp → Inställningar* kan du slå på **Ultra** på iPad Pro med M-chip. I provkörningen visas multitouch-pedaler för gas, broms, VEB+, växel och styrning automatiskt vid pekskärm (och fysiskt tangentbord / Magic Keyboard stöds parallellt).
 
 ## Utveckla
 

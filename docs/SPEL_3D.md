@@ -124,11 +124,13 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * Packad snö ger snötäckt gård och snöfall.
 * Is är blank.
 
-### Provkörning, kameror, G-krafts-HUD och ljud (v0.19–v0.25)
+### Provkörning, kameror, G-krafts-HUD och ljud (v0.19–v0.27)
 
-* **P** startar en provkörning på gården.
+* **P** (eller knappen **Provkör**) startar en provkörning på gården.
   * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, R backväxel, **C** byt körkamera och
     Esc avslutar.
+  * **Pekskärm på iPad / surfplatta (v0.27):** på pekskärmsenheter visas multitouch-pedaler för styrning (`◀` / `▶`),
+    gas, broms, `VEB+`, växel (`D / R` eller `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra samtidigt.
   * **Fyra körkameror (v0.25):** Följekamera (fartberoende synfält 40–47°), Hyttvy (följer hyttens fjädring och
     krängning), Hjulvy (visar framhjulens och styrande stödaxelns utslag samt stänk) och Ovanifrån.
   * **Levande G-kraftscirkel och stoppsträcka (v0.25):** HUD:en visar en SVG-friktionscirkel med väglagets gräns

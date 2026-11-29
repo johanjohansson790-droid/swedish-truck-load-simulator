@@ -65,7 +65,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.26.0';
+const VERSION = '0.27.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -678,11 +678,26 @@ export function App() {
     dispatch({ type: 'setName', name });
   };
   const toggleFullscreen = () => {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> | void };
+    const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+    const fail = () =>
+      setNotice(
+        /iPad|iPhone|Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1
+          ? 'På iPad: välj Dela → Lägg till på hemskärmen i Safari för äkta helskärm.'
+          : 'Helskärm stöds inte här – tryck F11.',
+      );
     try {
-      if (document.fullscreenElement) void document.exitFullscreen();
-      else void document.documentElement.requestFullscreen();
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        const p = document.exitFullscreen ? document.exitFullscreen() : doc.webkitExitFullscreen?.();
+        if (p && typeof (p as Promise<void>).catch === 'function') (p as Promise<void>).catch(fail);
+      } else if (el.requestFullscreen) {
+        el.requestFullscreen().catch(fail);
+      } else if (el.webkitRequestFullscreen) {
+        const p = el.webkitRequestFullscreen();
+        if (p && typeof (p as Promise<void>).catch === 'function') (p as Promise<void>).catch(fail);
+      } else fail();
     } catch {
-      setNotice('Helskärm stöds inte här – tryck F11.');
+      fail();
     }
   };
 
@@ -913,6 +928,12 @@ export function App() {
                 <Icon name="flag" />
                 Uppdrag
               </button>
+              {inMission && !ended && (
+                <button className="btn" onClick={startTestDrive} disabled={!!depart || !!testDrive} title="Provkör på gården (P)">
+                  <Icon name="truck" />
+                  Provkör
+                </button>
+              )}
               {!inMission && (
                 <>
                   <MenuButton
@@ -1343,7 +1364,7 @@ export function App() {
               <label className="field" style={{ maxWidth: 360 }}>
                 <span>Grafiknivå</span>
                 <select value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
-                  <option value="ultra">Ultra – speldator (t.ex. RTX 3070): 8× kantutjämning, skuggkarta 8192, speglingar</option>
+                  <option value="ultra">Ultra – speldator / iPad Pro (M-chip): 8× kantutjämning, skuggkarta 8192, speglingar</option>
                   <option value="high">Hög – skarpa skuggor, ambient occlusion, glöd, kantutjämning</option>
                   <option value="medium">Medel – skuggor, utan efterbehandling</option>
                   <option value="low">Låg – utan skuggor (äldre datorer)</option>

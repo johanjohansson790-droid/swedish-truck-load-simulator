@@ -9,4 +9,9 @@ describe('Grafikkort', () => {
     expect(classifyGpu('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))').software).toBe(true);
     expect(classifyGpu(null)).toMatchObject({ discrete: false, integrated: false, software: false });
   });
+
+  it('klassificerar Apple M-chip som högprestanda och flaggar inte iPadOS Apple GPU som svag inbyggd PC-grafik', () => {
+    expect(classifyGpu('Apple M5')).toMatchObject({ discrete: true, integrated: false, software: false });
+    expect(classifyGpu('Apple GPU')).toMatchObject({ integrated: false, software: false });
+  });
 });

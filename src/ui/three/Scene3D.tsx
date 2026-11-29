@@ -347,6 +347,17 @@ export default function Scene3D(props: Scene3DProps) {
     driveCamRef.current = next;
     setDriveCam(next);
   };
+  const [touchUi, setTouchUi] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches);
+  const [touchPressed, setTouchPressed] = useState({ left: false, right: false, throttle: false, brake: false, retarder: false });
+  const touchCtrlRef = useRef({ left: false, right: false, throttle: false, brake: false, retarder: false, toggleReverse: false });
+  useEffect(() => {
+    if (touchUi || typeof window === 'undefined') return;
+    const onPtr = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') setTouchUi(true);
+    };
+    window.addEventListener('pointerdown', onPtr, { passive: true });
+    return () => window.removeEventListener('pointerdown', onPtr);
+  }, [touchUi]);
   // Programvarurendering (dator utan grafikkort/drivrutin): hög nivå blir för tung – använd högst medel.
   const [softwareGL] = useState(() => {
     try {
@@ -1499,12 +1510,23 @@ export default function Scene3D(props: Scene3DProps) {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       const has = (...ks: string[]) => ks.some((x) => keys.has(x));
+      const tc = touchCtrlRef.current;
+      if (tc.toggleReverse) {
+        tc.toggleReverse = false;
+        if (tipped) {
+          st = { ...start };
+          tipped = false;
+          t.anim.tRoll = base.tRoll;
+        } else if (Math.abs(st.v) < 0.3) {
+          reverse = !reverse;
+        }
+      }
       const inp = {
-        throttle: !tipped && has('w', 'arrowup') ? 1 : 0,
-        brake: has('s', 'arrowdown', ' ') ? 1 : 0,
-        steer: (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0),
+        throttle: !tipped && (has('w', 'arrowup') || tc.throttle) ? 1 : 0,
+        brake: has('s', 'arrowdown', ' ') || tc.brake ? 1 : 0,
+        steer: (has('a', 'arrowleft') || tc.left ? 1 : 0) - (has('d', 'arrowright') || tc.right ? 1 : 0),
         reverse,
-        retarder: has('b'),
+        retarder: has('b') || tc.retarder,
       };
       // Fysiken i delsteg om 5 ms
       let out = stepDrive(st, { ...inp, throttle: 0, brake: 0 }, p, 1e-4).out;
@@ -1698,6 +1720,8 @@ export default function Scene3D(props: Scene3DProps) {
     return () => {
       cancelAnimationFrame(raf);
       driveAudio.dispose();
+      touchCtrlRef.current = { left: false, right: false, throttle: false, brake: false, retarder: false, toggleReverse: false };
+      setTouchPressed({ left: false, right: false, throttle: false, brake: false, retarder: false });
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
       setTestHud(null);
@@ -2382,8 +2406,36 @@ export default function Scene3D(props: Scene3DProps) {
         const gy = Math.max(-1.05, Math.min(1.05, -testHud.ax / lim));
         const dotColor = testHud.gripUsage >= 0.9 || testHud.skidding ? '#f85149' : testHud.gripUsage >= 0.7 ? '#d29922' : '#3fb950';
         const rollR = props.testDrive.params.rolloverAy ? Math.min(1, props.testDrive.params.rolloverAy / lim) * 34 : null;
+        const bindHold = (key: 'left' | 'right' | 'throttle' | 'brake' | 'retarder') => ({
+          onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              /* äldre webbläsare */
+            }
+            touchCtrlRef.current[key] = true;
+            setTouchPressed((p) => (p[key] ? p : { ...p, [key]: true }));
+          },
+          onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+            e.preventDefault();
+            touchCtrlRef.current[key] = false;
+            setTouchPressed((p) => (!p[key] ? p : { ...p, [key]: false }));
+          },
+          onPointerCancel: () => {
+            touchCtrlRef.current[key] = false;
+            setTouchPressed((p) => (!p[key] ? p : { ...p, [key]: false }));
+          },
+          onLostPointerCapture: () => {
+            touchCtrlRef.current[key] = false;
+            setTouchPressed((p) => (!p[key] ? p : { ...p, [key]: false }));
+          },
+          onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+        });
         return (
-          <div className="test-hud num" aria-live="off">
+          <>
+          <div className={`test-hud num ${touchUi ? 'touch-top' : ''}`} aria-live="off">
             <div className="th-head">
               <div>
                 <div className="th-speed">
@@ -2457,9 +2509,67 @@ export default function Scene3D(props: Scene3DProps) {
               {testHud.wheelspin && <div className="warn">Hjulspinn – drivgreppet räcker inte</div>}
               {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
             </div>
-            <div className="small muted">W/↑ gas · S/↓/mellanslag broms · B hjälpbroms · A/D styr · C kamera · R back · Esc avsluta</div>
+            <div className="small muted">
+              {touchUi ? 'Håll in gas/broms och styr samtidigt · VEB+ motorbromsar drivaxeln' : 'W/↑ gas · S/↓/mellanslag broms · B hjälpbroms · A/D styr · C kamera · R back · Esc avsluta'}
+            </div>
             <div className="small muted">Krängning illustrativ ({props.testDrive.rollSource}).</div>
           </div>
+          {touchUi && (
+            <div className="touch-drive" aria-label="Pekskärmsstyrning för provkörning">
+              <div className="td-cluster td-left">
+                <div className="td-aux">
+                  <button type="button" className="td-btn td-exit" onClick={() => props.onDriveEnd?.()}>
+                    ✕ Avsluta
+                  </button>
+                  <button
+                    type="button"
+                    className={`td-btn td-gear ${testHud.reverse ? 'rev' : ''}`}
+                    disabled={!testHud.tipped && Math.abs(testHud.v) >= 0.3}
+                    onClick={() => {
+                      touchCtrlRef.current.toggleReverse = true;
+                    }}
+                  >
+                    {testHud.tipped ? '↺ Räta upp' : testHud.reverse ? 'Växel: R (byt)' : 'Växel: D (back)'}
+                  </button>
+                </div>
+                <div className="td-pedals">
+                  <button type="button" className={`td-pad td-steer ${touchPressed.left ? 'pressed' : ''}`} aria-label="Styr vänster" {...bindHold('left')}>
+                    <span>◀</span>
+                    <small>Vänster</small>
+                  </button>
+                  <button type="button" className={`td-pad td-steer ${touchPressed.right ? 'pressed' : ''}`} aria-label="Styr höger" {...bindHold('right')}>
+                    <span>▶</span>
+                    <small>Höger</small>
+                  </button>
+                </div>
+              </div>
+              <div className="td-cluster td-right">
+                <div className="td-aux td-aux-right">
+                  {props.testDrive.params.engineBrake_kW != null && (
+                    <button
+                      type="button"
+                      className={`td-btn td-veb ${touchPressed.retarder || testHud.retarderActive ? 'pressed' : ''}`}
+                      aria-label="VEB+ motorbroms"
+                      {...bindHold('retarder')}
+                    >
+                      VEB+ motorbroms
+                    </button>
+                  )}
+                </div>
+                <div className="td-pedals">
+                  <button type="button" className={`td-pad td-brake ${touchPressed.brake ? 'pressed' : ''}`} aria-label="Broms" {...bindHold('brake')}>
+                    <span>BROMS</span>
+                    <small>ABS</small>
+                  </button>
+                  <button type="button" className={`td-pad td-gas ${touchPressed.throttle ? 'pressed' : ''}`} aria-label="Gas" {...bindHold('throttle')}>
+                    <span>GAS</span>
+                    <small>{testHud.reverse ? 'Back' : 'Fram'}</small>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          </>
         );
       })()}
       {props.depart && driveHud && (
