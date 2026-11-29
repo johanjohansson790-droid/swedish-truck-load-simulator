@@ -1,6 +1,7 @@
 # Svenska viktregler i simulatorn
 
-Data finns i `src/regulations/se-data.ts` och logiken i `src/regulations/evaluate.ts`.
+Data finns i `src/regulations/se-data.ts` och logiken i `src/regulations/evaluate.ts` (enskilt fordon) och
+`src/regulations/combination.ts` (fordonståg enligt 4 kap. 13 § och UNECE R55).
 
 ## Källa och verifiering
 
@@ -10,7 +11,8 @@ Ett ordagrant utdrag av 4 kap. 11–14 §§ och bilaga 1–4 finns sparat i
 [`sources/trafikforordningen_4kap_bilagor_2026-11-27.txt`](sources/trafikforordningen_4kap_bilagor_2026-11-27.txt).
 
 Testet `tests/regulations-source.test.ts` läser den sparade texten och kontrollerar automatiskt att varje rad i
-bilaga 1–4 stämmer med regeldatat. Det gäller 46 + 64 + 51 + 56 rader samt släpvagnstabellen.
+bilaga 1–4, släpvagnstabellen och alla fyra rader i 4 kap. 13 § första stycket stämmer med regeldatat. Det gäller
+46 + 64 + 51 + 56 + 4 rader samt släpvagnstabellen.
 
 Alla regler har status `primary`. **När förordningen ändras** ska ett nytt utdrag sparas och regeldatat
 uppdateras. Testet larmar om de två inte längre stämmer överens.
@@ -204,11 +206,44 @@ tippning i sidled: m = 2·n·F_T·sin α / (g·(c_y·h/w − 1)·f_s)
 Kontrollen ingår inte i laglighetsbedömningen av vikterna. Den ersätter inte lastsäkringsprotokoll eller intyg enligt
 11–13 §§.
 
+## Fordonståg och koppling (4 kap. 13 § och UNECE R55, v0.25)
+
+Implementerat i `src/regulations/combination.ts` med regeldata i `src/regulations/se-data.ts` och handräknade tester i
+`tests/combination.test.ts`. Alla släpvagnsuppgifter anges av användaren i fritt läge (Regler-fliken) – inga
+påhittade släpdata lagras för något fordon.
+
+### Minsta avstånd mellan kopplade fordon (4 kap. 13 § första stycket)
+
+Avstånd mellan dragbilens sista aktiva axel och släpvagnens första axel:
+
+| Axelpar över kopplingen | BK1 | BK2 | BK3 | BK4 |
+| --- | --- | --- | --- | --- |
+| 1. Båda axlarna är enkelaxlar | 3 m | 3 m | 3 m | 3 m |
+| 2. En enkelaxel och en axel i boggi eller trippelaxel | 3 m | 4 m | 4 m | 3 m |
+| 3. Axlarna ingår i var sin boggi | 4 m | 4 m | 4 m | 4 m |
+| 4. Boggi mot trippelaxel, eller båda i trippelaxel | 5 m | – | – | 4 m |
+
+### Delkombinationer (4 kap. 13 § andra stycket)
+
+Om minsta avstånd enligt första stycket underskrids (eller anges som "–") prövar `evaluateCombination` automatiskt
+**varje möjlig sammanhängande kombination av axlar** inom fordonståget mot bruttoviktstabellen i bilaga 1–4. I BK1
+tillämpas även bilaga 1:s särskilda släpvagnstabell (≥ 6,6 m: 34–38 t) även när dragfordonet ingår i jämförelsen,
+precis enligt 4 kap. 13 § andra stycket andra meningen.
+
+### Kopplingskrafter D och Dc (UNECE R55)
+
+* **Släpvagn:** `D = g · T · R / (T + R)` (T = dragbilens vikt, R = släpvagnens vikt i ton).
+* **Släpkärra (centralaxelsläp):** `Dc = g · T · C / (T + C)` (C = summan av kärrans axellaster i ton).
+* Vertikal stödlast S på dragkroken prövas mot profilens `coupling.maxVertical_kg` om stödlast anges.
+* Saknas en teknisk uppgift i dragbilens profil (t.ex. D-värde på EAO533) blir kontrollen **"kan inte fastställas"**,
+  aldrig ett falskt godkännande.
+
 ## Inte implementerat
 
-* 4 kap. 13 § (minsta avstånd mellan fordon i fordonståg) och kombinationskontroll för fordonståg.
+* Verifierade släpvagnsprofiler och släpvagn i 3D-provkörningen (kombinationskontrollen enligt 4 kap. 13 § och D/Dc
+  finns för användarangivna släpdata sedan v0.25).
 * 4 kap. 14 §: undantag för internationell trafik (bland annat 26 t för treaxligt motorfordon).
 * Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga
   begränsningar (tjäle) och krav på däckens bärförmåga.
-* Direktsurrning, surrning med grimma i planen (formeln finns, ekv. 35), spärrbalkar mellan rader och lastsäkringsprotokoll.
+* Direktsurrning, spärrbalkar mellan rader och lastsäkringsprotokoll (grimma framåt finns i planen och 3D sedan v0.25).

@@ -129,3 +129,182 @@ export const sfx = {
     }
   },
 };
+
+export interface DriveAudioState {
+  speed_ms: number;
+  throttle: number;
+  brake: number;
+  reverse: boolean;
+  retarderActive: boolean;
+  skidding: boolean;
+  wheelspin: boolean;
+  snowOrIce: boolean;
+}
+
+export interface DriveAudio {
+  update: (s: DriveAudioState) => void;
+  dispose: () => void;
+}
+
+/**
+ * Kontinuerligt, helt syntetiserat körljud för provkörningen (Web Audio, inga ljudfiler):
+ * motor (illustrativ 12-stegs växling), VEB+/motorbroms, däckskrik/snöfras vid sladd eller hjulspinn,
+ * backvarnare och tryckluftspys vid inbromsning till stopp. Respekterar alltid ljud-av-inställningen.
+ */
+export function createDriveAudio(): DriveAudio {
+  let started = false;
+  let disposed = false;
+  let master: GainNode | null = null;
+  let eng1: OscillatorNode | null = null;
+  let eng2: OscillatorNode | null = null;
+  let engFilter: BiquadFilterNode | null = null;
+  let engGain: GainNode | null = null;
+  let retOsc: OscillatorNode | null = null;
+  let retGain: GainNode | null = null;
+  let skidSrc: AudioBufferSourceNode | null = null;
+  let skidFilter: BiquadFilterNode | null = null;
+  let skidGain: GainNode | null = null;
+  let lastBeep = 0;
+  let wasBrakingFast = false;
+
+  const ensureStart = () => {
+    if (started || disposed) return;
+    const a = ac();
+    if (!a) return;
+    try {
+      master = a.createGain();
+      master.gain.setValueAtTime(0.0001, a.currentTime);
+      master.connect(a.destination);
+
+      // Motor: sågtand + sub-triangel genom lågpassfilter
+      engFilter = a.createBiquadFilter();
+      engFilter.type = 'lowpass';
+      engFilter.frequency.value = 210;
+      engFilter.Q.value = 1.1;
+      engGain = a.createGain();
+      engGain.gain.value = 0.09;
+      engFilter.connect(engGain).connect(master);
+
+      eng1 = a.createOscillator();
+      eng1.type = 'sawtooth';
+      eng1.frequency.value = 46;
+      eng1.connect(engFilter);
+
+      eng2 = a.createOscillator();
+      eng2.type = 'triangle';
+      eng2.frequency.value = 23;
+      eng2.connect(engFilter);
+
+      // Hjälpbroms (VEB+): råare kompressionston genom bandpassfilter
+      const retFilter = a.createBiquadFilter();
+      retFilter.type = 'bandpass';
+      retFilter.frequency.value = 210;
+      retFilter.Q.value = 1.6;
+      retGain = a.createGain();
+      retGain.gain.value = 0.0001;
+      retOsc = a.createOscillator();
+      retOsc.type = 'sawtooth';
+      retOsc.frequency.value = 80;
+      retOsc.connect(retFilter).connect(retGain).connect(master);
+
+      // Sladd och hjulspinn: loopande vitt brus genom bandpassfilter
+      const len = Math.floor(a.sampleRate * 1.5);
+      const buf = a.createBuffer(1, len, a.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+      skidSrc = a.createBufferSource();
+      skidSrc.buffer = buf;
+      skidSrc.loop = true;
+      skidFilter = a.createBiquadFilter();
+      skidFilter.type = 'bandpass';
+      skidFilter.frequency.value = 1200;
+      skidFilter.Q.value = 2.2;
+      skidGain = a.createGain();
+      skidGain.gain.value = 0.0001;
+      skidSrc.connect(skidFilter).connect(skidGain).connect(master);
+
+      const now = a.currentTime;
+      eng1.start(now);
+      eng2.start(now);
+      retOsc.start(now);
+      skidSrc.start(now);
+      started = true;
+    } catch {
+      /* ljud stöds inte */
+    }
+  };
+
+  const update = (s: DriveAudioState) => {
+    if (disposed) return;
+    if (muted) {
+      if (master && ctx) master.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.06);
+      return;
+    }
+    ensureStart();
+    if (!started || !ctx || !master || !eng1 || !eng2 || !engFilter || !engGain || !retOsc || !retGain || !skidFilter || !skidGain) return;
+    try {
+      const now = ctx.currentTime;
+      master.gain.setTargetAtTime(1, now, 0.08);
+      const spd = Math.abs(s.speed_ms);
+      // Illustrativ 12-stegs växellåda för motorljudets tonhöjd (650–1 850 varv)
+      let rpm = 650;
+      if (s.reverse) {
+        rpm = 700 + Math.min(1, spd / 2.5) * 750;
+      } else {
+        const gearSpeeds = [2.2, 3.6, 5.2, 7.0, 9.0, 11.2, 13.6, 16.0, 18.5, 21.0, 23.2, 25.5];
+        let g = 0;
+        while (g < gearSpeeds.length - 1 && spd > gearSpeeds[g]!) g++;
+        const lo = g === 0 ? 0 : gearSpeeds[g - 1]! * 0.72;
+        const hi = gearSpeeds[g]!;
+        const frac = Math.max(0, Math.min(1, (spd - lo) / Math.max(0.5, hi - lo)));
+        rpm = 650 + frac * 1150 + s.throttle * 180;
+      }
+      const fBase = 32 + (rpm / 2000) * 62;
+      eng1.frequency.setTargetAtTime(fBase, now, 0.06);
+      eng2.frequency.setTargetAtTime(fBase * 0.5, now, 0.06);
+      engFilter.frequency.setTargetAtTime(175 + s.throttle * 340 + (rpm / 2000) * 160, now, 0.07);
+      engGain.gain.setTargetAtTime(0.065 + s.throttle * 0.065 + Math.min(0.03, spd * 0.002), now, 0.08);
+
+      // Hjälpbroms (VEB+)
+      retOsc.frequency.setTargetAtTime(fBase * 1.45, now, 0.05);
+      retGain.gain.setTargetAtTime(s.retarderActive ? 0.11 : 0.0001, now, 0.06);
+
+      // Sladd / hjulspinn
+      const slipOn = (s.skidding && spd > 1.2) || s.wheelspin;
+      skidFilter.frequency.setTargetAtTime(s.snowOrIce ? 520 : 1220, now, 0.08);
+      skidFilter.Q.setTargetAtTime(s.snowOrIce ? 0.8 : 2.3, now, 0.08);
+      skidGain.gain.setTargetAtTime(slipOn ? (s.snowOrIce ? 0.055 : 0.065) : 0.0001, now, 0.05);
+
+      // Backvarnare (svensk standard: jämna pip i backväxeln)
+      if (s.reverse && now - lastBeep > 0.72) {
+        lastBeep = now;
+        tone(1180, 0.24, 'sine', 0.045);
+      }
+
+      // Tryckluftspys när bilen bromsas ned till stillastående
+      if (s.brake > 0.15 && spd > 1.5) wasBrakingFast = true;
+      else if (wasBrakingFast && spd < 0.08) {
+        wasBrakingFast = false;
+        sfx.air();
+      }
+    } catch {
+      /* ljud stöds inte */
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    try {
+      eng1?.stop();
+      eng2?.stop();
+      retOsc?.stop();
+      skidSrc?.stop();
+      master?.disconnect();
+    } catch {
+      /* redan stoppat */
+    }
+    master = eng1 = eng2 = engFilter = engGain = retOsc = retGain = skidSrc = skidFilter = skidGain = null;
+  };
+
+  return { update, dispose };
+}

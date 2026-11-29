@@ -35,7 +35,7 @@ import { G } from '../../physics/units';
 import type { VehicleProfile } from '../../vehicles/types';
 import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
-import { sfx } from '../sound';
+import { createDriveAudio, sfx } from '../sound';
 import { buildDock, buildPallet, buildPalletJack, buildTruck, buildYard, Cache, palletKey, setDoors, truckGeometry, updateCutaway, type DockModel, type TruckModel, type YardModel } from './models';
 import { asphaltBumpTexture, asphaltTexture, ledCanvas, snowTexture, wetRoughnessTexture } from './textures';
 
@@ -136,6 +136,9 @@ export const VIEWS: [View, string, string][] = [
   ['sida', 'Sida', '3'],
   ['ovan', 'Ovanifrån', '4'],
 ];
+type DriveCam = 'chase' | 'cab' | 'wheel' | 'top';
+const DRIVE_CAMS: DriveCam[] = ['chase', 'cab', 'wheel', 'top'];
+const DRIVE_CAM_LABEL: Record<DriveCam, string> = { chase: 'Följekamera', cab: 'Hyttvy', wheel: 'Hjulvy', top: 'Ovanifrån' };
 
 const COL = { good: 0x3fb950, bad: 0xf85149, sel: 0xf0b45a, path: 0x58a6ff };
 const SNAP_TOUCH = 0.12;
@@ -329,7 +332,19 @@ export default function Scene3D(props: Scene3DProps) {
     reverse: boolean;
     radius: number;
     cargo: string | null;
+    gripUsage: number;
+    retarderActive: boolean;
+    dynFront_kg: number | null;
+    dynDrive_kg: number;
+    lastStop: { kmh: number; dist_m: number } | null;
   } | null>(null);
+  const [driveCam, setDriveCam] = useState<DriveCam>('chase');
+  const driveCamRef = useRef<DriveCam>('chase');
+  const cycleDriveCam = () => {
+    const next = DRIVE_CAMS[(DRIVE_CAMS.indexOf(driveCamRef.current) + 1) % DRIVE_CAMS.length]!;
+    driveCamRef.current = next;
+    setDriveCam(next);
+  };
   // Programvarurendering (dator utan grafikkort/drivrutin): hög nivå blir för tung – använd högst medel.
   const [softwareGL] = useState(() => {
     try {
@@ -582,6 +597,7 @@ export default function Scene3D(props: Scene3DProps) {
       const lampGlow = tod === 'night' ? { head: 2.6, marker: 1.5 } : tod === 'evening' ? { head: 1.4, marker: 0.9 } : { head: 0.25, marker: 0.25 };
       truck.headLamp.emissiveIntensity = lampGlow.head;
       truck.markerLamp.emissiveIntensity = lampGlow.marker;
+      yard.windowMat.emissiveIntensity = tod === 'night' ? 1.4 : tod === 'evening' ? 0.65 : 0;
       updateHeadBeam(tod, propsRef.current.road ?? 'dry');
       buildEnv(c.envGround);
       follow(truck.rig.position.x + rearEnd - 2, truck.rig.position.z);
@@ -1414,8 +1430,13 @@ export default function Scene3D(props: Scene3DProps) {
         if (old) skidGroup.remove(old);
       }
     };
+    const driveAudio = createDriveAudio();
+    let slipVis = 0;
+    let brakeRun: { x0: number; z0: number; v0: number } | null = null;
+    let lastStop: { kmh: number; dist_m: number } | null = null;
+    driveCamRef.current = 'chase';
+    setDriveCam('chase');
     sfx.air();
-    sfx.engine();
     const fire = (e: Parameters<NonNullable<Scene3DProps['onDriveEvent']>>[0]) => {
       const now = performance.now();
       if (now - (lastEvent[e] ?? -1e9) < 3000) return;
@@ -1456,9 +1477,12 @@ export default function Scene3D(props: Scene3DProps) {
             t.anim.tRoll = base.tRoll;
           } else if (Math.abs(st.v) < 0.3) reverse = !reverse;
         }
+        if (k === 'c' && !e.repeat) {
+          cycleDriveCam();
+        }
         keys.add(k);
       } else keys.delete(k);
-      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b'].includes(k)) {
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b', 'c'].includes(k)) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -1508,9 +1532,32 @@ export default function Scene3D(props: Scene3DProps) {
       }
       // Bilen i scenen: riggens origo är framaxeln = girningscentrum + L framåt
       const [fx, fz] = forwardVector(st.heading);
+      slipVis += (out.slipRad - slipVis) * Math.min(1, dt * 8);
       t.truck.rig.position.set(st.x + L * fx, 0, st.z + L * fz);
-      t.truck.rig.rotation.y = st.heading;
+      t.truck.rig.rotation.y = st.heading + slipVis;
       t.follow(t.truck.rig.position.x, t.truck.rig.position.z);
+      // Kontinuerligt Web Audio-körljud (motor, VEB+, sladd/hjulspinn, backvarnare)
+      const rdNow = propsRef.current.road ?? 'dry';
+      driveAudio.update({
+        speed_ms: st.v,
+        throttle: inp.throttle,
+        brake: inp.brake,
+        reverse,
+        retarderActive: out.retarderActive,
+        skidding: out.skidding,
+        wheelspin: out.wheelspin,
+        snowOrIce: rdNow === 'snow' || rdNow === 'ice',
+      });
+      // Automatisk bromssträckemätare: registrerar stoppsträckan när bilen bromsas till stopp från ≥ 15 km/h
+      if (inp.brake > 0.25 && st.v >= 4.17 && !brakeRun) {
+        brakeRun = { x0: st.x, z0: st.z, v0: st.v };
+      } else if (brakeRun) {
+        if (inp.brake < 0.05 || inp.throttle > 0 || st.v < -0.05) brakeRun = null;
+        else if (st.v <= 0.05) {
+          lastStop = { kmh: Math.round(brakeRun.v0 * 3.6), dist_m: Math.hypot(st.x - brakeRun.x0, st.z - brakeRun.z0) };
+          brakeRun = null;
+        }
+      }
       for (const ax of t.truck.axles) {
         if (propsRef.current.lifted.includes(ax.id)) continue;
         for (const sp of ax.spinners) {
@@ -1579,19 +1626,43 @@ export default function Scene3D(props: Scene3DProps) {
         attrs.position!.needsUpdate = true;
         attrs.aAlpha!.needsUpdate = true;
       }
-      // Följande kamera bakom och över bilen
+      // Körkamera (C växlar): följekamera, hyttvy, hjulvy eller ovanifrån
       const rp = t.truck.rig.position;
-      const behind = g.rearEnd + 10;
-      const desired = new THREE.Vector3(rp.x - fx * behind * (st.v < -0.1 ? -0.6 : 1), 5.2, rp.z - fz * behind * (st.v < -0.1 ? -0.6 : 1));
-      const look = new THREE.Vector3(rp.x + fx * 6, 1.6, rp.z + fz * 6);
+      const camMode = driveCamRef.current;
       const k = 1 - Math.exp(-dt * 3.5);
-      camPos.lerp(desired, k);
-      camTgt.lerp(look, k);
+      let targetFov = 40;
+      if (camMode === 'cab') {
+        t.truck.rig.updateMatrixWorld(true);
+        const eye = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang - 0.14, 2.45, 0.52));
+        const aim = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang - 26, 1.85, 0.52));
+        camPos.copy(eye);
+        camTgt.copy(aim);
+        targetFov = 54;
+      } else if (camMode === 'wheel') {
+        const ch = Math.cos(st.heading);
+        const sh = Math.sin(st.heading);
+        const desired = new THREE.Vector3(rp.x + 2.8 * ch + 5.6 * sh, 1.35, rp.z - 2.8 * sh + 5.6 * ch);
+        const look = new THREE.Vector3(rp.x + 2.6 * ch, 0.85, rp.z - 2.6 * sh);
+        camPos.lerp(desired, Math.min(1, dt * 8));
+        camTgt.lerp(look, Math.min(1, dt * 8));
+        targetFov = 42;
+      } else if (camMode === 'top') {
+        const desired = new THREE.Vector3(rp.x - fx * 3, 25, rp.z - fz * 3 + 0.01);
+        const look = new THREE.Vector3(rp.x - fx * 3, 1.2, rp.z - fz * 3);
+        camPos.lerp(desired, k);
+        camTgt.lerp(look, k);
+        targetFov = 42;
+      } else {
+        const behind = g.rearEnd + 10;
+        const desired = new THREE.Vector3(rp.x - fx * behind * (st.v < -0.1 ? -0.6 : 1), 5.2, rp.z - fz * behind * (st.v < -0.1 ? -0.6 : 1));
+        const look = new THREE.Vector3(rp.x + fx * 6, 1.6, rp.z + fz * 6);
+        camPos.lerp(desired, k);
+        camTgt.lerp(look, k);
+        targetFov = 40 + Math.min(7, (Math.abs(st.v) / 25) * 7);
+      }
       t.camera.position.copy(camPos);
       t.controls.target.copy(camTgt);
       t.camera.lookAt(camTgt);
-      // Fartberoende synfält (FOV): vidgas mjukt med farten
-      const targetFov = 40 + Math.min(7, (Math.abs(st.v) / 25) * 7);
       if (Math.abs(t.camera.fov - targetFov) > 0.01) {
         t.camera.fov += (targetFov - t.camera.fov) * k;
         t.camera.updateProjectionMatrix();
@@ -1611,6 +1682,11 @@ export default function Scene3D(props: Scene3DProps) {
           reverse,
           radius: out.radius,
           cargo: out.cargoSlide,
+          gripUsage: out.gripUsage,
+          retarderActive: out.retarderActive,
+          dynFront_kg: out.dynFront_kg,
+          dynDrive_kg: out.dynDrive_kg,
+          lastStop,
         });
       }
       raf = requestAnimationFrame(step);
@@ -1618,6 +1694,7 @@ export default function Scene3D(props: Scene3DProps) {
     raf = requestAnimationFrame(step);
     return () => {
       cancelAnimationFrame(raf);
+      driveAudio.dispose();
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
       setTestHud(null);
@@ -1948,15 +2025,17 @@ export default function Scene3D(props: Scene3DProps) {
     t.straps.clear();
     const plan = props.lashing;
     if (plan) {
-      // Blå band (syns mot kartong och asfalt; samma färg som markeringen "surrad")
+      // Blå överfallssurrningar och orange grimmor framåt (EN 12195-1 ekv. 35)
       const mat = t.cache.std(0x2f6fde, { roughness: 0.6, emissive: 0x0b2a66 });
+      const loopMat = t.cache.std(0xf08826, { roughness: 0.55, emissive: 0x5c2b00 });
       const metal = t.cache.std(0x9aa3ad, { metalness: 0.8, roughness: 0.35 });
       // Orientering i kroppens lokala koordinater (Object3D.lookAt tar en världspunkt, så den används inte här)
       const Z = new THREE.Vector3(0, 0, 1);
       const orient = (m: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3) => m.quaternion.setFromUnitVectors(Z, b.clone().sub(a).normalize());
-      const seg = (a: THREE.Vector3, b: THREE.Vector3, width: number) => {
+      const seg = (a: THREE.Vector3, b: THREE.Vector3, width: number, mMat: THREE.Material = mat) => {
         const len = a.distanceTo(b);
-        const m = new THREE.Mesh(t.cache.box(width, 0.01, len), mat);
+        if (len < 1e-4) return;
+        const m = new THREE.Mesh(t.cache.box(width, 0.01, len), mMat);
         m.position.copy(a).add(b).multiplyScalar(0.5);
         orient(m, a, b);
         m.castShadow = true;
@@ -1964,12 +2043,12 @@ export default function Scene3D(props: Scene3DProps) {
       };
       for (const r of plan.rows) {
         if (!(r.total > 0) || !Number.isFinite(r.total)) continue;
-        const n = Math.min(r.total, 8);
+        const overN = Math.min(Math.max(0, r.total - r.loops), 8);
         const top = floorY + r.height + 0.008;
         const zl = W / 2 - r.v0 + 0.004;
         const zr = W / 2 - r.v1 - 0.004;
-        for (let k = 0; k < n; k++) {
-          const x = front + r.u0 + ((k + 0.5) * (r.u1 - r.u0)) / n;
+        for (let k = 0; k < overN; k++) {
+          const x = front + r.u0 + ((k + 0.5) * (r.u1 - r.u0)) / overN;
           const pts = [
             new THREE.Vector3(x, floorY + 0.01, W / 2 - 0.02),
             new THREE.Vector3(x, top, zl),
@@ -1982,6 +2061,20 @@ export default function Scene3D(props: Scene3DProps) {
           ratchet.position.copy(pts[2]!).lerp(pts[3]!, 0.6);
           orient(ratchet, pts[2]!, pts[3]!);
           t.straps.add(ratchet);
+        }
+        // Grimmor framåt: anliggning mot radens framsida runt halva höjden och fästa vid golvkanten en radlängd bakåt
+        const loopsN = Math.min(r.loops, 4);
+        for (let k = 0; k < loopsN; k++) {
+          const yMid = floorY + r.height * (loopsN === 1 ? 0.5 : 0.35 + (k * 0.35) / (loopsN - 1));
+          const xFront = front + r.u0 - 0.012;
+          const xAnchor = front + r.u1;
+          const lPts = [
+            new THREE.Vector3(xAnchor, floorY + 0.01, W / 2 - 0.02),
+            new THREE.Vector3(xFront, yMid, zl),
+            new THREE.Vector3(xFront, yMid, zr),
+            new THREE.Vector3(xAnchor, floorY + 0.01, -W / 2 + 0.02),
+          ];
+          for (let j = 0; j < 3; j++) seg(lPts[j]!, lPts[j + 1]!, 0.055, loopMat);
         }
       }
     }
@@ -2280,40 +2373,88 @@ export default function Scene3D(props: Scene3DProps) {
       {props.camSlot ? createPortal(cams, props.camSlot) : cams}
       {tip && <div className={`zone-tip ${tip.bad ? 'bad' : ''}`}>{tip.text}</div>}
       {props.depart && <div className="skip-tip">Enter, mellanslag eller klick: hoppa till resultatet</div>}
-      {props.testDrive && testHud && (
-        <div className="test-hud num" aria-live="off">
-          <div className="th-speed">
-            <strong>{Math.round(Math.abs(testHud.v) * 3.6)}</strong> km/h <span className="th-gear">{testHud.reverse ? 'R' : 'D'}</span>
-          </div>
-          <div className="th-row">
-            <span className="muted">Sidoacc.</span> <strong>{(Math.abs(testHud.ay) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
-          </div>
-          {testHud.rollRatio !== null && (
-            <div className="th-bar" title="Andel av tippgränsen">
-              <i style={{ width: `${Math.min(100, testHud.rollRatio * 100)}%`, background: testHud.rollRatio >= 0.9 ? '#f85149' : testHud.rollRatio >= 0.7 ? '#d29922' : '#3fb950' }} />
-              <span>{Math.round(testHud.rollRatio * 100)} % av tippgränsen</span>
+      {props.testDrive && testHud && (() => {
+        const lim = Math.max(0.5, props.testDrive.params.mu * G);
+        const gx = Math.max(-1.05, Math.min(1.05, testHud.ay / lim));
+        const gy = Math.max(-1.05, Math.min(1.05, -testHud.ax / lim));
+        const dotColor = testHud.gripUsage >= 0.9 || testHud.skidding ? '#f85149' : testHud.gripUsage >= 0.7 ? '#d29922' : '#3fb950';
+        const rollR = props.testDrive.params.rolloverAy ? Math.min(1, props.testDrive.params.rolloverAy / lim) * 34 : null;
+        return (
+          <div className="test-hud num" aria-live="off">
+            <div className="th-head">
+              <div>
+                <div className="th-speed">
+                  <strong>{Math.round(Math.abs(testHud.v) * 3.6)}</strong> km/h{' '}
+                  <span className="th-gear">{testHud.reverse ? 'R' : 'D'}</span>
+                  {testHud.retarderActive && <span className="th-veb">VEB+</span>}
+                </div>
+                <button className="btn ghost small th-cam" onClick={cycleDriveCam} title="Byt körkamera (C)">
+                  {DRIVE_CAM_LABEL[driveCam]} <kbd>C</kbd>
+                </button>
+              </div>
+              <svg className="th-gcircle" viewBox="-42 -42 84 84" aria-label="Friktionscirkel (G-kraft)">
+                <circle r="34" fill="rgba(255,255,255,0.03)" stroke="rgba(160,180,200,0.45)" strokeWidth="1.2" strokeDasharray="3 3" />
+                {rollR !== null && rollR < 33 && (
+                  <circle r={rollR} fill="none" stroke="rgba(248,81,73,0.45)" strokeWidth="1" strokeDasharray="2 2" />
+                )}
+                <line x1="-34" y1="0" x2="34" y2="0" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                <line x1="0" y1="-34" x2="0" y2="34" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+                <line x1="0" y1="0" x2={gx * 34} y2={gy * 34} stroke={dotColor} strokeWidth="1.5" opacity="0.65" />
+                <circle cx={gx * 34} cy={gy * 34} r="4.2" fill={dotColor} />
+                <text x="0" y="-36" textAnchor="middle" fontSize="6.5" fill="#8b98a8">
+                  μ·g
+                </text>
+              </svg>
             </div>
-          )}
-          <div className="th-row">
-            <span className="muted">{testHud.ax < -0.05 ? 'Inbromsning' : 'Acceleration'}</span>{' '}
-            <strong>{(Math.abs(testHud.ax) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
-          </div>
-          {Number.isFinite(testHud.radius) && Math.abs(testHud.v) > 0.5 && (
             <div className="th-row">
-              <span className="muted">Kurvradie</span> <strong>{Math.round(testHud.radius)} m</strong>
+              <span className="muted">Sidoacc.</span>{' '}
+              <strong>{(Math.abs(testHud.ay) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
             </div>
-          )}
-          <div className="th-warn">
-            {testHud.tipped && <div className="bad">Bilen välte! R: börja om · Esc: avsluta</div>}
-            {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter!</div>}
-            {testHud.skidding && <div className="bad">Sladd – greppet räcker inte</div>}
-            {testHud.wheelspin && <div className="warn">Hjulspinn – drivgreppet räcker inte</div>}
-            {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
+            {testHud.rollRatio !== null && (
+              <div className="th-bar" title="Andel av tippgränsen i aktuell kurvriktning">
+                <i style={{ width: `${Math.min(100, testHud.rollRatio * 100)}%`, background: testHud.rollRatio >= 0.9 ? '#f85149' : testHud.rollRatio >= 0.7 ? '#d29922' : '#3fb950' }} />
+                <span>{Math.round(testHud.rollRatio * 100)} % av tippgränsen</span>
+              </div>
+            )}
+            <div className="th-row">
+              <span className="muted">{testHud.ax < -0.05 ? 'Inbromsning' : 'Acceleration'}</span>{' '}
+              <strong>{(Math.abs(testHud.ax) / G).toLocaleString('sv-SE', { maximumFractionDigits: 2, minimumFractionDigits: 2 })} g</strong>
+            </div>
+            <div className="th-row">
+              <span className="muted">Grepp (friktionscirkel)</span> <strong>{Math.min(100, Math.round(testHud.gripUsage * 100))} %</strong>
+            </div>
+            {testHud.dynFront_kg !== null && (
+              <div className="th-row small">
+                <span className="muted">A1 / driv dyn.</span>{' '}
+                <strong>
+                  {(testHud.dynFront_kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} /{' '}
+                  {(testHud.dynDrive_kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} t
+                </strong>
+              </div>
+            )}
+            {Number.isFinite(testHud.radius) && Math.abs(testHud.v) > 0.5 && (
+              <div className="th-row">
+                <span className="muted">Kurvradie</span> <strong>{Math.round(testHud.radius)} m</strong>
+              </div>
+            )}
+            {testHud.lastStop && (
+              <div className="th-row small">
+                <span className="muted">Senaste stopp ({testHud.lastStop.kmh} → 0)</span>{' '}
+                <strong>{testHud.lastStop.dist_m.toLocaleString('sv-SE', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} m</strong>
+              </div>
+            )}
+            <div className="th-warn">
+              {testHud.tipped && <div className="bad">Bilen välte! R: börja om · Esc: avsluta</div>}
+              {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter!</div>}
+              {testHud.skidding && <div className="bad">Sladd – greppet räcker inte</div>}
+              {testHud.wheelspin && <div className="warn">Hjulspinn – drivgreppet räcker inte</div>}
+              {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
+            </div>
+            <div className="small muted">W/↑ gas · S/↓/mellanslag broms · B hjälpbroms · A/D styr · C kamera · R back · Esc avsluta</div>
+            <div className="small muted">Krängning illustrativ ({props.testDrive.rollSource}).</div>
           </div>
-          <div className="small muted">W/↑ gas · S/↓/mellanslag broms · B hjälpbroms · A/D styr · R backväxel · Esc avsluta</div>
-          <div className="small muted">Krängning illustrativ ({props.testDrive.rollSource}).</div>
-        </div>
-      )}
+        );
+      })()}
       {props.depart && driveHud && (
         <div className="drive-hud num" aria-live="off">
           <div>

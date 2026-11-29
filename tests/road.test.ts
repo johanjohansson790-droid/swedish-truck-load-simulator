@@ -13,6 +13,7 @@ import {
   cargoLateralLimit,
   curveLimit,
   downhillAuxBrakeHold,
+  downhillBrakePower,
   downhillHoldSpeed,
   ROAD,
   startability,
@@ -228,5 +229,34 @@ describe('Riktningsberoende godsgäns, motorbromsgrepp och klätterfart (v0.24)'
     // Saknad motoreffekt eller yttermått → kan inte fastställas (null)
     expect(uphillBalanceSpeed({ ...CMO123, powertrain: { ...CMO123.powertrain!, power_kW: null } }, [], o, 6, 0.8)).toBeNull();
     expect(uphillBalanceSpeed({ ...CMO123, dimensions: null }, [], o, 6, 0.8)).toBeNull();
+  });
+
+  it('termisk bromsbelastning i nedförsbacke (v0.25): handräknat behov, färdbromsvärme i kW/MJ, luftmotstånd och greppbegränsning', () => {
+    const th = Math.atan(0.08);
+    const fSlope = 25000 * g * (Math.sin(th) - 0.007 * Math.cos(th));
+    // 25 t, 8 %, 80 km/h (22,222 m/s), VEB+ 327 kW, 6 km:
+    const v80 = 80 / 3.6;
+    const req80 = (fSlope * v80) / 1000;
+    const t80 = downhillBrakePower(25000, 8, 80, { retard_kW: 327, frontArea_m2: 2.59 * 4.311, distance_km: 6 });
+    expect(t80.required_kW).toBeCloseTo(req80, 6);
+    expect(t80.serviceBrake_kW!).toBeCloseTo(req80 - 327, 6);
+    expect(t80.serviceEnergy_MJ!).toBeCloseTo(((req80 - 327) * (6000 / v80)) / 1000, 6);
+    expect(t80.requiredWithAero_kW!).toBeLessThan(t80.required_kW);
+    expect(t80.auxGripCapped).toBe(false);
+
+    // Vid VEB+:s jämviktsfart (~66 km/h) tar färdbromsen 0 kW / 0 MJ
+    const vHold = downhillHoldSpeed(25000, 327, 8)!;
+    const atHold = downhillBrakePower(25000, 8, vHold, { retard_kW: 327, distance_km: 6 });
+    expect(atHold.serviceBrake_kW!).toBeCloseTo(0, 6);
+    expect(atHold.serviceEnergy_MJ!).toBeCloseTo(0, 6);
+
+    // På is: drivgreppet 9 800 N vid 60 km/h takar hjälpbromsen till 9 800·(60/3,6)/1000 ≈ 163,3 kW < 327 kW
+    const onIce = downhillBrakePower(25000, 8, 60, { retard_kW: 327, driveGrip_N: 9800, distance_km: 6 });
+    expect(onIce.auxGripCapped).toBe(true);
+    expect(onIce.auxCovered_kW!).toBeCloseTo((9800 * (60 / 3.6)) / 1000, 6);
+    expect(onIce.serviceBrake_kW!).toBeGreaterThan(100);
+
+    // Okänd hjälpbroms → färdbromseffekt kan inte fastställas (null)
+    expect(downhillBrakePower(25000, 8, 60, { retard_kW: null }).serviceBrake_kW).toBeNull();
   });
 });

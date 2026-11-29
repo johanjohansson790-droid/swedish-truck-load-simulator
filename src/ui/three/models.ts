@@ -14,7 +14,18 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
 import type { VehicleProfile } from '../../vehicles/types';
-import { cargoFloorTexture, cartonTexture, checkerPlateTexture, concreteTexture, hazardTexture, palletLabel, tyreTreadTexture, woodTexture } from './textures';
+import {
+  cargoFloorTexture,
+  cartonTexture,
+  checkerPlateTexture,
+  concreteTexture,
+  distanceMarkTexture,
+  hazardTexture,
+  palletLabel,
+  plateTexture,
+  tyreTreadTexture,
+  woodTexture,
+} from './textures';
 
 export const STOP_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#79c0ff'];
 export const stopColor = (stop: number | null) => (stop === null ? null : STOP_COLORS[(stop - 1) % STOP_COLORS.length]!);
@@ -293,10 +304,15 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
     // Hjulhus fram
     body.add(mesh(cache.box(1.25, 0.12, 0.42), black, 0, geo.wheels[0]!.R * 2 + 0.08, s * (cabW / 2 - 0.2)));
   }
-  // Grill och stötfångare
+  // Grill, stötfångare, takmarkeringsljus och svensk registreringsskylt fram
   body.add(mesh(cache.box(0.05, 0.75, cabW - 0.5), dark, cabX0 - 0.02, 1.62, 0));
   for (let k = 0; k < 5; k++) body.add(mesh(cache.box(0.06, 0.035, cabW - 0.56), chrome, cabX0 - 0.035, 1.34 + k * 0.13, 0, false));
   body.add(mesh(cache.box(0.3, 0.38, EW - 0.05), dark, cabX0 + 0.1, 0.78, 0));
+  for (const s of [-1, 1]) body.add(mesh(cache.box(0.04, 0.05, 0.12), headLamp, cabX0 - 0.015, cabTop - 0.05, s * (cabW / 2 - 0.25), false));
+  const plateMat = cache.m(`plate|${v.registration}`, () => new THREE.MeshStandardMaterial({ map: plateTexture(v.registration), roughness: 0.45, metalness: 0.1 }));
+  const frontPlate = mesh(cache.plane(0.52, 0.13), plateMat, cabX0 - 0.055, 0.72, 0, false);
+  frontPlate.rotation.y = -Math.PI / 2;
+  body.add(noPick(frontPlate));
   // Takspoiler upp mot skåpets höjd
   if (boxTop - cabTop > 0.25) {
     const shape = new THREE.Shape();
@@ -327,8 +343,15 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
       for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), cache.std(0x8a939c, { metalness: 0.6 }), (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
   }
   const rearLamp = cache.std(0xd01818, { emissive: 0xb00000, emissiveIntensity: 0.35 });
-  // Bakre underkörningsskydd, baklyktor och vita backljus
+  // Bakre underkörningsskydd, baklyktor, vita backljus, skylt bak och eventuell dragkoppling
   body.add(mesh(cache.box(0.12, 0.12, EW - 0.25), cache.std(0x30363d, { metalness: 0.5 }), rearEnd - 0.25, 0.5, 0));
+  const rearPlate = mesh(cache.plane(0.52, 0.13), plateMat, rearEnd - 0.185, 0.5, 0, false);
+  rearPlate.rotation.y = Math.PI / 2;
+  body.add(noPick(rearPlate));
+  if (v.coupling && v.coupling.kind !== 'none') {
+    body.add(mesh(cache.box(0.16, 0.18, 0.9), frameMat, rearEnd - 0.28, 0.68, 0));
+    body.add(mesh(cache.cyl(0.075, 0.22, 14).clone().rotateZ(Math.PI / 2), cache.std(0x282d33, { metalness: 0.7, roughness: 0.35 }), rearEnd - 0.12, 0.68, 0));
+  }
   for (const s of [-1, 1]) {
     body.add(mesh(cache.box(0.1, 0.5, 0.08), frameMat, rearEnd - 0.3, 0.75, s * 0.5));
     body.add(mesh(cache.box(0.06, 0.18, 0.42), rearLamp, rearEnd - 0.18, 0.72, s * (EW / 2 - 0.35), false));
@@ -365,7 +388,14 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   panel(cache.box(bl, wallH, tWall), xb0 + bl / 2, floorY + wallH / 2, -EW / 2 + tWall / 2, new THREE.Vector3(0, 0, -1));
   panel(cache.box(tWall, wallH, EW), xb0 + tWall / 2, floorY + wallH / 2, 0, new THREE.Vector3(-1, 0, 0));
   panel(cache.box(bl, tWall, EW), xb0 + bl / 2, boxTop - tWall / 2, 0, null);
-  // Sidomarkeringsljus (orange) längs skåpets nederkant
+  // Sidomarkeringsljus (orange) och reflexband/konturmarkering (ECE 104) längs skåpets nederkant
+  const reflSide = cache.std(0xf3f5f8, { emissive: 0xd0d8e0, emissiveIntensity: 0.18, roughness: 0.25, metalness: 0.3 });
+  const reflRear = cache.std(0xe02828, { emissive: 0xb81818, emissiveIntensity: 0.25, roughness: 0.25, metalness: 0.3 });
+  for (const s of [-1, 1]) {
+    body.add(noPick(mesh(cache.box(bl - 0.3, 0.05, 0.012), reflSide, xb0 + bl / 2, floorY - 0.05, s * (EW / 2 + 0.006), false)));
+    body.add(noPick(mesh(cache.box(0.012, wallH - 0.2, 0.05), reflRear, xb1 + 0.008, floorY + wallH / 2, s * (EW / 2 - 0.045), false)));
+  }
+  body.add(noPick(mesh(cache.box(0.012, 0.05, EW - 0.12), reflRear, xb1 + 0.008, boxTop - 0.05, 0, false)));
   for (let x = xb0 + 0.6; x < xb1 - 0.3; x += 1.8)
     for (const s of [-1, 1]) body.add(mesh(cache.box(0.1, 0.05, 0.03), markerLamp, x, floorY - 0.15, s * (EW / 2 + 0.01), false));
   // Öppningsbar sida: skarvar på väggens utsida
@@ -648,6 +678,8 @@ export interface YardModel {
   display: THREE.MeshBasicMaterial;
   /** Gårdens markmaterial (väglaget ändrar textur, färg och glans) */
   groundMat: THREE.MeshStandardMaterial;
+  /** Fönstermaterial på bakgrundsbyggnaderna (tänds på kväll/natt) */
+  windowMat: THREE.MeshStandardMaterial;
   /** Hinder på gården (byggnader, stolpar) som rektanglar i marknivå [m] – för provkörningen */
   obstacles: { x0: number; x1: number; z0: number; z1: number }[];
   /** Provbanans kurvcirkel: mitt och radie [m] */
@@ -694,7 +726,8 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
   const obstacles: YardModel['obstacles'] = [];
   for (const x of [-30, -6, geo.rearEnd + 2]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -7.65, z1: -7.35 });
   for (const dx of [-1.1, 1.1]) obstacles.push({ x0: bx + dx - 0.1, x1: bx + dx + 0.1, z0: 3.3, z1: 3.5 });
-  // Bakgrund: andra byggnader
+  // Bakgrund: andra byggnader med fönster som tänds på kväll och natt
+  const windowMat = new THREE.MeshStandardMaterial({ color: 0x263442, emissive: 0xffd28a, emissiveIntensity: 0, roughness: 0.25, metalness: 0.5 });
   for (const [x, z, w, h, d] of [
     [-45, -32, 40, 9, 18],
     [10, -40, 30, 12, 14],
@@ -702,7 +735,47 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
     [-60, 25, 30, 8, 16],
   ] as [number, number, number, number, number][]) {
     g.add(mesh(cache.box(w, h, d), cache.std(0x58606a, { roughness: 0.9 }), x, h / 2, z, false));
+    // Fönsterband mot gården
+    const sideZ = z < 0 ? z + d / 2 + 0.04 : z - d / 2 - 0.04;
+    for (let wx = x - w / 2 + 3.5; wx <= x + w / 2 - 3.5; wx += 5.2) {
+      g.add(mesh(cache.box(2.6, 1.4, 0.06), windowMat, wx, Math.min(h - 2.2, 5.2), sideZ, false));
+    }
     obstacles.push({ x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 });
+  }
+  // Bromsprovmarkeringar längs raksträckan (0 m, 20 m, 40 m, 60 m) för visuell kontroll av stoppsträcka
+  for (const [dist, x] of [
+    ['0 m', -22],
+    ['20 m', -42],
+    ['40 m', -62],
+    ['60 m', -82],
+  ] as [string, number][]) {
+    const m = mesh(
+      cache.plane(2.4, 1.2),
+      cache.m(`dmark|${dist}`, () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture(dist), transparent: true, depthWrite: false })),
+      x,
+      0.007,
+      4.8,
+      false,
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.rotation.z = -Math.PI / 2;
+    g.add(m);
+  }
+  // Enkla barrträd längs gårdens ytterkant (utanför körbanan) för bättre djup- och fartkänsla
+  const trunkMat = cache.std(0x4a3525, { roughness: 0.95 });
+  const pineMat = cache.std(0x23422b, { roughness: 0.9 });
+  const trunkGeo = cache.cyl(0.22, 1.8, 7);
+  const crown1 = cache.get('pineC1', () => new THREE.ConeGeometry(1.7, 3.8, 7));
+  const crown2 = cache.get('pineC2', () => new THREE.ConeGeometry(1.25, 3.0, 7));
+  for (const [tx, tz, sc] of [
+    [-82, -26, 1.1], [-72, -29, 0.95], [-18, -26, 1.05], [-10, -28, 0.9], [32, -32, 1.15],
+    [-86, 16, 1.0], [-36, 28, 1.15], [-26, 30, 0.95], [14, 28, 1.05], [64, 24, 1.1],
+  ] as [number, number, number][]) {
+    const tr = new THREE.Group();
+    tr.position.set(tx, 0, tz);
+    tr.scale.setScalar(sc);
+    tr.add(mesh(trunkGeo, trunkMat, 0, 0.9, 0, false), mesh(crown1, pineMat, 0, 3.4, 0, false), mesh(crown2, pineMat, 0, 5.2, 0, false));
+    g.add(tr);
   }
   // Provbana: målad kurvcirkel (R 16 m) med koner, mellan byggnaderna bortom vågen
   const course = { x: -50, z: -2, r: 16 };
@@ -712,7 +785,7 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
   ring.receiveShadow = true;
   g.add(ring);
   const cone = cache.std(0xff6a00, { roughness: 0.6 });
-  const band = cache.std(0xf5f5f5, { roughness: 0.5 });
+  const band = cache.std(0xf5f5f5, { roughness: 0.4, emissive: 0xd8dce0, emissiveIntensity: 0.25 });
   for (let k = 0; k < 12; k++) {
     const a = (k / 12) * Math.PI * 2;
     for (const rr of [course.r - 2.2, course.r + 2.2]) {
@@ -724,5 +797,5 @@ export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Textu
     }
   }
   noPick(g);
-  return { group: g, scaleX, display, groundMat, obstacles, course };
+  return { group: g, scaleX, display, groundMat, windowMat, obstacles, course };
 }

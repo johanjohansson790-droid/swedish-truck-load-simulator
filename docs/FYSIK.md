@@ -298,10 +298,13 @@ Uppgifterna finns inte i registret. Profilen har fältet `dynamics` (krängvinke
 bromsfördelning) och `powertrain.engineBrake_kW`. Saknas en uppgift blir resultatet null, och appen visar "kan inte
 fastställas".
 
-* **Motorbroms:** `downhillHoldSpeed`, v = P / (m·g·(sin θ − C_rr·cos θ)). Luftmotståndet ingår inte, så det är en
-  nedre gräns. `downhillAuxBrakeHold` (v0.24) kontrollerar dessutom att drivaxelns grepp μ_väg·N_driv(−θ)·g räcker i
-  nedförsbacken (där last flyttas framåt och avlastar drivaxeln), eftersom motorbroms och retarder bara verkar på
-  drivande axlar.
+* **Motorbroms och bromsvärme:** `downhillHoldSpeed`, v = P / (m·g·(sin θ − C_rr·cos θ)). Luftmotståndet ingår inte,
+  så det är en nedre gräns. `downhillAuxBrakeHold` (v0.24) kontrollerar dessutom att drivaxelns grepp
+  μ_väg·N_driv(−θ)·g räcker i nedförsbacken (där last flyttas framåt och avlastar drivaxeln), eftersom motorbroms och
+  retarder bara verkar på drivande axlar. `downhillBrakePower` (v0.25) beräknar det kontinuerliga bromseffektbehovet i
+  en given lutning och fart (både konservativt och med luftmotstånd), hur mycket hjälpbromsen täcker inom drivaxelns
+  grepp, återstående värmeeffekt på färdbromsarna (`serviceBrake_kW`) samt den totala värmeenergin
+  `serviceEnergy_MJ = serviceBrake_kW · L / v` över backlängden L.
 * **Jämviktsfart i uppförsbacke (v0.24):** `uphillBalanceSpeed` löser min(η·P/v, μ_väg·N_driv(θ)·g) =
   m·g·(sin θ + C_rr·cos θ) + ½·ρ·C_d·A·v² upp till fartspärren 90 km/h, där P och frontarean A = bredd × höjd tas ur
   fordonsprofilen (saknas någon uppgift blir resultatet null).
@@ -337,6 +340,11 @@ fördröjning ingår inte.
 **Antaganden.** Största hjulvinkel 40°, eftersom styrgeometrin är okänd. C_d = 0,6. Krängningen i 3D är illustrativ
 med 6 °/g, om profilen inte har en krängvinkel.
 
-**Friktionscirkel och hjälpbroms (v0.20).** Vid inbromsning i kurva får bromsningen högst √((μ·g)² − a_y²). Begärs
-mer blir det sladd. Hjälpbromsen (tangent B) ger min(P/v, μ·N_driv·g) och verkar bara via drivaxeln. P är
-`powertrain.engineBrake_kW`. För CMO123 är det härlett och uppskattat, se `docs/FORDON_CMO123.md`.
+**Friktionscirkel, hjälpbroms och dynamiskt framaxelgrepp (v0.20–v0.25).** Vid inbromsning i kurva får bromsningen
+högst √((μ·g)² − a_y²). Begärs mer blir det sladd. Hjälpbromsen (tangent B) ger min(P/v, μ_eff·N_driv(a_x)·g) och
+verkar bara via drivaxeln. P är `powertrain.engineBrake_kW`. För CMO123 är det härlett och uppskattat, se
+`docs/FORDON_CMO123.md`. Från v0.25 beräknas även dynamisk framaxellast `dynFront_kg = N_A1 + k_A1·a_x`: när
+framaxeln avlastas under gaspådrag minskar sidogreppet proportionellt (`latLim = μ·g·min(1, dynFront / N_A1)`),
+vilket ger märkbar understyrning och en illustrativ sladdvinkel (`slipRad`). Varje tidssteg returnerar dessutom
+friktionscirkelandel (`gripUsage`), hjälpbromsstatus (`retarderActive`) samt dynamiska axellaster på fram- och
+drivaxeln.

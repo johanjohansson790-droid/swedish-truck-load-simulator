@@ -260,3 +260,47 @@ describe('Asymmetrisk tippgräns och sidoförstängning (v0.24)', () => {
     expect(leftTurn.out.cargoSlide).toBe('forward');
   });
 });
+
+describe('Dynamiskt framaxelgrepp och telemetri (v0.25)', () => {
+  it('friktionscirkelandel (gripUsage) är 0 stillastående, 1,0 vid full ABS-broms och retarderActive följer VEB+', () => {
+    const still = stepDrive(S0, I(), P, 0.01).out;
+    expect(still.gripUsage).toBe(0);
+    expect(still.retarderActive).toBe(false);
+
+    const brake = stepDrive({ ...S0, v: 20 }, I({ brake: 1 }), P, 0.01).out;
+    expect(brake.gripUsage).toBeCloseTo(1, 3);
+
+    const ret = stepDrive({ ...S0, v: 20 }, I({ retarder: true }), { ...P, engineBrake_kW: 327 }, 0.01).out;
+    expect(ret.retarderActive).toBe(true);
+  });
+
+  it('avlastad framaxel under kraftig acceleration ger understyrning (lägre sidogräns) och dynamiska axellaster redovisas', () => {
+    // v = 12 m/s, L = 5 m, tan(delta) = 0,20 => a_y = 5,76 m/s² < 0,7·g = 6,865 m/s² (klarar vid rullning)
+    // Med mu = 0,7, power = 600 kW, frontLoad_kg = 5 000, frontLoadPerAx = -500 kg/(m/s²):
+    // vid full gas blir a_x ≈ 2,0 m/s² => framaxeln sjunker till ~4 000 kg (-20 %)
+    // => latLim ≈ 6,865 * 0,80 ≈ 5,49 m/s² < 5,76 m/s² => understyrning (skidding = true, slipRad > 0)!
+    const steer = Math.atan(0.2);
+    const p: DriveCarParams = {
+      ...P,
+      power_kW: 600,
+      mu: 0.7,
+      driveLoad_kg: 11000,
+      driveLoadPerAx: 500,
+      frontLoad_kg: 5000,
+      frontLoadPerAx: -500,
+      rolloverAy: null,
+      cargoAy: null,
+      cargoAx: null,
+    };
+    const coast = stepDrive({ ...S0, v: 12, steer }, I({ steer: steer / DRIVE_TEST.maxSteer }), p, 0.005).out;
+    const accel = stepDrive({ ...S0, v: 12, steer }, I({ throttle: 1, steer: steer / DRIVE_TEST.maxSteer }), p, 0.005).out;
+    expect(coast.skidding).toBe(false);
+    expect(coast.slipRad).toBe(0);
+    expect(accel.ax).toBeGreaterThan(1.5);
+    expect(accel.dynFront_kg!).toBeCloseTo(5000 - 500 * accel.ax, 3);
+    expect(accel.dynDrive_kg).toBeCloseTo(11000 + 500 * accel.ax, 3);
+    expect(accel.skidding).toBe(true);
+    expect(accel.slipRad).toBeGreaterThan(0);
+    expect(accel.ay).toBeLessThan(coast.ay);
+  });
+});

@@ -3,18 +3,21 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.19.0** är ett Windows-spel i 3D för mus och tangentbord. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.
+Version **0.25.0** är ett Windows-spel i 3D för mus och tangentbord. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
 * Varje uppdrag avslutas med kontrollvägning på en axelvåg. Vid överlast räknas överlastavgiften ut enligt lag
   (1972:435).
-* **Provkör bilen själv på gården** (P) med realtidsfysik: tippgräns, sladd och osäkrat gods som glider. Spelet har
-  dag, kväll och natt (N) och grafiknivån Ultra.
-* Det finns nio uppdrag med poäng och stjärnor, bland annat ett där lasten ska säkras enligt föreskrifterna med få
-  spännband. En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg.
-* Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas hållfasthet och antal
-  spännband enligt EN 12195-1. Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka, kurvgräns och vädret i scenen.
+* **Provkör bilen själv på gården** (P) med realtidsfysik, motor-/VEB+-/sladdljud, fyra körkameror (C) och levande
+  G-kraftscirkel: tippgräns, understyrning, sladd och osäkrat gods som glider eller tippar. Spelet har dag, kväll och
+  natt (N) samt grafiknivån Ultra.
+* Det finns tio uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken* och *Höga maskinpallar*
+  (tipprisk i sidled). En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive
+  kombinationskontroll för fordonståg enligt TrF 4 kap. 13 § och UNECE R55 (D/Dc).
+* Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas hållfasthet, formsluten
+  kapacitet och spännband/grimmor enligt EN 12195-1. Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka,
+  bromsvärme, kurvgräns och vädret i scenen.
 * Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). EAO533 (Scania R520 6×2*4) finns också.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och
@@ -75,7 +78,8 @@ pallyft in den genom bakdörrarna, och den kan bara komma fram där vägen är f
   | Ctrl+Z / Ctrl+Y | Ångra / gör om |
   | D | Visa eller dölj detaljpanelen (flikar: Status, Axlar, Säkring, Dynamik, Lossning, Gods, Regler) |
   | L | Visa lastsäkring i 3D |
-  | F1 | Hjälp och inställningar (grafiknivå hög/medel/låg) |
+  | P / C | Provkörning / byt körkamera under provkörning |
+  | F1 | Hjälp och inställningar (grafiknivå Ultra/Hög/Medel/Låg) |
   | F11 | Helskärm |
   | Esc | Meny |
 
@@ -83,8 +87,9 @@ pallyft in den genom bakdörrarna, och den kan bara komma fram där vägen är f
   överskrids, rött att den inte kan det. Lila betyder att det inte kan fastställas.
 * **Den orange kulan** är lastens tyngdpunkt. **Siffrorna vid hjulen** är axeltrycken mot styrande gräns.
   Vikten står på varje pall. Flakets sviktning är överdriven för att synas och är inte beräknad.
-* **Uppdrag:** sju nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
-  varje stopp utan att flytta annat gods (bakifrån, eller från vänster sida med truck) eller uppfylla BK2.
+* **Uppdrag:** tio nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
+  varje stopp utan att flytta annat gods (bakifrån, eller från vänster sida med truck), säkra last enligt TSFS 2017:25,
+  starta i vinterbacke eller uppfylla BK2.
   * Tryck **Kör iväg** när du är klar. Bilen kör till **axelvågen**, och vid överlast underkänns uppdraget med
     överlastavgift enligt lag (1972:435).
   * **Risk vid vägning** visar hur troligt det är att vågen visar överlast, givet osäkerheten i fordonsdata.
@@ -112,7 +117,7 @@ Grön betyder inom gräns. Gul betyder nära gräns, eller att gränsen kan öve
 ```
 src/
   physics/       Fysikmotor (ren TS, SI-enheter): solver, typer, enheter, Monte Carlo
-  regulations/   Svenska viktregler: se-data.ts (data + källor), evaluate.ts (logik)
+  regulations/   Svenska viktregler: se-data.ts (data + källor), evaluate.ts (enskilt fordon), combination.ts (4 kap. 13 § + D/Dc)
   vehicles/      Fordonsdatabas: schema, profiler (profiles/EAO533.ts), adapter → fysik, register
   cargo/         Godsmodell, palltyper, kollisionskontroll, scenarier
   optimizer/     Lastplaneringsalgoritm

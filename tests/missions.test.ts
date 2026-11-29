@@ -325,3 +325,25 @@ describe('Uppdrag – Vinterbacken (start i 14 % på packad snö)', () => {
     expect(coachTip(m, stateOf(m, at(0), []), 6)).toContain('drivaxeln');
   });
 });
+
+describe('Uppdrag – Höga maskinpallar (tipprisk i sidled)', () => {
+  const m = mission('m10');
+  const all = missionItems(m);
+
+  it('två rader om tre mot framstammen förstänger mot sidoväggarna → ingen tipprisk, 0 band → klarat', () => {
+    expect(all.every((i) => i.height === 1.9 && i.cogHeight === 0.95)).toBe(true);
+    const items = rows(all);
+    const ms = missionSecuring(m, CMO123, items)!;
+    expect(ms.result.tipping).toBe(0);
+    expect(ms.plan.total).toBe(0);
+    expect(stateOf(m, items).passed).toBe(true);
+  });
+
+  it('två filer mitt i skåpet ger tipprisk i sidled (0,6·0,95 = 0,57 > 0,40) trots friktionsmatta → 3 band och inte klarat', () => {
+    const mid = all.map((it, k) => ({ ...it, loaded: true, u: Math.floor(k / 2) * 1.2, v: 0.425 + (k % 2) * 0.8 }));
+    const ms = missionSecuring(m, CMO123, mid)!;
+    expect(ms.result.tipping).toBe(6);
+    expect(ms.plan.total).toBe(3);
+    expect(stateOf(m, mid).passed).toBe(false);
+  });
+});

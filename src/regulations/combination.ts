@@ -1,0 +1,327 @@
+/**
+ * Kombinationskontroll för fordonståg enligt Trafikförordningen (1998:1276) 4 kap. 13 § samt
+ * kopplingskrafter D/Dc enligt UNECE R55 (g·T·R/(T + R)).
+ *
+ * All släpvagnsdata anges av användaren – inga påhittade släpdata lagras för något fordon.
+ * Saknas en teknisk uppgift på dragbilen (t.ex. D-värde eller tågvikt) blir resultatet
+ * 'indeterminate' ("kan inte fastställas"), aldrig ett falskt godkännande.
+ */
+import type { RoadClass } from '../cargo/scenario';
+import { G } from '../physics/units';
+import type { VehicleProfile } from '../vehicles/types';
+import { worst, type CheckStatus } from './evaluate';
+import { bk1TrailerTableLimit, COUPLED_AXLE_MIN_SPACING, grossTableLimit, type CoupledAxlePairKind } from './se-data';
+
+export type TrailerKind = 'full_trailer' | 'center_axle_trailer';
+export type AxleGroupKind = 'single' | 'bogie' | 'triple';
+
+export interface TrailerSpec {
+  kind: TrailerKind;
+  /** Släpets bruttovikt [kg] */
+  gross_kg: number;
+  /** Avstånd mellan dragbilens sista aktiva axel och släpets första axel [m] */
+  couplingAxleSpacing_m: number;
+  /** Släpets axelpositioner [m] räknat bakåt från släpets första axel (t.ex. [0, 5.2, 6.5]) */
+  axlePositions_m: number[];
+  /** Släpets axellaster [kg] per axel. Utelämnas → bruttovikten fördelas jämnt (tydligt märkt antagande) */
+  axleLoads_kg?: number[];
+  /** Släpets främre axelgrupp (för 4 kap. 13 § första stycket) */
+  frontGroupKind: AxleGroupKind;
+  /** Vertikal stödlast S på dragkroken [kg] (främst släpkärra), valfri */
+  verticalLoad_kg?: number | null;
+}
+
+export interface CombinationCheck {
+  id: string;
+  category: 'legal' | 'technical';
+  label: string;
+  value: number;
+  limit: number | null;
+  unit: 'kg' | 'kN' | 'm';
+  status: CheckStatus;
+  message: string;
+  source: string;
+}
+
+export interface AxleSubCombination {
+  fromLabel: string;
+  toLabel: string;
+  distance_m: number;
+  weight_kg: number;
+  limit_kg: number | null;
+  over_kg: number;
+}
+
+export interface CombinationResult {
+  trainGross_kg: number;
+  totalWheelbase_m: number;
+  /** Beräknat kopplingskrav D eller Dc [kN] (för aktuella bruttovikter) */
+  requiredCoupling_kN: number;
+  couplingMetric: 'D' | 'Dc';
+  /** Minsta avstånd enligt 4 kap. 13 § 1 st [m], null = "–" (kräver alltid 2 st) */
+  minSpacing_m: number | null;
+  /** Om 4 kap. 13 § andra stycket prövades (när första stycket inte räckte), värsta delkombinationen */
+  worstSub: AxleSubCombination | null;
+  checks: CombinationCheck[];
+  legal: CheckStatus;
+  technical: CheckStatus;
+}
+
+/**
+ * Erforderligt D-värde [kN] enligt UNECE R55 (dragbil + släpvagn):
+ *     D = g · T · R / (T + R)   (T och R i ton)
+ */
+export function requiredDValue_kN(truck_kg: number, trailer_kg: number): number {
+  if (!(truck_kg > 0) || !(trailer_kg > 0)) return 0;
+  return (G * truck_kg * trailer_kg) / (1000 * (truck_kg + trailer_kg));
+}
+
+/**
+ * Erforderligt Dc-värde [kN] enligt UNECE R55 (dragbil + centralaxelsläp / släpkärra):
+ *     Dc = g · T · C / (T + C)   (T = dragbilens vikt, C = summan av kärrans axellaster i ton)
+ */
+export const requiredDcValue_kN = (truck_kg: number, trailerAxleSum_kg: number): number => requiredDValue_kN(truck_kg, trailerAxleSum_kg);
+
+/** Klassificera axelparet över kopplingen enligt TrF 4 kap. 13 § första stycket 1–4. */
+export function coupledPairKind(truckRear: AxleGroupKind, trailerFront: AxleGroupKind): CoupledAxlePairKind {
+  if (truckRear === 'single' && trailerFront === 'single') return 'single-single';
+  if (truckRear === 'single' || trailerFront === 'single') return 'single-group';
+  if (truckRear === 'bogie' && trailerFront === 'bogie') return 'bogie-bogie';
+  return 'triple-group';
+}
+
+/** Minsta avstånd [m] enligt TrF 4 kap. 13 § första stycket (null = "–", kräver andra stycket). */
+export function minCouplingSpacing(bk: RoadClass, truckRear: AxleGroupKind, trailerFront: AxleGroupKind): number | null {
+  return COUPLED_AXLE_MIN_SPACING[coupledPairKind(truckRear, trailerFront)].min_m[bk];
+}
+
+/** Högsta tillåtna vikt [kg] för en delkombination av axlar enligt 4 kap. 13 § andra stycket (bilaga 1–4 inkl. släpvagnstabellen i BK1). */
+export function combinationSubLimit(bk: RoadClass, distance_m: number): number | null {
+  const base = grossTableLimit(bk, distance_m).limit;
+  if (bk !== 'BK1') return base;
+  const tr = bk1TrailerTableLimit(distance_m);
+  if (base === null) return tr;
+  return tr === null ? base : Math.max(base, tr);
+}
+
+const maxStatus = (value: number, limit: number | null, tol = 1e-6): CheckStatus => {
+  if (limit === null) return 'indeterminate';
+  if (value > limit + tol) return 'over';
+  if (limit - value < 0.03 * limit) return 'near';
+  return 'ok';
+};
+
+export interface CombinationInput {
+  vehicle: VehicleProfile;
+  roadClass: RoadClass;
+  lifted: string[];
+  truckAxleLoads_kg: Record<string, number>;
+  truckGross_kg: number;
+  trailer: TrailerSpec;
+}
+
+export function evaluateCombination(inp: CombinationInput): CombinationResult {
+  const { vehicle: v, roadClass: bk, lifted, truckAxleLoads_kg, truckGross_kg, trailer } = inp;
+  const activeTruck = v.axles.filter((a) => !lifted.includes(a.id)).sort((a, b) => a.position_mm - b.position_mm);
+  const firstTruckX = (activeTruck[0]?.position_mm ?? 0) / 1000;
+  const lastTruckX = (activeTruck[activeTruck.length - 1]?.position_mm ?? 0) / 1000;
+  const rearGroup = v.groups[v.groups.length - 1];
+  const activeRearCount = rearGroup ? rearGroup.axleIds.filter((id) => !lifted.includes(id)).length : 1;
+  const truckRearKind: AxleGroupKind = activeRearCount >= 3 ? 'triple' : activeRearCount === 2 ? 'bogie' : 'single';
+
+  const tPos = [...trailer.axlePositions_m].sort((a, b) => a - b);
+  const nTrailer = Math.max(1, tPos.length);
+  const tLoads =
+    trailer.axleLoads_kg && trailer.axleLoads_kg.length === tPos.length
+      ? trailer.axleLoads_kg
+      : Array.from({ length: nTrailer }, () => trailer.gross_kg / nTrailer);
+
+  const trailerOrigin = lastTruckX + trailer.couplingAxleSpacing_m;
+  const allAxles = [
+    ...activeTruck.map((a) => ({ label: a.id, x: a.position_mm / 1000, kg: truckAxleLoads_kg[a.id] ?? 0 })),
+    ...tPos.map((p, i) => ({ label: `S${i + 1}`, x: trailerOrigin + p, kg: tLoads[i]! })),
+  ];
+  const totalWheelbase_m = allAxles[allAxles.length - 1]!.x - firstTruckX;
+  const trailerSpan_m = tPos.length >= 2 ? tPos[tPos.length - 1]! - tPos[0]! : 0;
+  const trainGross_kg = truckGross_kg + trailer.gross_kg;
+
+  const checks: CombinationCheck[] = [];
+
+  // 1. Juridisk tågvikt (bruttoviktstabell bilaga 1–4, första–sista axel)
+  const trainTable = grossTableLimit(bk, totalWheelbase_m);
+  checks.push({
+    id: 'comb.legal.gross',
+    category: 'legal',
+    label: `Tågvikt enligt tabell ${bk} (${totalWheelbase_m.toFixed(2).replace('.', ',')} m)`,
+    value: trainGross_kg,
+    limit: trainTable.limit,
+    unit: 'kg',
+    status: maxStatus(trainGross_kg, trainTable.limit),
+    message: trainTable.limit === null ? 'Tabellvärde saknas – kan inte fastställas.' : '',
+    source: trainTable.source?.ref ?? `TrF bilaga (${bk})`,
+  });
+
+  // 2. Släpvagnens bruttovikt enligt bilaga 1–4 (inkl. särskild släpvagnstabell i BK1 ≥ 6,6 m)
+  if (trailerSpan_m > 0) {
+    const trLimit = combinationSubLimit(bk, trailerSpan_m);
+    checks.push({
+      id: 'comb.legal.trailerGross',
+      category: 'legal',
+      label: `Släpets bruttovikt enligt ${bk} (${trailerSpan_m.toFixed(2).replace('.', ',')} m)`,
+      value: trailer.gross_kg,
+      limit: trLimit,
+      unit: 'kg',
+      status: maxStatus(trailer.gross_kg, trLimit),
+      message: bk === 'BK1' && trailerSpan_m >= 6.6 ? 'Inklusive bilaga 1 särskild släpvagnstabell (≥ 6,6 m).' : '',
+      source: `TrF 4 kap. 12 §, bilaga (${bk})`,
+    });
+  }
+
+  // 3. 4 kap. 13 §: avstånd mellan dragbilens sista axel och släpets första axel (+ andra stycket vid behov)
+  const pairKind = coupledPairKind(truckRearKind, trailer.frontGroupKind);
+  const row13 = COUPLED_AXLE_MIN_SPACING[pairKind];
+  const minSpacing_m = row13.min_m[bk];
+  let worstSub: AxleSubCombination | null = null;
+  if (minSpacing_m !== null && trailer.couplingAxleSpacing_m >= minSpacing_m - 1e-9) {
+    checks.push({
+      id: 'comb.legal.spacing',
+      category: 'legal',
+      label: `Kopplingsavstånd (${row13.label.toLowerCase()}, ${bk})`,
+      value: trailer.couplingAxleSpacing_m,
+      limit: minSpacing_m,
+      unit: 'm',
+      status: 'ok',
+      message: `Minst ${minSpacing_m} m enligt 4 kap. 13 § första stycket – uppfyllt.`,
+      source: row13.source.ref,
+    });
+  } else {
+    // Andra stycket: pröva varje möjlig sammanhängande delkombination av axlar (minst 2 axlar) mot bilaga 1–4
+    let subOk = true;
+    let subIndet = false;
+    for (let i = 0; i < allAxles.length; i++) {
+      let w = allAxles[i]!.kg;
+      for (let j = i + 1; j < allAxles.length; j++) {
+        w += allAxles[j]!.kg;
+        const dist = allAxles[j]!.x - allAxles[i]!.x;
+        const lim = combinationSubLimit(bk, dist);
+        if (lim === null) {
+          subIndet = true;
+          continue;
+        }
+        const over = w - lim;
+        const cand: AxleSubCombination = {
+          fromLabel: allAxles[i]!.label,
+          toLabel: allAxles[j]!.label,
+          distance_m: dist,
+          weight_kg: w,
+          limit_kg: lim,
+          over_kg: over,
+        };
+        if (!worstSub || over > worstSub.over_kg) worstSub = cand;
+        if (over > 1e-6) subOk = false;
+      }
+    }
+    const status: CheckStatus = !subOk ? 'over' : subIndet ? 'indeterminate' : 'ok';
+    const msg =
+      minSpacing_m === null
+        ? status === 'ok'
+          ? `Saknar generellt minimiavstånd i ${bk}, men alla axelkombinationer klarar 4 kap. 13 § andra stycket.`
+          : `Saknar generellt minimiavstånd i ${bk} och delkombination ${worstSub?.fromLabel}–${worstSub?.toLabel} (${worstSub?.distance_m.toFixed(2).replace('.', ',')} m) överskrider tabellen.`
+        : status === 'ok'
+          ? `Under ${minSpacing_m} m i första stycket, men tillåtet enligt andra stycket (varje axelkombination klarar bilaga 1–4).`
+          : `Under ${minSpacing_m} m och delkombination ${worstSub?.fromLabel}–${worstSub?.toLabel} (${worstSub?.distance_m.toFixed(2).replace('.', ',')} m) har ${Math.round(worstSub?.weight_kg ?? 0).toLocaleString('sv-SE')} kg mot ${Math.round(worstSub?.limit_kg ?? 0).toLocaleString('sv-SE')} kg.`;
+    checks.push({
+      id: 'comb.legal.spacing',
+      category: 'legal',
+      label: `Kopplingsavstånd 4 kap. 13 § (${bk})`,
+      value: trailer.couplingAxleSpacing_m,
+      limit: minSpacing_m,
+      unit: 'm',
+      status,
+      message: msg,
+      source: `${row13.source.ref} och andra stycket`,
+    });
+  }
+
+  // 4. Teknisk tågvikt
+  const maxTrain = v.coupling?.maxTrain_kg ?? null;
+  checks.push({
+    id: 'comb.tech.train',
+    category: 'technical',
+    label: 'Teknisk tågvikt',
+    value: trainGross_kg,
+    limit: maxTrain,
+    unit: 'kg',
+    status: maxStatus(trainGross_kg, maxTrain),
+    message: maxTrain === null ? 'Max tågvikt saknas i fordonsprofilen – kan inte fastställas.' : '',
+    source: 'Fordonsprofil (coupling.maxTrain_kg)',
+  });
+
+  // 5. Teknisk släpvagnsvikt
+  const maxTrailer = v.coupling?.maxTrailer_kg ?? null;
+  checks.push({
+    id: 'comb.tech.trailer',
+    category: 'technical',
+    label: 'Max släpvagnsvikt',
+    value: trailer.gross_kg,
+    limit: maxTrailer,
+    unit: 'kg',
+    status: maxStatus(trailer.gross_kg, maxTrailer),
+    message: maxTrailer === null ? 'Max släpvagnsvikt saknas i fordonsprofilen – kan inte fastställas.' : '',
+    source: 'Fordonsprofil (coupling.maxTrailer_kg)',
+  });
+
+  // 6. Kopplingskraft D eller Dc (UNECE R55)
+  const couplingMetric: 'D' | 'Dc' = trailer.kind === 'center_axle_trailer' ? 'Dc' : 'D';
+  const requiredCoupling_kN =
+    couplingMetric === 'Dc' ? requiredDcValue_kN(truckGross_kg, trailer.gross_kg) : requiredDValue_kN(truckGross_kg, trailer.gross_kg);
+  const couplingLimit = couplingMetric === 'Dc' ? (v.coupling?.dcValue_kN ?? null) : (v.coupling?.dValue_kN ?? null);
+  checks.push({
+    id: `comb.tech.${couplingMetric.toLowerCase()}`,
+    category: 'technical',
+    label: `Kopplingsvärde ${couplingMetric} (UNECE R55, aktuell tågvikt)`,
+    value: requiredCoupling_kN,
+    limit: couplingLimit,
+    unit: 'kN',
+    status: maxStatus(requiredCoupling_kN, couplingLimit),
+    message:
+      couplingLimit === null
+        ? `Kopplingens ${couplingMetric}-värde saknas i fordonsprofilen – kan inte fastställas.`
+        : 'Obs: typgodkännande enligt UNECE R55 beräknas normalt på fordonens totalvikter.',
+    source: 'UNECE R55: g·T·R/(T + R)',
+  });
+
+  // 7. Vertikal stödlast S (om angiven)
+  if (trailer.verticalLoad_kg != null && trailer.verticalLoad_kg > 0) {
+    const maxS = v.coupling?.maxVertical_kg ?? null;
+    checks.push({
+      id: 'comb.tech.s',
+      category: 'technical',
+      label: 'Vertikal stödlast S',
+      value: trailer.verticalLoad_kg,
+      limit: maxS,
+      unit: 'kg',
+      status: maxStatus(trailer.verticalLoad_kg, maxS),
+      message: maxS === null ? 'Max vertikal stödlast S saknas i fordonsprofilen – kan inte fastställas.' : '',
+      source: 'Fordonsprofil (coupling.maxVertical_kg)',
+    });
+  }
+
+  let legal: CheckStatus = 'ok';
+  let technical: CheckStatus = 'ok';
+  for (const c of checks) {
+    if (c.category === 'legal') legal = worst(legal, c.status);
+    else technical = worst(technical, c.status);
+  }
+  return {
+    trainGross_kg,
+    totalWheelbase_m,
+    requiredCoupling_kN,
+    couplingMetric,
+    minSpacing_m,
+    worstSub,
+    checks,
+    legal,
+    technical,
+  };
+}

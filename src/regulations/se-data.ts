@@ -129,7 +129,7 @@ export const GROSS_TABLES: Record<RoadClass, Band[]> = {
 
 /**
  * Bilaga 1, särskild tabell: släpvagn eller dolly med tillkopplad påhängsvagn med minsta avstånd
- * första–sista axel 6,6 m (BK1). Förberedd för släpvagnsprofiler; används ännu inte av evaluate().
+ * första–sista axel 6,6 m (BK1). Används i fordonskombinationer (combination.ts) och enligt 4 kap. 13 § 2 st.
  */
 export const BK1_TRAILER_TABLE: { from: number; to: number; ton: number }[] = [
   { from: 6.6, to: 6.8, ton: 33 },
@@ -139,6 +139,42 @@ export const BK1_TRAILER_TABLE: { from: number; to: number; ton: number }[] = [
   { from: 7.6, to: 7.8, ton: 37 },
   { from: 7.8, to: Infinity, ton: 38 },
 ];
+
+/** Särskild släpvagnstabell i bilaga 1 [kg] för avstånd d ≥ 6,6 m, annars null. */
+export function bk1TrailerTableLimit(d: number): number | null {
+  const b = BK1_TRAILER_TABLE.find((x) => d >= x.from - 1e-9 && d < x.to - 1e-9);
+  return b ? b.ton * 1000 : null;
+}
+
+/**
+ * 4 kap. 13 § första stycket: minsta avstånd [m] mellan sista axeln på dragfordonet och första axeln
+ * på ett tillkopplat fordon. null motsvarar "–" i förordningen (då måste undantagsregeln i 13 § andra
+ * stycket – varje möjlig kombination av axlar enligt bilaga 1–4 – uppfyllas).
+ */
+export type CoupledAxlePairKind = 'single-single' | 'single-group' | 'bogie-bogie' | 'triple-group';
+
+export const COUPLED_AXLE_MIN_SPACING: Record<CoupledAxlePairKind, { label: string; min_m: Record<RoadClass, number | null>; source: RuleSource }> = {
+  'single-single': {
+    label: 'Båda axlarna är enkelaxlar',
+    min_m: { BK1: 3, BK2: 3, BK3: 3, BK4: 3 },
+    source: src('4 kap. 13 § första stycket 1'),
+  },
+  'single-group': {
+    label: 'Enkelaxel och axel i boggi eller trippelaxel',
+    min_m: { BK1: 3, BK2: 4, BK3: 4, BK4: 3 },
+    source: src('4 kap. 13 § första stycket 2'),
+  },
+  'bogie-bogie': {
+    label: 'Axlarna ingår i var sin boggi',
+    min_m: { BK1: 4, BK2: 4, BK3: 4, BK4: 4 },
+    source: src('4 kap. 13 § första stycket 3'),
+  },
+  'triple-group': {
+    label: 'Boggi och trippelaxel eller två trippelaxlar',
+    min_m: { BK1: 5, BK2: null, BK3: null, BK4: 4 },
+    source: src('4 kap. 13 § första stycket 4'),
+  },
+};
 
 /** Tabellvärde [kg] för avstånd d [m]. */
 export function grossTableLimit(c: RoadClass, d: number): { limit: number | null; source: RuleSource | undefined } {

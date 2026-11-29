@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import type { Analysis } from '../../analysis';
+import type { RoadClass } from '../../cargo/scenario';
 import type { Rollover, WheelLoad } from '../../physics/stability';
 import {
   BLOCKING_MAX_FREE,
@@ -18,12 +20,15 @@ import {
   ROAD_NOTE,
   type AuxBrakeHold,
   type CurveLimit,
+  type DownhillThermal,
   type RoadSurface,
   type StoppingDistance,
   type TractionComparison,
   type UphillSpeed,
 } from '../../physics/road';
 import { G } from '../../physics/units';
+import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
+import type { VehicleProfile } from '../../vehicles/types';
 import { kgs } from './format';
 import { Icon } from './Icon';
 
@@ -433,6 +438,7 @@ export function DynamicsPanel({
       note: string;
     } | null;
     hold: { slopePct: number; r: AuxBrakeHold | null }[];
+    thermal: { slopePct: number; speed_kmh: number; distance_km: number; r: DownhillThermal }[];
     uphill: { slopePct: number; r: UphillSpeed | null }[];
     rollRigid: number | null;
     rollWith: number | null;
@@ -622,6 +628,34 @@ export function DynamicsPanel({
             <div className="small muted">
               <strong>grepp:</strong> hjälpbromsen verkar bara på drivaxeln (som avlastas framåt i nedförsbacke) och överstiger här väglagets drivgrepp.
             </div>
+          )}
+          {vehicleDyn.thermal.length > 0 && (
+            <table className="checks phys-table">
+              <thead>
+                <tr>
+                  <td>Bromsvärme (6 km)</td>
+                  <td className="r">Behov</td>
+                  <td className="r">Färdbroms</td>
+                  <td className="r">Energi</td>
+                </tr>
+              </thead>
+              <tbody>
+                {vehicleDyn.thermal.map((th) => (
+                  <tr key={`${th.slopePct}-${th.speed_kmh}`} className={(th.r.serviceBrake_kW ?? 0) > 50 ? 'over' : ''}>
+                    <td className="num">
+                      {th.slopePct} %, {th.speed_kmh} km/h
+                    </td>
+                    <td className="r num">{int(th.r.required_kW)} kW</td>
+                    <td className="r num">
+                      {th.r.serviceBrake_kW === null ? '?' : th.r.serviceBrake_kW < 1 ? '0 kW' : `${int(th.r.serviceBrake_kW)} kW`}
+                    </td>
+                    <td className="r num">
+                      {th.r.serviceEnergy_MJ === null ? '?' : th.r.serviceEnergy_MJ < 0.05 ? '0 MJ' : `${nf(th.r.serviceEnergy_MJ, 1)} MJ`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
         </>
       )}
@@ -857,6 +891,138 @@ export function DynamicsPanel({
         </tbody>
       </table>
       <div className="small muted">Lastöverföring framåt (kvasistatiskt). Lagens axeltrycksgränser gäller stillastående last.</div>
+    </div>
+  );
+}
+
+const TRAILER_PRESETS: Record<string, { label: string; kind: TrailerKind; frontGroupKind: AxleGroupKind; positions: number[] }> = {
+  'full-3': { label: '3-axlig släpvagn (enkel + boggi)', kind: 'full_trailer', frontGroupKind: 'single', positions: [0, 5.4, 6.75] },
+  'full-4': { label: '4-axlig släpvagn (boggi + boggi)', kind: 'full_trailer', frontGroupKind: 'bogie', positions: [0, 1.35, 6.75, 8.1] },
+  'full-5': { label: '5-axlig släpvagn (boggi + trippel)', kind: 'full_trailer', frontGroupKind: 'bogie', positions: [0, 1.35, 6.75, 8.1, 9.45] },
+  'cart-2': { label: '2-axlig släpkärra (boggi)', kind: 'center_axle_trailer', frontGroupKind: 'bogie', positions: [0, 1.35] },
+  'cart-3': { label: '3-axlig släpkärra (trippel)', kind: 'center_axle_trailer', frontGroupKind: 'triple', positions: [0, 1.35, 2.7] },
+};
+
+/** Fordonståg & koppling (TrF 4 kap. 13 § och UNECE R55 D/Dc). All släpdata matas in av användaren. */
+export function CombinationPanel({
+  vehicle,
+  analysis,
+  roadClass,
+  lifted,
+}: {
+  vehicle: VehicleProfile;
+  analysis: Analysis;
+  roadClass: RoadClass;
+  lifted: string[];
+}) {
+  const [enabled, setEnabled] = useState(false);
+  const [presetKey, setPresetKey] = useState('full-4');
+  const [grossKg, setGrossKg] = useState(32000);
+  const [spacingM, setSpacingM] = useState(4.2);
+  const [vertKg, setVertKg] = useState(500);
+
+  const preset = TRAILER_PRESETS[presetKey] ?? TRAILER_PRESETS['full-4']!;
+  const truckLoads = Object.fromEntries(analysis.axles.map((a) => [a.id, a.load]));
+  const res = enabled
+    ? evaluateCombination({
+        vehicle,
+        roadClass,
+        lifted,
+        truckAxleLoads_kg: truckLoads,
+        truckGross_kg: analysis.gross.nominal,
+        trailer: {
+          kind: preset.kind,
+          gross_kg: Math.max(0, grossKg),
+          couplingAxleSpacing_m: Math.max(0.5, spacingM),
+          axlePositions_m: preset.positions,
+          frontGroupKind: preset.frontGroupKind,
+          verticalLoad_kg: preset.kind === 'center_axle_trailer' ? Math.max(0, vertKg) : null,
+        },
+      })
+    : null;
+
+  const fmtVal = (v: number, unit: 'kg' | 'kN' | 'm') =>
+    unit === 'kg' ? kgs(v) : unit === 'kN' ? `${nf(v, 1)} kN` : `${nf(v, 2)} m`;
+  const badge = (s: 'ok' | 'near' | 'over' | 'indeterminate') =>
+    s === 'ok' ? '✔' : s === 'near' ? '!' : s === 'over' ? '✖' : '?';
+
+  return (
+    <div className="phys" style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
+      <h3>Fordonståg &amp; koppling (4 kap. 13 §)</h3>
+      <label className="check">
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Pröva tillkopplat släp (egna inmatade uppgifter)
+      </label>
+      {!enabled ? (
+        <div className="small muted">
+          Inget släp valt. Släpets vikt och axelavstånd saknas för {vehicle.registration} – bocka i rutan för att pröva ett valfritt släp mot TrF 4 kap. 13 § och kopplingens D/Dc-värde.
+        </div>
+      ) : (
+        <>
+          <div className="phys-grid">
+            <label className="field">
+              <span>Släptyp (exempelgeometri)</span>
+              <select value={presetKey} onChange={(e) => setPresetKey(e.target.value)} aria-label="Släptyp">
+                {Object.entries(TRAILER_PRESETS).map(([k, p]) => (
+                  <option key={k} value={k}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Släpets bruttovikt (kg)</span>
+              <input type="number" min={0} step={500} value={grossKg} onChange={(e) => setGrossKg(Number(e.target.value) || 0)} aria-label="Släpets bruttovikt" />
+            </label>
+            <label className="field">
+              <span>Kopplingsavstånd sista–första axel (m)</span>
+              <input type="number" min={1} max={10} step={0.1} value={spacingM} onChange={(e) => setSpacingM(Number(e.target.value) || 1)} aria-label="Kopplingsavstånd" />
+            </label>
+            {preset.kind === 'center_axle_trailer' && (
+              <label className="field">
+                <span>Vertikal stödlast S (kg)</span>
+                <input type="number" min={0} step={50} value={vertKg} onChange={(e) => setVertKg(Number(e.target.value) || 0)} aria-label="Stödlast S" />
+              </label>
+            )}
+          </div>
+          {res && (
+            <>
+              <div className="small">
+                Tågvikt <strong>{kgs(res.trainGross_kg)}</strong> · axelavstånd <strong>{nf(res.totalWheelbase_m, 2)} m</strong> · krav{' '}
+                <strong>
+                  {res.couplingMetric} = {nf(res.requiredCoupling_kN, 1)} kN
+                </strong>
+              </div>
+              <table className="checks phys-table">
+                <thead>
+                  <tr>
+                    <td>Kontroll</td>
+                    <td className="r">Värde</td>
+                    <td className="r">Gräns</td>
+                    <td className="r">Status</td>
+                  </tr>
+                </thead>
+                <tbody>
+                  {res.checks.map((c) => (
+                    <tr key={c.id} className={c.status === 'over' ? 'over' : ''} title={`${c.message} (${c.source})`}>
+                      <td>
+                        {c.label}
+                        {c.message && <div className="small muted">{c.message}</div>}
+                      </td>
+                      <td className="r num">{fmtVal(c.value, c.unit)}</td>
+                      <td className="r num">{c.limit === null ? 'okänd' : fmtVal(c.limit, c.unit)}</td>
+                      <td className="r num">{badge(c.status)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="small muted">
+                Släpets axlar antas bära lika vikt om inget annat mäts. Juridisk kontroll enligt TrF 4 kap. 13 § (första och andra stycket) samt
+                bilaga 1–4; D/Dc enligt UNECE R55.
+              </div>
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }

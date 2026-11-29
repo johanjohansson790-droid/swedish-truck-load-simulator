@@ -24,6 +24,9 @@ export interface CargoSpec {
   /** Lossningsstopp (1 = lossas först), null = följer med hela rundan */
   stop?: number | null;
   name?: string;
+  /** Valfri kollihöjd [m] och tyngdpunktshöjd [m] (t.ex. för höga, tippkänsliga kollin) */
+  height?: number;
+  cogHeight?: number;
 }
 
 /**
@@ -87,7 +90,14 @@ export function missionItems(m: Mission): CargoItem[] {
   const rows: CargoItem[][] = m.cargo.map((c, ci) =>
     Array.from({ length: c.count }, (_, k) => {
       const p = makePallet(c.kind, c.mass, 0, 0, c.name ? `${c.name} ${k + 1}` : '');
-      return { ...p, id: `${ci}:${k}`, loaded: false, stop: c.stop ?? null };
+      return {
+        ...p,
+        height: c.height ?? p.height,
+        cogHeight: c.cogHeight ?? (c.height !== undefined ? c.height / 2 : p.cogHeight),
+        id: `${ci}:${k}`,
+        loaded: false,
+        stop: c.stop ?? null,
+      };
     }),
   );
   // Blandat på kajen: varva följesedelns rader (1:a från varje rad, sedan 2:a ...)
@@ -279,6 +289,26 @@ export const MISSIONS: Mission[] = [
     parSeconds: 240,
     parMoves: 12,
   },
+  {
+    id: 'm10',
+    title: 'Höga maskinpallar',
+    difficulty: 'Svår',
+    briefing:
+      '6 höga maskinpallar à 600 kg (höjd 1,9 m, tyngdpunkt 0,95 m) på friktionsmatta (μ 0,6). ' +
+      'Friktionen räcker mot glidning bakåt och i sidled, men hindrar inte att högt gods tippar. ' +
+      'Lasta och säkra allt utan spännband genom förstängning mot framstam och sidoväggar (EN 12642 kod L).',
+    summary: '6 höga, tippkänsliga maskinpallar (1,9 m) på friktionsmatta som måste förstängas utan spännband.',
+    tip: 'Friktionsmatta (μ 0,6) hindrar inte tippning i sidled (0,6 g enligt TSFS 8 §). Fyll bredden (≤ 15 cm fritt) och ställ godset direkt mot framstammen.',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [{ kind: 'EUR', mass: 600, count: 6, height: 1.9, cogHeight: 0.95, name: 'Maskin' }],
+    goals: { allLoaded: true },
+    securing: { frictionId: 'rubber', body: 'L', stf_daN: 500, maxStraps: 0 },
+    parSeconds: 160,
+    parMoves: 6,
+  },
 ];
 
 export interface Objective {
@@ -356,7 +386,7 @@ function securingObjectives(m: Mission, ms: MissionSecuring, loadedCount: number
     { id: 'secured', text: 'Lasten säkrad enligt TSFS 2017:25', done: secured, detail },
     {
       id: 'straps',
-      text: `Högst ${p.maxStraps} spännband`,
+      text: p.maxStraps === 0 ? 'Utan spännband (förstängning + friktion)' : `Högst ${p.maxStraps} spännband`,
       done: loadedCount > 0 && Number.isFinite(n) && n <= p.maxStraps,
       detail: Number.isFinite(n) ? `${n} band behövs` : 'överfallssurrning räcker inte',
     },

@@ -52,6 +52,10 @@ export interface DriveCarParams {
   driveLoad_kg: number;
   /** Drivaxellastens förändring per m/s² längsacceleration (ur fysikmotorn, positiv = ökar vid acc. framåt) [kg/(m/s²)] */
   driveLoadPerAx?: number;
+  /** Statisk framaxellast [kg] (valfri – ger live dynamiskt axeltryck och understyrning när framaxeln avlastas vid gas) */
+  frontLoad_kg?: number;
+  /** Framaxellastens förändring per m/s² längsacceleration [kg/(m/s²)] (negativ = minskar vid acc. framåt, ökar vid broms) */
+  frontLoadPerAx?: number;
   /** Effektivt axelavstånd (framaxel – girningscentrum) [m] */
   wheelbase: number;
   /** Friktionstal däck–väg */
@@ -115,6 +119,16 @@ export interface DriveOutput {
   cargoSlide: 'left' | 'right' | 'forward' | null;
   /** Kurvradie [m] (Infinity rakt fram) */
   radius: number;
+  /** Total utnyttjad andel av väglagets friktionscirkel (0 = stilla, 1 = vid gränsen μ·g) */
+  gripUsage: number;
+  /** true när hjälpbromsen (t.ex. VEB+) aktivt bromsar bilen */
+  retarderActive: boolean;
+  /** Illustrativ sladd-/understyrningsvinkel [rad] (0 vid fullt grepp) */
+  slipRad: number;
+  /** Dynamisk last på framaxeln [kg], null om frontLoad_kg saknas */
+  dynFront_kg: number | null;
+  /** Dynamisk last på drivaxeln [kg] */
+  dynDrive_kg: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -179,11 +193,21 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   }
   nv = clamp(nv, -q.vReverse, q.vMax);
   const ax = (nv - v) / dt;
-  // Sidled vid den nya farten (samma gräns μ·g)
+  // Sidled vid den nya farten (gräns μ·g, samt dynamiskt framaxelgrepp när framaxeln avlastas under gaspådrag)
+  const dynFront_kg = p.frontLoad_kg !== undefined ? Math.max(0, p.frontLoad_kg + (p.frontLoadPerAx ?? 0) * ax) : null;
+  const dynDrive_kg = Math.max(0, p.driveLoad_kg + kDrive * ax);
+  const frontGripFactor =
+    dynFront_kg !== null && p.frontLoad_kg !== undefined && p.frontLoad_kg > 1e-6 && ax > 0
+      ? Math.min(1, dynFront_kg / p.frontLoad_kg)
+      : 1;
+  const latLim = lim * frontGripFactor;
   let r = yaw(nv);
   let ay = nv * r;
-  if (Math.abs(ay) > lim && Math.abs(nv) > 0.1) {
-    r = (Math.sign(r) * lim) / Math.abs(nv);
+  let slipRad = 0;
+  if (Math.abs(ay) > latLim && Math.abs(nv) > 0.1) {
+    const excess = Math.abs(ay) - latLim;
+    slipRad = Math.sign(ay) * Math.min(0.28, (excess / Math.max(lim, 1)) * 0.25);
+    r = (Math.sign(r) * latLim) / Math.abs(nv);
     ay = nv * r;
     skidding = true;
   }
@@ -191,6 +215,12 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const [fx, fz] = forwardVector((s.heading + heading) / 2);
   const ds = ((v + nv) / 2) * dt;
   const state: DriveState = { x: s.x + fx * ds, z: s.z + fz * ds, heading, v: nv, steer };
+  const aTireX =
+    Math.abs(v) < 1e-3 && Math.abs(nv) < 1e-3
+      ? 0
+      : (dir * drive - (speed > 1e-3 ? Math.sign(v) * totalBrakeF : totalBrakeF)) / m;
+  const gripUsage = lim > 1e-9 ? Math.hypot(aTireX, ay) / lim : 0;
+  const retarderActive = retarderF > 1;
   const aay = Math.abs(ay);
   const baseRoll =
     p.rolloverAy ?? (p.rolloverLeftAy != null && p.rolloverRightAy != null ? Math.min(p.rolloverLeftAy, p.rolloverRightAy) : null);
@@ -241,6 +271,21 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   }
   return {
     state,
-    out: { ax, ay, rollRatio, skidding, wheelspin, wheelLift, tipped, cargoSlide, radius: Math.abs(steer) > 1e-6 ? p.wheelbase / Math.tan(Math.abs(steer)) : Infinity },
+    out: {
+      ax,
+      ay,
+      rollRatio,
+      skidding,
+      wheelspin,
+      wheelLift,
+      tipped,
+      cargoSlide,
+      radius: Math.abs(steer) > 1e-6 ? p.wheelbase / Math.tan(Math.abs(steer)) : Infinity,
+      gripUsage,
+      retarderActive,
+      slipRad,
+      dynFront_kg,
+      dynDrive_kg,
+    },
   };
 }

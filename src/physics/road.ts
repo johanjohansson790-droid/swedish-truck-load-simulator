@@ -298,6 +298,68 @@ export function downhillAuxBrakeHold(
   return { speed_kmh: ((retard_kW * 1000) / slopeForce_N) * 3.6, gripLimited: false, driveGrip_N, slopeForce_N };
 }
 
+export interface DownhillThermal {
+  /** Kontinuerligt bromseffektbehov utan luftmotstånd [kW] (konservativ övre gräns) */
+  required_kW: number;
+  /** Kontinuerligt bromseffektbehov med luftmotstånd avdraget [kW], null om frontarea saknas */
+  requiredWithAero_kW: number | null;
+  /** Effekt som hjälpbromsen täcker [kW] (begränsat av drivgreppet om driveGrip_N ges), null om hjälpbroms saknas */
+  auxCovered_kW: number | null;
+  /** Kvarvarande kontinuerlig värmeeffekt i färdbromsarna [kW], null om hjälpbroms saknas */
+  serviceBrake_kW: number | null;
+  /** Total värmeenergi i färdbromsarna över angiven backlängd [MJ], null om hjälpbroms saknas */
+  serviceEnergy_MJ: number | null;
+  /** true om hjälpbromsens bromskraft takas av drivaxelns grepp på väglaget */
+  auxGripCapped: boolean;
+}
+
+/**
+ * Kontinuerlig bromseffekt och termisk energi i färdbromsarna vid nedförsbacke med konstant fart:
+ *   P_behov = max(0, m·g·(sin θ − C_rr·cos θ)·v)
+ *   P_färdbroms = max(0, P_behov − min(P_hjälpbroms, F_drivgrepp·v))
+ *   E_färdbroms = P_färdbroms · (sträcka / v)  [MJ]
+ * Luftmotståndet dras bara av i det separata fältet `requiredWithAero_kW`; `serviceBrake_kW` räknas konservativt.
+ */
+export function downhillBrakePower(
+  mass_kg: number,
+  slopePct: number,
+  speed_kmh: number,
+  opts: {
+    retard_kW?: number | null;
+    driveGrip_N?: number | null;
+    frontArea_m2?: number | null;
+    distance_km?: number;
+    crr?: number;
+    rho?: number;
+    cd?: number;
+  } = {},
+): DownhillThermal {
+  const v = Math.max(0, speed_kmh / 3.6);
+  const th = Math.atan(slopePct / 100);
+  const crr = opts.crr ?? DRIVE_DEFAULTS.crr;
+  const rho = opts.rho ?? ROAD_DEFAULTS.rho;
+  const cd = opts.cd ?? ROAD_DEFAULTS.cd;
+  const dist_m = (opts.distance_km ?? 6) * 1000;
+  const fSlope = Math.max(0, mass_kg * G * (Math.sin(th) - crr * Math.cos(th)));
+  const required_kW = (fSlope * v) / 1000;
+  const requiredWithAero_kW =
+    opts.frontArea_m2 != null && opts.frontArea_m2 > 0
+      ? Math.max(0, required_kW - (0.5 * rho * cd * opts.frontArea_m2 * v * v * v) / 1000)
+      : null;
+  const retard = opts.retard_kW ?? null;
+  if (retard === null || !(retard > 0)) {
+    return { required_kW, requiredWithAero_kW, auxCovered_kW: null, serviceBrake_kW: null, serviceEnergy_MJ: null, auxGripCapped: false };
+  }
+  const gripCap_kW = opts.driveGrip_N != null ? (Math.max(0, opts.driveGrip_N) * v) / 1000 : Infinity;
+  const auxGripCapped = gripCap_kW < retard - 1e-6 && gripCap_kW < required_kW - 1e-6;
+  const auxMax_kW = Math.min(retard, gripCap_kW);
+  const auxCovered_kW = Math.min(required_kW, auxMax_kW);
+  const serviceBrake_kW = Math.max(0, required_kW - auxMax_kW);
+  const time_s = v > 1e-6 ? dist_m / v : 0;
+  const serviceEnergy_MJ = (serviceBrake_kW * time_s) / 1000;
+  return { required_kW, requiredWithAero_kW, auxCovered_kW, serviceBrake_kW, serviceEnergy_MJ, auxGripCapped };
+}
+
 export interface UphillSpeed {
   /** Högsta jämviktsfart [km/h] i uppförsbacken (0 om bilen inte kan klättra på greppet) */
   speed_kmh: number;

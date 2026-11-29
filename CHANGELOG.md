@@ -1,5 +1,66 @@
 # Versionshistorik
 
+## 0.25.0 – 2026-11-29
+
+Kombinationskontroll för fordonståg enligt Trafikförordningen 4 kap. 13 § och UNECE R55 (D/Dc), termisk bromsbelastning i långa nedförsbackar, dynamiskt framaxelgrepp och telemetri i provkörningen, realtidsljud i Web Audio, fyra körkameror med levande G-krafts-HUD, grimmor i 3D, utökade fordons- och gårdsdetaljer samt det tionde uppdraget *Höga maskinpallar*.
+
+**Fordonståg och koppling** (`src/regulations/se-data.ts`, `src/regulations/combination.ts`, `src/ui/components/PhysicsPanels.tsx`, `src/ui/App.tsx`)
+
+* **Trafikförordningen 4 kap. 13 § (första och andra stycket).** Alla fyra rader i 4 kap. 13 § första stycket
+  (`COUPLED_AXLE_MIN_SPACING`) samt bilaga 1:s särskilda släpvagnstabell (`bk1TrailerTableLimit`) är inlagda och
+  automatiskt verifierade mot den sparade författningstexten.
+* **Delkombinationer och kopplingskrafter (UNECE R55).** `evaluateCombination` kontrollerar juridisk tågvikt,
+  släpvagnsvikt, kopplingsavstånd (med automatisk prövning av varje möjlig sammanhängande axelkombination enligt
+  4 kap. 13 § andra stycket när första stycket underskrids), teknisk tågvikt/släpvagnsvikt samt erforderligt D- eller
+  Dc-värde (`g·T·R/(T + R)`) och valfri vertikal stödlast S. Saknas en teknisk uppgift i fordonsprofilen (t.ex.
+  D-värde på EAO533) blir resultatet "kan inte fastställas".
+* **Fordonståg-panel i fritt läge (Regler-fliken).** Avstängd som standard; alla släpvagnsuppgifter anges av användaren
+  (inga påhittade släpdata lagras för något fordon).
+
+**Fysik och fordonsdynamik** (`src/physics/road.ts`, `src/physics/drive.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Termisk bromsbelastning i lång nedförsbacke.** `downhillBrakePower` beräknar kontinuerligt bromseffektbehov i given
+  lutning och fart (konservativt samt med luftmotstånd), drivgreppbegränsad hjälpbromstäckning (VEB+), återstående
+  värmeeffekt på färdbromsarna (`serviceBrake_kW`) och total värmeenergi (`serviceEnergy_MJ`) över en angiven
+  backlängd (visas i Dynamikfliken för 6 km nedförsbacke).
+* **Dynamiskt framaxelgrepp och utökad telemetri i provkörningen.** `stepDrive` tar nu även `frontLoad_kg` och
+  `frontLoadPerAx`: kraftig acceleration som avlastar framaxeln minskar sidogreppet proportionellt (understyrning), och
+  varje steg redovisar `gripUsage` (friktionscirkelandel), `retarderActive`, `slipRad` (illustrativ sladdvinkel),
+  `dynFront_kg` och `dynDrive_kg`.
+
+**Realtidsljud i provkörningen** (`src/ui/sound.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Syntetiserat körljud (Web Audio).** Kontinuerligt motorljud med 12-stegs växelkurva, dovt VEB+-motorbromsljud när
+  hjälpbromsen arbetar, underlagsberoende sladd-/hjulspinnsljud (asfaltskrik respektive snö-/issvisch), svenskt
+  backpip och pneumatiskt tryckluftspys vid stopp. Följer ljudavstängningen och städar upp ljudnoder vid avslut.
+
+**3D-grafik, kameror och HUD** (`src/ui/three/textures.ts`, `src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`, `src/ui/styles/app.css`)
+
+* **Fyra körkameror i provkörningen (`C` eller HUD-knapp):** Följekamera (fartberoende synfält 40–47°), Hyttvy
+  (monterad på hytten så fjädring och krängning känns), Hjulvy (visar framhjulens och styrande stödaxelns vinkel samt
+  vattenstänk) och Ovanifrån.
+* **Levande G-kraftscirkel och stoppsträckemätning.** Provkörningens HUD visar en SVG-friktionscirkel med väglagets
+  gräns `μ·g`, tippgränsring och aktuell punkt `(a_y, a_x)`, `VEB+`-indikator, greppandel, live-laster på A1 och
+  drivaxeln samt uppmätt stoppsträcka vid inbromsning från ≥ 15 km/h till stillastående.
+* **Grimmor framåt i 3D.** När grimma framåt är vald i lastsäkringsplanen ritas orange grimband (`#f08826`) i 3D runt
+  radens framsida ner till golvkanten.
+* **Fordons- och gårdsdetaljer.** Svenska EU-registreringsskyltar (fram och bak ur profilens registreringsnummer),
+  ECE 104-konturmarkering (vit längs sidorna, röd bak), takmarkeringsljus, bakre dragkoppling på fordon med
+  kopplingsdata, upplysta fönster på bakgrundsbyggnaderna på kväll/natt, bromssträckemarkeringar i asfalten (0–60 m),
+  reflexer på konerna och tallar kring gårdsplanen.
+
+**Tionde uppdraget** (`src/game/missions.ts`, `src/ui/components/GameMenus.tsx`)
+
+* **Uppdrag 10 – *Höga maskinpallar* (Svår).** 6 höga maskinpallar à 600 kg (höjd 1,9 m, tyngdpunkt 0,95 m) på
+  friktionsmatta (`μ = 0,6`), EN 12642 kod L. Friktionsmattan stoppar glidning bakåt och i sidled, men hindrar inte
+  tippning i sidled (`0,6·0,95 = 0,57 m > 0,40 m`): spelaren måste förstänga mot både framstam och sidoväggar för att
+  klara uppdraget utan spännband.
+
+**Tester:** 813 (+12, 25 testfiler), handräknade och kontrollerade mot sparad författningstext (alla 4 rader i TrF
+4 kap. 13 § 1 st; UNECE R55 D/Dc, 4 kap. 13 § 1–2 st och bilaga 1 släpvagnstabell samt saknat D-värde på EAO533;
+termisk bromsbelastning kW och MJ; framaxelunderstyrning och telemetri i `stepDrive`; uppdrag 10 löst med 0 band och
+underkänt med 6 tippande pallar mitt på flaket).
+
 ## 0.24.0 – 2026-11-29
 
 Fördjupad fysik för formsluten lastsäkring (EU-riktlinjerna avsnitt 6.3), drivaxelns grepp vid motorbroms i nedförsbacke, jämviktsfart i uppförsbacke med luftmotstånd samt riktningsberoende kurv- och godsgänser i provkörningen.

@@ -96,7 +96,7 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
   visas "kan inte fastställas".
 * **Spärrbalk** bakom sista raden (fritt läge): förstänger bakåt. Kapaciteten anges enligt balkens märkning, annars
   "kan inte fastställas". Balkarna syns i 3D.
-* **Grimma framåt** (EN 12195-1 ekv. 35) kan ersätta överfallssurrning framåt.
+* **Grimma framåt** (EN 12195-1 ekv. 35) kan ersätta överfallssurrning framåt och ritas som orange grimband i 3D (v0.25).
 * **Bandplan:** antal överfallssurrningar per rad enligt EN 12195-1 ekv. 10 och 16. Bocka i *Banden är monterade
   enligt planen* så syns blå spännband i 3D och pallarna märks "surrad".
 * **L** visar säkringen i 3D:
@@ -124,13 +124,25 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * Packad snö ger snötäckt gård och snöfall.
 * Is är blank.
 
-### Provkörning och tid på dygnet (v0.19)
+### Provkörning, kameror, G-krafts-HUD och ljud (v0.19–v0.25)
 
 * **P** startar en provkörning på gården.
-  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms, A/D styr, R backväxel och Esc avslutar.
-  * Fysiken räknas i realtid: grepp, sladd, tippgräns och osäkrat gods. Se [FYSIK.md](FYSIK.md#provkörning-srcphysicsdrivets-v019).
-  * Kurvcirkeln med R 16 m ligger bortom vågen.
-* **N** byter mellan dag, kväll och natt. På natten lyser gatlyktor, kajbelysningen och bilens strålkastare.
+  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, R backväxel, **C** byt körkamera och
+    Esc avslutar.
+  * **Fyra körkameror (v0.25):** Följekamera (fartberoende synfält 40–47°), Hyttvy (följer hyttens fjädring och
+    krängning), Hjulvy (visar framhjulens och styrande stödaxelns utslag samt stänk) och Ovanifrån.
+  * **Levande G-kraftscirkel och stoppsträcka (v0.25):** HUD:en visar en SVG-friktionscirkel med väglagets gräns
+    `μ·g`, tippgränsring och aktuell acceleration `(a_y, a_x)`, `VEB+`-indikator, utnyttjad greppandel, dynamiska
+    axellaster på A1 och drivaxeln samt uppmätt stoppsträcka vid full inbromsning (≥ 15 km/h → 0).
+  * **Realtidsljud (v0.25):** syntetiserat motorljud med 12-stegs växelkurva, VEB+-motorbroms, ytberoende
+    sladd-/hjulspinnsljud, backpip och tryckluftspys vid stopp.
+  * Fysiken räknas i realtid: grepp, framaxelunderstyrning, sladd, tippgräns och osäkrat gods. Se
+    [FYSIK.md](FYSIK.md#provkörning-srcphysicsdrivets-v019).
+  * Kurvcirkeln med R 16 m ligger bortom vågen och bromssträckemarkeringar (0–60 m) sitter i asfalten (v0.25).
+* **N** byter mellan dag, kväll och natt. På kväll/natt lyser gatlyktor, kajbelysningen, upplysta byggnadsfönster och
+  bilens strålkastare med halvtransparenta ljuskäglor (v0.23–v0.25). Bilen har även klarlack på hytt, skåp och rutor,
+  svenska registreringsskyltar ur profilen, ECE 104-reflexband, takmarkeringsljus och bakre dragkoppling när profilen
+  har kopplingsdata.
 
 ### Grafiknivå
 
@@ -170,6 +182,7 @@ optimerarens kandidater.
 | 7 | Vinterbacken | Svår | 6 × 700 kg, packad snö (spelpremiss) | Allt lastat, ingen överlast, kan starta i 14 % uppförsbacke |
 | 8 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar), blandat på kajen | Allt lastat, ingen överlast (bara ordningen avgör) |
 | 9 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
+| 10 | Höga maskinpallar | Svår | 6 × 600 kg (höjd 1,9 m, tyngdpunkt 0,95 m); förutsättningar: friktionsmatta μ 0,6, EN 12642 kod L, STF 500 daN | Allt lastat, ingen överlast, säkrat utan spännband (förstängning mot framstam och sidoväggar mot tipprisk i sidled) |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

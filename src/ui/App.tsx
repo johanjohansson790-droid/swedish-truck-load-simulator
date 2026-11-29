@@ -37,7 +37,7 @@ import type { DriveCarParams } from '../physics/drive';
 import { DRIVE_DEFAULTS } from '../physics/longitudinal';
 import { GpuNotice } from './components/GpuNotice';
 import { gpuInfo, isDesktopApp } from './three/gpu';
-import { DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
+import { CombinationPanel, DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
 import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
 import { lashedIds, lashingPlan } from '../physics/lashing';
 import {
@@ -48,6 +48,7 @@ import {
   cargoLateralLimit,
   curveLimit,
   downhillAuxBrakeHold,
+  downhillBrakePower,
   ROAD,
   stoppingDistance,
   tractionComparison,
@@ -61,7 +62,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.24.0';
+const VERSION = '0.25.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -369,10 +370,29 @@ export function App() {
   const vehicleDyn = useMemo(() => {
     if (!dynOpen) return null;
     const dyn = vehicle.dynamics ?? null;
+    const gross = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 }).gross.nominal;
     const curve = dyn?.engineBrakeCurve ?? null;
     const point = curve && dynAdj.rpm !== null ? curve.find((p) => p.rpm === dynAdj.rpm) : null;
     const retard = point ? point.kW : (vehicle.powertrain?.engineBrake_kW ?? null);
     const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
+    const hold = [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: downhillAuxBrakeHold(vehicle, deferredItems, heavyOpts, retard, slopePct, roadMu) }));
+    const frontArea =
+      vehicle.dimensions?.width_mm && vehicle.dimensions?.height_mm
+        ? (vehicle.dimensions.width_mm / 1000) * (vehicle.dimensions.height_mm / 1000)
+        : null;
+    const thermal = [
+      [6, 60],
+      [8, 70],
+      [10, 60],
+    ].map(([slopePct, speed_kmh]) => {
+      const h = hold.find((x) => x.slopePct === slopePct)?.r ?? null;
+      return {
+        slopePct: slopePct!,
+        speed_kmh: speed_kmh!,
+        distance_km: 6,
+        r: downhillBrakePower(gross, slopePct!, speed_kmh!, { retard_kW: retard, driveGrip_N: h?.driveGrip_N ?? null, frontArea_m2: frontArea, distance_km: 6 }),
+      };
+    });
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
@@ -380,7 +400,8 @@ export function App() {
       curve,
       rpm: point ? point.rpm : (curve?.find((p) => p.kW === retard)?.rpm ?? null),
       rollEst,
-      hold: [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: downhillAuxBrakeHold(vehicle, deferredItems, heavyOpts, retard, slopePct, roadMu) })),
+      hold,
+      thermal,
       uphill: [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: uphillBalanceSpeed(vehicle, deferredItems, heavyOpts, slopePct, roadMu) })),
       rollRigid: rigid,
       rollWith: rolloverWithRoll(rigid, rollover.cogHeight, dyn?.rollRate_degPerG ?? null, dyn?.rollAxisHeight_mm != null ? dyn.rollAxisHeight_mm / 1000 : null),
@@ -457,6 +478,8 @@ export function App() {
         power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW,
         driveLoad_kg: driveLoad,
         driveLoadPerAx,
+        frontLoad_kg: loadOf(a, a1id),
+        frontLoadPerAx: kF,
         wheelbase,
         mu: roadMu,
         // Frontarea ur registrets bredd × höjd (annars antagen 2,55 × 4,0 m)
@@ -1137,6 +1160,7 @@ export function App() {
                   <div className="panel">
                     <h2>Alla kontroller och källor</h2>
                     {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
+                    {!inMission && <CombinationPanel vehicle={vehicle} analysis={analysis} roadClass={scenario.roadClass} lifted={scenario.liftedAxles} />}
                   </div>
                 )}
                 <div className="small muted disclaimer">Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter.</div>

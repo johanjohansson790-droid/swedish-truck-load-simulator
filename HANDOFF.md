@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.24.0, 2026-11-29)
+# Överlämning – Lastsimulator (v0.25.0, 2026-11-29)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -21,7 +21,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts` |
-| Tester | Vitest: `npm test`, 801 tester, alla gröna i v0.24.0 |
+| Tester | Vitest: `npm test`, 813 tester, alla gröna i v0.25.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
 
@@ -113,8 +113,9 @@ Alla är märkta i koden:
    målmaskinen.
 2. **Lastberoende tippgräns.** Ägaren behöver då ta fram krängvinkel per g, krängaxelns höjd och lastfallet från den
    externa beräkningen. Fälten och formeln (`rolloverWithRoll`) finns redan.
-3. **Släpvagn och fordonståg.** Tågvikten 65 t är registrerad. Det kräver kombinationskontroller, 4 kap. 13 §, som
-   inte är implementerade.
+3. **Släpvagn i 3D och verifierade släpprofiler.** Regelkontrollen för fordonståg enligt 4 kap. 13 § (1–2 st inkl.
+   bilaga 1 släpvagnstabell) och UNECE R55 D/Dc finns från v0.25 för användarangivna släpdata
+   (`src/regulations/combination.ts`). Verifierade släpprofiler och 3D-släp i provkörningen återstår.
 4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
 5. **Fler fordon** med verifierade profiler.
 

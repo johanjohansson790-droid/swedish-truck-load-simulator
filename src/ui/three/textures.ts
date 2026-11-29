@@ -322,3 +322,46 @@ export function wetRoughnessTexture(): THREE.CanvasTexture {
   }
   return tex(c, [14, 14], false);
 }
+
+/** Svensk registreringsskylt med blå EU-remsa (S) och fordonets verkliga registreringsnummer. */
+export function plateTexture(registration: string): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 64);
+  g.fillStyle = '#f5f6f7';
+  g.fillRect(0, 0, 256, 64);
+  g.strokeStyle = '#14171a';
+  g.lineWidth = 4;
+  g.strokeRect(2, 2, 252, 60);
+  // Blå EU-remsa
+  g.fillStyle = '#003399';
+  g.fillRect(4, 4, 30, 56);
+  // Gul stjärnkrans (förenklad cirkel av punkter)
+  g.fillStyle = '#ffcc00';
+  for (let k = 0; k < 12; k++) {
+    const a = (k / 12) * Math.PI * 2;
+    g.beginPath();
+    g.arc(19 + Math.cos(a) * 8, 22 + Math.sin(a) * 8, 1.3, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.fillStyle = '#ffffff';
+  g.font = `800 20px system-ui, 'Segoe UI', sans-serif`;
+  g.textAlign = 'center';
+  g.fillText('S', 19, 54);
+  const clean = registration.trim().toUpperCase();
+  const formatted = /^[A-ZÅÄÖ]{3}\d{2}[A-Z0-9]$/.test(clean) ? `${clean.slice(0, 3)} ${clean.slice(3)}` : clean || 'SE';
+  g.fillStyle = '#111417';
+  g.font = `800 40px ui-monospace, 'Cascadia Mono', 'Segoe UI', sans-serif`;
+  g.fillText(formatted, 144, 46, 206);
+  return tex(c);
+}
+
+/** Avståndsmarkering på asfalten (för bromsprov längs gården). */
+export function distanceMarkTexture(label: string): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 128);
+  g.clearRect(0, 0, 256, 128);
+  g.fillStyle = 'rgba(240,244,248,0.88)';
+  g.fillRect(16, 16, 224, 12);
+  g.font = `800 58px ui-monospace, 'Cascadia Mono', Consolas, sans-serif`;
+  g.textAlign = 'center';
+  g.fillText(label, 128, 98, 232);
+  return tex(c);
+}

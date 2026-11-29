@@ -58,3 +58,19 @@ describe('Bilaga 1 – särskild tabell för släpvagn/dolly med påhängsvagn (
     expect(r).toEqual(BK1_TRAILER_TABLE.map((b) => [b.from, b.to, b.ton]));
   });
 });
+
+describe('4 kap. 13 § – minsta avstånd mellan kopplade fordon mot författningstext', () => {
+  it('alla 4 rader och bärighetsklasser stämmer med den sparade texten', async () => {
+    const { COUPLED_AXLE_MIN_SPACING } = await import('../src/regulations/se-data');
+    const start = text.indexOf('\n13 §');
+    const flat = text.slice(start, text.indexOf('\n14 §', start)).replace(/\s+/g, ' ');
+    expect(flat).toContain('1. Båda axlarna är enkelaxlar 3 meter 3 meter 3 meter 3 meter');
+    expect(flat).toContain('2. Den ena axeln är en enkelaxel och den andra ingår i en boggi eller trippelaxel 3 meter 4 meter 4 meter 3 meter');
+    expect(flat).toContain('3. Axlarna ingår i var sin boggi 4 meter 4 meter 4 meter 4 meter');
+    expect(flat).toContain('4. Den ena axeln ingår i en boggi och den andra i en trippelaxel eller båda i en trippelaxel 5 meter - - 4 meter');
+    expect(COUPLED_AXLE_MIN_SPACING['single-single'].min_m).toEqual({ BK1: 3, BK2: 3, BK3: 3, BK4: 3 });
+    expect(COUPLED_AXLE_MIN_SPACING['single-group'].min_m).toEqual({ BK1: 3, BK2: 4, BK3: 4, BK4: 3 });
+    expect(COUPLED_AXLE_MIN_SPACING['bogie-bogie'].min_m).toEqual({ BK1: 4, BK2: 4, BK3: 4, BK4: 4 });
+    expect(COUPLED_AXLE_MIN_SPACING['triple-group'].min_m).toEqual({ BK1: 5, BK2: null, BK3: null, BK4: 4 });
+  });
+});
