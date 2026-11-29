@@ -8,7 +8,7 @@ import type { CargoItem } from './cargo/types';
 import { solveAxleLoads, PhysicsInputError } from './physics/solver';
 import type { PhysicsIssue, PointLoad, QuasiStaticCase, SolveResult } from './physics/types';
 import { monteCarlo, sym } from './physics/uncertainty';
-import { nToKg } from './physics/units';
+import { kgToN, nToKg } from './physics/units';
 import { evaluate, type Evaluation, type Range } from './regulations/evaluate';
 import { profileToRigidUnit, type ProfileOverrides } from './vehicles/adapter';
 import type { AxleGroupProfile, ShareModelProfile, VehicleProfile } from './vehicles/types';
@@ -60,6 +60,8 @@ export interface AnalyzeOptions {
   overrides?: ProfileOverrides;
   /** Beräkna band från boggiandelens osäkerhet (standard true). Optimeraren stänger av det för fart. */
   shareBands?: boolean;
+  /** Ytterligare punktlaster i fordonskoordinater (t.ex. vertikal stödlast S på dragkopplingen) */
+  extraLoads?: PointLoad[];
 }
 
 /** Förskjut andelen för gruppens första axel med `delta` (fast eller tabellmodell). null om ej tillämpligt. */
@@ -162,7 +164,7 @@ export function grossHalfWidth(v: VehicleProfile, loads: PointLoad[]): number {
 
 export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions): Analysis {
   const placement = checkPlacement(items, cargoSpaceOf(v));
-  const loads = itemsToLoads(v, items);
+  const loads = o.extraLoads?.length ? [...itemsToLoads(v, items), ...o.extraLoads] : itemsToLoads(v, items);
   const res = solveSafe(v, loads, o);
   const empty: Analysis = {
     ok: false,
@@ -287,4 +289,52 @@ export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions
     mcInvalidFraction,
     overRisk,
   };
+}
+
+export interface CouplingTransferResult {
+  /** Analys utan stödlast */
+  base: Analysis;
+  /** Analys med vertikal stödlast S på dragkopplingen */
+  coupled: Analysis;
+  /** Kopplingspunktens längsläge bakom A1 [m] */
+  couplingX_m: number;
+  /** Förändring per axel [kg] (negativ på framaxeln vid koppling bakom boggin, summa = +S) */
+  deltaAxles_kg: Record<string, number>;
+  /** Styraxelandel av bruttovikten med stödlast S (varnas under 20 %) */
+  steerShare: number;
+}
+
+/**
+ * Vertikal stödlast S [kg] på dragkopplingen (t.ex. släpkärra): löser om dragbilens axeltryck och regelutvärdering
+ * med punktlasten S vid kopplingens längsläge `couplingPos_m` (eller `v.coupling.position_mm` om angivet i profilen).
+ * Returnerar null ("kan inte fastställas") om kopplingspunktens läge saknas.
+ */
+export function analyzeWithCouplingLoad(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: Pick<AnalyzeOptions, 'roadClass' | 'lifted'>,
+  verticalLoad_kg: number,
+  couplingPos_m?: number | null,
+): CouplingTransferResult | null {
+  const pos_m = couplingPos_m ?? (v.coupling?.position_mm != null ? v.coupling.position_mm / 1000 : null);
+  if (pos_m === null || !Number.isFinite(pos_m) || pos_m <= 0) return null;
+  const sKg = Math.max(0, verticalLoad_kg);
+  const base = analyze(v, items, { ...o, samples: 0 });
+  const coupled =
+    sKg > 0
+      ? analyze(v, items, {
+          ...o,
+          samples: 0,
+          extraLoads: [{ id: '__coupling_S', forceN: kgToN(sKg), x: pos_m, y: 0, z: 0.8 }],
+        })
+      : base;
+  const deltaAxles_kg: Record<string, number> = {};
+  for (const a of coupled.axles) {
+    const b = base.axles.find((x) => x.id === a.id)?.load ?? 0;
+    deltaAxles_kg[a.id] = a.load - b;
+  }
+  const frontIds = new Set(v.groups[0].axleIds);
+  const steerLoad = coupled.axles.filter((a) => !a.lifted && frontIds.has(a.id)).reduce((s, a) => s + a.load, 0);
+  const steerShare = coupled.gross.nominal > 0 ? steerLoad / coupled.gross.nominal : 0;
+  return { base, coupled, couplingX_m: pos_m, deltaAxles_kg, steerShare };
 }

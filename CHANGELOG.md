@@ -1,5 +1,56 @@
 # Versionshistorik
 
+## 0.26.0 – 2026-11-29
+
+Fördjupad fysik över hela simulatorn: kinematisk Ackermann-styrgeometri, boggiskrubb, svepbredd och EU-vändcirkel (12,50 / 5,30 m), tvågruppers friktionscirkel med understyrning respektive bakvagnssladd (överstyrning) i provkörningen, UNECE R55 V-värde och stödlastens hävstångsverkan på dragbilen, mekanisk energibudget på hjulen och vägslitagefaktor samt samverkan mellan överfallssurrning och grimma, dubbel tippkontroll och tvålagers formsluten stapling ur EU-riktlinjerna.
+
+**Styrgeometri, svepbredd och boggiskrubb** (`src/physics/turning.ts`, `src/ui/components/PhysicsPanels.tsx`, `src/ui/three/Scene3D.tsx`)
+
+* **Exakt Ackermann-geometri och medstyrande axlar.** `ackermannAngles` beräknar styrvinklar för inre och yttre
+  framhjul ur spårvidd och kinematiskt axelavstånd (`cot δ_yttre − cot δ_inre = T_1 / L`), och `rearSteerAngle`
+  beräknar medstyrningsvinkeln på styrda stöd-/pusher-axlar så att alla styrda hjul delar momentant rotationscentrum.
+  Båda visas direkt på 3D-hjulen i provkörningen.
+* **Boggiskrubb vid tvär manövrering.** `turningScrub` placerar vridcentrumet på medianen av de ostyrda bakaxlarnas
+  normalkrafter (minimerar Coulomb-skrubben `μ·g·Σ N_i·|x_i − x_piv|`) och redovisar hur stor andel av styraxelns
+  sidogrepp som åtgår för att vrida bakboggin (oberoende av `μ`; 0 på CMO123 tack vare medstyrande A3). Är en bakaxels
+  styrbarhet okänd returneras "kan inte fastställas".
+* **Svepbredd, bakutsväng och EU-vändcirkel (EU 1230/2012).** `sweptPathAtRadius` och `euTurningCircle` beräknar yttre
+  och inre radie, korridorbredd och bakre karosshörns utsväng (`tailSwing_m`) ur registrets längd, bredd, axelavstånd
+  och bakre överhäng samt prövar EU-kravet 12,50 / 5,30 m (CMO123 klarar med inre radie 8,36 m och bakutsväng 67 cm).
+
+**Provkörning: tvågruppers friktionscirkel & över-/understyrning** (`src/physics/drive.ts`, `src/ui/App.tsx`, `src/ui/three/Scene3D.tsx`)
+
+* **Separat sidogrepp fram och bak.** `stepDrive` beräknar kvarvarande sidokraftskapacitet på framaxeln respektive
+  bakgruppen (drivaxel + icke-driven stödaxel) ur varje axels dynamiska normalkraft och pålagda längskraft
+  (`F_y,max = √((μ·N_dyn·g)² − F_x²)`).
+* **Understyrning vs. bakvagnssladd (överstyrning).** Kraftig gas som avlastar framaxeln ger `skidMode = 'understeer'`,
+  medan t.ex. VEB+-motorbroms i kurva på is med upplyft stödaxel A3 mättar drivaxeln och ger `skidMode = 'oversteer'`
+  (bakvagnen kastar ut i 3D och HUD:en varnar specifikt för bakvagnssladd respektive understyrning; med A3 nere
+  stabiliserar den obromsade stödaxeln bakvagnen).
+
+**Fordonståg: UNECE R55 V-värde & stödlaststatik** (`src/regulations/combination.ts`, `src/analysis.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Dynamiskt V-värde för släpkärra (UNECE R55 bilaga 7 § 2.11.4).** `requiredVValue_kN` och `evaluateCombination`
+  kontrollerar `V = a · max(1, X²/L²) · C` mot dragkopplingens V-värde (`75 kN` verifierat på CMO123), med `a = 1,8 m/s²`
+  vid luftfjädring, `2,4 m/s²` utan och **tre-värd logik** ("kan inte fastställas") om fjädringstypen är okänd och kravet
+  hamnar däremellan.
+* **Stödlastens hävstångsverkan på dragbilen.** `analyzeWithCouplingLoad` löser om dragbilens axeltryck och
+  regelutvärdering med punktlasten `S` på dragkopplingen (avlastar framaxeln A1 och ökar bakboggin med mer än `+S`).
+  Saknas kopplingspunktens läge returneras "kan inte fastställas".
+
+**Transportenergi, vägslitage & lastsäkring ur primärkällorna** (`src/physics/road.ts`, `src/physics/lashing.ts`, `src/physics/securing.ts`)
+
+* **Mekanisk energibudget på hjulen och vägslitagefaktor.** `cruiseEnergyBudget` beräknar rull-, luft- och
+  lutningsmotstånd, hjul-/motoreffekt samt mekaniskt arbete i MJ och kWh per mil vid 80 km/h (null om yttermått saknas).
+  `roadWearEsal` beräknar relativt vägslitage enligt AASHO:s fjärdepotensregel `Σ (N_i / 10 t)⁴`.
+* **EU-riktlinjerna 6.2.4, 6.2.6 och 6.3 samt betongfriktion i TSFS 2017:25 bilaga 1.** `combinedForwardSliding` och
+  `lashingPlan` låter befintliga överfallssurrningar och grimmor samverka framåt (`2,0 + 8,2 = 10,2 t`),
+  `topOverTippingDual` prövar både `c_y = 0,5` med STF och `c_y = 0,6` med `0,5·LC` (`8,9` resp. `8,1 t`),
+  `stackedFormFitCapacity` prövar både övre lagret och hela tvåpallsstapeln mot väggarna, och betongfriktion (`0,7` /
+  `0,55`) är tillagd i `FRICTION_TABLE`.
+
+**Tester:** 824 (+11, 26 testfiler), handräknade och källkontrollerade.
+
 ## 0.25.0 – 2026-11-29
 
 Kombinationskontroll för fordonståg enligt Trafikförordningen 4 kap. 13 § och UNECE R55 (D/Dc), termisk bromsbelastning i långa nedförsbackar, dynamiskt framaxelgrepp och telemetri i provkörningen, realtidsljud i Web Audio, fyra körkameror med levande G-krafts-HUD, grimmor i 3D, utökade fordons- och gårdsdetaljer samt det tionde uppdraget *Höga maskinpallar*.

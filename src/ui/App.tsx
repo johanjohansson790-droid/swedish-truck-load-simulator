@@ -46,15 +46,18 @@ import {
   cargoDirectionLimit,
   cargoForwardLimit,
   cargoLateralLimit,
+  cruiseEnergyBudget,
   curveLimit,
   downhillAuxBrakeHold,
   downhillBrakePower,
   ROAD,
+  roadWearEsal,
   stoppingDistance,
   tractionComparison,
   uphillBalanceSpeed,
   type RoadSurface,
 } from '../physics/road';
+import { euTurningCircle, turningScrub } from '../physics/turning';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
@@ -62,7 +65,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.25.0';
+const VERSION = '0.26.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -325,8 +328,14 @@ export function App() {
     [deferredItems, space, mu, effSec.body, payload, barOpt],
   );
   const lashing = useMemo(
-    () => lashingPlan(deferredItems, space, securing, { stf_daN: effSec.stf, deformable: effSec.deformable, loop: effSec.loop ? { lc_daN: effSec.loopLc } : null }),
-    [deferredItems, space, securing, effSec.stf, effSec.deformable, effSec.loop, effSec.loopLc],
+    () =>
+      lashingPlan(deferredItems, space, securing, {
+        stf_daN: effSec.stf,
+        lc_daN: effSec.topLc ?? null,
+        deformable: effSec.deformable,
+        loop: effSec.loop ? { lc_daN: effSec.loopLc } : null,
+      }),
+    [deferredItems, space, securing, effSec.stf, effSec.topLc, effSec.deformable, effSec.loop, effSec.loopLc],
   );
   const lashed = useMemo(() => (effSec.lashOn ? lashedIds(lashing) : new Set<string>()), [effSec.lashOn, lashing]);
   const roadMu = ROAD[road].mu;
@@ -370,7 +379,9 @@ export function App() {
   const vehicleDyn = useMemo(() => {
     if (!dynOpen) return null;
     const dyn = vehicle.dynamics ?? null;
-    const gross = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 }).gross.nominal;
+    const baseAn = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 });
+    const gross = baseAn.gross.nominal;
+    const axleMap = Object.fromEntries(baseAn.axles.map((a) => [a.id, a.load]));
     const curve = dyn?.engineBrakeCurve ?? null;
     const point = curve && dynAdj.rpm !== null ? curve.find((p) => p.rpm === dynAdj.rpm) : null;
     const retard = point ? point.kW : (vehicle.powertrain?.engineBrake_kW ?? null);
@@ -393,6 +404,8 @@ export function App() {
         r: downhillBrakePower(gross, slopePct!, speed_kmh!, { retard_kW: retard, driveGrip_N: h?.driveGrip_N ?? null, frontArea_m2: frontArea, distance_km: 6 }),
       };
     });
+    const tag = vehicle.axles.find((x) => x.liftable && !x.driven && !heavyOpts.lifted.includes(x.id));
+    const liftedAn = tag ? analyze(vehicle, deferredItems, { ...heavyOpts, lifted: [...heavyOpts.lifted, tag.id], samples: 0 }) : null;
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
@@ -407,6 +420,11 @@ export function App() {
       rollWith: rolloverWithRoll(rigid, rollover.cogHeight, dyn?.rollRate_degPerG ?? null, dyn?.rollAxisHeight_mm != null ? dyn.rollAxisHeight_mm / 1000 : null),
       brake: brakeLimit(vehicle, deferredItems, heavyOpts, roadMu, dyn?.brakeShares ?? null),
       roadMu,
+      turning: euTurningCircle(vehicle, axleMap, heavyOpts.lifted),
+      scrub: turningScrub(vehicle, axleMap, heavyOpts.lifted, roadMu),
+      energy: cruiseEnergyBudget(vehicle, gross, 80, 0),
+      wear: roadWearEsal(baseAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))),
+      wearLifted: liftedAn?.ok ? roadWearEsal(liftedAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))) : null,
     };
   }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {
@@ -458,6 +476,11 @@ export function App() {
     const loadOf = (an: typeof a, id: string) => an.axles.find((x) => x.id === id)?.load ?? 0;
     const a1id = vehicle.axles[0]!.id;
     const rearOf = (an: typeof a) => vehicle.axles.slice(1).reduce((sum, x) => sum + loadOf(an, x.id), 0);
+    const nonDrivenRearIds = vehicle.axles.slice(1).filter((x) => !x.driven).map((x) => x.id);
+    const nonDrivenRearOf = (an: typeof a) =>
+      an.axles.filter((x) => nonDrivenRearIds.includes(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
+    const rearNonDrivenLoad = nonDrivenRearOf(a);
+    const rearNonDrivenLoadPerAx = acc.ok ? nonDrivenRearOf(acc) - rearNonDrivenLoad : 0;
     const kF = loadOf(acc, a1id) - loadOf(a, a1id);
     const kR = rearOf(acc) - rearOf(a);
     const limF = vehicle.axles[0]!.technicalMax_kg ?? 10000;
@@ -480,6 +503,8 @@ export function App() {
         driveLoadPerAx,
         frontLoad_kg: loadOf(a, a1id),
         frontLoadPerAx: kF,
+        rearNonDrivenLoad_kg: rearNonDrivenLoad,
+        rearNonDrivenLoadPerAx,
         wheelbase,
         mu: roadMu,
         // Frontarea ur registrets bredd × höjd (annars antagen 2,55 × 4,0 m)
@@ -1160,7 +1185,7 @@ export function App() {
                   <div className="panel">
                     <h2>Alla kontroller och källor</h2>
                     {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
-                    {!inMission && <CombinationPanel vehicle={vehicle} analysis={analysis} roadClass={scenario.roadClass} lifted={scenario.liftedAxles} />}
+                    {!inMission && <CombinationPanel vehicle={vehicle} analysis={analysis} items={scenario.items} roadClass={scenario.roadClass} lifted={scenario.liftedAxles} />}
                   </div>
                 )}
                 <div className="small muted disclaimer">Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter.</div>

@@ -264,9 +264,15 @@ Reglerna och källorna beskrivs i [REGLER.md](REGLER.md#lastsäkring-tsfs-201725
   antalet.
 * **Tippning i sidled:** räknas per kolli med ekv. 16. Här är h/w = d/b, det vill säga tyngdpunktens höjd delad med
   kortaste hävarmen till tippkanten. För en tyngdpunkt i mitten är det samma sak som h/w.
-* **Formsluten last utan surrning (v0.24):** `formFitCapacity` räknar enligt EU-riktlinjerna avsnitt 6.3 ut högsta
+* **Formsluten last utan surrning (v0.24–v0.26):** `formFitCapacity` räknar enligt EU-riktlinjerna avsnitt 6.3 ut högsta
   tillåtna totalvikt `m_t = F_B / ((c − μ)·g)` i varje riktning och högsta pallvikt `m_p = m_t / (N·k)` vid jämn
-  fördelning mot EN 12642-väggar. Är karossklassen eller nyttolasten okänd returneras null ("kan inte fastställas").
+  fördelning mot EN 12642-väggar. `stackedFormFitCapacity` (v0.26) prövar tvålagers pallstaplar i två steg enligt
+  avsnitt 6.3 sista stycket: dels det övre lagret separat mot mellanfriktionen och väggens övre del, dels hela
+  tvåpallsstapeln mot golvfriktionen. Är karossklassen eller nyttolasten okänd returneras null ("kan inte fastställas").
+* **Samverkan mellan överfallssurrning och grimma samt dubbel tippkontroll (v0.26):** `combinedForwardSliding` och
+  `lashingPlan` låter befintliga överfallssurrningar bidra med sin framåtfriktion (ekv. 10) så att grimman (ekv. 35)
+  endast dimensioneras för återstående massa framåt enligt avsnitt 6.2.4 (`2,0 + 8,2 = 10,2 t`). När bandets LC anges
+  prövar `topOverTippingDual` både `c_y = 0,5` med `F_T = STF` och `c_y = 0,6` med `F_T = 0,5·LC` enligt avsnitt 6.2.6.
 * **Provbromsning och provsväng** (`slideForward`, `slideSideways`) är illustrationer. Kollin som kräver säkring eller
   har tipprisk och inte är surrade glider tills de tar emot ett annat kolli eller väggen.
 
@@ -305,9 +311,12 @@ fastställas".
   en given lutning och fart (både konservativt och med luftmotstånd), hur mycket hjälpbromsen täcker inom drivaxelns
   grepp, återstående värmeeffekt på färdbromsarna (`serviceBrake_kW`) samt den totala värmeenergin
   `serviceEnergy_MJ = serviceBrake_kW · L / v` över backlängden L.
-* **Jämviktsfart i uppförsbacke (v0.24):** `uphillBalanceSpeed` löser min(η·P/v, μ_väg·N_driv(θ)·g) =
-  m·g·(sin θ + C_rr·cos θ) + ½·ρ·C_d·A·v² upp till fartspärren 90 km/h, där P och frontarean A = bredd × höjd tas ur
-  fordonsprofilen (saknas någon uppgift blir resultatet null).
+* **Jämviktsfart i uppförsbacke och transportenergi (v0.24–v0.26):** `uphillBalanceSpeed` löser min(η·P/v,
+  μ_väg·N_driv(θ)·g) = m·g·(sin θ + C_rr·cos θ) + ½·ρ·C_d·A·v² upp till fartspärren 90 km/h, där P och frontarean
+  A = bredd × höjd tas ur fordonsprofilen (saknas någon uppgift blir resultatet null). `cruiseEnergyBudget` (v0.26)
+  redovisar rull-, luft- och lutningsmotstånd [N], effekt på hjul/motor [kW] samt mekaniskt arbete per mil [MJ och kWh]
+  utan motorspecifika bränsleantaganden, och `roadWearEsal` beräknar relativt vägslitage enligt AASHO:s
+  fjärdepotensregel `Σ (N_i / 10 t)⁴`.
 * **Krängning:** `rolloverWithRoll`. Tyngdpunkten flyttas (h − h_r)·φ utåt, där φ = R_φ·a_y/g.
   Momentjämvikt kring det yttre hjulet ger a_y/g = (T/2) / (h + (h − h_r)·R_φ). Hela massan antas kränga, vilket är
   försiktigt.
@@ -340,11 +349,16 @@ fördröjning ingår inte.
 **Antaganden.** Största hjulvinkel 40°, eftersom styrgeometrin är okänd. C_d = 0,6. Krängningen i 3D är illustrativ
 med 6 °/g, om profilen inte har en krängvinkel.
 
-**Friktionscirkel, hjälpbroms och dynamiskt framaxelgrepp (v0.20–v0.25).** Vid inbromsning i kurva får bromsningen
-högst √((μ·g)² − a_y²). Begärs mer blir det sladd. Hjälpbromsen (tangent B) ger min(P/v, μ_eff·N_driv(a_x)·g) och
-verkar bara via drivaxeln. P är `powertrain.engineBrake_kW`. För CMO123 är det härlett och uppskattat, se
-`docs/FORDON_CMO123.md`. Från v0.25 beräknas även dynamisk framaxellast `dynFront_kg = N_A1 + k_A1·a_x`: när
-framaxeln avlastas under gaspådrag minskar sidogreppet proportionellt (`latLim = μ·g·min(1, dynFront / N_A1)`),
-vilket ger märkbar understyrning och en illustrativ sladdvinkel (`slipRad`). Varje tidssteg returnerar dessutom
-friktionscirkelandel (`gripUsage`), hjälpbromsstatus (`retarderActive`) samt dynamiska axellaster på fram- och
-drivaxeln.
+**Tvågruppers friktionscirkel, över-/understyrning och hjälpbroms (v0.20–v0.26).** Vid inbromsning i kurva får
+bromsningen högst √((μ·g)² − a_y²). Hjälpbromsen (tangent B) ger min(P/v, μ_eff·N_driv(a_x)·g) och verkar bara via
+drivaxeln. Från v0.26 beräknas kvarvarande sidokraftskapacitet separat för framaxeln (`frontLatLimit_mps2`) och
+bakgruppen (`rearLatLimit_mps2`, summan av drivaxel och icke-driven stödaxel) ur varje axels dynamiska normalkraft och
+längskraft: avlastad framaxel under gaspådrag ger **understyrning** (`skidMode = 'understeer'`), medan en av VEB+ eller
+hjulspinn mättad drivaxel (särskilt med upplyft stödaxel på snö/is) ger **bakvagnssladd / överstyrning**
+(`skidMode = 'oversteer'`, med omvänd sladdvinkel `slipRad`).
+
+## Styrgeometri, svepbredd och boggiskrubb (`src/physics/turning.ts`, v0.26)
+
+* **Ackermann-geometri:** `ackermannAngles` beräknar styrvinklarna för inre och yttre framhjul ur `cot|δ_yttre| − cot|δ_inre| = T_1 / L`, och `rearSteerAngle` ger styrvinkeln `−sgn(δ_1)·atan((x_axel − x_piv) / R)` för medstyrande stöd- eller pusher-axlar.
+* **Boggiskrubb:** `turningScrub` placerar det bakre vridcentrumet på medianen av de ostyrda bakaxlarnas normalkrafter, vilket minimerar Coulomb-skrubbmomentet `M_skrubb = μ·g · Σ N_i·|x_i − x_piv|`. Kvoten mellan styraxelns sidokraftkrav `M_skrubb / (x_piv − x_A1)` och styraxelns sidogrepp `μ·N_A1·g` är oberoende av `μ`. Är styrbarheten okänd på någon aktiv bakaxel returneras null ("kan inte fastställas").
+* **Svepbredd, bakutsväng och EU-vändcirkel:** `sweptPathAtRadius` och `euTurningCircle` beräknar yttre radie `√((R + B/2)² + d_fram²)`, inre radie `R − B/2`, korridorbredd och bakre karosshörns utsväng `Δ_bak = √((R + B/2)² + d_bak²) − (R + B/2)` samt prövar EU:s vändcirkelkrav (yttre radie 12,50 m, inre radie ≥ 5,30 m enligt förordning (EU) nr 1230/2012). Saknas yttermått eller bakre överhäng returneras null.

@@ -48,12 +48,62 @@ export function topOverTipping(p: { n: number; ft_N: number; alphaRad: number; c
   return (2 * p.n * p.ft_N * Math.sin(p.alphaRad)) / den;
 }
 
+/**
+ * Ekv. 16 enligt EU-riktlinjerna avsnitt 6.2.6 (när både STF och LC är kända): prövar dels c_y = 0,5 med F_T = STF,
+ * dels c_y = 0,6 med F_T = 0,5·LC, och väljer det lägsta värdet.
+ */
+export function topOverTippingDual(p: {
+  n: number;
+  stf_N: number;
+  lc_N: number;
+  alphaRad: number;
+  hOverW: number;
+  fs?: number;
+}): { byStf_kg: number; byLc_kg: number; maxMass_kg: number; governing: 'stf' | 'lc' } {
+  const fs = p.fs ?? LASHING.fs.left;
+  const byStf_kg = topOverTipping({ n: p.n, ft_N: p.stf_N, alphaRad: p.alphaRad, cy: SECURING_REQ.sideways, hOverW: p.hOverW, fs });
+  const byLc_kg = topOverTipping({ n: p.n, ft_N: 0.5 * p.lc_N, alphaRad: p.alphaRad, cy: SECURING_REQ.sidewaysTipping, hOverW: p.hOverW, fs });
+  return {
+    byStf_kg,
+    byLc_kg,
+    maxMass_kg: Math.min(byStf_kg, byLc_kg),
+    governing: byStf_kg <= byLc_kg ? 'stf' : 'lc',
+  };
+}
+
 /** Ekv. 35: lastvikt [kg] som n surrningar med grimma hindrar från att glida framåt. */
 export function loopLashingForward(p: { n: number; fr_N: number; mu: number; alphaRad: number; betaRad: number; cx?: number }): number {
   const cx = p.cx ?? SECURING_REQ.forward;
   const den = G * (cx - p.mu * LASHING.fMu * LASHING.cz);
   if (den <= 1e-12) return Infinity;
   return (2 * p.n * p.fr_N * (p.mu * LASHING.fMu * Math.sin(p.alphaRad) + Math.cos(p.alphaRad) * Math.cos(p.betaRad))) / den;
+}
+
+/**
+ * EU-riktlinjerna avsnitt 6.2.4: samlad lastvikt [kg] som hindras från att glida framåt av både överfallssurrningar
+ * (ekv. 10) och surrningar med grimma (ekv. 35) tillsammans.
+ */
+export function combinedForwardSliding(p: {
+  topCount: number;
+  ft_N: number;
+  topAlphaRad: number;
+  loopCount: number;
+  fr_N: number;
+  loopAlphaRad: number;
+  loopBetaRad: number;
+  mu: number;
+  cx?: number;
+}): number {
+  const cx = p.cx ?? SECURING_REQ.forward;
+  const mTop =
+    p.topCount > 0
+      ? topOverSliding({ n: p.topCount, mu: p.mu, alphaRad: p.topAlphaRad, ft_N: p.ft_N, c: cx, fs: LASHING.fs.forward })
+      : 0;
+  const mLoop =
+    p.loopCount > 0
+      ? loopLashingForward({ n: p.loopCount, fr_N: p.fr_N, mu: p.mu, alphaRad: p.loopAlphaRad, betaRad: p.loopBetaRad, cx })
+      : 0;
+  return mTop + mLoop;
 }
 
 /** Antal band som krävs för massan m när ett band klarar `perLashing` kg. */
@@ -144,9 +194,17 @@ export function lashingPlan(
   items: CargoItem[],
   space: Space,
   sec: SecuringResult,
-  o: { stf_daN: number; deformable?: boolean; /** Grimma framåt med bandets LC [daN] */ loop?: { lc_daN: number } | null },
+  o: {
+    stf_daN: number;
+    /** Märkt LC [daN] på överfallssurrningen för dubbel tippkontroll enligt avsnitt 6.2.6 (null/utelämnad → konservativt c_y = 0,6 med STF) */
+    lc_daN?: number | null;
+    deformable?: boolean;
+    /** Grimma framåt med bandets LC [daN] */
+    loop?: { lc_daN: number } | null;
+  },
 ): LashingPlan {
   const ft_N = daN(o.stf_daN) * (o.deformable ? 0.5 : 1);
+  const topLc_N = o.lc_daN != null && o.lc_daN > 0 ? daN(o.lc_daN) * (o.deformable ? 0.5 : 1) : null;
   const mu = sec.mu;
   const byId = new Map(sec.items.map((r) => [r.id, r] as const));
   const rows: LashingRow[] = crossRows(items).map((list, index) => {
@@ -176,18 +234,12 @@ export function lashingPlan(
       const f = footprint(it);
       // h/w ur tyngdpunktens höjd och kortaste hävarm till tippkanten (= h/w för tyngdpunkt i mitten)
       const b = Math.min(tipArm(it, f, 'left'), tipArm(it, f, 'right'));
-      const per = topOverTipping({ n: 1, ft_N, alphaRad: alpha, cy: SECURING_REQ.sidewaysTipping, hOverW: it.cogHeight / Math.max(b, 1e-6), fs: LASHING.fs.left });
+      const hOverW = it.cogHeight / Math.max(b, 1e-6);
+      const per =
+        topLc_N !== null
+          ? topOverTippingDual({ n: 1, stf_N: ft_N, lc_N: topLc_N, alphaRad: alpha, hOverW, fs: LASHING.fs.left }).maxMass_kg
+          : topOverTipping({ n: 1, ft_N, alphaRad: alpha, cy: SECURING_REQ.sidewaysTipping, hOverW, fs: LASHING.fs.left });
       tipping = Math.max(tipping, lashingsFor(it.mass, per));
-    }
-    // Grimma framåt: ersätter överfallssurrningens behov framåt (konservativt: friktionen från överfallssurrningen räknas inte med)
-    let loops = 0;
-    let loopAlpha: number | null = null;
-    let loopBeta: number | null = null;
-    if (o.loop && massNeeding.forward > 0) {
-      const g = loopGeometry(u1 - u0, height, dx);
-      loopAlpha = g.alpha;
-      loopBeta = g.beta;
-      loops = lashingsFor(massNeeding.forward, loopLashingForward({ n: 1, fr_N: daN(o.loop.lc_daN), mu, alphaRad: g.alpha, betaRad: g.beta }));
     }
     let top = tipping;
     let governing: LashingRow['governing'] = tipping > 0 ? 'tipping' : null;
@@ -197,6 +249,23 @@ export function lashingPlan(
         top = sliding[d];
         governing = d;
       }
+    }
+    // Grimma framåt (avsnitt 6.2.4): de `top` överfallssurrningar som sitter på raden bidrar med friktion framåt
+    // enligt ekv. 10, och grimman dimensioneras för återstående massa framåt enligt ekv. 35.
+    let loops = 0;
+    let loopAlpha: number | null = null;
+    let loopBeta: number | null = null;
+    if (o.loop && massNeeding.forward > 0) {
+      const g = loopGeometry(u1 - u0, height, dx);
+      loopAlpha = g.alpha;
+      loopBeta = g.beta;
+      const heldByTop =
+        top > 0 && Number.isFinite(top)
+          ? topOverSliding({ n: top, mu, alphaRad: alpha, ft_N, c: req('forward'), fs: LASHING.fs.forward })
+          : 0;
+      const remForward = Math.max(0, massNeeding.forward - heldByTop);
+      loops = lashingsFor(remForward, loopLashingForward({ n: 1, fr_N: daN(o.loop.lc_daN), mu, alphaRad: g.alpha, betaRad: g.beta }));
+      if (loops > 0 && governing === null) governing = 'forward';
     }
     const total = top + loops;
     return { index: index + 1, ids: list.map((i) => i.id), u0, u1, v0, v1, height, mass: list.reduce((s, i) => s + i.mass, 0), alpha, massNeeding, sliding, tipping, loops, loopAlpha, loopBeta, total, governing };

@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.25.0** är ett Windows-spel i 3D för mus och tangentbord. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.
+Version **0.26.0** är ett Windows-spel i 3D för mus och tangentbord. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -116,8 +116,8 @@ Grön betyder inom gräns. Gul betyder nära gräns, eller att gränsen kan öve
 
 ```
 src/
-  physics/       Fysikmotor (ren TS, SI-enheter): solver, typer, enheter, Monte Carlo
-  regulations/   Svenska viktregler: se-data.ts (data + källor), evaluate.ts (enskilt fordon), combination.ts (4 kap. 13 § + D/Dc)
+  physics/       Fysikmotor (ren TS, SI-enheter): statisk lösare, osäkerhet, lastsäkring, surrning, väglag/energi, styrgeometri/svepbredd och provkörning
+  regulations/   Svenska viktregler: se-data.ts (data + källor), evaluate.ts (enskilt fordon), combination.ts (4 kap. 13 § + D/Dc/V)
   vehicles/      Fordonsdatabas: schema, profiler (profiles/EAO533.ts), adapter → fysik, register
   cargo/         Godsmodell, palltyper, kollisionskontroll, scenarier
   optimizer/     Lastplaneringsalgoritm

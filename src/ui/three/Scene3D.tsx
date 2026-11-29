@@ -23,6 +23,7 @@ import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { analyze, type Analysis } from '../../analysis';
 import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
 import { forwardVector, stepDrive, type DriveCarParams, type DriveState } from '../../physics/drive';
+import { ackermannAngles, rearSteerAngle } from '../../physics/turning';
 import { capacityProfile, type CapacityResult } from '../../capacity';
 import { canPlace, clampToSpace, snapCm } from '../../cargo/collision';
 import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
@@ -326,6 +327,7 @@ export default function Scene3D(props: Scene3DProps) {
     ay: number;
     rollRatio: number | null;
     skidding: boolean;
+    skidMode: 'none' | 'understeer' | 'oversteer';
     wheelspin: boolean;
     wheelLift: boolean;
     tipped: boolean;
@@ -1558,15 +1560,15 @@ export default function Scene3D(props: Scene3DProps) {
           brakeRun = null;
         }
       }
+      const a1Track = ((a1 ? axleById.get(a1.id)?.trackWidth_mm : null) ?? 2050) / 1000;
+      const ack = ackermannAngles(st.steer, L, a1Track);
       for (const ax of t.truck.axles) {
         if (propsRef.current.lifted.includes(ax.id)) continue;
         for (const sp of ax.spinners) {
           sp.rotation.z = travelled / ax.R;
-          if (ax === a1) sp.rotation.y = st.steer;
+          if (ax === a1) sp.rotation.y = sp.position.z >= 0 ? ack.leftRad : ack.rightRad;
           else if (ax.x > 0 && axleById.get(ax.id)?.steered === true) {
-            // Ackermann: stödaxeln bakom girningscentrum styr åt motsatt håll, en axel framför åt samma håll.
-            const tagSteer = -Math.atan(((ax.x - L) / Math.max(L, 1)) * Math.tan(st.steer));
-            sp.rotation.y = tagSteer;
+            sp.rotation.y = rearSteerAngle(ack.turnRadius_m, L, ax.x, st.steer);
           }
         }
       }
@@ -1676,6 +1678,7 @@ export default function Scene3D(props: Scene3DProps) {
           ay: out.ay,
           rollRatio: out.rollRatio,
           skidding: out.skidding,
+          skidMode: out.skidMode,
           wheelspin: out.wheelspin,
           wheelLift: out.wheelLift,
           tipped,
@@ -2446,7 +2449,11 @@ export default function Scene3D(props: Scene3DProps) {
             <div className="th-warn">
               {testHud.tipped && <div className="bad">Bilen välte! R: börja om · Esc: avsluta</div>}
               {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter!</div>}
-              {testHud.skidding && <div className="bad">Sladd – greppet räcker inte</div>}
+              {testHud.skidding && (
+                <div className="bad">
+                  {testHud.skidMode === 'oversteer' ? 'Bakvagnssladd (överstyrning)!' : 'Understyrning – framvagnen glider!'}
+                </div>
+              )}
               {testHud.wheelspin && <div className="warn">Hjulspinn – drivgreppet räcker inte</div>}
               {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
             </div>

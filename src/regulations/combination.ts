@@ -29,6 +29,10 @@ export interface TrailerSpec {
   frontGroupKind: AxleGroupKind;
   /** Vertikal stödlast S på dragkroken [kg] (främst släpkärra), valfri */
   verticalLoad_kg?: number | null;
+  /** Släpkärrans lastutrymmeslängd X [m] (för UNECE R55 V-värde på centralaxelsläp), valfri */
+  bodyLength_m?: number | null;
+  /** Teoretisk dragstångslängd L [m] från dragögla till kärrans axelgruppsmitt (för UNECE R55 V-värde), valfri */
+  drawbarLength_m?: number | null;
 }
 
 export interface CombinationCheck {
@@ -58,6 +62,8 @@ export interface CombinationResult {
   /** Beräknat kopplingskrav D eller Dc [kN] (för aktuella bruttovikter) */
   requiredCoupling_kN: number;
   couplingMetric: 'D' | 'Dc';
+  /** Beräknat V-värdeskrav [kN] enligt UNECE R55 för släpkärra (null om ej tillämpligt eller uppgift saknas) */
+  requiredV_kN: number | null;
   /** Minsta avstånd enligt 4 kap. 13 § 1 st [m], null = "–" (kräver alltid 2 st) */
   minSpacing_m: number | null;
   /** Om 4 kap. 13 § andra stycket prövades (när första stycket inte räckte), värsta delkombinationen */
@@ -78,9 +84,28 @@ export function requiredDValue_kN(truck_kg: number, trailer_kg: number): number 
 
 /**
  * Erforderligt Dc-värde [kN] enligt UNECE R55 (dragbil + centralaxelsläp / släpkärra):
- *     Dc = g · T · C / (T + C)   (T = dragbilens vikt, C = summan av kärrans axellaster i ton)
+ *     Dc = g · T · C / (T + C)   (T = dragbilens vikt inkl. S, C = summan av kärrans axellaster i ton)
  */
 export const requiredDcValue_kN = (truck_kg: number, trailerAxleSum_kg: number): number => requiredDValue_kN(truck_kg, trailerAxleSum_kg);
+
+/**
+ * Erforderligt V-värde [kN] (dynamisk vertikal kopplingskraft för centralaxelsläp / släpkärra) enligt UNECE R55
+ * bilaga 7 § 2.11.4:
+ *     V = a · max(1, X² / L²) · C
+ * där C är summan av kärrans statiska axellaster i ton, X är kärrans lastutrymmeslängd [m], L är teoretisk
+ * dragstångslängd [m] och a = 1,8 m/s² om dragbilen har luftfjädring (eller likvärdig) på bakaxeln, annars 2,4 m/s².
+ */
+export function requiredVValue_kN(
+  trailerAxleSum_kg: number,
+  bodyLength_m: number,
+  drawbarLength_m: number,
+  airSuspension: boolean,
+): number {
+  if (!(trailerAxleSum_kg > 0) || !(bodyLength_m > 0) || !(drawbarLength_m > 0)) return 0;
+  const a = airSuspension ? 1.8 : 2.4;
+  const ratio = Math.max(1, (bodyLength_m * bodyLength_m) / (drawbarLength_m * drawbarLength_m));
+  return (a * ratio * trailerAxleSum_kg) / 1000;
+}
 
 /** Klassificera axelparet över kopplingen enligt TrF 4 kap. 13 § första stycket 1–4. */
 export function coupledPairKind(truckRear: AxleGroupKind, trailerFront: AxleGroupKind): CoupledAxlePairKind {
@@ -272,9 +297,12 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
   });
 
   // 6. Kopplingskraft D eller Dc (UNECE R55)
+  const sLoad_kg = trailer.kind === 'center_axle_trailer' && trailer.verticalLoad_kg != null ? Math.max(0, trailer.verticalLoad_kg) : 0;
+  const effTruck_kg = truckGross_kg + sLoad_kg;
+  const effTrailerAxleSum_kg = Math.max(0, trailer.gross_kg - sLoad_kg);
   const couplingMetric: 'D' | 'Dc' = trailer.kind === 'center_axle_trailer' ? 'Dc' : 'D';
   const requiredCoupling_kN =
-    couplingMetric === 'Dc' ? requiredDcValue_kN(truckGross_kg, trailer.gross_kg) : requiredDValue_kN(truckGross_kg, trailer.gross_kg);
+    couplingMetric === 'Dc' ? requiredDcValue_kN(effTruck_kg, effTrailerAxleSum_kg) : requiredDValue_kN(truckGross_kg, trailer.gross_kg);
   const couplingLimit = couplingMetric === 'Dc' ? (v.coupling?.dcValue_kN ?? null) : (v.coupling?.dValue_kN ?? null);
   checks.push({
     id: `comb.tech.${couplingMetric.toLowerCase()}`,
@@ -291,7 +319,78 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
     source: 'UNECE R55: g·T·R/(T + R)',
   });
 
-  // 7. Vertikal stödlast S (om angiven)
+  // 7. Dynamisk vertikal kopplingskraft V (UNECE R55, endast släpkärra / centralaxelsläp)
+  let requiredV_kN: number | null = null;
+  if (trailer.kind === 'center_axle_trailer') {
+    const vLimit = v.coupling?.vValue_kN ?? null;
+    const xLen = trailer.bodyLength_m ?? null;
+    const lLen = trailer.drawbarLength_m ?? null;
+    const driveAxles = v.axles.filter((a) => a.driven && !lifted.includes(a.id));
+    const airStatus: boolean | null =
+      driveAxles.length === 0
+        ? false
+        : driveAxles.some((a) => a.airSuspension === false)
+          ? false
+          : driveAxles.every((a) => a.airSuspension === true)
+            ? true
+            : null;
+    if (xLen === null || lLen === null || !(xLen > 0) || !(lLen > 0)) {
+      checks.push({
+        id: 'comb.tech.v',
+        category: 'technical',
+        label: 'Kopplingsvärde V (UNECE R55, släpkärra)',
+        value: 0,
+        limit: vLimit,
+        unit: 'kN',
+        status: 'indeterminate',
+        message: 'Kärrans skåplängd X eller dragstångslängd L saknas – V-kravet kan inte fastställas.',
+        source: 'UNECE R55 bilaga 7 § 2.11.4: V = a·max(1, X²/L²)·C',
+      });
+    } else if (airStatus !== null) {
+      requiredV_kN = requiredVValue_kN(effTrailerAxleSum_kg, xLen, lLen, airStatus);
+      checks.push({
+        id: 'comb.tech.v',
+        category: 'technical',
+        label: `Kopplingsvärde V (UNECE R55, a = ${airStatus ? '1,8' : '2,4'} m/s²)`,
+        value: requiredV_kN,
+        limit: vLimit,
+        unit: 'kN',
+        status: maxStatus(requiredV_kN, vLimit),
+        message: vLimit === null ? 'Kopplingens V-värde saknas i fordonsprofilen – kan inte fastställas.' : '',
+        source: 'UNECE R55 bilaga 7 § 2.11.4: V = a·max(1, X²/L²)·C',
+      });
+    } else {
+      // Tre-värd logik när luftfjädring på bakaxeln är okänd (a = 1,8 resp. 2,4 m/s²)
+      const vAir = requiredVValue_kN(effTrailerAxleSum_kg, xLen, lLen, true);
+      const vMech = requiredVValue_kN(effTrailerAxleSum_kg, xLen, lLen, false);
+      requiredV_kN = vMech;
+      let vStatus: CheckStatus = 'indeterminate';
+      let vMsg = 'Fjädringstyp på bakaxeln är okänd (a = 1,8 med luftfjädring, 2,4 utan) – kan inte fastställas.';
+      if (vLimit === null) {
+        vMsg = 'Kopplingens V-värde saknas i fordonsprofilen – kan inte fastställas.';
+      } else if (vMech <= vLimit + 1e-6) {
+        vStatus = maxStatus(vMech, vLimit);
+        vMsg = 'Klarar även a = 2,4 m/s² (oberoende av fjädringstyp).';
+      } else if (vAir > vLimit + 1e-6) {
+        vStatus = 'over';
+        requiredV_kN = vAir;
+        vMsg = 'Överskrider även a = 1,8 m/s² (med luftfjädring).';
+      }
+      checks.push({
+        id: 'comb.tech.v',
+        category: 'technical',
+        label: 'Kopplingsvärde V (UNECE R55, släpkärra)',
+        value: requiredV_kN,
+        limit: vLimit,
+        unit: 'kN',
+        status: vStatus,
+        message: vMsg,
+        source: 'UNECE R55 bilaga 7 § 2.11.4: V = a·max(1, X²/L²)·C',
+      });
+    }
+  }
+
+  // 8. Vertikal stödlast S (om angiven)
   if (trailer.verticalLoad_kg != null && trailer.verticalLoad_kg > 0) {
     const maxS = v.coupling?.maxVertical_kg ?? null;
     checks.push({
@@ -318,6 +417,7 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
     totalWheelbase_m,
     requiredCoupling_kN,
     couplingMetric,
+    requiredV_kN,
     minSpacing_m,
     worstSub,
     checks,

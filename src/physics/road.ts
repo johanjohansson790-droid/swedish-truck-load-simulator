@@ -458,3 +458,110 @@ export function brakeLimit(v: VehicleProfile, items: CargoItem[], o: Opts, mu: n
   }
   return { decel: lo, axle: worst(hi)?.id ?? top.id };
 }
+
+export interface CruiseEnergyBudget {
+  speed_kmh: number;
+  slopePct: number;
+  /** Rullmotstånd C_rr·m·g·cos θ [N] */
+  rollingForce_N: number;
+  /** Luftmotstånd ½·ρ·C_d·A·v² [N] */
+  aeroForce_N: number;
+  /** Lutningsmotstånd m·g·sin θ [N] (negativt i nedförsbacke) */
+  gradeForce_N: number;
+  /** Erforderlig dragkraft på drivhjulen max(0, F_rull + F_luft + F_backe) [N] */
+  tractiveForce_N: number;
+  /** Effekt på drivhjulen [kW] */
+  wheelPower_kW: number;
+  /** Erforderlig motoreffekt (wheelPower_kW / η) [kW] */
+  enginePower_kW: number;
+  /** Utnyttjad andel av registrerad motoreffekt (0–1+), null om motoreffekt saknas */
+  engineLoadShare: number | null;
+  /** Mekaniskt transportarbete på hjulen per mil (10 km) [MJ] */
+  wheelEnergy_MJPer10km: number;
+  /** Mekaniskt transportarbete på hjulen per mil (10 km) [kWh] */
+  wheelEnergy_kWhPer10km: number;
+  /** Luftmotståndets andel av totalt motstånd på plan/uppförs väg (0–1), null om tractiveForce_N = 0 eller nedför */
+  aeroShare: number | null;
+}
+
+/**
+ * Mekaniskt dragkrafts-, effekt- och transportarbetesbehov vid jämn fart [km/h] och lutning [%] (positiv = uppför).
+ * Använder fordonets yttermått (bredd × höjd) för frontarean; saknas yttermått returneras null ("kan inte fastställas").
+ * C_rr, C_d och η är uppskattade typvärden; ingen motorspecifik bränsle-/gasförbrukning antas.
+ */
+export function cruiseEnergyBudget(
+  v: VehicleProfile,
+  mass_kg: number,
+  speed_kmh: number,
+  slopePct = 0,
+  cfg: { eta?: number; crr?: number; rho?: number; cd?: number } = {},
+): CruiseEnergyBudget | null {
+  const w_mm = v.dimensions?.width_mm ?? null;
+  const h_mm = v.dimensions?.height_mm ?? null;
+  if (w_mm === null || h_mm === null || !(w_mm > 0) || !(h_mm > 0) || !(mass_kg > 0) || speed_kmh < 0) return null;
+  const eta = cfg.eta ?? DRIVE_DEFAULTS.eta;
+  const crr = cfg.crr ?? DRIVE_DEFAULTS.crr;
+  const rho = cfg.rho ?? ROAD_DEFAULTS.rho;
+  const cd = cfg.cd ?? ROAD_DEFAULTS.cd;
+  const vel = speed_kmh / 3.6;
+  const th = Math.atan(slopePct / 100);
+  const area_m2 = (w_mm / 1000) * (h_mm / 1000);
+  const rollingForce_N = crr * mass_kg * G * Math.cos(th);
+  const aeroForce_N = 0.5 * rho * cd * area_m2 * vel * vel;
+  const gradeForce_N = mass_kg * G * Math.sin(th);
+  const tractiveForce_N = Math.max(0, rollingForce_N + aeroForce_N + gradeForce_N);
+  const wheelPower_kW = (tractiveForce_N * vel) / 1000;
+  const enginePower_kW = eta > 0 ? wheelPower_kW / eta : wheelPower_kW;
+  const pMax = v.powertrain?.power_kW ?? null;
+  const engineLoadShare = pMax !== null && pMax > 0 ? enginePower_kW / pMax : null;
+  const wheelEnergy_MJPer10km = (tractiveForce_N * 10000) / 1e6;
+  const wheelEnergy_kWhPer10km = wheelEnergy_MJPer10km / 3.6;
+  const aeroShare = tractiveForce_N > 1e-9 && gradeForce_N >= -1e-9 ? aeroForce_N / tractiveForce_N : null;
+  return {
+    speed_kmh,
+    slopePct,
+    rollingForce_N,
+    aeroForce_N,
+    gradeForce_N,
+    tractiveForce_N,
+    wheelPower_kW,
+    enginePower_kW,
+    engineLoadShare,
+    wheelEnergy_MJPer10km,
+    wheelEnergy_kWhPer10km,
+    aeroShare,
+  };
+}
+
+export interface RoadWearEsal {
+  /** Referensaxel [kg] (standard 10 000 kg = 10 ton) */
+  refAxle_kg: number;
+  /** Fjärdepotensbidrag (N_i / N_ref)^4 per aktiv axel */
+  perAxle: { id: string; load_kg: number; esal: number }[];
+  /** Summa ekvivalenta standardaxlar Σ (N_i / N_ref)^4 */
+  totalEsal: number;
+  /** Axeln med störst vägslitagebidrag */
+  dominantAxle: string | null;
+}
+
+/**
+ * Relativt vägslitage enligt fjärdepotensregeln ur AASHO Road Test: E = Σ (N_i / N_ref)^4 med 10-tons referensaxel.
+ * Illustrativ vägteknisk tumregel som visar varför boggi- och stödaxlar skonar vägen jämfört med högt enkelaxeltryck;
+ * ingår inte i någon laglighetsbedömning.
+ */
+export function roadWearEsal(
+  axles: { id: string; load_kg: number; lifted?: boolean }[],
+  refAxle_kg = 10000,
+): RoadWearEsal {
+  const ref = Math.max(1, refAxle_kg);
+  const perAxle = axles
+    .filter((a) => !a.lifted)
+    .map((a) => {
+      const load_kg = Math.max(0, a.load_kg);
+      const r = load_kg / ref;
+      return { id: a.id, load_kg, esal: r * r * r * r };
+    });
+  const totalEsal = perAxle.reduce((s, a) => s + a.esal, 0);
+  const dominantAxle = perAxle.length ? perAxle.reduce((m, a) => (a.esal > m.esal ? a : m)).id : null;
+  return { refAxle_kg: ref, perAxle, totalEsal, dominantAxle };
+}

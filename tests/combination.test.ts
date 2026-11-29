@@ -3,6 +3,7 @@
  * kontrollerat mot handräkning.
  */
 import { describe, expect, it } from 'vitest';
+import { analyzeWithCouplingLoad } from '../src/analysis';
 import { G } from '../src/physics/units';
 import {
   combinationSubLimit,
@@ -10,6 +11,7 @@ import {
   minCouplingSpacing,
   requiredDcValue_kN,
   requiredDValue_kN,
+  requiredVValue_kN,
   type TrailerSpec,
 } from '../src/regulations/combination';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
@@ -117,5 +119,71 @@ describe('TrF 4 kap. 13 § – kopplingsavstånd och delkombinationer', () => {
     });
     expect(r.checks.find((c) => c.id === 'comb.tech.d')!.status).toBe('indeterminate');
     expect(r.technical).toBe('indeterminate');
+  });
+
+  it('släpkärra (centralaxelsläp): UNECE R55 V-värde med tre-värd fjädringslogik samt stödlastens hävstångsverkan på dragbilen', () => {
+    // C = 24 − 1 = 23 t, X = 7,4 m, L = 5,6 m => X²/L² = 1,74617
+    // Med luftfjädring (a = 1,8): V = 1,8 · 1,74617 · 23 = 72,29 kN ≤ 75 kN (CMO123)
+    // Utan luftfjädring (a = 2,4): V = 2,4 · 1,74617 · 23 = 96,39 kN > 75 kN
+    expect(requiredVValue_kN(23000, 7.4, 5.6, true)).toBeCloseTo(1.8 * (7.4 / 5.6) ** 2 * 23, 6);
+    expect(requiredVValue_kN(23000, 7.4, 5.6, false)).toBeCloseTo(2.4 * (7.4 / 5.6) ** 2 * 23, 6);
+    // X < L kläms till faktor 1,0 enligt UNECE R55
+    expect(requiredVValue_kN(18000, 4.0, 5.0, true)).toBeCloseTo(1.8 * 18, 6);
+
+    const cart: TrailerSpec = {
+      kind: 'center_axle_trailer',
+      gross_kg: 24000,
+      couplingAxleSpacing_m: 4.5,
+      axlePositions_m: [0, 1.35, 2.7],
+      frontGroupKind: 'triple',
+      verticalLoad_kg: 1000,
+      bodyLength_m: 7.4,
+      drawbarLength_m: 5.6,
+    };
+    const airOk = evaluateCombination({
+      vehicle: CMO123,
+      roadClass: 'BK1',
+      lifted: [],
+      truckAxleLoads_kg: truckLoads,
+      truckGross_kg: 26000,
+      trailer: cart,
+    });
+    expect(airOk.checks.find((c) => c.id === 'comb.tech.v')!.status).toBe('ok'); // 72,29 av 75 kN (marginal 3,6 % > 3 %)
+
+    const mechTruck = {
+      ...CMO123,
+      axles: CMO123.axles.map((a) => (a.id === 'A2' ? { ...a, airSuspension: false } : a)),
+    };
+    const mechOver = evaluateCombination({
+      vehicle: mechTruck,
+      roadClass: 'BK1',
+      lifted: [],
+      truckAxleLoads_kg: truckLoads,
+      truckGross_kg: 26000,
+      trailer: cart,
+    });
+    expect(mechOver.checks.find((c) => c.id === 'comb.tech.v')!.status).toBe('over');
+
+    const unkTruck = {
+      ...CMO123,
+      axles: CMO123.axles.map((a) => (a.id === 'A2' ? { ...a, airSuspension: null } : a)),
+    };
+    const unkIndet = evaluateCombination({
+      vehicle: unkTruck,
+      roadClass: 'BK1',
+      lifted: [],
+      truckAxleLoads_kg: truckLoads,
+      truckGross_kg: 26000,
+      trailer: cart,
+    });
+    expect(unkIndet.checks.find((c) => c.id === 'comb.tech.v')!.status).toBe('indeterminate');
+
+    // Stödlastens hävstångsverkan: CMO123 saknar coupling.position_mm → null utan angivet läge
+    expect(analyzeWithCouplingLoad(CMO123, [], { roadClass: 'BK1', lifted: [] }, 1000)).toBeNull();
+    // Vid bakkant 8,676 m bakom A1 avlastas A1 med > 500 kg medan boggin ökar med > 1 500 kg, och summan är exakt +1 000 kg
+    const tr = analyzeWithCouplingLoad(CMO123, [], { roadClass: 'BK1', lifted: [] }, 1000, 8.676)!;
+    expect(tr.deltaAxles_kg.A1!).toBeLessThan(-500);
+    expect(tr.deltaAxles_kg.A2! + tr.deltaAxles_kg.A3!).toBeGreaterThan(1500);
+    expect(tr.deltaAxles_kg.A1! + tr.deltaAxles_kg.A2! + tr.deltaAxles_kg.A3!).toBeCloseTo(1000, 5);
   });
 });

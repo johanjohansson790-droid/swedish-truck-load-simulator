@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { Analysis } from '../../analysis';
+import { analyzeWithCouplingLoad, type Analysis } from '../../analysis';
 import type { RoadClass } from '../../cargo/scenario';
+import type { CargoItem } from '../../cargo/types';
 import type { Rollover, WheelLoad } from '../../physics/stability';
 import {
   BLOCKING_MAX_FREE,
@@ -8,6 +9,7 @@ import {
   FRICTION_TABLE,
   frictionOption,
   SECURING_REQ,
+  stackedFormFitCapacity,
   WALL_SOURCE,
   type BodyStrength,
   type Dir,
@@ -19,13 +21,16 @@ import {
   ROAD_DEFAULTS,
   ROAD_NOTE,
   type AuxBrakeHold,
+  type CruiseEnergyBudget,
   type CurveLimit,
   type DownhillThermal,
   type RoadSurface,
+  type RoadWearEsal,
   type StoppingDistance,
   type TractionComparison,
   type UphillSpeed,
 } from '../../physics/road';
+import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../../physics/turning';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -45,6 +50,8 @@ export interface SecuringSettings {
   frictionId: string;
   body: BodyStrength;
   stf: number;
+  /** Märkt LC [daN] på överfallssurrning för avsnitt 6.2.6 (null/utelämnad = okänd → konservativt c_y = 0,6 med STF) */
+  topLc?: number | null;
   deformable: boolean;
   lashOn: boolean;
   /** Spärrbalk direkt bakom sista raden */
@@ -52,7 +59,7 @@ export interface SecuringSettings {
   barCount: number;
   /** Märkt kapacitet per balk [daN], null = okänd */
   barLc: number | null;
-  /** Grimma framåt (EN 12195-1 ekv. 35) i stället för överfallssurrning framåt */
+  /** Grimma framåt (EN 12195-1 ekv. 35) i samverkan med överfallssurrning (6.2.4) */
   loop: boolean;
   /** Grimmans LC [daN] enligt etiketten */
   loopLc: number;
@@ -96,6 +103,7 @@ export function SecuringPanel({
   const total = result.items.length;
   const fr = frictionOption(settings.frictionId);
   const formFit = formFitCapacity(settings.body, payload, result.mu, eurSlots, 1);
+  const stackedFit = stackedFormFitCapacity(settings.body, payload, result.mu, result.mu, eurSlots);
   const groups = [...new Set(FRICTION_TABLE.map((f) => f.group))];
   const unsecured = result.items.filter((r) => DIRS.some((d) => r.status[d] === 'needs') || DIRS.some((d) => r.tips[d]));
   const worst = unsecured.filter((r) => !lashed.has(r.id));
@@ -178,8 +186,14 @@ export function SecuringPanel({
           ? 'kan inte fastställas (välj EN 12642-klass).'
           : !Number.isFinite(formFit.maxTotal_kg)
             ? 'friktionen räcker ensam i alla riktningar.'
-            : `högst ${kgs(formFit.maxTotal_kg)} totalt (${int(Math.floor(formFit.maxPallet_kg))} kg/pall), begränsas av ${
-                formFit.governing === 'forward' ? 'framstammen' : formFit.governing === 'backward' ? 'bakre väggen' : 'sidoväggarna'
+            : `1 lager: högst ${kgs(formFit.maxTotal_kg)} (${int(Math.floor(formFit.maxPallet_kg))} kg/pall, ${
+                formFit.governing === 'forward' ? 'framstam' : formFit.governing === 'backward' ? 'bakre vägg' : 'sidoväggar'
+              })${
+                stackedFit && Number.isFinite(stackedFit.maxPallet_kg)
+                  ? ` · 2 lager staplat: högst ${int(Math.floor(stackedFit.maxPallet_kg))} kg/pall (${
+                      stackedFit.limitedBy === 'upperLayer' ? 'övre lagret styr' : 'hela stapeln styr'
+                    })`
+                  : ''
               }.`}
       </div>
       {total === 0 ? (
@@ -287,6 +301,22 @@ export function SecuringPanel({
                 {[250, 300, 350, 400, 450, 500].map((s) => (
                   <option key={s} value={s}>
                     {s} daN
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Bandets LC (för tippning 6.2.6)</span>
+              <select
+                value={settings.topLc ?? ''}
+                disabled={dis}
+                onChange={(e) => onSettings({ topLc: e.target.value === '' ? null : Number(e.target.value) })}
+                aria-label="Överfallsband LC"
+              >
+                <option value="">Okänd (c_y 0,6 med STF)</option>
+                {[1600, 2000, 2500].map((v) => (
+                  <option key={v} value={v}>
+                    {v.toLocaleString('sv-SE')} daN
                   </option>
                 ))}
               </select>
@@ -444,6 +474,11 @@ export function DynamicsPanel({
     rollWith: number | null;
     brake: { decel: number; axle: string } | null;
     roadMu: number;
+    turning: EuTurningCheck | null;
+    scrub: TurningScrub | null;
+    energy: CruiseEnergyBudget | null;
+    wear: RoadWearEsal;
+    wearLifted: RoadWearEsal | null;
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
   cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
@@ -891,6 +926,95 @@ export function DynamicsPanel({
         </tbody>
       </table>
       <div className="small muted">Lastöverföring framåt (kvasistatiskt). Lagens axeltrycksgränser gäller stillastående last.</div>
+
+      <h3>Vändcirkel, svepbredd och boggiskrubb</h3>
+      {vehicleDyn.turning === null ? (
+        <div className="small">Vändcirkel och svepbredd: kan inte fastställas (yttermått eller styrbarhet saknas).</div>
+      ) : (
+        <>
+          <table className="checks phys-table">
+            <tbody>
+              <tr className={vehicleDyn.turning.passesCorridor ? '' : 'over'}>
+                <td>EU-vändcirkel (yttre {nf(EU_TURNING_CIRCLE.outerRadius_m, 2)} m)</td>
+                <td className="r num">
+                  inre {nf(vehicleDyn.turning.innerRadius_m, 2)} m{' '}
+                  <span className="small muted">(krav ≥ {nf(EU_TURNING_CIRCLE.minInnerRadius_m, 2)} m)</span>
+                </td>
+              </tr>
+              <tr>
+                <td>Korridorbredd / bakutsväng</td>
+                <td className="r num">
+                  {nf(vehicleDyn.turning.sweptWidth_m, 2)} m · utsväng {nf(vehicleDyn.turning.tailSwing_m * 100, 0)} cm
+                </td>
+              </tr>
+              <tr>
+                <td>Styrutslag fram (mitt / inre hjul)</td>
+                <td className="r num">
+                  {nf((vehicleDyn.turning.centerSteerRad * 180) / Math.PI, 1)}° /{' '}
+                  {vehicleDyn.turning.innerWheelRad === null ? 'okänd' : `${nf((vehicleDyn.turning.innerWheelRad * 180) / Math.PI, 1)}°`}
+                </td>
+              </tr>
+              <tr>
+                <td>Boggiskrubb i tvär sväng (μ {nf(vehicleDyn.roadMu)})</td>
+                <td className={`r num ${vehicleDyn.scrub && vehicleDyn.scrub.steerUsageRatio >= 0.8 ? 'over' : ''}`}>
+                  {vehicleDyn.scrub === null
+                    ? 'kan inte fastställas'
+                    : vehicleDyn.scrub.unsteeredRearCount <= 1
+                      ? '0 kNm (gemensamt vridcentrum)'
+                      : `${nf(vehicleDyn.scrub.scrubMoment_Nm / 1000, 1)} kNm (${int(vehicleDyn.scrub.steerUsageRatio * 100)} % av styraxelgreppet)`}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div className="small muted">
+            Kinematisk geometri ur registrets axelavstånd, längd, bredd och bakre överhäng ({EU_TURNING_CIRCLE.source}). Medstyrande stödaxel eliminerar
+            boggiskrubb kring drivaxeln.
+          </div>
+        </>
+      )}
+
+      <h3>Transportenergi på hjulen (80 km/h) &amp; vägslitage</h3>
+      {vehicleDyn.energy === null ? (
+        <div className="small">Transportenergi: kan inte fastställas (yttermått saknas för luftmotstånd).</div>
+      ) : (
+        <table className="checks phys-table">
+          <tbody>
+            <tr>
+              <td>Rullmotstånd / luftmotstånd (plan väg)</td>
+              <td className="r num">
+                {nf(vehicleDyn.energy.rollingForce_N / 1000, 2)} / {nf(vehicleDyn.energy.aeroForce_N / 1000, 2)} kN
+                {vehicleDyn.energy.aeroShare !== null && <span className="small muted"> ({int(vehicleDyn.energy.aeroShare * 100)} % luft)</span>}
+              </td>
+            </tr>
+            <tr>
+              <td>Effekt på hjulen / motorn (80 km/h)</td>
+              <td className="r num">
+                {int(vehicleDyn.energy.wheelPower_kW)} / {int(vehicleDyn.energy.enginePower_kW)} kW
+                {vehicleDyn.energy.engineLoadShare !== null && <span className="small muted"> ({int(vehicleDyn.energy.engineLoadShare * 100)} %)</span>}
+              </td>
+            </tr>
+            <tr>
+              <td>Mekaniskt arbete per mil (10 km)</td>
+              <td className="r num">
+                {nf(vehicleDyn.energy.wheelEnergy_MJPer10km, 1)} MJ ({nf(vehicleDyn.energy.wheelEnergy_kWhPer10km, 2)} kWh)
+              </td>
+            </tr>
+            <tr>
+              <td>Relativt vägslitage Σ(N/10 t)⁴</td>
+              <td className="r num">
+                {nf(vehicleDyn.wear.totalEsal, 2)} ESAL
+                {vehicleDyn.wearLifted && (
+                  <span className="small muted"> (med stödaxel lyft: {nf(vehicleDyn.wearLifted.totalEsal, 2)})</span>
+                )}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      )}
+      <div className="small muted">
+        Uppskattade C_rr {nf(0.007, 3)}, C_d {nf(ROAD_DEFAULTS.cd, 1)} och η {nf(0.9, 1)}; ingen motorspecifik bränsleförbrukning antas. Vägslitaget
+        följer AASHO:s fjärdepotensregel (illustrativ, ingår inte i laglighetsbedömningen).
+      </div>
     </div>
   );
 }
@@ -903,15 +1027,17 @@ const TRAILER_PRESETS: Record<string, { label: string; kind: TrailerKind; frontG
   'cart-3': { label: '3-axlig släpkärra (trippel)', kind: 'center_axle_trailer', frontGroupKind: 'triple', positions: [0, 1.35, 2.7] },
 };
 
-/** Fordonståg & koppling (TrF 4 kap. 13 § och UNECE R55 D/Dc). All släpdata matas in av användaren. */
+/** Fordonståg & koppling (TrF 4 kap. 13 § och UNECE R55 D/Dc/V). All släpdata matas in av användaren. */
 export function CombinationPanel({
   vehicle,
   analysis,
+  items,
   roadClass,
   lifted,
 }: {
   vehicle: VehicleProfile;
   analysis: Analysis;
+  items: CargoItem[];
   roadClass: RoadClass;
   lifted: string[];
 }) {
@@ -920,9 +1046,20 @@ export function CombinationPanel({
   const [grossKg, setGrossKg] = useState(32000);
   const [spacingM, setSpacingM] = useState(4.2);
   const [vertKg, setVertKg] = useState(500);
+  const [bodyLenM, setBodyLenM] = useState(7.4);
+  const [drawbarLenM, setDrawbarLenM] = useState(5.6);
+  const [couplingPosStr, setCouplingPosStr] = useState('');
 
   const preset = TRAILER_PRESETS[presetKey] ?? TRAILER_PRESETS['full-4']!;
-  const truckLoads = Object.fromEntries(analysis.axles.map((a) => [a.id, a.load]));
+  const isCart = preset.kind === 'center_axle_trailer';
+  const customCouplingM = couplingPosStr.trim() === '' ? null : Number(couplingPosStr);
+  const couplingTransfer =
+    enabled && isCart && vertKg > 0
+      ? analyzeWithCouplingLoad(vehicle, items, { roadClass, lifted }, vertKg, customCouplingM)
+      : null;
+
+  const effectiveAnalysis = couplingTransfer ? couplingTransfer.coupled : analysis;
+  const truckLoads = Object.fromEntries(effectiveAnalysis.axles.map((a) => [a.id, a.load]));
   const res = enabled
     ? evaluateCombination({
         vehicle,
@@ -936,7 +1073,9 @@ export function CombinationPanel({
           couplingAxleSpacing_m: Math.max(0.5, spacingM),
           axlePositions_m: preset.positions,
           frontGroupKind: preset.frontGroupKind,
-          verticalLoad_kg: preset.kind === 'center_axle_trailer' ? Math.max(0, vertKg) : null,
+          verticalLoad_kg: isCart ? Math.max(0, vertKg) : null,
+          bodyLength_m: isCart ? Math.max(0, bodyLenM) : null,
+          drawbarLength_m: isCart ? Math.max(0, drawbarLenM) : null,
         },
       })
     : null;
@@ -977,13 +1116,55 @@ export function CombinationPanel({
               <span>Kopplingsavstånd sista–första axel (m)</span>
               <input type="number" min={1} max={10} step={0.1} value={spacingM} onChange={(e) => setSpacingM(Number(e.target.value) || 1)} aria-label="Kopplingsavstånd" />
             </label>
-            {preset.kind === 'center_axle_trailer' && (
-              <label className="field">
-                <span>Vertikal stödlast S (kg)</span>
-                <input type="number" min={0} step={50} value={vertKg} onChange={(e) => setVertKg(Number(e.target.value) || 0)} aria-label="Stödlast S" />
-              </label>
+            {isCart && (
+              <>
+                <label className="field">
+                  <span>Vertikal stödlast S (kg)</span>
+                  <input type="number" min={0} step={50} value={vertKg} onChange={(e) => setVertKg(Number(e.target.value) || 0)} aria-label="Stödlast S" />
+                </label>
+                <label className="field">
+                  <span>Kärrans skåplängd X (m, R55 V)</span>
+                  <input type="number" min={1} max={15} step={0.1} value={bodyLenM} onChange={(e) => setBodyLenM(Number(e.target.value) || 0)} aria-label="Kärrans skåplängd X" />
+                </label>
+                <label className="field">
+                  <span>Dragstångslängd L (m, R55 V)</span>
+                  <input type="number" min={1} max={15} step={0.1} value={drawbarLenM} onChange={(e) => setDrawbarLenM(Number(e.target.value) || 0)} aria-label="Dragstångslängd L" />
+                </label>
+                <label className="field">
+                  <span>Dragkrok bakom A1 (m, för axellast)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={15}
+                    step={0.05}
+                    placeholder={vehicle.coupling?.position_mm != null ? nf(vehicle.coupling.position_mm / 1000, 2) : 'okänd i profilen'}
+                    value={couplingPosStr}
+                    onChange={(e) => setCouplingPosStr(e.target.value)}
+                    aria-label="Dragkrokens läge bakom A1"
+                  />
+                </label>
+              </>
             )}
           </div>
+          {isCart && vertKg > 0 && (
+            couplingTransfer ? (
+              <div className={`notice small ${couplingTransfer.coupled.evaluation?.legal === 'over' || couplingTransfer.coupled.evaluation?.technical === 'over' || couplingTransfer.steerShare < 0.2 ? 'err' : 'info'}`}>
+                <strong>Stödlast S ({kgs(vertKg)} vid {nf(couplingTransfer.couplingX_m, 2)} m):</strong>{' '}
+                {couplingTransfer.coupled.axles
+                  .filter((a) => !a.lifted)
+                  .map((a) => {
+                    const d = couplingTransfer.deltaAxles_kg[a.id] ?? 0;
+                    return `${a.id} ${kgs(a.load)} (${d >= 0 ? '+' : '−'}${kgs(Math.abs(d))})`;
+                  })
+                  .join(', ')}{' '}
+                · styraxelandel {nf(couplingTransfer.steerShare * 100, 1)} %.
+              </div>
+            ) : (
+              <div className="notice small">
+                <strong>Stödlastens hävstångseffekt:</strong> kan inte fastställas eftersom dragkrokens läge saknas i profilen – ange avstånd bakom A1 ovan för att räkna om dragbilens axeltryck.
+              </div>
+            )
+          )}
           {res && (
             <>
               <div className="small">

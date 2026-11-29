@@ -5,7 +5,19 @@
 import { describe, expect, it } from 'vitest';
 import { makePallet } from '../src/cargo/scenario';
 import type { CargoItem } from '../src/cargo/types';
-import { crossRows, lashedIds, LASHING, lashingPlan, lashingsFor, loopGeometry, loopLashingForward, topOverSliding, topOverTipping } from '../src/physics/lashing';
+import {
+  combinedForwardSliding,
+  crossRows,
+  lashedIds,
+  LASHING,
+  lashingPlan,
+  lashingsFor,
+  loopGeometry,
+  loopLashingForward,
+  topOverSliding,
+  topOverTipping,
+  topOverTippingDual,
+} from '../src/physics/lashing';
 import { securingAnalysis } from '../src/physics/securing';
 
 const deg = (d: number) => (d * Math.PI) / 180;
@@ -138,5 +150,33 @@ describe('Grimma framåt i planen', () => {
     expect(r1.total).toBe(r1.loops + Math.max(r1.sliding.backward, r1.sliding.left, r1.sliding.right, r1.tipping));
     expect(r1.total).toBeLessThan(r0.total);
     expect(loop.forwardHeavy).toBe(0);
+  });
+
+  it('avsnitt 6.2.4 och 6.2.6: samverkan 2,0 + 8,2 = 10,2 t framåt, 0 grimmor när överfall räcker samt dubbel tippkontroll 8,9 / 8,1 t', () => {
+    const comb = combinedForwardSliding({
+      topCount: 2,
+      ft_N: 5000,
+      topAlphaRad: deg(74),
+      loopCount: 1,
+      fr_N: 20000,
+      loopAlphaRad: deg(43),
+      loopBetaRad: deg(16),
+      mu: 0.45,
+    });
+    expect(t(comb)).toBe(10.2);
+
+    const dual = topOverTippingDual({ n: 2, stf_N: 5000, lc_N: 20000, alphaRad: deg(74), hOverW: 2.4 });
+    expect(t(dual.byStf_kg)).toBe(8.9);
+    expect(t(dual.byLc_kg)).toBe(8.1);
+    expect(t(dual.maxMass_kg)).toBe(8.1);
+    expect(dual.governing).toBe('lc');
+
+    // Hög men lätt pall (400 kg, μ 0,45) där tippbandet som redan sitter på raden ensamt täcker framåtglidningen → 0 grimmor!
+    const tallLight = [P('T', 3, 0.825, { height: 2.2, cogHeight: 1.1, mass: 400 })];
+    const sec = securingAnalysis(tallLight, space, { mu: 0.45 });
+    const plan = lashingPlan(tallLight, space, sec, { stf_daN: 500, lc_daN: 2000, loop: { lc_daN: 2000 } });
+    expect(plan.rows[0]!.tipping).toBe(1);
+    expect(plan.rows[0]!.loops).toBe(0);
+    expect(plan.rows[0]!.total).toBe(1);
   });
 });

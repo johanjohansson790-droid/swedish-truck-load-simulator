@@ -230,11 +230,17 @@ Om minsta avstånd enligt första stycket underskrids (eller anges som "–") pr
 tillämpas även bilaga 1:s särskilda släpvagnstabell (≥ 6,6 m: 34–38 t) även när dragfordonet ingår i jämförelsen,
 precis enligt 4 kap. 13 § andra stycket andra meningen.
 
-### Kopplingskrafter D och Dc (UNECE R55)
+### Kopplingskrafter D, Dc och V samt stödlast S (UNECE R55, v0.25–v0.26)
 
 * **Släpvagn:** `D = g · T · R / (T + R)` (T = dragbilens vikt, R = släpvagnens vikt i ton).
-* **Släpkärra (centralaxelsläp):** `Dc = g · T · C / (T + C)` (C = summan av kärrans axellaster i ton).
-* Vertikal stödlast S på dragkroken prövas mot profilens `coupling.maxVertical_kg` om stödlast anges.
+* **Släpkärra (centralaxelsläp):** `Dc = g · T · C / (T + C)` (T = dragbilens vikt inkl. S, C = summan av kärrans
+  axellaster i ton).
+* **Dynamisk vertikal kraft på släpkärra (V-värde, v0.26):** `V = a · max(1, X² / L²) · C` [kN] enligt UNECE R55
+  bilaga 7 § 2.11.4, med `a = 1,8 m/s²` vid luftfjädring på dragbilens bakaxel och `2,4 m/s²` utan (tre-värd logik ger
+  "kan inte fastställas" om fjädringstypen är okänd och kravet hamnar mellan 1,8- och 2,4-värdet).
+* **Vertikal stödlast S och hävstångsverkan på dragbilen:** prövas mot `coupling.maxVertical_kg`, och
+  `analyzeWithCouplingLoad` (`src/analysis.ts`) räknar om dragbilens axeltryck med punktlasten S vid dragkrokens läge
+  (saknas kopplingsläget returneras "kan inte fastställas").
 * Saknas en teknisk uppgift i dragbilens profil (t.ex. D-värde på EAO533) blir kontrollen **"kan inte fastställas"**,
   aldrig ett falskt godkännande.
 

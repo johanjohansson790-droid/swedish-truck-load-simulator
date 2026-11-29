@@ -11,11 +11,13 @@ import {
   cargoDirectionLimit,
   cargoForwardLimit,
   cargoLateralLimit,
+  cruiseEnergyBudget,
   curveLimit,
   downhillAuxBrakeHold,
   downhillBrakePower,
   downhillHoldSpeed,
   ROAD,
+  roadWearEsal,
   startability,
   stoppingDistance,
   tractionComparison,
@@ -258,5 +260,28 @@ describe('Riktningsberoende godsgäns, motorbromsgrepp och klätterfart (v0.24)'
 
     // Okänd hjälpbroms → färdbromseffekt kan inte fastställas (null)
     expect(downhillBrakePower(25000, 8, 60, { retard_kW: null }).serviceBrake_kW).toBeNull();
+  });
+
+  it('transportenergi på hjulen vid 80 km/h och vägslitage enligt fjärdepotensregeln (v0.26)', () => {
+    const v80 = 80 / 3.6;
+    const area = 2.59 * 4.311;
+    const fRoll = 0.007 * 26000 * g;
+    const fAero = 0.5 * 1.2 * 0.6 * area * v80 * v80;
+    const e = cruiseEnergyBudget(CMO123, 26000, 80, 0)!;
+    expect(e.rollingForce_N).toBeCloseTo(fRoll, 4);
+    expect(e.aeroForce_N).toBeCloseTo(fAero, 4);
+    expect(e.wheelPower_kW).toBeCloseTo(((fRoll + fAero) * v80) / 1000, 4);
+    expect(e.enginePower_kW).toBeCloseTo(e.wheelPower_kW / 0.9, 4);
+    expect(e.wheelEnergy_MJPer10km).toBeCloseTo((fRoll + fAero) * 0.01, 6);
+    expect(e.aeroShare!).toBeGreaterThan(0.5); // luftmotståndet dominerar vid 80 km/h på plan väg
+    expect(cruiseEnergyBudget({ ...CMO123, dimensions: null }, 26000, 80, 0)).toBeNull();
+
+    // Fjärdepotensregeln: 10 t på en axel = 1,0 ESAL; samma 16 t på en axel (6,5536) >> delat 8 + 8 t (2 · 0,4096 = 0,8192)
+    expect(roadWearEsal([{ id: 'A1', load_kg: 10000 }]).totalEsal).toBeCloseTo(1, 9);
+    const single16 = roadWearEsal([{ id: 'A2', load_kg: 16000 }, { id: 'A3', load_kg: 9999, lifted: true }]);
+    const bogie88 = roadWearEsal([{ id: 'A2', load_kg: 8000 }, { id: 'A3', load_kg: 8000 }]);
+    expect(single16.totalEsal).toBeCloseTo(1.6 ** 4, 9);
+    expect(bogie88.totalEsal).toBeCloseTo(2 * 0.8 ** 4, 9);
+    expect(single16.totalEsal / bogie88.totalEsal).toBeCloseTo(8, 9);
   });
 });

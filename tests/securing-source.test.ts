@@ -64,5 +64,10 @@ describe('EU:s riktlinjer (EN 12642 och EN 12195-1)', () => {
     expect(t).toContain('mt = (s * p * g)/(a – mg)');
     expect(t).toContain('mp = (s * p * g)/((a – μg) * N * k)');
     expect(t).toContain('Det lägsta värdet bland dessa uträkningar av t anger den säkra totalvikt som kan transporteras utan ytterligare lastsäkringsåtgärder.');
+    expect(t).toContain('utföras två gånger, en gång för det övre lagret');
+  });
+  it('avsnitt 6.2.4 och 6.2.6: samverkan överfall + grimma (2,0 + 8,2 = 10,2 t) och dubbel tippkontroll (8,9 / 8,1 t)', () => {
+    expect(t).toContain('Framåt: 2,0 + 8,2 = 10,2 ton.');
+    expect(t).toContain('det lägsta värdet av 8,9 och 8,1 ton');
   });
 });

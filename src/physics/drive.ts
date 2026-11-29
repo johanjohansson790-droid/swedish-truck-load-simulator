@@ -56,6 +56,10 @@ export interface DriveCarParams {
   frontLoad_kg?: number;
   /** Framaxellastens förändring per m/s² längsacceleration [kg/(m/s²)] (negativ = minskar vid acc. framåt, ökar vid broms) */
   frontLoadPerAx?: number;
+  /** Statisk last på icke-drivna bakaxlar (t.ex. stödaxel A3 nere; 0 när A3 är upplyft) [kg] (valfri – aktiverar tvågruppers sidogrepp) */
+  rearNonDrivenLoad_kg?: number;
+  /** Lastförändring på icke-drivna bakaxlar per m/s² längsacceleration [kg/(m/s²)] */
+  rearNonDrivenLoadPerAx?: number;
   /** Effektivt axelavstånd (framaxel – girningscentrum) [m] */
   wheelbase: number;
   /** Friktionstal däck–väg */
@@ -111,6 +115,8 @@ export interface DriveOutput {
   rollRatio: number | null;
   /** Bilen glider (greppet räcker inte i kurvan) */
   skidding: boolean;
+  /** Vilken axelgrupp som tappar sidogreppet först i kurvan ('understeer' = framaxeln plogar, 'oversteer' = bakvagnen kastar ut) */
+  skidMode: 'none' | 'understeer' | 'oversteer';
   /** Drivhjulen spinner (effektkraften överstiger drivaxelns grepp) */
   wheelspin: boolean;
   wheelLift: boolean;
@@ -123,12 +129,18 @@ export interface DriveOutput {
   gripUsage: number;
   /** true när hjälpbromsen (t.ex. VEB+) aktivt bromsar bilen */
   retarderActive: boolean;
-  /** Illustrativ sladd-/understyrningsvinkel [rad] (0 vid fullt grepp) */
+  /** Illustrativ sladd-/understyrningsvinkel [rad] (>0 i vänsterkurva vid understyrning, <0 i vänsterkurva vid överstyrning) */
   slipRad: number;
   /** Dynamisk last på framaxeln [kg], null om frontLoad_kg saknas */
   dynFront_kg: number | null;
   /** Dynamisk last på drivaxeln [kg] */
   dynDrive_kg: number;
+  /** Dynamisk last på icke-driven bakaxel (stödaxel) [kg], null om rearNonDrivenLoad_kg saknas */
+  dynRearNonDriven_kg: number | null;
+  /** Framaxelsidans sidoaccelerationsgräns i steget [m/s²] */
+  frontLatLimit_mps2: number;
+  /** Bakgruppens sidoaccelerationsgräns i steget [m/s²] */
+  rearLatLimit_mps2: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -193,23 +205,67 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   }
   nv = clamp(nv, -q.vReverse, q.vMax);
   const ax = (nv - v) / dt;
-  // Sidled vid den nya farten (gräns μ·g, samt dynamiskt framaxelgrepp när framaxeln avlastas under gaspådrag)
+  // Sidled vid den nya farten: tvågruppers friktionscirkel (framaxel vs. bakgrupp = drivaxel + stödaxel) när både
+  // frontLoad_kg och rearNonDrivenLoad_kg är angivna, annars enaxlig framaxelfaktor.
   const dynFront_kg = p.frontLoad_kg !== undefined ? Math.max(0, p.frontLoad_kg + (p.frontLoadPerAx ?? 0) * ax) : null;
   const dynDrive_kg = Math.max(0, p.driveLoad_kg + kDrive * ax);
-  const frontGripFactor =
-    dynFront_kg !== null && p.frontLoad_kg !== undefined && p.frontLoad_kg > 1e-6 && ax > 0
-      ? Math.min(1, dynFront_kg / p.frontLoad_kg)
-      : 1;
-  const latLim = lim * frontGripFactor;
+  const dynRearNonDriven_kg =
+    p.rearNonDrivenLoad_kg !== undefined ? Math.max(0, p.rearNonDrivenLoad_kg + (p.rearNonDrivenLoadPerAx ?? 0) * ax) : null;
+
+  let frontLatLimit_mps2 = lim;
+  let rearLatLimit_mps2 = lim;
+  if (
+    dynFront_kg !== null &&
+    dynRearNonDriven_kg !== null &&
+    p.frontLoad_kg !== undefined &&
+    p.rearNonDrivenLoad_kg !== undefined &&
+    p.frontLoad_kg + p.driveLoad_kg + p.rearNonDrivenLoad_kg > 1e-6
+  ) {
+    const nFront0 = p.frontLoad_kg;
+    const nRear0 = p.driveLoad_kg + p.rearNonDrivenLoad_kg;
+    const nDynTot = dynFront_kg + dynDrive_kg + dynRearNonDriven_kg;
+    const appliedServiceBrakeF = Math.max(0, totalBrakeF - retarderF);
+    const fxFront = nDynTot > 1e-6 ? appliedServiceBrakeF * (dynFront_kg / nDynTot) : 0;
+    const fxTag = nDynTot > 1e-6 ? appliedServiceBrakeF * (dynRearNonDriven_kg / nDynTot) : 0;
+    const fxDriveBrk = nDynTot > 1e-6 ? appliedServiceBrakeF * (dynDrive_kg / nDynTot) : 0;
+    const fxDrive = dir * drive - (speed > 1e-3 ? Math.sign(v) : 1) * (retarderF + fxDriveBrk);
+
+    const capFront = p.mu * dynFront_kg * G;
+    const fyFrontMax = Math.sqrt(Math.max(0, capFront * capFront - Math.min(capFront, Math.abs(fxFront)) ** 2));
+
+    const capDrive = p.mu * dynDrive_kg * G;
+    const fyDriveMax = Math.sqrt(Math.max(0, capDrive * capDrive - Math.min(capDrive, Math.abs(fxDrive)) ** 2));
+
+    const capTag = p.mu * dynRearNonDriven_kg * G;
+    const fyTagMax = Math.sqrt(Math.max(0, capTag * capTag - Math.min(capTag, Math.abs(fxTag)) ** 2));
+
+    frontLatLimit_mps2 = nFront0 > 1e-6 ? fyFrontMax / nFront0 : lim;
+    rearLatLimit_mps2 = nRear0 > 1e-6 ? (fyDriveMax + fyTagMax) / nRear0 : lim;
+  } else {
+    const frontGripFactor =
+      dynFront_kg !== null && p.frontLoad_kg !== undefined && p.frontLoad_kg > 1e-6 && ax > 0
+        ? Math.min(1, dynFront_kg / p.frontLoad_kg)
+        : 1;
+    frontLatLimit_mps2 = lim * frontGripFactor;
+    rearLatLimit_mps2 = lim;
+  }
+
+  const latLim = Math.min(lim, frontLatLimit_mps2, rearLatLimit_mps2);
   let r = yaw(nv);
   let ay = nv * r;
   let slipRad = 0;
+  let skidMode: DriveOutput['skidMode'] = 'none';
   if (Math.abs(ay) > latLim && Math.abs(nv) > 0.1) {
     const excess = Math.abs(ay) - latLim;
-    slipRad = Math.sign(ay) * Math.min(0.28, (excess / Math.max(lim, 1)) * 0.25);
+    const rearFirst = rearLatLimit_mps2 < frontLatLimit_mps2 - 1e-6;
+    skidMode = rearFirst ? 'oversteer' : 'understeer';
+    const mag = Math.min(0.28, (excess / Math.max(lim, 1)) * 0.25);
+    slipRad = (rearFirst ? -1 : 1) * Math.sign(ay) * mag;
     r = (Math.sign(r) * latLim) / Math.abs(nv);
     ay = nv * r;
     skidding = true;
+  } else if (skidding) {
+    skidMode = rearLatLimit_mps2 < frontLatLimit_mps2 - 1e-6 ? 'oversteer' : 'understeer';
   }
   const heading = s.heading + r * dt;
   const [fx, fz] = forwardVector((s.heading + heading) / 2);
@@ -276,6 +332,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       ay,
       rollRatio,
       skidding,
+      skidMode,
       wheelspin,
       wheelLift,
       tipped,
@@ -286,6 +343,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       slipRad,
       dynFront_kg,
       dynDrive_kg,
+      dynRearNonDriven_kg,
+      frontLatLimit_mps2,
+      rearLatLimit_mps2,
     },
   };
 }

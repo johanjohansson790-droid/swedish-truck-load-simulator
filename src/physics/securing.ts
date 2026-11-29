@@ -71,6 +71,8 @@ export const FRICTION_TABLE: FrictionOption[] = [
   { id: 'steel-ply', group: 'Stål och annan metall', label: 'Stålhäck – plyfa/plywood/trä', mu: 0.45, needsCertificate: true },
   { id: 'steel-alu', group: 'Stål och annan metall', label: 'Stålhäck – räfflat aluminium', mu: 0.3, needsCertificate: true },
   { id: 'steel-steel', group: 'Stål och annan metall', label: 'Stålhäck – rostfri stålplåt', mu: 0.2, needsCertificate: false },
+  { id: 'concrete-rough', group: 'Betong', label: 'Grov betongyta – sågade träreglar', mu: 0.7, needsCertificate: true },
+  { id: 'concrete-smooth', group: 'Betong', label: 'Slät betongyta – sågade träreglar', mu: 0.55, needsCertificate: true },
   { id: 'rubber', group: 'Friktionsmatta', label: 'Friktionsmatta av gummi', mu: 0.6, needsCertificate: true },
 ];
 
@@ -345,6 +347,77 @@ export function formFitCapacity(
     governing,
     slots: n,
     layers: k,
+  };
+}
+
+export interface StackedFormFitCapacity {
+  /** Gräns per enskild pall i det övre lagret [kg] */
+  upperLayerPallet_kg: number;
+  /** Gräns per enskild pall utifrån hela tvåpallsstapeln mot golvet [kg] */
+  fullStackPallet_kg: number;
+  /** Styrande högsta vikt per enskild pall (lika tunga pallar) [kg] */
+  maxPallet_kg: number;
+  /** Styrande högsta vikt per tvåpallsstapel (2 · maxPallet_kg) [kg] */
+  maxStack_kg: number;
+  /** Styrande högsta totalvikt för alla N tvåpallsstaplar [kg] */
+  maxTotal_kg: number;
+  /** Om det övre lagret eller hela stapeln mot golvet styr */
+  limitedBy: 'upperLayer' | 'fullStack' | null;
+  governingDir: 'forward' | 'backward' | 'side' | null;
+}
+
+/**
+ * Tvålagers formsluten pallstapling utan surrning enligt EU:s riktlinjer (2014) avsnitt 6.3 sista stycket:
+ * beräkningen utförs två gånger – dels för det övre lagret (med väggens andel för den övre halvan `upperWallShare`,
+ * normalt 0,5 vid jämn vägghållfasthet, och friktionen `muInterlayer` mellan övre och undre pall), dels för hela
+ * pallstapeln (2 lager mot golvfriktionen `muFloor` och hela vägghållfastheten). Det lägsta styr.
+ * Returnerar null om karossklassen eller nyttolasten är okänd.
+ */
+export function stackedFormFitCapacity(
+  body: BodyStrength,
+  payload_kg: number | null,
+  muFloor: number,
+  muInterlayer: number,
+  slots: number,
+  upperWallShare = 0.5,
+): StackedFormFitCapacity | null {
+  if (!(upperWallShare > 0 && upperWallShare <= 1)) return null;
+  const full = formFitCapacity(body, payload_kg, muFloor, slots, 2);
+  if (!full) return null;
+  const n = full.slots;
+  const fCap = wallCapacity(body, 'forward', payload_kg!)! * upperWallShare;
+  const bCap = wallCapacity(body, 'backward', payload_kg!)! * upperWallShare;
+  const sCap = wallCapacity(body, 'left', payload_kg!)! * upperWallShare;
+  const uForward = blockableMass(fCap, SECURING_REQ.forward, muInterlayer);
+  const uBackward = blockableMass(bCap, SECURING_REQ.backward, muInterlayer);
+  const uSide = blockableMass(sCap, SECURING_REQ.sideways, muInterlayer);
+  let upperTotal = uForward;
+  let upperGov: StackedFormFitCapacity['governingDir'] = Number.isFinite(uForward) ? 'forward' : null;
+  if (uBackward < upperTotal) {
+    upperTotal = uBackward;
+    upperGov = 'backward';
+  }
+  if (uSide < upperTotal) {
+    upperTotal = uSide;
+    upperGov = 'side';
+  }
+  const upperLayerPallet_kg = upperTotal / n;
+  const fullStackPallet_kg = full.maxPallet_kg;
+  const maxPallet_kg = Math.min(upperLayerPallet_kg, fullStackPallet_kg);
+  const limitedBy: StackedFormFitCapacity['limitedBy'] = !Number.isFinite(maxPallet_kg)
+    ? null
+    : upperLayerPallet_kg <= fullStackPallet_kg
+      ? 'upperLayer'
+      : 'fullStack';
+  const governingDir = limitedBy === 'upperLayer' ? upperGov : full.governing;
+  return {
+    upperLayerPallet_kg,
+    fullStackPallet_kg,
+    maxPallet_kg,
+    maxStack_kg: 2 * maxPallet_kg,
+    maxTotal_kg: 2 * n * maxPallet_kg,
+    limitedBy,
+    governingDir,
   };
 }
 

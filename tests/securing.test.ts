@@ -17,6 +17,7 @@ import {
   securingAnalysis,
   slideForward,
   slideSideways,
+  stackedFormFitCapacity,
   wallCapacity,
 } from '../src/physics/securing';
 import { G } from '../src/physics/units';
@@ -221,5 +222,20 @@ describe('Formsluten last utan surrning (EU-riktlinjerna avsnitt 6.3)', () => {
     expect(xl.governing).toBe('forward');
     expect(xl.maxTotal_kg).toBeCloseTo(14797, 6);
     expect(xl.maxPallet_kg).toBeCloseTo(14797 / 18, 6);
+  });
+  it('tvålagers pallstapel (avsnitt 6.3 sista stycket): låg mellanfriktion gör att övre lagret styr, annars hela stapeln', () => {
+    expect(stackedFormFitCapacity('unknown', 14797, 0.6, 0.2, 18)).toBeNull();
+    // Friktionsmatta på golvet (μ 0,60), men plast/kartong mellan lagren (μ 0,20) och L-kaross:
+    // övre halvan av L-framstam = 2 500 daN → m_övre = 25 000 / (0,6·g·18) = 236,0 kg/pall < hel stapel 50 000 / (0,2·g·36) = 708,1 kg/pall
+    const upperGov = stackedFormFitCapacity('L', 14797, 0.6, 0.2, 18)!;
+    expect(upperGov.limitedBy).toBe('upperLayer');
+    expect(upperGov.governingDir).toBe('forward');
+    expect(upperGov.maxPallet_kg).toBeCloseTo(25000 / (0.6 * G * 18), 6);
+    expect(upperGov.maxStack_kg).toBeCloseTo(2 * upperGov.maxPallet_kg, 6);
+
+    // Mellanlägg med hög friktion (μ 0,60), men golv utan matta (μ 0,20): hela stapeln mot golvet styr
+    const stackGov = stackedFormFitCapacity('L', 14797, 0.2, 0.6, 18)!;
+    expect(stackGov.limitedBy).toBe('fullStack');
+    expect(stackGov.maxPallet_kg).toBeCloseTo(50000 / (0.6 * G * 36), 6);
   });
 });

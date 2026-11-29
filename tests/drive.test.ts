@@ -300,7 +300,46 @@ describe('Dynamiskt framaxelgrepp och telemetri (v0.25)', () => {
     expect(accel.dynFront_kg!).toBeCloseTo(5000 - 500 * accel.ax, 3);
     expect(accel.dynDrive_kg).toBeCloseTo(11000 + 500 * accel.ax, 3);
     expect(accel.skidding).toBe(true);
+    expect(accel.skidMode).toBe('understeer');
     expect(accel.slipRad).toBeGreaterThan(0);
     expect(accel.ay).toBeLessThan(coast.ay);
+  });
+
+  it('VEB+ motorbroms i kurva på is: upplyft stödaxel ger bakvagnssladd (oversteer), nedfälld stödaxel stabiliserar', () => {
+    // v = 10 m/s, L = 5 m, mu = 0,1 (lim = 0,9807 m/s²), tan(delta) = 0,04 => a_y0 = 0,80 m/s²
+    const steer = Math.atan(0.04);
+    const baseIce: DriveCarParams = {
+      ...P,
+      mu: 0.1,
+      engineBrake_kW: 327,
+      frontLoad_kg: 6000,
+      frontLoadPerAx: -800,
+      rolloverAy: null,
+      cargoAy: null,
+      cargoAx: null,
+    };
+    // Stödaxel A3 upplyft (rearNonDrivenLoad_kg = 0): VEB+ mättar drivaxeln A2 som dessutom avlastas framåt => oversteer!
+    const tagUp = stepDrive(
+      { ...S0, v: 10, steer },
+      I({ steer: steer / DRIVE_TEST.maxSteer, retarder: true }),
+      { ...baseIce, driveLoad_kg: 14000, driveLoadPerAx: 800, rearNonDrivenLoad_kg: 0, rearNonDrivenLoadPerAx: 0 },
+      0.005,
+    ).out;
+    expect(tagUp.retarderActive).toBe(true);
+    expect(tagUp.rearLatLimit_mps2).toBeLessThan(tagUp.frontLatLimit_mps2);
+    expect(tagUp.skidding).toBe(true);
+    expect(tagUp.skidMode).toBe('oversteer');
+    expect(tagUp.slipRad).toBeLessThan(0); // bakändan glider utåt i vänsterkurvan
+
+    // Samma 14 t bak men med nedfälld medrullande stödaxel A3 (5 500 kg som inte bromsas av VEB+): behåller sidogreppet!
+    const tagDown = stepDrive(
+      { ...S0, v: 10, steer },
+      I({ steer: steer / DRIVE_TEST.maxSteer, retarder: true }),
+      { ...baseIce, driveLoad_kg: 8500, driveLoadPerAx: 500, rearNonDrivenLoad_kg: 5500, rearNonDrivenLoadPerAx: 300 },
+      0.005,
+    ).out;
+    expect(tagDown.rearLatLimit_mps2).toBeGreaterThan(0.8);
+    expect(tagDown.skidding).toBe(false);
+    expect(tagDown.skidMode).toBe('none');
   });
 });
