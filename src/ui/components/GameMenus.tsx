@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { MISSIONS, SCORE, type Mission, type MissionRecord, type MissionState, type Score } from '../../game/missions';
 import { FEE, SCALE_RESOLUTION_KG, type Weighing } from '../../game/weighing';
+import { ROAD } from '../../physics/road';
 import type { Check } from '../../regulations/evaluate';
 
 const kgf = (kg: number) => `${Math.round(kg).toLocaleString('sv-SE')} kg`;
@@ -69,7 +70,7 @@ export function MissionSelect({ records, onStart, onFree }: { records: Record<st
                 <span className={`diff d-${m.difficulty === 'Lätt' ? 'easy' : m.difficulty === 'Medel' ? 'mid' : 'hard'}`}>{m.difficulty}</span>
               </div>
               <div className="mc-title">{m.title}</div>
-              <p className="mc-brief">{m.briefing}</p>
+              <p className="mc-brief">{m.summary ?? m.briefing}</p>
               <div className="mc-foot">
                 <Stars n={r?.stars ?? 0} />
                 <span className="small muted num">{r ? `Bäst ${r.best} p` : 'Ej spelat'}</span>
@@ -112,6 +113,7 @@ export function MissionHud({ mission, index, state, seconds, moves, hints, risk,
         <span className="mc-num">Uppdrag {index + 1}</span>
         <span className={`diff d-${mission.difficulty === 'Lätt' ? 'easy' : mission.difficulty === 'Medel' ? 'mid' : 'hard'}`}>{mission.difficulty}</span>
       </div>
+      {mission.road && mission.road !== 'dry' && <div className="chip road-chip">Väglag: {ROAD[mission.road].label.toLowerCase()} (μ ≈ {ROAD[mission.road].mu.toLocaleString('sv-SE')}, uppskattat)</div>}
       <div className="mhud-title">{mission.title}</div>
       <p className="small mhud-brief">{mission.briefing}</p>
       <ul className="objectives">

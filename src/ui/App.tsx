@@ -44,7 +44,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.16.0';
+const VERSION = '0.17.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -191,7 +191,7 @@ export function App() {
     loopLc: 2000,
     ...readJson<Partial<SecuringSettings>>('stls.securing.v2', {}),
   }));
-  const [road, setRoad] = useState<RoadSurface>(() => readJson<RoadSurface>('stls.road.v1', 'dry'));
+  const [roadChoice, setRoad] = useState<RoadSurface>(() => readJson<RoadSurface>('stls.road.v1', 'dry'));
   const [showSecuring, setShowSecuring] = useState(false);
   const [brakeTest, setBrakeTest] = useState<{ id: number; newU: Record<string, number> } | null>(null);
   const [curveTest, setCurveTest] = useState<{ id: number; side: 'left' | 'right'; newV: Record<string, number> } | null>(null);
@@ -201,6 +201,8 @@ export function App() {
   const scenario = hist.present;
   const mission = game.kind === 'mission' ? MISSIONS.find((m) => m.id === game.id)! : null;
   const missionIndex = mission ? MISSIONS.indexOf(mission) : -1;
+  // Uppdrag kan ha ett eget väglag (spelpremiss); annars spelarens val
+  const road: RoadSurface = mission?.road ?? roadChoice;
   // Uppdrag använder alltid den inbyggda fordonsprofilen, så att alla spelar på samma villkor.
   const builtin = useMemo(() => (mission ? cloneProfile(BUILTIN_PROFILES.find((p) => p.id === mission.vehicleId)!) : null), [mission]);
   const vehicle = builtin ?? vehicles.find((v) => v.id === scenario.vehicleId) ?? vehicles[0]!;
@@ -214,7 +216,7 @@ export function App() {
   useEffect(() => void writeJson('stls.quality.v1', quality), [quality]);
   useEffect(() => void writeJson('stls.sidetab.v1', sideTab), [sideTab]);
   useEffect(() => void writeJson('stls.securing.v2', secSettings), [secSettings]);
-  useEffect(() => void writeJson('stls.road.v1', road), [road]);
+  useEffect(() => void writeJson('stls.road.v1', roadChoice), [roadChoice]);
 
   // Uppdragsklockan går bara när ingen meny är öppen.
   useEffect(() => {
@@ -264,7 +266,7 @@ export function App() {
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const mState = useMemo(
-    () => (mission ? missionState(mission, vehicle, scenario.items, analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 }), unloadingPlan(vehicle, scenario.items, heavyOpts)) : null),
+    () => (mission ? missionState(mission, vehicle, scenario.items, analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 }), unloadingPlan(vehicle, scenario.items, heavyOpts), heavyOpts.lifted) : null),
     [mission, vehicle, scenario.items, heavyOpts],
   );
   const liftable = useMemo(() => vehicle.axles.filter((a) => a.liftable), [vehicle]);
@@ -304,7 +306,9 @@ export function App() {
   );
   const lashed = useMemo(() => (effSec.lashOn ? lashedIds(lashing) : new Set<string>()), [effSec.lashOn, lashing]);
   const roadMu = ROAD[road].mu;
-  const traction = useMemo(() => tractionComparison(vehicle, deferredItems, heavyOpts, roadMu), [vehicle, deferredItems, heavyOpts, roadMu]);
+  // Tunga dynamikberäkningar (bisektioner med många analyser) körs bara när Dynamikfliken visas
+  const dynOpen = sideOpen && sideTab === 'dynamik';
+  const traction = useMemo(() => (dynOpen ? tractionComparison(vehicle, deferredItems, heavyOpts, roadMu) : null), [dynOpen, vehicle, deferredItems, heavyOpts, roadMu]);
   const [slope, setSlope] = useState(0);
   const stopping = useMemo(() => [30, 50, 70, 80].map((s) => stoppingDistance(s, roadMu, undefined, slope)), [roadMu, slope]);
   const curveBraking = useMemo(
@@ -317,17 +321,19 @@ export function App() {
     [roadMu],
   );
   const combined = useMemo(() => {
+    if (!dynOpen) return null;
     // Högerkurva (a_y < 0) med inbromsning, inom greppet: a_y 0,3 g och resten av friktionscirkeln (högst 0,5 g) till broms
     const ay = Math.min(0.3 * G, 0.9 * roadMu * G);
     const decel = Math.min(0.5 * G, Math.sqrt(Math.max(0, (roadMu * G) ** 2 - ay * ay)));
     const r = combinedWheelLoads(vehicle, deferredItems, heavyOpts, decel, -ay);
     return r.wheels.length ? { decel, ay, wheels: r.wheels, min: r.min } : null;
-  }, [vehicle, deferredItems, heavyOpts, roadMu]);
+  }, [dynOpen, vehicle, deferredItems, heavyOpts, roadMu]);
   const cargoAy = useMemo(() => cargoLateralLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
   // Fordonsdata för dynamiken (null tills användaren anger dem under Fordon)
   const vehicleDyn = useMemo(() => {
+    if (!dynOpen) return null;
     const dyn = vehicle.dynamics ?? null;
     const gross = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 }).gross.nominal;
     const retard = vehicle.powertrain?.engineBrake_kW ?? null;
@@ -340,7 +346,7 @@ export function App() {
       brake: brakeLimit(vehicle, deferredItems, heavyOpts, roadMu, dyn?.brakeShares ?? null),
       roadMu,
     };
-  }, [vehicle, deferredItems, heavyOpts, rollover, roadMu]);
+  }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu]);
   const curves = useMemo(() => {
     const roll = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
     return [25, 50, 100, 200].map((R) => curveLimit(R, { roadMu, rolloverAy: roll, cargoAy: cargoAy?.ay ?? null }));
@@ -585,6 +591,10 @@ export function App() {
         curveTestRun();
       } else if (e.key.toLowerCase() === 'v') {
         const order: RoadSurface[] = ['dry', 'wet', 'snow', 'ice'];
+        if (mission?.road) {
+          setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[mission.road].label.toLowerCase()}.`);
+          return;
+        }
         const next = order[(order.indexOf(road) + 1) % order.length]!;
         setRoad(next);
         setNotice(`Väglag: ${ROAD[next].label} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}, uppskattat).`);
@@ -942,12 +952,12 @@ export function App() {
                 {sideTab === 'dynamik' && (
                   <div className="panel">
                     <h2>Fordonsdynamik</h2>
-                    <DynamicsPanel
+                    {vehicleDyn && <DynamicsPanel
                       analysis={analysis}
                       rollover={rollover}
                       braking={braking}
                       road={road}
-                      onRoad={setRoad}
+                      onRoad={mission?.road ? () => setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[mission.road!].label.toLowerCase()}.`) : setRoad}
                       traction={traction}
                       curves={curves}
                       stopping={stopping}
@@ -957,7 +967,7 @@ export function App() {
                       combined={combined}
                       vehicleDyn={vehicleDyn}
                       cargoAy={cargoAy}
-                    />
+                    />}
                   </div>
                 )}
                 {sideTab === 'lossning' && (

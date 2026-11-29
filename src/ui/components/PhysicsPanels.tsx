@@ -434,7 +434,7 @@ export function DynamicsPanel({
         <table className="checks phys-table">
           <tbody>
             <tr>
-              <td>Alla axlar nere</td>
+              <td>{analysis.axles.some((x) => x.lifted) ? `Nu (${analysis.axles.filter((x) => x.lifted).map((x) => x.id).join(', ')} uppe)` : 'Alla axlar nere'}</td>
               <td className="r num">{pct(traction.normal.maxGradePct)}</td>
               <td className="r small muted">
                 drivaxel {nf(traction.normal.driveShare * 100, 0)} %{traction.normal.maxGradePct !== null ? lim(traction.normal.limitedBy) : ''}

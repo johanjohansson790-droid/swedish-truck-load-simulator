@@ -11,6 +11,7 @@ import type { UnloadPlan } from '../unloading';
 import { overallStatus, tightest } from '../ui/components/limits';
 import type { VehicleProfile } from '../vehicles/types';
 import { lashedIds, lashingPlan, type LashingPlan } from '../physics/lashing';
+import { ROAD, startability, type RoadSurface } from '../physics/road';
 import { DIRS, frictionOption, securingAnalysis, type BodyStrength, type Dir, type SecuringResult } from '../physics/securing';
 import { openSides, SIDE_NAME, unloadSequence, type AccessSide } from './access';
 
@@ -46,6 +47,10 @@ export interface Mission {
   difficulty: Difficulty;
   /** Kort uppdragsbeskrivning (följesedel) */
   briefing: string;
+  /** En mening till uppdragskortet i menyn (annars visas följesedeln) */
+  summary?: string;
+  /** Väglag i uppdraget (spelpremiss; styr grepp, väder och körningen till vågen) */
+  road?: RoadSurface;
   /** Tips som visas i uppdragsrutan */
   tip: string;
   vehicleId: string;
@@ -63,6 +68,8 @@ export interface Mission {
     minMargin?: number;
     /** Varje stopps gods ska kunna lossas utan att annat gods flyttas, och lasten vara laglig efter varje stopp */
     unloadOrder?: boolean;
+    /** Bilen ska kunna starta i en uppförsbacke med lutningen pct [%] på väglaget */
+    startGrade?: { pct: number; surface: RoadSurface };
   };
   /** Lasten ska säkras enligt TSFS 2017:25 med dessa förutsättningar */
   securing?: SecuringPremise;
@@ -181,6 +188,7 @@ export const MISSIONS: Mission[] = [
     briefing:
       '6 pallar à 700 kg till en byggfirma utan lastkaj (stopp 1) – de lossas med truck genom den öppningsbara vänstersidan. ' +
       '6 pallar à 700 kg till terminalen (stopp 2), lossas bakifrån. Godset står blandat på kajen.',
+    summary: 'Stopp 1 lossas med truck från vänstersidan, stopp 2 bakifrån. Godset står blandat på kajen.',
     tip: 'CMO123 har öppningsbar vänstersida (registeruppgift). Trucken når bara pallar som har fri väg från vänster sida.',
     vehicleId: 'CMO123',
     roadClass: 'BK1',
@@ -203,6 +211,7 @@ export const MISSIONS: Mission[] = [
     briefing:
       '6 EUR-pallar à 600 kg till en butik. Lasten ska säkras enligt Transportstyrelsens föreskrifter med högst 6 spännband. ' +
       'Förutsättningar: skåpet är certifierat enligt EN 12642 kod L, banden har STF 500 daN och friktionen är 0,2 (inget intyg).',
+    summary: '6 pallar ska säkras enligt Transportstyrelsens föreskrifter med högst 6 spännband.',
     tip: 'Förstängning mot framstam och väggar kostar inga band. Säkringsfliken (D) och tangent L visar vad som saknas.',
     vehicleId: 'CMO123',
     roadClass: 'BK1',
@@ -213,6 +222,25 @@ export const MISSIONS: Mission[] = [
     securing: { frictionId: 'none', body: 'L', stf_daN: 500, maxStraps: 6 },
     parSeconds: 150,
     parMoves: 6,
+  },
+  {
+    id: 'm9',
+    title: 'Vinterbacken',
+    difficulty: 'Svår',
+    briefing:
+      '6 EUR-pallar à 700 kg. Gården är täckt av packad snö och utfarten är en 14 % uppförsbacke. ' +
+      'Lasta så att bilen kan starta i backen – utan överlast.',
+    summary: 'Packad snö och en 14 % uppförsbacke vid utfarten. Bilen måste kunna starta – utan överlast.',
+    tip: 'Greppet beror på hur mycket last drivaxeln bär. Dynamikfliken visar startförmågan.',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    road: 'snow',
+    cargo: [{ kind: 'EUR', mass: 700, count: 6 }],
+    goals: { allLoaded: true, startGrade: { pct: 14, surface: 'snow' } },
+    parSeconds: 180,
+    parMoves: 7,
   },
   {
     id: 'm5',
@@ -336,7 +364,7 @@ function securingObjectives(m: Mission, ms: MissionSecuring, loadedCount: number
 }
 
 /** Målen och om de är uppfyllda just nu. */
-export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], a: Analysis, unload: UnloadPlan | null): MissionState {
+export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], a: Analysis, unload: UnloadPlan | null, lifted: string[] = m.lifted): MissionState {
   const loaded = items.filter((i) => i.loaded);
   const { status, techOver } = overallStatus(a.evaluation);
   const tight = tightest(a.evaluation);
@@ -400,6 +428,17 @@ export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], 
       detail: !unload ? 'inga stopp lastade' : unload.problems.map((p) => p.label).join(', ') || undefined,
     });
   }
+  if (m.goals.startGrade) {
+    const sg = m.goals.startGrade;
+    const st = loaded.length ? startability(v, items, { roadClass: m.roadClass, lifted }, ROAD[sg.surface].mu) : null;
+    const g = st?.maxGradePct ?? null;
+    obj.push({
+      id: 'start',
+      text: `Kan starta i ${sg.pct} % uppförsbacke (${ROAD[sg.surface].label.toLowerCase()})`,
+      done: g !== null && g >= sg.pct - 1e-9,
+      detail: g === null ? (loaded.length ? 'kan inte fastställas' : 'inget lastat') : `klarar ${g.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %`,
+    });
+  }
   const ms = missionSecuring(m, v, items);
   if (ms) obj.push(...securingObjectives(m, ms, loaded.length));
   return { objectives: obj, passed: obj.every((o) => o.done), margin, status };
@@ -428,6 +467,8 @@ export function coachTip(m: Mission, st: MissionState, loadedCount: number): str
       return 'Efter ett lossningsstopp flyttas tyngdpunkten. Lossningsfliken (D) visar axeltrycken efter varje stopp.';
     case 'secured':
       return 'Ställ lasten tätt mot framstammen och väggarna – högst 15 cm fritt sammanlagt. Tangent L visar vad som saknar säkring.';
+    case 'start':
+      return 'Greppet räcker inte för backen. Vad bär drivaxeln? Axlar- och Dynamikflikarna (D) visar hur lasten fördelas och hur brant bilen klarar.';
     case 'straps':
       return 'För många band. Bara riktningar utan förstängning behöver surras – fyll bredden och börja vid framstammen.';
     default:

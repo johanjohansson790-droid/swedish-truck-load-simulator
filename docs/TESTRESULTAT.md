@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-29, v0.16.0 (`npm test`, Vitest 2.1.9, Node 22): **770 tester, 770 godkända, 0 underkända.**
+Körning 2026-11-29, v0.17.0 (`npm test`, Vitest 2.1.9, Node 22): **774 tester, 774 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -24,7 +24,7 @@ Körning 2026-11-29, v0.16.0 (`npm test`, Vitest 2.1.9, Node 22): **770 tester, 
 | `tests/securing-source.test.ts` | 5 | Lastsäkringens siffror jämförs med sparade källtexter: TSFS 7 §, 8 §, 16 §, varje rad i bilaga 1, väggarnas provkrav L/XL med tak, säkerhetsfaktorer och typiska STF/LC |
 | `tests/vehicle-dynamics.test.ts` | 7 | Motorbroms 26 t/300 kW/8 % mot formeln, okänd effekt → null; tippgräns med krängning 0,60 → 0,577 g (h 1,5, h_r 0,8, 5 °/g), 0 °/g = stel; bromsfördelning: vid gränsen s·m·a = μ·g·N(a) på låsande axel, ideal fördelning ger μ·g; validering av summa 100 % |
 | `tests/models.test.ts` | 5 | 3D-modellens mått: däckdiameter 385/55 R22,5 = 995 mm, 315/70 R22,5 = 1 012,5 mm; CMO123 bakkant 8 676 mm, främre överhäng 1 225 mm; EAO533 främre överhäng 1 455 mm |
-| `tests/missions.test.ts` | 26 | Uppdrag: alla 8 lösbara (lösning bland optimerarens kandidater; för *Säkrad last* även tät uppställning från framstammen), tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; *Säkrad last*: 3 + 3 band (≈ 618 kg/band bakåt), tvärställt 2 + 2 + 2, två filer mitt i = 9 band, för långt bak = 7 band/rad framåt, okänd karossklass ger inte godkänt; instruktören; spärrbalk (2 × 800 daN räcker för 10,6 kN, 1 × 800 inte, okänd kapacitet); poäng handräknade (980 p/3★, 650 p/1★, tak för drag, aldrig negativ), rekord |
+| `tests/missions.test.ts` | 30 | Uppdrag: alla 9 lösbara (för *Vinterbacken* även med stödaxeln lyft); *Vinterbacken*: stödaxel nere ≈ 13 % < 14, uppe + last fram 15,9 % utan överlast, uppe + last bak överlast;  (lösning bland optimerarens kandidater; för *Säkrad last* även tät uppställning från framstammen), tunga pallar bak ger överlast i "Fullt flak", stödaxel uppe + last bak ger överlast, fel lossningsordning nekas, för lite last på BK2 nekas, "kan inte fastställas" ger aldrig godkänt; *Säkrad last*: 3 + 3 band (≈ 618 kg/band bakåt), tvärställt 2 + 2 + 2, två filer mitt i = 9 band, för långt bak = 7 band/rad framåt, okänd karossklass ger inte godkänt; instruktören; spärrbalk (2 × 800 daN räcker för 10,6 kN, 1 × 800 inte, okänd kapacitet); poäng handräknade (980 p/3★, 650 p/1★, tak för drag, aldrig negativ), rekord |
 | `tests/regulations-source.test.ts` | 9 | Varje rad i bilaga 1–4 (och släpvagnstabellen) jämförs automatiskt med den sparade författningstexten |
 
 ## Oberoende verifiering
@@ -85,6 +85,8 @@ Följande gick igenom:
 * v0.14: *Säkrad last* lastades med Tab+F. Alla fyra mål blev uppfyllda, instruktören sade "Tryck Enter" och
   resultatet blev 1 000 p med tre stjärnor. I fritt läge gav två spärrbalkar à 800 daN "✓ 1 276 av 1 600 daN"
   bakåt, och balkarna syntes i 3D.
+* v0.17: *Vinterbacken* spelades med snöfall. Med lasten fram och A3 nere klarade bilen 10,1 %, och instruktören
+  pekade mot drivaxeln. När A3 lyftes blev alla mål uppfyllda, och vågen visade A2 10 790 kg.
 * Inga JavaScript-fel i konsolen.
 
 ## Saknas

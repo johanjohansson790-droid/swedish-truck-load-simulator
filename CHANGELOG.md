@@ -1,5 +1,33 @@
 # Versionshistorik
 
+## 0.17.0 – 2026-11-29
+
+**Nytt uppdrag: Vinterbacken** (Svår)
+
+* 6 EUR-pallar à 700 kg ska lastas på en gård med packad snö. Utfarten är en 14 % uppförsbacke, och bilen ska kunna
+  starta i den utan överlast. Väglaget är en spelpremiss och friktionstalet är uppskattat.
+* Lösningen är inte självklar:
+  * Med stödaxeln nere klarar bilen högst ungefär 13 %, var lasten än står.
+  * Med stödaxeln uppe (dragkraftshjälp) och lasten längst fram klarar den 15,9 %, och A2 får 10,99 t av 11,5 t.
+  * Med stödaxeln uppe och lasten längre bak blir drivaxeln överlastad.
+* Nytt mål: *Kan starta i 14 % uppförsbacke*. Det räknas med fysikmotorns startförmåga på snö och med de axlar som
+  just då är lyfta.
+* Uppdraget har eget väglag. Snön syns i scenen och styr greppet vid körningen till vågen. V och väglagsknapparna
+  ändrar inte väglaget under uppdraget.
+
+**Gränssnitt**
+
+* Uppdragskorten i menyn visar en kort sammanfattning, så att långa följesedlar inte trycker ut layouten.
+* Uppdragsrutan visar väglaget när det inte är torrt.
+* I Dynamikfliken visar starträden vilka axlar som är lyfta.
+
+**Prestanda**
+
+* Startförmåga, fordonsdata och de kombinerade hjullasterna räknas bara när Dynamikfliken är öppen. De består av
+  bisektioner med många analyser.
+
+**Tester:** 774 (+4).
+
 ## 0.16.0 – 2026-11-29
 
 Fysiken kan nu ta emot de fordonsdata som saknas för CMO123. Fram till dess visas "kan inte fastställas".

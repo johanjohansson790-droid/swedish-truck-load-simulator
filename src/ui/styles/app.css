@@ -466,6 +466,7 @@ td > kbd { margin-left: 0; }
 .phys-table tr.over td { color: #ffb3ad; }
 .dyn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin: 6px 0 10px; }
 .dyn-grid label.field > span { white-space: normal; }
+.road-chip { display: inline-block; margin: 2px 0 4px; font-size: 12px; color: #cfe3ff; background: rgba(88,166,255,.12); border: 1px solid rgba(88,166,255,.35); }
 .coach { border-left: 3px solid var(--accent); background: rgba(88,166,255,.08); padding: 6px 9px; border-radius: 4px; color: #d6e4f2; line-height: 1.35; }
 .coach-label { display: block; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
 .phys-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; align-items: end; }

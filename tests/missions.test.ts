@@ -11,9 +11,9 @@ import { unloadingPlan } from '../src/unloading';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
 
 const mission = (id: string) => MISSIONS.find((m) => m.id === id)!;
-const stateOf = (m: Mission, items: CargoItem[]) => {
-  const o = { roadClass: m.roadClass, lifted: m.lifted };
-  return missionState(m, CMO123, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o));
+const stateOf = (m: Mission, items: CargoItem[], lifted: string[] = m.lifted) => {
+  const o = { roadClass: m.roadClass, lifted };
+  return missionState(m, CMO123, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o), lifted);
 };
 /** Lägg kollin i rader om 3 (längsgående EUR-pallar) bakifrån i given ordning, med start på rad `row0`. */
 const rows = (items: CargoItem[], row0 = 0): CargoItem[] =>
@@ -50,9 +50,11 @@ describe('Uppdrag – data', () => {
         const items = all.map((i) => ({ ...i, loaded: ids.has(i.id) }));
         const cands = generateCandidates({ vehicle: CMO123, items, roadClass: m.roadClass, lifted: m.lifted }).map((c) => c.items);
         // Optimeraren känner inte till lastsäkring: pröva också den täta uppställningen från framstammen
-        if (m.securing) cands.push(rows(items.filter((i) => i.loaded)));
-        for (const c of cands)
-          if (stateOf(m, c).passed) {
+        if (m.securing || m.goals.startGrade) cands.push(rows(items.filter((i) => i.loaded)));
+        // Vinterbacken: stödaxeln får lyftas (dragkraftshjälp)
+        const liftOptions = m.goals.startGrade && !m.liftLocked ? [m.lifted, ['A3']] : [m.lifted];
+        for (const c of cands.flatMap((c) => liftOptions.map((l) => [c, l] as const)))
+          if (stateOf(m, c[0], c[1]).passed) {
             found = true;
             break;
           }
@@ -292,5 +294,34 @@ describe('Spärrbalk', () => {
     expect(securingAnalysis(items, space, { bar: { count: 2, capacity_daN: 800 } }).walls.backward.ok).toBe(true);
     expect(securingAnalysis(items, space, { bar: { count: 1, capacity_daN: 800 } }).walls.backward.ok).toBe(false);
     expect(securingAnalysis([], space, { bar: { count: 1, capacity_daN: 800 } }).bar).toBeNull();
+  });
+});
+
+describe('Uppdrag – Vinterbacken (start i 14 % på packad snö)', () => {
+  const m = mission('m9');
+  const all = missionItems(m);
+  const start = (items: CargoItem[], lifted: string[]) => stateOf(m, items, lifted).objectives.find((o) => o.id === 'start')!;
+  const at = (u0: number) => all.map((it, k) => ({ ...it, loaded: true, u: u0 + Math.floor(k / 3) * 1.2, v: 0.025 + (k % 3) * 0.8 }));
+
+  it('stödaxeln nere: inte ens lasten längst bak räcker (≈ 13 %)', () => {
+    const o = start(at(4.8), []);
+    expect(o.done).toBe(false);
+    expect(o.detail).toMatch(/^klarar 1[23](,\d)? %$/);
+  });
+  it('stödaxeln uppe och lasten längst fram: klarar backen (≈ 15,9 %) utan överlast → klarat', () => {
+    const st = stateOf(m, at(0), ['A3']);
+    expect(st.objectives.find((o) => o.id === 'start')!.done).toBe(true);
+    expect(st.objectives.find((o) => o.id === 'legal')!.done).toBe(true);
+    expect(st.passed).toBe(true);
+  });
+  it('stödaxeln uppe och lasten bak: greppet räcker men drivaxeln blir överlastad', () => {
+    const st = stateOf(m, at(2.4), ['A3']);
+    expect(st.objectives.find((o) => o.id === 'start')!.done).toBe(true);
+    expect(st.objectives.find((o) => o.id === 'legal')!.done).toBe(false);
+  });
+  it('väglaget är en uttalad förutsättning och instruktören pekar mot drivaxeln', () => {
+    expect(m.road).toBe('snow');
+    expect(m.briefing).toContain('packad snö');
+    expect(coachTip(m, stateOf(m, at(0), []), 6)).toContain('drivaxeln');
   });
 });

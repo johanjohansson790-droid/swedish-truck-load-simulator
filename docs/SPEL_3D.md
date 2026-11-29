@@ -157,12 +157,16 @@ optimerarens kandidater.
 | 4 | Två stopp | Medel | 6 + 6 × 800 kg, stopp 1/2, båda med kaj | Stopp 1 kan lossas bakifrån utan att annat flyttas, laglig efter varje stopp |
 | 5 | Kund utan kaj | Medel | 6 + 6 × 700 kg, blandat på kajen | Stopp 1 lossas med truck från vänster sida, stopp 2 bakifrån |
 | 6 | Säkrad last | Medel | 6 × 600 kg; förutsättningar: EN 12642 kod L, STF 500 daN, μ 0,2 | Allt lastat, ingen överlast, lasten säkrad enligt TSFS 2017:25 med högst 6 spännband |
-| 7 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar), blandat på kajen | Allt lastat, ingen överlast (bara ordningen avgör) |
-| 8 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
+| 7 | Vinterbacken | Svår | 6 × 700 kg, packad snö (spelpremiss) | Allt lastat, ingen överlast, kan starta i 14 % uppförsbacke |
+| 8 | Fullt flak | Svår | 6 × 1 200 + 12 × 400 kg (18 pallar), blandat på kajen | Allt lastat, ingen överlast (bara ordningen avgör) |
+| 9 | Bärighetsklass 2 | Svår | 6 × 900 + 8 × 450 kg, BK2 | Minst 8 000 kg lastat, ingen överlast |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om
 tre pallar mot framstammen (3 + 3 band bakåt) eller tre rader tvärställda pallar (2 + 2 + 2). Se `tests/missions.test.ts`.
+
+I *Vinterbacken* klarar bilen högst ungefär 13 % med stödaxeln nere. Med stödaxeln uppe och lasten längst fram
+klarar den 15,9 % utan överlast. Står lasten längre bak blir drivaxeln överlastad. Se `tests/missions.test.ts`.
 
 **Instruktören** i uppdragsrutan visar nästa steg utifrån det första målet som inte är uppfyllt
 (`coachTip()` i `src/game/missions.ts`). Den pekar ut vart du ska titta, men ger inte lösningen.
