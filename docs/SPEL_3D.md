@@ -127,7 +127,7 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 ### Provkörning och tid på dygnet (v0.19)
 
 * **P** startar en provkörning på gården.
-  * Styrning: W/↑ gas, S/↓/mellanslag broms, A/D styr, R backväxel och Esc avslutar.
+  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms, A/D styr, R backväxel och Esc avslutar.
   * Fysiken räknas i realtid: grepp, sladd, tippgräns och osäkrat gods. Se [FYSIK.md](FYSIK.md#provkörning-srcphysicsdrivets-v019).
   * Kurvcirkeln med R 16 m ligger bortom vågen.
 * **N** byter mellan dag, kväll och natt. På natten lyser gatlyktor, kajbelysningen och bilens strålkastare.

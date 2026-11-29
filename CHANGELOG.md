@@ -1,5 +1,35 @@
 # Versionshistorik
 
+## 0.20.0 – 2026-11-29
+
+Grafik- och fysikförbättringar enligt uppdragsbeskrivningen till efterträdaren. Ägaren bad om att de genomförs.
+
+**Grafik**
+
+* **Asfaltsstruktur:** en bump-karta för kornig asfalt på torrt och vått väglag ger djup i släpljus och
+  strålkastare.
+* **Vattenpölar på våt asfalt:** en roughness-karta där mörka fläckar blir blanka pölar och resten fuktig, sträv
+  asfalt.
+* **Planspegel (Ultra):** bilen, lamporna och kajen speglas i våt asfalt, med genomskinlighet 0,22, och i is, med
+  0,38.
+  * Spegeln har en egen skuggare som blandar in speglingen med genomskinlighet. `Reflector`s standardskuggare
+    ritar helt ogenomskinligt, och då hade gården blivit en ren spegel.
+  * Spegeln renderas inte om när `scene.overrideMaterial` är satt (GTAO:s normalpass).
+
+**Fysik i provkörningen** (`src/physics/drive.ts`)
+
+* **Friktionscirkeln:** i en kurva får inbromsningen bara det grepp som kurvan lämnar, √((μ·g)² − a_y²). Begär du
+  mer blir det sladd.
+* **Hjälpbroms (VEB+), tangent B:** bromskraften är min(P_hjälpbroms / v, μ·N_driv·g). Den verkar bara via
+  drivaxeln, så på is begränsas den av drivgreppet. Effekten tas ur fordonsprofilen. Är den okänd finns ingen
+  hjälpbroms.
+
+**Tester:** 789 (+2), handräknade:
+
+* Inbromsning i kurva: μ 0,5, 10 m/s, tan δ = 0,2, L = 5 m. Det ger a_y = 4,0 m/s², kvar för broms 2,84 m/s², och
+  med motstånden ≈ 2,92 m/s².
+* VEB+ 327 kW: 0,958 m/s² vid 20 m/s på torr asfalt, och 0,577 m/s² vid 10 m/s på is, där drivgreppet begränsar.
+
 ## 0.19.0 – 2026-11-29
 
 Från och med nu är spelet ett **Windows-spel**. Målmaskinen är en bärbar speldator med Ryzen 7 5800H och RTX 3070.

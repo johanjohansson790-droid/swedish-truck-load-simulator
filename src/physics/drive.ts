@@ -4,7 +4,8 @@
  * Längsled (samma modell som körningen till vågen, src/physics/longitudinal.ts):
  *   drivkraft  min(η·P / v, μ·N_driv·g)·gaspådrag
  *   motstånd   C_rr·m·g + ½·ρ·C_d·A·v²
- *   broms      ≤ μ·g (ABS antas hålla hjulen vid friktionsgränsen)
+ *   broms      ≤ μ·g (ABS antas hålla hjulen vid friktionsgränsen), i kurva högst √((μ·g)² − a_y²) (friktionscirkeln)
+ *   hjälpbroms min(P_hjälpbroms / v, μ·N_driv·g) – verkar bara via drivaxeln
  * Sidled (kinematisk cykelmodell, rimlig vid låga sidoaccelerationer):
  *   girhastighet r = v·tan δ / L, sidoacceleration a_y = v·r
  *   Om a_y skulle överstiga μ·g glider bilen utåt (understyrning): r begränsas till μ·g / v.
@@ -54,6 +55,8 @@ export interface DriveCarParams {
   /** Godsets gräns i sidled respektive vid inbromsning [m/s²], null = allt säkrat */
   cargoAy: number | null;
   cargoAx: number | null;
+  /** Hjälpbromsens effekt (t.ex. VEB+) [kW], null/saknas = okänd → ingen hjälpbroms */
+  engineBrake_kW?: number | null;
 }
 
 export interface DriveState {
@@ -75,6 +78,8 @@ export interface DriveInput {
   steer: number;
   /** Backväxel */
   reverse: boolean;
+  /** Hjälpbroms (motorbroms) */
+  retarder?: boolean;
 }
 
 export interface DriveOutput {
@@ -112,24 +117,39 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const powerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
   const drive = clamp(inp.throttle, 0, 1) * Math.min(powerForce, traction);
   const resist = q.crr * m * G + 0.5 * q.rho * q.cd * p.frontArea * v * v;
-  const brakeF = clamp(inp.brake, 0, 1) * p.mu * m * G;
+  const lim = p.mu * G;
+  // Sidled vid nuvarande fart: kurvan tar a_y av greppet (högst μ·g, annars sladd)
+  const yaw = (vel: number) => (Math.abs(steer) > 1e-6 ? (vel * Math.tan(steer)) / p.wheelbase : 0);
+  let skidding = false;
+  let ay0 = v * yaw(v);
+  if (Math.abs(ay0) > lim && speed > 0.1) {
+    ay0 = Math.sign(ay0) * lim;
+    skidding = true;
+  }
+  // Friktionscirkeln: det som blir kvar av greppet får bromsningen
+  const availBrakeA = Math.sqrt(Math.max(0, lim * lim - ay0 * ay0));
+  const brakeIn = clamp(inp.brake, 0, 1);
+  const brakeF = brakeIn * lim * m;
+  if (brakeIn > 0 && speed > 0.1 && brakeIn * lim > availBrakeA + 1e-6) skidding = true;
+  // Hjälpbroms: P/v, men bara så mycket drivaxelns grepp tål
+  const ebk = p.engineBrake_kW ?? null;
+  const retarderF = inp.retarder && ebk !== null && ebk > 0 && v > 0.5 ? Math.min((ebk * 1000) / Math.max(speed, 1), traction) : 0;
+  const totalBrakeF = Math.min(brakeF + retarderF, availBrakeA * m);
   // Krafter längs färdriktningen: drivkraft åt vald växel, motstånd och broms mot rörelsen
   let nv: number;
   if (speed > 1e-3) {
-    nv = v + ((dir * drive - Math.sign(v) * (resist + brakeF)) / m) * dt;
+    nv = v + ((dir * drive - Math.sign(v) * (resist + totalBrakeF)) / m) * dt;
     // Broms och motstånd kan stoppa bilen men inte vända den; bara drivkraften åt rätt håll kan det
     if (Math.sign(nv) !== Math.sign(v) && !(drive > 0 && Math.sign(nv) === dir)) nv = 0;
   } else {
-    const net = drive - resist - brakeF;
+    const net = drive - resist - totalBrakeF;
     nv = net > 0 ? (dir * net * dt) / m : 0;
   }
   nv = clamp(nv, -q.vReverse, q.vMax);
   const ax = (nv - v) / dt;
-  // Sidled
-  let r = Math.abs(steer) > 1e-6 ? (nv * Math.tan(steer)) / p.wheelbase : 0;
+  // Sidled vid den nya farten (samma gräns μ·g)
+  let r = yaw(nv);
   let ay = nv * r;
-  const lim = p.mu * G;
-  let skidding = false;
   if (Math.abs(ay) > lim && Math.abs(nv) > 0.1) {
     r = (Math.sign(r) * lim) / Math.abs(nv);
     ay = nv * r;

@@ -95,3 +95,28 @@ describe('Sidled', () => {
     expect(state.steer).toBeCloseTo(DRIVE_TEST.steerRate * 0.1, 12);
   });
 });
+
+describe('Friktionscirkel och hjälpbroms (v0.20)', () => {
+  it('friktionscirkeln begränsar inbromsning i kurva', () => {
+    // μ 0,5, v 10 m/s, tan δ = 0,2, L 5 m: a_y = 10·10·0,2/5 = 4,0 m/s²; kvar för broms √(4,903² − 4²) = 2,836 m/s²
+    // + rull- och luftmotstånd 0,069 + 0,018 → ≈ 2,92 m/s²
+    const p: DriveCarParams = { mass_kg: 20000, power_kW: 345, driveLoad_kg: 10000, wheelbase: 5, mu: 0.5, frontArea: 10, rolloverAy: null, wheelLiftAy: null, cargoAy: null, cargoAx: null };
+    const steer = Math.atan(0.2);
+    const s = { x: 0, z: 0, heading: 0, v: 10, steer };
+    const { out } = stepDrive(s, { throttle: 0, brake: 1, steer: steer / DRIVE_TEST.maxSteer, reverse: false }, p, 0.005);
+    expect(out.skidding).toBe(true);
+    expect(-out.ax).toBeGreaterThan(2.7);
+    expect(-out.ax).toBeLessThan(3.2);
+  });
+
+  it('hjälpbroms (VEB+) ger P/v på torr asfalt och begränsas av drivgreppet på is', () => {
+    // Torrt: 327 kW / 20 m/s = 16 350 N → 0,8175 m/s² + motstånd 0,069 + 0,072 = 0,958 m/s²
+    // Is: P/v = 32 700 N men drivgreppet 0,1·10 000·g = 9 807 N → 0,490 + 0,069 + 0,018 = 0,577 m/s²
+    const base: DriveCarParams = { mass_kg: 20000, power_kW: 345, driveLoad_kg: 10000, wheelbase: 5, mu: 0.8, frontArea: 10, engineBrake_kW: 327, rolloverAy: null, wheelLiftAy: null, cargoAy: null, cargoAx: null };
+    const s = { x: 0, z: 0, heading: 0, v: 20, steer: 0 };
+    const dry = stepDrive(s, { throttle: 0, brake: 0, steer: 0, reverse: false, retarder: true }, base, 0.005);
+    expect(-dry.out.ax).toBeCloseTo(0.958, 2);
+    const ice = stepDrive({ ...s, v: 10 }, { throttle: 0, brake: 0, steer: 0, reverse: false, retarder: true }, { ...base, mu: 0.1 }, 0.005);
+    expect(-ice.out.ax).toBeCloseTo(0.577, 2);
+  });
+});

@@ -244,3 +244,35 @@ export function skyTexture(): THREE.CanvasTexture {
   g.fillRect(0, 0, 16, 512);
   return tex(c);
 }
+
+/** Kornighet för asfalten (gråskala, linjär färgrymd) – ger djup i släpljus och strålkastare. */
+export function asphaltBumpTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  noise(g, 512, 512, [128, 128, 128], 35, 71, 3200, 60);
+  return tex(c, [28, 28], false);
+}
+
+/**
+ * Roughness-karta för våt asfalt: mörka fläckar = vattenpölar (låg roughness, spegelblanka),
+ * ljusare ytor = fuktig, strävare asfalt.
+ */
+export function wetRoughnessTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  g.fillStyle = 'rgb(195,195,195)';
+  g.fillRect(0, 0, 512, 512);
+  const rnd = mulberry32(89);
+  for (let k = 0; k < 28; k++) {
+    const x = rnd() * 512;
+    const y = rnd() * 512;
+    const r = 24 + rnd() * 75;
+    const grad = g.createRadialGradient(x, y, r * 0.15, x, y, r);
+    grad.addColorStop(0, 'rgba(28,28,28,0.95)');
+    grad.addColorStop(0.65, 'rgba(45,45,45,0.75)');
+    grad.addColorStop(1, 'rgba(195,195,195,0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  return tex(c, [14, 14], false);
+}

@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.19.0, 2026-11-29)
+# Överlämning – Lastsimulator (v0.20.0, 2026-11-29)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -21,7 +21,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts` |
-| Tester | Vitest: `npm test`, 787 tester, alla gröna i v0.19.0 |
+| Tester | Vitest: `npm test`, 789 tester, alla gröna i v0.20.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
 
@@ -107,8 +107,8 @@ Alla är märkta i koden:
 
 ## Förslag på nästa steg
 
-1. **Speglingar i våt asfalt och is.** Bästa vägen är en planspegel (three.js `Reflector`) på nivån Ultra. Se upp
-   med GTAO-passet i `EffectComposer`: spegeln får inte renderas igen i normalpasset.
+1. **Speglingar i våt asfalt och is** finns sedan v0.20 (planspegel på Ultra). Mät hur mycket de kostar på
+   målmaskinen.
 2. **Lastberoende tippgräns.** Ägaren behöver då ta fram krängvinkel per g, krängaxelns höjd och lastfallet från den
    externa beräkningen. Fälten och formeln (`rolloverWithRoll`) finns redan.
 3. **Släpvagn och fordonståg.** Tågvikten 65 t är registrerad. Det kräver kombinationskontroller, 4 kap. 13 §, som

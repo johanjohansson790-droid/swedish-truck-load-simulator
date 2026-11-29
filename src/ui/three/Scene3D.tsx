@@ -19,6 +19,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { analyze, type Analysis } from '../../analysis';
 import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
 import { forwardVector, stepDrive, type DriveCarParams, type DriveState } from '../../physics/drive';
@@ -36,7 +37,7 @@ import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
 import { sfx } from '../sound';
 import { buildDock, buildPallet, buildPalletJack, buildTruck, buildYard, Cache, palletKey, setDoors, truckGeometry, updateCutaway, type DockModel, type TruckModel, type YardModel } from './models';
-import { asphaltTexture, ledCanvas, snowTexture } from './textures';
+import { asphaltBumpTexture, asphaltTexture, ledCanvas, snowTexture, wetRoughnessTexture } from './textures';
 
 /**
  * Grafiknivå: låg (ingen skugga), medel (skuggor), hög (skarpa skuggor, ambient occlusion, glöd, kantutjämning),
@@ -281,6 +282,10 @@ interface Three {
   weather: { obj: THREE.Object3D; update: (dt: number) => void } | null;
   asphalt: THREE.Texture;
   snow: THREE.Texture | null;
+  /** Planspegel för våt asfalt och is (bara Ultra) */
+  reflector: Reflector | null;
+  asphaltBump: THREE.Texture | null;
+  wetRough: THREE.Texture | null;
   render: () => void;
   kick: () => void;
   anim: {
@@ -468,6 +473,58 @@ export default function Scene3D(props: Scene3DProps) {
     if (ultra) asphalt.anisotropy = renderer.capabilities.getMaxAnisotropy();
     const yard = buildYard(geo, cache, asphalt);
     scene.add(yard.group);
+    // Ultra: planspegel strax över marken för våt asfalt och is. Egen skuggare som blandar in speglingen med
+    // genomskinlighet (Reflectors standardskuggare ritar helt ogenomskinligt). Spärras när scene.overrideMaterial är
+    // satt (GTAO:s normalpass), så att speglingen inte renderas om i fel pass.
+    let reflector: Reflector | null = null;
+    if (ultra) {
+      reflector = new Reflector(new THREE.PlaneGeometry(220, 220), {
+        clipBias: 0.003,
+        textureWidth: 1024,
+        textureHeight: 1024,
+        color: 0x8899aa,
+        shader: {
+          name: 'WetReflector',
+          uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null }, opacity: { value: 0.22 } },
+          vertexShader: `
+            uniform mat4 textureMatrix;
+            varying vec4 vUv;
+            #include <common>
+            #include <logdepthbuf_pars_vertex>
+            void main() {
+              vUv = textureMatrix * vec4( position, 1.0 );
+              gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+              #include <logdepthbuf_vertex>
+            }`,
+          fragmentShader: `
+            uniform vec3 color;
+            uniform sampler2D tDiffuse;
+            uniform float opacity;
+            varying vec4 vUv;
+            #include <logdepthbuf_pars_fragment>
+            void main() {
+              #include <logdepthbuf_fragment>
+              vec4 base = texture2DProj( tDiffuse, vUv );
+              gl_FragColor = vec4( base.rgb * color, opacity );
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+            }`,
+        },
+      });
+      reflector.rotation.x = -Math.PI / 2;
+      reflector.position.y = 0.002;
+      reflector.visible = false;
+      reflector.raycast = () => undefined;
+      const mat = reflector.material as THREE.ShaderMaterial;
+      mat.transparent = true;
+      mat.depthWrite = false;
+      const origBeforeRender = reflector.onBeforeRender.bind(reflector);
+      reflector.onBeforeRender = (r, sc, c, g, m, grp) => {
+        if (sc.overrideMaterial) return;
+        origBeforeRender(r, sc, c, g, m, grp);
+      };
+      scene.add(reflector);
+    }
     // Gatlyktor (tänds på kvällen och natten) och bilens strålkastare
     const lampLights = [-30, -6, rearEnd + 2].map((x) => {
       const l = new THREE.PointLight(0xffd7a0, 0, 34, 1.3);
@@ -769,7 +826,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, weather: null, setTimeOfDay, follow, asphalt, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, asphaltBump: null, wetRough: null, weather: null, setTimeOfDay, follow, asphalt, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -1131,6 +1188,9 @@ export default function Scene3D(props: Scene3DProps) {
         else mat?.dispose?.();
       });
       (envRT as THREE.WebGLRenderTarget | null)?.dispose();
+      reflector?.dispose();
+      three.current?.asphaltBump?.dispose();
+      three.current?.wetRough?.dispose();
       composer?.dispose();
       cache.dispose();
       renderer.dispose();
@@ -1275,7 +1335,7 @@ export default function Scene3D(props: Scene3DProps) {
         }
         keys.add(k);
       } else keys.delete(k);
-      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r'].includes(k)) {
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b'].includes(k)) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -1295,6 +1355,7 @@ export default function Scene3D(props: Scene3DProps) {
         brake: has('s', 'arrowdown', ' ') ? 1 : 0,
         steer: (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0),
         reverse,
+        retarder: has('b'),
       };
       // Fysiken i delsteg om 5 ms
       let out = stepDrive(st, { ...inp, throttle: 0, brake: 0 }, p, 1e-4).out;
@@ -1817,6 +1878,29 @@ export default function Scene3D(props: Scene3DProps) {
     gm.color.setHex(l.color);
     gm.roughness = l.rough;
     gm.metalness = l.metal;
+    if (road === 'dry' || road === 'wet') {
+      t.asphaltBump ??= asphaltBumpTexture();
+      gm.bumpMap = t.asphaltBump;
+      gm.bumpScale = road === 'wet' ? 0.008 : 0.018;
+    } else {
+      gm.bumpMap = null;
+    }
+    if (road === 'wet') {
+      // Vattenpölar: roughness-kartan multipliceras med grundvärdet
+      t.wetRough ??= wetRoughnessTexture();
+      gm.roughnessMap = t.wetRough;
+      gm.roughness = 0.85;
+    } else {
+      gm.roughnessMap = null;
+    }
+    if (t.reflector) {
+      const showRefl = road === 'wet' || road === 'ice';
+      t.reflector.visible = showRefl;
+      if (showRefl) {
+        const mat = t.reflector.material as THREE.ShaderMaterial;
+        mat.uniforms.opacity!.value = road === 'ice' ? 0.38 : 0.22;
+      }
+    }
     gm.needsUpdate = true;
     if (t.scene.fog instanceof THREE.Fog) {
       t.scene.fog.color.setHex(l.fog);
@@ -2020,7 +2104,7 @@ export default function Scene3D(props: Scene3DProps) {
             {testHud.skidding && <div className="bad">Sladd – greppet räcker inte</div>}
             {testHud.cargo && <div className="warn">Osäkrat gods glider {testHud.cargo === 'forward' ? 'framåt' : testHud.cargo === 'left' ? 'åt vänster' : 'åt höger'}</div>}
           </div>
-          <div className="small muted">W/↑ gas · S/↓/mellanslag broms · A/D styr · R backväxel · Esc avsluta</div>
+          <div className="small muted">W/↑ gas · S/↓/mellanslag broms · B hjälpbroms · A/D styr · R backväxel · Esc avsluta</div>
           <div className="small muted">Krängning illustrativ ({props.testDrive.rollSource}).</div>
         </div>
       )}

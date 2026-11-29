@@ -325,3 +325,7 @@ fördröjning ingår inte.
 
 **Antaganden.** Största hjulvinkel 40°, eftersom styrgeometrin är okänd. C_d = 0,6. Krängningen i 3D är illustrativ
 med 6 °/g, om profilen inte har en krängvinkel.
+
+**Friktionscirkel och hjälpbroms (v0.20).** Vid inbromsning i kurva får bromsningen högst √((μ·g)² − a_y²). Begärs
+mer blir det sladd. Hjälpbromsen (tangent B) ger min(P/v, μ·N_driv·g) och verkar bara via drivaxeln. P är
+`powertrain.engineBrake_kW`. För CMO123 är det härlett och uppskattat, se `docs/FORDON_CMO123.md`.

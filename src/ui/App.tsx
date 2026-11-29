@@ -48,7 +48,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.19.0';
+const VERSION = '0.20.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -433,6 +433,7 @@ export function App() {
         wheelLiftAy: rollEst?.firstWheel != null ? rollEst.firstWheel * G : null,
         cargoAy: cargoLateralLimit(scenario.items, securing, lashed)?.ay ?? null,
         cargoAx: unsecuredFwd ? securing.mu * G : null,
+        engineBrake_kW: vehicle.powertrain?.engineBrake_kW ?? null,
       },
       rollDegPerG: rr ?? 6,
       rollSource: rr !== null ? `profilens ${rr.toLocaleString('sv-SE')} °/g` : 'antagen 6 °/g',
