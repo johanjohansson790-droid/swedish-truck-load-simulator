@@ -13,6 +13,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
+import type { TrailerSpec } from '../../physics/trailer';
 import type { VehicleProfile } from '../../vehicles/types';
 import {
   cargoFloorTexture,
@@ -471,6 +472,155 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
 export function setDoors(t: TruckModel, f: number) {
   t.doors.left.rotation.y = (-3 * Math.PI * f) / 2;
   t.doors.right.rotation.y = (3 * Math.PI * f) / 2;
+}
+
+export interface TrailerModel {
+  rig: THREE.Group;
+  body: THREE.Group;
+  axles: { x: number; R: number; spinners: THREE.Object3D[] }[];
+  rearLamp: THREE.MeshStandardMaterial;
+  reverseLamp: THREE.MeshStandardMaterial;
+  rearEnd: number;
+  extWidth: number;
+}
+
+/**
+ * 3D-modell av 2-axlig centralaxel-skåpkärra (typsläp för provkörningen, ej registrerad profil).
+ * Riggens origo = kopplingsöglan (x = 0, y = 0, z = 0), +X bakåt, +Z vänster.
+ */
+export function buildTrailer(spec: TrailerSpec, cache: Cache): TrailerModel {
+  const rig = new THREE.Group();
+  const body = new THREE.Group();
+  rig.add(body);
+
+  const EW = spec.boxWidth_m;
+  const L = spec.boxLength_m;
+  const x0 = spec.drawbarLength_m;
+  const x1 = x0 + L;
+  const floorY = spec.floorHeight_m;
+  const wallH = Math.max(2.0, spec.boxHeight_m - floorY);
+  const boxTop = floorY + wallH;
+
+  const frameMat = cache.std(0x22272d, { roughness: 0.7, metalness: 0.35 });
+  const dark = cache.std(0x1b2026, { roughness: 0.65, metalness: 0.25 });
+  const black = cache.std(0x0f1113, { roughness: 0.85 });
+  const alu = cache.std(0xbcc4cd, { metalness: 0.72, roughness: 0.35 });
+  const chrome = cache.std(0xc9d1d8, { roughness: 0.2, metalness: 0.9 });
+  const boxPaint = cache.m(
+    'trailerBoxPaint',
+    () => new THREE.MeshPhysicalMaterial({ color: 0xf0f3f6, roughness: 0.36, metalness: 0.08, clearcoat: 0.45, clearcoatRoughness: 0.22 }),
+  );
+  const rearLamp = new THREE.MeshStandardMaterial({ color: 0xaa1a1a, emissive: 0xff2222, emissiveIntensity: 0.35, roughness: 0.35 });
+  const reverseLamp = new THREE.MeshStandardMaterial({ color: 0xd8dee4, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.3 });
+  const reflYellow = cache.std(0xf2c94c, { emissive: 0xc99c22, emissiveIntensity: 0.2, roughness: 0.3 });
+  const reflRed = cache.std(0xd63638, { emissive: 0x9e1c1e, emissiveIntensity: 0.22, roughness: 0.3 });
+  const markerLamp = cache.std(0xff9b20, { emissive: 0xff8000, emissiveIntensity: 0.35, roughness: 0.3 });
+
+  // Kopplingsögla (origo x = 0) + V-formad dragstång till skåpets framkant
+  const hitchY = 0.56;
+  const eye = mesh(cache.cyl(0.065, 0.045, 14), chrome, 0, hitchY, 0);
+  rig.add(eye);
+  for (const s of [-1, 1]) {
+    const zBack = s * 0.44;
+    const dx = x0 + 0.35;
+    const len = Math.hypot(dx, zBack);
+    const beam = mesh(cache.box(len, 0.085, 0.065), frameMat, dx / 2, hitchY + 0.08, zBack / 2);
+    beam.rotation.y = -Math.atan2(zBack, dx);
+    beam.rotation.z = Math.atan2(0.16, dx);
+    rig.add(beam);
+  }
+  // Tryckluftsslangar (röd & gul matar-/bromsledning mellan koppling och framvägg)
+  rig.add(mesh(cache.cyl(0.015, x0 * 0.85, 8).clone().rotateZ(Math.PI / 2), cache.std(0xc83228, { roughness: 0.5 }), x0 * 0.45, hitchY + 0.22, 0.14, false));
+  rig.add(mesh(cache.cyl(0.015, x0 * 0.85, 8).clone().rotateZ(Math.PI / 2), cache.std(0xe3b341, { roughness: 0.5 }), x0 * 0.45, hitchY + 0.22, -0.14, false));
+
+  // Chassiram + sidokjolar + bakre underkörningsskydd
+  for (const s of [-1, 1]) {
+    body.add(mesh(cache.box(L - 0.1, 0.22, 0.09), frameMat, x0 + L / 2, floorY - 0.18, s * 0.44));
+    // Cykelskydd före axlarna
+    const guardLen = Math.max(0.8, spec.hitchToAxle_m - spec.bogieSpread_m / 2 - 0.7 - x0);
+    if (guardLen > 0.5) {
+      for (const y of [0.46, 0.68]) {
+        body.add(mesh(cache.box(guardLen, 0.07, 0.03), alu, x0 + 0.1 + guardLen / 2, y, s * (EW / 2 - 0.04), false));
+      }
+    }
+  }
+  body.add(mesh(cache.box(0.09, 0.12, EW - 0.24), dark, x1 - 0.12, 0.44, 0));
+
+  // Skåp (huvudvolym + aluminiumlister + bakdörrsram + låsstänger)
+  body.add(mesh(cache.box(L, wallH, EW), boxPaint, x0 + L / 2, floorY + wallH / 2, 0));
+  // Kantlister i aluminium runt tak och botten
+  for (const s of [-1, 1]) {
+    body.add(mesh(cache.box(L + 0.02, 0.08, 0.03), alu, x0 + L / 2, boxTop - 0.04, s * (EW / 2 + 0.004), false));
+    body.add(mesh(cache.box(L + 0.02, 0.1, 0.03), alu, x0 + L / 2, floorY + 0.05, s * (EW / 2 + 0.004), false));
+    // ECE 104 gul sidoreflex + sidomarkeringsljus
+    body.add(mesh(cache.box(L - 0.2, 0.05, 0.01), reflYellow, x0 + L / 2, floorY + 0.16, s * (EW / 2 + 0.008), false));
+    for (const f of [0.15, 0.5, 0.85]) {
+      body.add(mesh(cache.box(0.1, 0.045, 0.025), markerLamp, x0 + L * f, floorY - 0.1, s * (EW / 2 + 0.008), false));
+    }
+  }
+  // Bakre röd ECE 104-kontur, dörrskarv, låsstänger, baklyktor & typskylt
+  body.add(mesh(cache.box(0.015, 0.05, EW - 0.14), reflRed, x1 + 0.008, boxTop - 0.1, 0, false));
+  body.add(mesh(cache.box(0.015, 0.05, EW - 0.14), reflRed, x1 + 0.008, floorY + 0.1, 0, false));
+  for (const s of [-1, 1]) {
+    body.add(mesh(cache.box(0.015, wallH - 0.2, 0.05), reflRed, x1 + 0.008, floorY + wallH / 2, s * (EW / 2 - 0.08), false));
+    for (const k of [0.22, 0.62]) {
+      body.add(mesh(cache.cyl(0.016, wallH - 0.28, 8), chrome, x1 + 0.028, floorY + wallH / 2, s * (EW / 2 - 0.14) * k, false));
+    }
+    // Baklykta + backlykta
+    body.add(mesh(cache.box(0.06, 0.15, 0.42), rearLamp, x1 - 0.02, 0.72, s * (EW / 2 - 0.34), false));
+    body.add(mesh(cache.box(0.06, 0.08, 0.12), reverseLamp, x1 - 0.02, 0.72, s * (EW / 2 - 0.62), false));
+  }
+  // Tydlig märkning på bakgaveln att detta är ett typsläp (ej verifierad registreringsprofil)
+  const signMat = cache.m(`trSign${spec.id}`, () =>
+    new THREE.MeshStandardMaterial({
+      map: plateTexture(`TYPSLÄP ${Math.round(spec.mass_kg / 1000)}T`),
+      roughness: 0.4,
+    }),
+  );
+  const sign = mesh(cache.plane(0.76, 0.18), signMat, x1 + 0.012, 0.74, 0, false);
+  sign.rotation.y = Math.PI / 2;
+  body.add(sign);
+
+  // Två rullande hjulaxlar (centralaxelboggi)
+  const R = 0.49;
+  const wTyre = spec.twinTyres ? 0.56 : 0.385;
+  const axPositions = [spec.hitchToAxle_m - spec.bogieSpread_m / 2, spec.hitchToAxle_m + spec.bogieSpread_m / 2];
+  const axles: TrailerModel['axles'] = [];
+  for (const axX of axPositions) {
+    const group = new THREE.Group();
+    group.position.set(axX, R, 0);
+    const spinners: THREE.Object3D[] = [];
+    for (const s of [-1, 1]) {
+      const sp = new THREE.Group();
+      sp.position.z = (s * spec.trackWidth_m) / 2;
+      if (spec.twinTyres) {
+        const tw = (wTyre - 0.03) / 2;
+        const outer = wheel(cache, R, tw, true);
+        outer.position.z = s * (tw / 2 + 0.015);
+        const inner = wheel(cache, R, tw, false);
+        inner.position.z = -s * (tw / 2 + 0.015);
+        if (s < 0) outer.rotation.y = Math.PI;
+        sp.add(outer, inner);
+      } else {
+        const wh = wheel(cache, R, wTyre, true);
+        if (s < 0) wh.rotation.y = Math.PI;
+        sp.add(wh);
+      }
+      spinners.push(sp);
+      group.add(sp);
+      // Stänkskärm
+      body.add(mesh(cache.box(R * 2.2, 0.04, wTyre + 0.1), black, axX, R * 2 + 0.1, (s * spec.trackWidth_m) / 2));
+    }
+    rig.add(group);
+    axles.push({ x: axX, R, spinners });
+  }
+  // Stänklappar bakom bakre släpaxeln
+  const lastAx = axPositions[1]!;
+  for (const s of [-1, 1]) {
+    body.add(mesh(cache.box(0.02, 0.5, wTyre + 0.04), black, lastAx + R + 0.12, 0.38, (s * spec.trackWidth_m) / 2, false));
+  }
+
+  return { rig, body, axles, rearLamp, reverseLamp, rearEnd: x1, extWidth: EW };
 }
 
 /** Genomskärning: väggar mot kameran och taket (sett ovanifrån) blir genomskinliga. */

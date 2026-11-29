@@ -617,4 +617,31 @@ describe('Elektroniska stödsystem (ESC/RSP/ASR/ABS), väglutning och externt sk
     expect(hard.absActive).toBe(true);
     expect(gentle.absActive).toBe(false);
   });
+
+  it('manuell I-Shift-växling (manualGear): låg växel ger högt varvtal och starkare VEB+, övervarvningsskydd kliver upp', () => {
+    const v = 16; // ~58 km/h
+    const lowG = stepDrive({ ...S0, v, gear: 8, rpm: 1500 }, I({ retarder: true, manualGear: 8 }), P4, 0.01).out;
+    const highG = stepDrive({ ...S0, v, gear: 11, rpm: 1000 }, I({ retarder: true, manualGear: 11 }), P4, 0.01).out;
+    expect(lowG.gear).toBe(8);
+    expect(highG.gear).toBe(11);
+    expect(lowG.rpm).toBeGreaterThan(highG.rpm + 400);
+    expect(-lowG.ax).toBeGreaterThan(-highG.ax); // starkare VEB+ på lägre växel!
+
+    // Övervarvningsskydd: begär växel 1 i 20 m/s → växellådan kliver upp så motorn håller ≤ 2 450 rpm
+    const prot = stepDrive({ ...S0, v: 20, gear: 10, rpm: 1400 }, I({ manualGear: 1 }), P4, 0.01).out;
+    expect(prot.gear).toBeGreaterThanOrEqual(8);
+    expect(prot.rpm).toBeLessThanOrEqual(2450);
+  });
+
+  it('extern släpmassa och dragkrokskraft (externalMass_kg, externalLongForce_N) följer a_x = F_net / (m_bil + m_släp)', () => {
+    const r = stepDrive(
+      { ...S0, v: 10, gear: 8, rpm: 1300 },
+      I({ throttle: 0, brake: 0, externalMass_kg: 12_000, externalLongForce_N: -1200 }),
+      P4,
+      0.01,
+    );
+    const resist = DRIVE_TEST.crr * P4.mass_kg * g + 0.5 * DRIVE_TEST.rho * DRIVE_TEST.cd * P4.frontArea * 100;
+    const expectedAx = (-resist - 1200) / (P4.mass_kg + 12_000);
+    expect(r.out.ax).toBeCloseTo(expectedAx, 5);
+  });
 });

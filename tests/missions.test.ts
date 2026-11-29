@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
-import { coachTip, MISSIONS, missionItems, missionScenario, missionSecuring, missionState, recordResult, scoreMission, type Mission } from '../src/game/missions';
+import { coachTip, MISSIONS, missionExtraLoads, missionItems, missionScenario, missionSecuring, missionState, recordResult, scoreMission, type Mission } from '../src/game/missions';
 import type { CargoItem } from '../src/cargo/types';
 import { generateCandidates } from '../src/optimizer/optimize';
 import { unloadingPlan } from '../src/unloading';
@@ -12,7 +12,8 @@ import { CMO123 } from '../src/vehicles/profiles/CMO123';
 
 const mission = (id: string) => MISSIONS.find((m) => m.id === id)!;
 const stateOf = (m: Mission, items: CargoItem[], lifted: string[] = m.lifted) => {
-  const o = { roadClass: m.roadClass, lifted };
+  const extraLoads = missionExtraLoads(m, CMO123);
+  const o = { roadClass: m.roadClass, lifted, ...(extraLoads.length ? { extraLoads } : {}) };
   return missionState(m, CMO123, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o), lifted);
 };
 /** Lägg kollin i rader om 3 (längsgående EUR-pallar) bakifrån i given ordning, med start på rad `row0`. */
@@ -433,5 +434,38 @@ describe('Uppdrag – Halvfulla vätsketankar (m13)', () => {
     const st = stateOf(m, sym);
     expect(st.objectives.every((o) => o.done)).toBe(true);
     expect(st.passed).toBe(true);
+  });
+});
+
+describe('Uppdrag – Skåp med kärra – stödlastfällan (m14)', () => {
+  const m = mission('m14');
+  const all = missionItems(m);
+  const heavy = all.filter((i) => i.mass === 1100);
+  const light = all.filter((i) => i.mass === 700);
+
+  it('1 000 kg stödlast på kroken höjer boggitrycket > 1 550 kg och sänker A1; baklast ger boggiöverlast med kärra men hade klarat sig solo', () => {
+    expect(m.couplingLoad_kg).toBe(1000);
+    expect(m.defaultTrailer).toBe('box12');
+    const rearHeavy = rows([...light, ...heavy], 1); // u = 1,2..6,0 m (laglig solo, men överlast på boggin med 1 000 kg stödlast!)
+    const solo = analyze(CMO123, rearHeavy, { roadClass: 'BK1', lifted: [], samples: 0 });
+    const withCoupling = analyze(CMO123, rearHeavy, { roadClass: 'BK1', lifted: [], samples: 0, extraLoads: missionExtraLoads(m, CMO123) });
+    const a1Solo = solo.axles.find((a) => a.id === 'A1')!.load;
+    const a1Coupled = withCoupling.axles.find((a) => a.id === 'A1')!.load;
+    const bogieSolo = solo.axles.filter((a) => a.id !== 'A1').reduce((s, a) => s + a.load, 0);
+    const bogieCoupled = withCoupling.axles.filter((a) => a.id !== 'A1').reduce((s, a) => s + a.load, 0);
+
+    expect(bogieCoupled - bogieSolo).toBeGreaterThan(1550);
+    expect(a1Solo - a1Coupled).toBeGreaterThan(550);
+    expect(bogieSolo).toBeLessThan(19000); // laglig utan stödlast!
+    expect(bogieCoupled).toBeGreaterThan(19000); // överlast med 1 000 kg stödlast!
+    expect(stateOf(m, rearHeavy).passed).toBe(false);
+  });
+
+  it('tunga pallar framtill motverkar stödlastens hävstång och klarar alla mål med ≥ 4 % marginal', () => {
+    const frontHeavy = rows([...heavy, ...light], 0);
+    const st = stateOf(m, frontHeavy);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+    expect(st.margin!).toBeGreaterThanOrEqual(0.04);
   });
 });

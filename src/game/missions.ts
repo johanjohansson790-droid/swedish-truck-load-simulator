@@ -13,6 +13,9 @@ import type { VehicleProfile } from '../vehicles/types';
 import { lashedIds, lashingPlan, type LashingPlan } from '../physics/lashing';
 import { ROAD, startability, type RoadSurface } from '../physics/road';
 import { DIRS, frictionOption, securingAnalysis, type BodyStrength, type Dir, type SecuringResult } from '../physics/securing';
+import type { TrailerPresetId } from '../physics/trailer';
+import type { PointLoad } from '../physics/types';
+import { kgToN } from '../physics/units';
 import { openSides, SIDE_NAME, unloadSequence, type AccessSide } from './access';
 
 export type Difficulty = 'Lätt' | 'Medel' | 'Svår';
@@ -56,6 +59,12 @@ export interface Mission {
   summary?: string;
   /** Väglag i uppdraget (spelpremiss; styr grepp, väder och körningen till vågen) */
   road?: RoadSurface;
+  /** Vertikal stödlast på dragkopplingen från påkopplat typsläp [kg] (spelpremiss, anges i följesedeln) */
+  couplingLoad_kg?: number;
+  /** Kopplingspunktens längsläge bakom framaxeln A1 [m] (spelpremiss när profilen saknar uppmätt position_mm) */
+  couplingPos_m?: number;
+  /** Förvalt typsläp i 3D-provkörningen för detta uppdrag */
+  defaultTrailer?: TrailerPresetId;
   /** Tips som visas i uppdragsrutan */
   tip: string;
   vehicleId: string;
@@ -87,6 +96,14 @@ export interface Mission {
   /** Referenstid [s] och referensantal drag för full tids- och dragpoäng */
   parSeconds: number;
   parMoves: number;
+}
+
+/** Extra punktlaster ur uppdragets spelpremisser (t.ex. vertikal stödlast på dragkopplingen). */
+export function missionExtraLoads(m: Mission, v: VehicleProfile): PointLoad[] {
+  if (!m.couplingLoad_kg || m.couplingLoad_kg <= 0) return [];
+  const posM = m.couplingPos_m ?? (v.coupling?.position_mm != null ? v.coupling.position_mm / 1000 : null);
+  if (posM == null || !Number.isFinite(posM) || posM <= 0) return [];
+  return [{ id: '__coupling_S', forceN: kgToN(m.couplingLoad_kg), x: posM, y: 0, z: 0.8 }];
 }
 
 /** Gods i följesedelsform → kollin på kajen (deterministiska id:n). */
@@ -378,6 +395,32 @@ export const MISSIONS: Mission[] = [
     mixed: true,
     parSeconds: 200,
     parMoves: 10,
+  },
+  {
+    id: 'm14',
+    title: 'Skåp med kärra – stödlastfällan',
+    difficulty: 'Svår',
+    briefing:
+      'En 2-axlig 12 t skåpkärra (typsläp) kopplas bakom. Förutsättning: kopplingspunkten ligger 8,6 m bakom framaxeln med 1 000 kg vertikal stödlast på kroken. ' +
+      'På kajen står 12 EUR-pallar blandat: 6 tunga à 1 100 kg och 6 lätta à 700 kg. ' +
+      'Lasta allt med minst 4 % marginal till varje gräns – se upp för stödlastens hävstång som trycker ned boggin och avlastar framaxeln!',
+    summary: '12 pallar + 1 000 kg stödlast från 12 t skåpkärra på kroken – balansera hävstången och provkör ledat ekipage.',
+    tip: '1 000 kg längst bak på dragkroken ökar boggitrycket med över 1 550 kg och lyfter framaxeln! Ställ de 6 tunga pallarna längst fram för att motverka stödlasten, och provkör sedan (P) med kärran bakom!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    couplingLoad_kg: 1000,
+    couplingPos_m: 8.6,
+    defaultTrailer: 'box12',
+    cargo: [
+      { kind: 'EUR', mass: 1100, count: 6, name: 'Tung' },
+      { kind: 'EUR', mass: 700, count: 6, name: 'Lätt' },
+    ],
+    goals: { allLoaded: true, minMargin: 0.04 },
+    mixed: true,
+    parSeconds: 210,
+    parMoves: 12,
   },
 ];
 

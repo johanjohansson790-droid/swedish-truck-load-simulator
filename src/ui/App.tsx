@@ -8,7 +8,7 @@ import type { Measurement } from '../calibration/calibration';
 import { cargoSpaceOf, DEFAULT_FLOOR_HEIGHT_M, defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
-import { coachTip, MISSIONS, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
+import { coachTip, MISSIONS, missionExtraLoads, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { weigh, type Weighing } from '../game/weighing';
 import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
@@ -61,6 +61,7 @@ import {
 import { euTurningCircle, turningScrub } from '../physics/turning';
 import { computeHandlingMetrics } from '../physics/inertia';
 import { analyzeSlosh } from '../physics/slosh';
+import { analyzeTrailerCombination, TRAILER_PRESETS } from '../physics/trailer';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
@@ -68,7 +69,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.30.0';
+const VERSION = '0.31.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -289,10 +290,17 @@ export function App() {
     }
     return scenario.items;
   }, [scenario.items, preview, previewUnloadStop]);
+  const missionExtras = useMemo(() => (mission ? missionExtraLoads(mission, vehicle) : []), [mission, vehicle]);
   // Under dragning: snabb analys utan Monte Carlo. Annars full analys med osäkerhetsband.
   const analysis = useMemo(
-    () => analyze(vehicle, items, { roadClass: scenario.roadClass, lifted: scenario.liftedAxles, samples: preview ? 0 : 200 }),
-    [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview],
+    () =>
+      analyze(vehicle, items, {
+        roadClass: scenario.roadClass,
+        lifted: scenario.liftedAxles,
+        samples: preview ? 0 : 200,
+        ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
+      }),
+    [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview, missionExtras],
   );
   const selected = items.find((i) => i.id === hist.selectedId) ?? null;
   // Senaste riskskattning (Monte Carlo körs inte under dragning)
@@ -301,7 +309,14 @@ export function App() {
   const risk = riskRef.current;
   const deferredItems = useDeferredValue(scenario.items);
   const stale = deferredItems !== scenario.items;
-  const heavyOpts = useMemo(() => ({ roadClass: scenario.roadClass, lifted: scenario.liftedAxles }), [scenario.roadClass, scenario.liftedAxles]);
+  const heavyOpts = useMemo(
+    () => ({
+      roadClass: scenario.roadClass,
+      lifted: scenario.liftedAxles,
+      ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
+    }),
+    [scenario.roadClass, scenario.liftedAxles, missionExtras],
+  );
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const mState = useMemo(
@@ -421,6 +436,12 @@ export function App() {
     const liftedAn = tag ? analyze(vehicle, deferredItems, { ...heavyOpts, lifted: [...heavyOpts.lifted, tag.id], samples: 0 }) : null;
     const handling = computeHandlingMetrics(vehicle, deferredItems, baseAn, heavyOpts.lifted);
     const floorH = vehicle.cargoSpace.floorHeight_mm != null ? vehicle.cargoSpace.floorHeight_mm / 1000 : DEFAULT_FLOOR_HEIGHT_M;
+    const wbM = (baseAn.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
+    const hitchM =
+      (vehicle.coupling?.position_mm ?? (vehicle.axles.at(-1)!.position_mm + (vehicle.rearOverhang_mm ?? 2600))) / 1000;
+    const trailers = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18].map((sp) =>
+      analyzeTrailerCombination(gross, wbM, hitchM, sp),
+    );
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
@@ -444,6 +465,7 @@ export function App() {
       handlingLifted:
         tag && liftedAn?.ok ? computeHandlingMetrics(vehicle, deferredItems, liftedAn, [...heavyOpts.lifted, tag.id]) : null,
       slosh: analyzeSlosh(deferredItems, gross, floorH, handling.mass.cog.z - handling.mass.rollArm_m),
+      trailers,
     };
   }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {
@@ -494,7 +516,11 @@ export function App() {
     const cargoAyLim = cargoLateralLimit(scenario.items, securing, lashed)?.ay ?? null;
 
     const buildParamsFor = (liftedList: string[]) => {
-      const opts = { roadClass: scenario.roadClass, lifted: liftedList };
+      const opts = {
+        roadClass: scenario.roadClass,
+        lifted: liftedList,
+        ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
+      };
       const a = analyze(vehicle, scenario.items, { ...opts, samples: 0 });
       const acc = analyze(vehicle, scenario.items, { ...opts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
       const driven = new Set(vehicle.axles.filter((x) => x.driven).map((x) => x.id));
@@ -604,6 +630,7 @@ export function App() {
       kR: cur.kR,
       limF,
       limR,
+      defaultTrailer: mission?.defaultTrailer,
     });
     setSideOpen(false);
     setNotice(

@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.30.0, 2026-11-29)
+# Överlämning – Lastsimulator (v0.31.0, 2026-11-29)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -22,7 +22,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 870 tester (31 testfiler), alla gröna i v0.30.0 |
+| Tester | Vitest: `npm test`, 880 tester (32 testfiler), alla gröna i v0.31.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -117,10 +117,11 @@ Alla är märkta i koden:
    målmaskinen.
 2. **Lastberoende tippgräns.** Ägaren behöver då ta fram krängvinkel per g, krängaxelns höjd och lastfallet från den
    externa beräkningen. Fälten och formeln (`rolloverWithRoll`) finns redan.
-3. **Släpvagn i 3D och verifierade släpprofiler.** Regelkontrollen för fordonståg enligt 4 kap. 13 § (1–2 st inkl.
-   bilaga 1 släpvagnstabell), UNECE R55 D/Dc/V och stödlastens hävstångsverkan på dragbilens axlar finns från
-   v0.25–v0.26 för användarangivna släpdata (`src/regulations/combination.ts`, `src/analysis.ts`). Verifierade
-   släpprofiler och 3D-släp i provkörningen återstår.
+3. **Verifierade släpprofiler.** Regelkontrollen för fordonståg enligt 4 kap. 13 § (1–2 st inkl. bilaga 1
+   släpvagnstabell), UNECE R55 D/Dc/V, stödlastens hävstångsverkan på dragbilens axlar (`src/regulations/combination.ts`,
+   `src/analysis.ts`) samt 3D-centralaxelkärra med tvåvägs realtidsfysik (RWA, inskärning, knäckning och egen
+   krängningspendel i `src/physics/trailer.ts`) finns från v0.25–v0.31 för användarangivna släpdata och antagna
+   typsläp. Verifierade profiler för specifika registrerade släpfordon återstår.
 4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
 5. **Fler fordon** med verifierade profiler.
 

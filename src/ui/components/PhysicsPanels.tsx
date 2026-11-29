@@ -33,6 +33,7 @@ import {
 import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../../physics/turning';
 import { CHASSIS_MODEL, type HandlingMetrics } from '../../physics/inertia';
 import { SLOSH_MODEL, type SloshSummary } from '../../physics/slosh';
+import { TRAILER_MODEL, type TrailerAnalytics } from '../../physics/trailer';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -511,6 +512,7 @@ export function DynamicsPanel({
     handling: HandlingMetrics;
     handlingLifted: HandlingMetrics | null;
     slosh: SloshSummary;
+    trailers: TrailerAnalytics[];
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
   cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
@@ -1027,6 +1029,41 @@ export function DynamicsPanel({
             <div className="small muted">
               {CHASSIS_MODEL.source}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, gupp, vätskeskvalp och tvåvägs lastförskjutning.
             </div>
+            {vehicleDyn.trailers.length > 0 && (
+              <>
+                <h3>Ledat ekipage – typsläp (inskärning &amp; RWA)</h3>
+                <table className="checks phys-table">
+                  <thead>
+                    <tr>
+                      <td>Typsläp</td>
+                      <td className="r">Tågvikt</td>
+                      <td className="r">Inskärn. R16</td>
+                      <td className="r">RWA 60 / 80</td>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {vehicleDyn.trailers.map((tr) => (
+                      <tr key={tr.spec.id} className={tr.rwa80 >= 1.5 ? 'over' : ''}>
+                        <td>
+                          {tr.spec.short}
+                          <div className="small muted">f_φ {nf(tr.rollFreq_Hz, 2)} Hz · R25 {nf(tr.offTrackingR25_m * 100, 0)} cm</div>
+                        </td>
+                        <td className="r num">{nf(tr.combinationMass_kg / 1000, 1)} t</td>
+                        <td className="r num">{nf(tr.offTrackingR16_m * 100, 0)} cm</td>
+                        <td className="r num">
+                          <strong>
+                            ×{nf(tr.rwa60, 2)} / ×{nf(tr.rwa80, 2)}
+                          </strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="small muted">
+                  {TRAILER_MODEL.source}. RWA (Rearward Amplification) visar hur mycket kraftigare släpet slänger vid snabb 0,5 Hz undanmanöver jämfört med dragbilen. Prova i provkörningen (P) med knappen <em>Släp 12 t / 18 t</em>!
+                </div>
+              </>
+            )}
           </>
         );
       })()}

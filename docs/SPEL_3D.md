@@ -125,35 +125,41 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * Packad snö ger snötäckt gård och snöfall.
 * Is är blank.
 
-### Provkörning, 4-DOF-chassi, vätskeskvalp, ESC/RSP, körprovsbana, 6-hjuls-HUD och ljud (v0.19–v0.30)
+### Provkörning, 4-DOF-chassi, 3D-släpkärra, vätskeskvalp, ESC/RSP, körprovsbana, 6-hjuls-HUD och ljud (v0.19–v0.31)
 
 * **P** (eller knappen **Provkör**) startar en provkörning på den utökade trafikövningsplatsen (300 × 300 m).
-  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, **E** slå av/på ESC/RSP/ASR, R backväxel,
-    **C** byt körkamera, **X** genomskinligt skåp (för att se gods och blå IBC-vätska röra sig live), **L** lyft/sänk
-    stödaxeln live (fritt läge) och Esc avslutar.
+  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, **Q/Z/M** manuell I-Shift-växling
+    (upp / ned / Auto–Manuell), **E** slå av/på ESC/RSP/ASR, R backväxel, **C** byt körkamera, **X** genomskinligt skåp
+    (för att se gods och blå IBC-vätska röra sig live), **L** lyft/sänk stödaxeln live (fritt läge) och Esc avslutar.
+  * **Kopplingsbar 3D-skåpkärra (v0.31):** toppraden låter spelaren koppla till ett 2-axligt centralaxel-typsläp
+    (**Solo** / **Släp 12 t** / **Släp 18 t**) med tvåvägs ledfysik, synlig inskärning, bakåtförstärkning (RWA) i
+    älgtest/slalom, backningsknäckning, rullande hjul med 3D-hjullyft och bakre bromsljus. HUD:en visar grafisk
+    ledvinkelmätare (`ψ°`), tågvikt, släpkrängning och live-RWA.
   * **Pekskärm på iPad / surfplatta (v0.27–v0.28):** på pekskärmsenheter visas en steglös analog touch-ratt med
     återfjädring samt multitouch-pedaler för styrning (`◀` / `▶`), gas, broms, `VEB+`, växel (`D / R` eller
     `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra mjukt samtidigt. Toppraden har även direktknappar för
     väglag och dygnstid.
-  * **Komplett provbana med snabbstart & automatisk körprovsmotor (v0.29–v0.30):** toppraden i provkörningen ger
-    rullande snabbstart och automatisk mätning/bedömning (`src/game/drivingTests.ts`) för **ISO 3888-2 Älgtest**,
-    **0–80 m Bromsprov** (stoppsträcka + bromsvärme `ΔT °C`), **Kurvcirkel R 16 m** (270° varv) och **5-portars Slalom**,
-    plus tre **fysiska vägbulor**, **fällbara trafikkoner** och valbar **körbar backlutning** (`Plan 0 %`, `Upp +10 %`,
-    `Ned −8 %`).
-  * **Fyra körkameror (v0.25):** Följekamera (fartberoende synfält 40–47°), Hyttvy (följer hyttens fjädring och
-    krängning), Hjulvy (visar framhjulens och styrande stödaxelns utslag, synligt hjullyft samt stänk) och Ovanifrån.
-  * **6-hjuls live-telemetri, krängningshorisont, elektroniska lampor och G-kraftscirkel (v0.25–v0.30):** HUD:en visar
-    ett 6-hjuls SVG-chassidiagram med dynamiska hjullaster per sida i ton och 3D-hjullyft, aktiva lampor för **ABS**,
-    **ASR**, **ESC**, **RSP** och **SKVALP %**, lutande krängningshorisont (`°`) och sladdvinkel `β`, aktuell växel
-    (`D1–D12 / R`) med RPM-stapel, färdbromstemperatur (`°C`) med fading-varning, SVG-friktionscirkel, live-status för
-    förskjutet/tippat gods, fällda koner och uppmätt stoppsträcka.
-  * **Realtidsljud (v0.25–v0.29):** syntetiserat motorljud styrt av växellådans verkliga varvtal, turboljud under last,
-    VEB+-motorbroms, ytberoende sladd-/hjulspinnsljud, tunga väggslag från glidande gods, fjädringsduns vid gupp,
-    kon-knuff, backpip och tryckluftspys vid stopp.
-  * **4-DOF-fysik, vätskeskvalp & elektroniska stödsystem i realtid (v0.29–v0.30):** slipvinklar, lastkänsliga däck,
-    fungerande motstyrning vid bakvagnssladd, krängningsresonans vid älgtest, termisk bromsfading, ESC/RSP/ASR/ABS,
-    axelspecifika gummispår, Housner-skvalp i halvfulla IBC-tankar (synlig lutande vätska i 3D) samt osäkrat gods som
-    fysiskt glider, tippar, slår i skåpväggarna och flyttar bilens tyngdpunkt. Se [FYSIK.md](FYSIK.md).
+  * **Komplett provbana med snabbstart, körprovsmotor & sparade personbästa (v0.29–v0.31):** toppraden ger rullande
+    snabbstart, sparade lokala personbästa (`stls.trackRecords.v1`) och automatisk mätning/bedömning
+    (`src/game/drivingTests.ts`) för **ISO 3888-2 Älgtest**, **0–80 m Bromsprov** (stoppsträcka + bromsvärme `ΔT °C`),
+    **Kurvcirkel R 16 m** (270° varv) och **5-portars Slalom**, plus tre **fysiska vägbulor**, **fällbara trafikkoner**
+    (fälls även av släp) och valbar **körbar backlutning** (`0 %`, `+10 %`, `−8 %`).
+  * **Fyra körkameror (v0.25–v0.31):** Följekamera (anpassar avstånd när släp är kopplat, fartberoende synfält),
+    Hyttvy (följer hyttens fjädring och krängning), Hjulvy (visar framhjulens och styrande stödaxelns utslag, synligt
+    hjullyft samt stänk) och Ovanifrån.
+  * **6-hjuls + släp-telemetri, krängningshorisont, elektroniska lampor och G-kraftscirkel (v0.25–v0.31):** HUD:en
+    visar 6-hjuls SVG-chassidiagram med dynamiska hjullaster per sida i ton och 3D-hjullyft, släpets ledvinkel och RWA,
+    aktiva lampor för **ABS**, **ASR**, **ESC**, **RSP** och **SKVALP %**, lutande krängningshorisont (`°`) och
+    sladdvinkel `β`, aktuell växel (`D1–D12 / M1–M12 / R`) med RPM-stapel, färdbromstemperatur (`°C`) med fading-varning,
+    SVG-friktionscirkel, live-status för förskjutet/tippat gods, fällda koner och uppmätt stoppsträcka.
+  * **Realtidsljud (v0.25–v0.31):** syntetiserat motorljud styrt av växellådans verkliga varvtal, turboljud under last,
+    VEB+-motorbroms, mekaniskt ABS/ESC-ventilpulsljud, ytberoende sladd-/hjulspinnsljud, tunga väggslag från glidande
+    gods, fjädringsduns vid gupp, kon-knuff, backpip och tryckluftspys vid stopp.
+  * **4-DOF-fysik, ledat släp, vätskeskvalp & elektroniska stödsystem i realtid (v0.29–v0.31):** slipvinklar,
+    lastkänsliga däck, fungerande motstyrning vid bakvagnssladd, krängningsresonans vid älgtest, termisk bromsfading,
+    ESC/RSP/ASR/ABS, axelspecifika gummispår, Housner-skvalp i halvfulla IBC-tankar (synlig lutande vätska i 3D),
+    tvåvägskopplad skåpkärra (RWA, knäckning) samt osäkrat gods som fysiskt glider, tippar, slår i skåpväggarna och
+    flyttar bilens tyngdpunkt. Se [FYSIK.md](FYSIK.md).
 * **N** byter mellan dag, kväll och natt. På kväll/natt lyser gatlyktor, kajbelysningen, upplysta byggnadsfönster och
   bilens strålkastare med halvtransparenta ljuskäglor (v0.23–v0.25). Bilen har även klarlack på hytt, skåp och rutor,
   svenska registreringsskyltar ur profilen, ECE 104-reflexband, takmarkeringsljus och bakre dragkoppling när profilen
@@ -201,6 +207,7 @@ optimerarens kandidater.
 | 11 | Framaxelfällan | Svår | 6 × 1 300 kg (stopp 2) + 6 × 800 kg (stopp 1), båda med kaj | Allt lastat, rätt lossningsordning bakifrån, ingen överlast varken vid avgång eller efter att stopp 1 lossats (undvik överlast > 9 000 kg på A1 när bakre motvikten försvinner) |
 | 12 | Snedlast & kurvstabilitet | Medel | 6 × 1 100 kg (1,6 m) + 6 × 350 kg, blandat på kajen | Allt lastat, ingen överlast, symmetrisk lastning i bredd (`|y_G| ≤ 30 mm`) för jämn kurvstabilitet |
 | 13 | Halvfulla vätsketankar | Svår | 4 × IBC-tank (60 % vätska, 660 kg, 1,2×1,0 m) + 6 × 900 kg maskinpall, blandat på kajen | Allt lastat, ingen överlast, symmetrisk lastning i bredd (`|y_G| ≤ 30 mm`) för att tämja vätskeskvalp i kurva |
+| 14 | Skåp med kärra – stödlastfällan | Svår | 6 × 1 100 kg + 6 × 700 kg, blandat på kajen; förutsättning: 1 000 kg stödlast 8,6 m bakom A1 från 12 t typsläp | Allt lastat, ingen överlast, minst 4 % marginal trots stödlastens hävstång (+1 574 kg på boggin); provkörning startar med 12 t kärra |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

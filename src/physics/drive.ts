@@ -173,6 +173,17 @@ export interface DriveInput {
   escEnabled?: boolean;
   /** Väglutning [%] (+ = uppförsbacke, − = nedförsbacke); standard 0 */
   gradePct?: number;
+  /** Manuellt valt växelläge (1–12) i 4-DOF-växellådan; null/utelämnad = automatlåda */
+  manualGear?: number | null;
+  /** Yttre släpmassa som accelereras/bromsas i längsled tillsammans med dragbilen [kg] */
+  externalMass_kg?: number;
+  /** Yttre längskraft på dragkroken [N] (+ = skjuter framåt, − = bromsar/drar bakåt) */
+  externalLongForce_N?: number;
+  /** Yttre hållkraft vid stillastående i backe (t.ex. släpets EBS-broms + rullmotstånd) [N] */
+  externalHoldForce_N?: number;
+  /** Yttre sidokraft [N] (+vänster) och girmoment [Nm] (+vänster) från släpvagnens dragkrok */
+  externalLatForce_N?: number;
+  externalYawTorque_Nm?: number;
 }
 
 export interface LiveAxleWheels {
@@ -240,6 +251,8 @@ export interface DriveOutput {
   rspActive: boolean;
   /** Aktuell väglutning [%] */
   gradePct: number;
+  /** Dragbilens giracceleration ṙ [rad/s²] (används bl.a. av släpvagnsmodellen) */
+  yawAcc: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -280,7 +293,7 @@ function retarderPowerAtRpm(base_kW: number | null | undefined, curve: { rpm: nu
   return base_kW;
 }
 
-/** Uppdatera 12-stegs automatlåda (I-Shift-modell) givet fart, gas och VEB+. */
+/** Uppdatera 12-stegs växellåda (I-Shift-modell, automat eller manuell) givet fart, gas och VEB+. */
 function stepGearbox(
   prevGear: number,
   prevShiftTimer: number,
@@ -289,6 +302,7 @@ function stepGearbox(
   retarder: boolean,
   reverse: boolean,
   dt: number,
+  manualGear?: number | null,
 ): { gear: number; rpm: number; shiftTimer: number; torqueCut: number } {
   const spd = Math.abs(v);
   if (reverse) {
@@ -299,6 +313,20 @@ function stepGearbox(
   let gear = clamp(Math.round(prevGear >= 1 ? prevGear : 1), 1, ratios.length);
   let shiftTimer = Math.max(0, prevShiftTimer - dt);
   const wheelRpm = (spd / (2 * Math.PI * DRIVE_TEST.wheelRadius_m)) * 60;
+
+  if (manualGear != null && manualGear >= 1) {
+    let want = clamp(Math.round(manualGear), 1, ratios.length);
+    // Övervarvningsskydd: låt inte motorn spränga 2 450 rpm i låg växel i hög fart
+    while (want < ratios.length && wheelRpm * ratios[want - 1]! > 2450) want++;
+    if (want !== gear) {
+      gear = want;
+      shiftTimer = 0.14;
+    }
+    const rpm = clamp(Math.max(650, wheelRpm * ratios[gear - 1]!) + (spd < 1.2 ? throttle * 260 : 0), 650, 2450);
+    const torqueCut = shiftTimer > 0 && !retarder ? 0.25 : 1;
+    return { gear, rpm, shiftTimer, torqueCut };
+  }
+
   let rpm = Math.max(650, wheelRpm * ratios[gear - 1]!);
 
   if (shiftTimer <= 0) {
@@ -362,7 +390,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const prevTemp = s.brakeTemp_C ?? 40;
   const fade = ch ? brakeFadeFactor(prevTemp) : 1;
   const gb = ch
-    ? stepGearbox(s.gear ?? 1, s.shiftTimer ?? 0, v, throttleIn, !!inp.retarder, inp.reverse, dt)
+    ? stepGearbox(s.gear ?? 1, s.shiftTimer ?? 0, v, throttleIn, !!inp.retarder, inp.reverse, dt, inp.manualGear)
     : { gear: inp.reverse ? -1 : 1, rpm: 650 + Math.min(1, speed / 25) * 1100, shiftTimer: 0, torqueCut: 1 };
 
   // Eventuell tyngdpunktsförskjutning från glidande/skvalpande gods + backlutningens statiska lastförflyttning
@@ -461,17 +489,26 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     brakeTemp_C = clamp(prevTemp + ((heatW - coolW) / q.brakeThermalCap_JPerK) * dt, q.ambientTemp_C, 800);
   }
 
-  // Integrera längsfart (inklusive gravitationskomponent i backe!)
+  // Integrera längsfart (inklusive gravitationskomponent i backe samt ev. påkopplad släpvagns massa och dragkrokskraft!)
+  const mLong = m + Math.max(0, inp.externalMass_kg ?? 0);
+  const extLongF = inp.externalLongForce_N ?? 0;
+  const extHoldF = Math.max(0, inp.externalHoldForce_N ?? 0);
   let nv: number;
   if (speed > 1e-3) {
-    const fNet = dir * drive - gradeF - Math.sign(v) * (resist + totalBrakeF);
-    nv = v + (fNet / m) * dt;
-    if (Math.sign(nv) !== Math.sign(v) && !(drive > 0 && Math.sign(nv) === dir) && Math.abs(gradeF) <= resist + totalBrakeF) nv = 0;
+    const fNet = dir * drive - gradeF + extLongF - Math.sign(v) * (resist + totalBrakeF);
+    nv = v + (fNet / mLong) * dt;
+    if (
+      Math.sign(nv) !== Math.sign(v) &&
+      !(drive > 0 && Math.sign(nv) === dir) &&
+      Math.abs(gradeF - extLongF) <= resist + totalBrakeF + extHoldF
+    ) {
+      nv = 0;
+    }
   } else {
-    const fDrive = dir * drive - gradeF;
-    const fHold = resist + totalBrakeF;
+    const fDrive = dir * drive - gradeF + extLongF;
+    const fHold = resist + totalBrakeF + extHoldF;
     if (Math.abs(fDrive) > fHold) {
-      nv = ((fDrive - Math.sign(fDrive) * fHold) / m) * dt;
+      nv = ((fDrive - Math.sign(fDrive) * fHold) / mLong) * dt;
     } else {
       nv = 0;
     }
@@ -538,10 +575,13 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     };
 
     let ay = 0;
+    let yawAcc = 0;
     let frontLatLimit_mps2 = lim;
     let rearLatLimit_mps2 = lim;
     let skidMode: DriveOutput['skidMode'] = 'none';
     let escActive = false;
+    const extLatF = inp.externalLatForce_N ?? 0;
+    const extYawM = inp.externalYawTorque_Nm ?? 0;
 
     const wl0 = computeWheelLoads(roll, rollRate, ay0);
 
@@ -610,13 +650,14 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         }
 
         const cosD = Math.cos(steer);
-        const ayStep = (fyF * cosD + fyR) / m;
+        const ayStep = (fyF * cosD + fyR + extLatF) / m;
         const vyDot = ayStep - vx * r;
-        const rDot = (aEff * fyF * cosD - bEff * fyR + mScrub + mEsc) / Math.max(2000, ch.izz_kgm2);
+        const rDot = (aEff * fyF * cosD - bEff * fyR + mScrub + mEsc + extYawM) / Math.max(2000, ch.izz_kgm2);
 
         vy = clamp(vy + vyDot * h, -12, 12);
         r = clamp(r + rDot * h, -2.5, 2.5);
         ay = ayStep;
+        yawAcc = rDot;
         lastSatF = fyFMax > 1 ? Math.abs(fyF) / fyFMax : 0;
         lastSatR = fyRMax > 1 ? Math.abs(fyR) / fyRMax : 0;
       }
@@ -630,7 +671,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     } else {
       // Krypfart eller backning: ren Ackermann-kinematik utan lågfartssingularitet.
       // (st.x, st.z) är tyngdpunkten (avstånd b framför bakaxeln), så bakaxel utan sidglidning ger vy = b·r.
+      const prevR = s.yawRate ?? 0;
       r = yawKin(nv);
+      yawAcc = dt > 1e-6 ? clamp((r - prevR) / dt, -4, 4) : 0;
       ay = nv * r;
       vy = bEff * r;
       frontLatLimit_mps2 = lim;
@@ -775,6 +818,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         escActive,
         rspActive,
         gradePct,
+        yawAcc,
       },
     };
   }
@@ -931,6 +975,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       escActive: false,
       rspActive: false,
       gradePct,
+      yawAcc: 0,
     },
   };
 }

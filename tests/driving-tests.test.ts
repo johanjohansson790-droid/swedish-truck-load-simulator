@@ -2,7 +2,15 @@
  * Körprovsmotorn för de fyra provbanemomenten (src/game/drivingTests.ts).
  */
 import { describe, expect, it } from 'vitest';
-import { initDrivingTests, stepDrivingTests, TRACK_PRESETS, type TrackTelemetrySample } from '../src/game/drivingTests';
+import {
+  formatTrackRecord,
+  initDrivingTests,
+  stepDrivingTests,
+  TRACK_PRESETS,
+  updateTrackRecord,
+  type DrivingTestResult,
+  type TrackTelemetrySample,
+} from '../src/game/drivingTests';
 
 const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
   frontX: 0,
@@ -117,5 +125,40 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     const tipRes = stepDrivingTests(stTip, S({ frontX: -50, frontZ: -48, v: 14, tipped: true, rollDeg: 18 }), 0.5);
     expect(tipRes.completed!.passed).toBe(false);
     expect(tipRes.completed!.headline).toContain('Vältning');
+  });
+
+  it('personbästa (updateTrackRecord): högre km/h vinner i älgtest, kortare m vinner i broms, underkänt sparas aldrig', () => {
+    const mk = (kind: DrivingTestResult['kind'], passed: boolean, metricValue: number): DrivingTestResult => ({
+      kind,
+      title: kind,
+      passed,
+      headline: `${metricValue}`,
+      detail: '',
+      metricValue,
+      maxRoll_deg: 4,
+      maxAy_g: 0.3,
+      maxBeta_deg: 1,
+      conesHit: 0,
+      cargoMoved: false,
+      wheelLift: false,
+    });
+    // Första godkända älgtestet → nytt rekord
+    const r1 = updateTrackRecord({}, mk('moose', true, 48));
+    expect(r1.isNewRecord).toBe(true);
+    expect(formatTrackRecord('moose', r1.records.moose!.value)).toBe('48 km/h');
+    // Långsammare älgtest → inget rekord; snabbare → nytt rekord
+    expect(updateTrackRecord(r1.records, mk('moose', true, 45)).isNewRecord).toBe(false);
+    const r2 = updateTrackRecord(r1.records, mk('moose', true, 54));
+    expect(r2.isNewRecord).toBe(true);
+    expect(r2.records.moose!.value).toBe(54);
+    // Bromsprov: lägre stoppsträcka är bättre
+    const b1 = updateTrackRecord(r2.records, mk('brake', true, 24.5));
+    expect(b1.isNewRecord).toBe(true);
+    expect(updateTrackRecord(b1.records, mk('brake', true, 26.0)).isNewRecord).toBe(false);
+    const b2 = updateTrackRecord(b1.records, mk('brake', true, 19.2));
+    expect(b2.isNewRecord).toBe(true);
+    expect(formatTrackRecord('brake', b2.records.brake!.value)).toContain('19,2 m');
+    // Underkänt prov får aldrig slå rekordet
+    expect(updateTrackRecord(b2.records, mk('brake', false, 12.0)).isNewRecord).toBe(false);
   });
 });

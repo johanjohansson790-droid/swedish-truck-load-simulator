@@ -93,6 +93,7 @@ export const KEYS = {
   measurements: 'stls.measurements.v1',
   defaultVehicle: 'stls.defaultVehicle.v1',
   missions: 'stls.missions.v1',
+  trackRecords: 'stls.trackRecords.v1',
 };
 
 export function readJson<T>(key: string, fallback: T): T {

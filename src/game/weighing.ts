@@ -24,6 +24,7 @@
 import { analyze, exceedsAnyLimit, perturbedSolve } from '../analysis';
 import { itemsToLoads, type RoadClass } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
+import type { PointLoad } from '../physics/types';
 import { mulberry32 } from '../physics/uncertainty';
 import { nToKg } from '../physics/units';
 import { evaluate, type Check, type Evaluation } from '../regulations/evaluate';
@@ -203,10 +204,16 @@ export interface Weighing {
 const round = (kg: number) => Math.round(kg / SCALE_RESOLUTION_KG) * SCALE_RESOLUTION_KG;
 
 /** Väg fordonet: ett stickprov av verkligheten (frö = försök), avläst axel för axel. */
-export function weigh(v: VehicleProfile, items: CargoItem[], o: { roadClass: RoadClass; lifted: string[] }, seed: number): Weighing | null {
+export function weigh(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: { roadClass: RoadClass; lifted: string[]; extraLoads?: PointLoad[] },
+  seed: number,
+): Weighing | null {
   const nominal = analyze(v, items, { ...o, samples: 0 });
   if (!nominal.solve) return null;
-  const r = perturbedSolve(v, itemsToLoads(v, items), { ...o }, mulberry32(seed));
+  const loads = o.extraLoads?.length ? [...itemsToLoads(v, items), ...o.extraLoads] : itemsToLoads(v, items);
+  const r = perturbedSolve(v, loads, { ...o }, mulberry32(seed));
   if (!r || !r.valid) return null;
   const axles: AxleReading[] = r.axles.map((a) => {
     const lifted = o.lifted.includes(a.id);

@@ -169,6 +169,8 @@ export interface DriveAudioState {
   snowOrIce: boolean;
   /** Faktiskt motorvarvtal från växellådsmodellen [rpm] (valfritt) */
   rpm?: number;
+  /** Aktiv ABS/ESC/RSP-bromsventilpulsering */
+  absEscPulse?: boolean;
 }
 
 export interface DriveAudio {
@@ -197,6 +199,7 @@ export function createDriveAudio(): DriveAudio {
   let skidFilter: BiquadFilterNode | null = null;
   let skidGain: GainNode | null = null;
   let lastBeep = 0;
+  let lastAbsPulse = 0;
   let wasBrakingFast = false;
 
   const ensureStart = () => {
@@ -327,6 +330,12 @@ export function createDriveAudio(): DriveAudio {
       if (s.reverse && now - lastBeep > 0.72) {
         lastBeep = now;
         tone(1180, 0.24, 'sine', 0.045);
+      }
+
+      // Mekaniskt ABS/EBS-ventilpulsande (~11 Hz) vid ABS-, ESC- eller RSP-ingrepp
+      if (s.absEscPulse && spd > 1.0 && now - lastAbsPulse > 0.09) {
+        lastAbsPulse = now;
+        tone(135, 0.045, 'triangle', 0.04, 0, 85);
       }
 
       // Tryckluftspys när bilen bromsas ned till stillastående

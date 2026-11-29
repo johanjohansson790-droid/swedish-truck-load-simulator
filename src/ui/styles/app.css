@@ -822,3 +822,36 @@ td > kbd { margin-left: 0; }
   border-color: rgba(240,180,90,.42);
   color: #e6edf3;
 }
+.track-bar .tb-rec {
+  margin-left: 3px;
+  font-size: 10px;
+  color: #f2cc60;
+  font-weight: 700;
+}
+.track-banner .tb-newrec {
+  color: #f2cc60;
+  font-weight: 800;
+}
+.test-hud .th-gear.man {
+  background: rgba(240,180,90,.26);
+  color: #f2cc60;
+}
+.test-hud .th-trailer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(88,166,255,.07);
+  border: 1px solid rgba(88,166,255,.2);
+}
+.test-hud .th-hitchsvg {
+  width: 38px;
+  height: 30px;
+  flex-shrink: 0;
+}
+.test-hud .th-trinfo {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.25;
+}

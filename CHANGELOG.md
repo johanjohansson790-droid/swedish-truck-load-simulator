@@ -1,5 +1,42 @@
 # Versionshistorik
 
+## 0.31.0 – 2026-11-29
+
+Ledat tungt ekipage i 3D och realtid: tvåvägskopplad centralaxel-skåpkärra (12 t / 18 t typsläp) med äkta bakåtförstärkning (Rearward Amplification, RWA), geometrisk inskärning, backningsvikning (knäckvarning/knäckstopp), släpets egen krängningspendel och 3D-hjullyft, manuell I-Shift-växling (`Q`/`Z`/`M`) för stark VEB+ i nedförsbacke, sparade personbästa för alla fyra körprov, ABS/ESC-ventilpulseringsljud samt ett fjortonde uppdrag (*Skåp med kärra – stödlastfällan*).
+
+**Tvåvägskopplad släpvagnsfysik & 3D-skåpkärra** (`src/physics/trailer.ts`, `src/physics/drive.ts`, `src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Exakt ledfysik kring dragkroken (`stepTrailer`).** Integrerar 2-DOF släpdynamik med momentjämvikt kring
+  kopplingspunkten (`I_H = I_zz,t + m_t·c_t²`), Fiala/tanh-däckkrafter med sidolastkänslighet, boggiskrubb,
+  TSM-pendeldämpning under ESC, släpets egen 1-DOF krängningspendel (med hjullyft och släpvältning) samt tvåvägs
+  kraftåterkoppling (`externalMass_kg`, `externalLongForce_N`, `externalHoldForce_N`, `externalLatForce_N`,
+  `externalYawTorque_Nm`) tillbaka in i dragbilens 4-DOF-modell.
+* **Bakåtförstärkning (RWA), inskärning & backningsinstabilitet.** Vid 0,5 Hz dubbel undanmanöver (älgtest) ger den
+  tunga 18 t-kärran äkta bakåtförstärkning (pisksnärtseffekt `RWA > 1,15–1,8×`). Vid krypfart och backning gäller
+  exakt ledkinematik med synlig inskärning (`offTracking`), varning vid `|ψ| ≥ 45°` och fysiskt knäckstopp vid `70°`.
+* **3D-modell av 2-axlig centralaxel-skåpkärra (`buildTrailer`, märkt som typsläp).** V-dragstång, kopplingsögla,
+  röda/gula tryckluftsslangar, cykelskydd, ECE 104-reflexer, baklyktor/bromsljus som följer dragbilen, två rullande
+  hjulaxlar med synligt 3D-hjullyft samt konfällning i älgtest/slalom. Väljs direkt i provkörningens topprad
+  (**Solo** / **Släp 12 t** / **Släp 18 t**), med grafisk ledvinkelmätare, tågvikt och live-RWA i HUD:en.
+* **Analytisk ekipageöversikt i Dynamikfliken.** Visar tågvikt, geometrisk inskärning (`R 16 m` / `R 25 m`),
+  släpets krängningsfrekvens och beräknad RWA vid 60 och 80 km/h (tydligt märkt som antagna typsläp).
+
+**Manuell I-Shift-växling, banrekord, ABS/ESC-ljud & uppdrag 14** (`src/physics/drive.ts`, `src/game/drivingTests.ts`, `src/state/store.ts`, `src/ui/sound.ts`, `src/game/missions.ts`, `src/game/weighing.ts`)
+
+* **Manuellt växelval (`manualGear`, tangenter `Q`/`Z`/`M` + HUD-knappar).** Låter föraren växla ned manuellt före
+  branta nedförsbackar för att hålla 2 100–2 300 rpm och maximal `VEB+`-effekt med 40+ t tågvikt, med inbyggt
+  övervarvningsskydd (`≤ 2 450 rpm`).
+* **Sparade personbästa per körprov (`updateTrackRecord`, `stls.trackRecords.v1`).** Sparar lokalt bästa godkända
+  resultat för Älgtest (`km/h`), Bromsprov (`m`), Kurvcirkel (`g`) och Slalom (`s`), visar dem i snabbstartsraden och
+  annonserar `★ NYTT REKORD!` på resultatbanderollen.
+* **ABS/ESC-pulseringsljud (`sound.ts`).** Diskret mekaniskt ventilpulsljud när `ABS`, `ESC` eller `RSP` arbetar.
+* **Uppdrag 14: *Skåp med kärra – stödlastfällan* (Svår).** `6 × 1 100 kg` + `6 × 700 kg` blandat på kajen med
+  uttalad spelpremiss `1 000 kg` vertikal stödlast på dragkroken (`8,6 m` bakom A1), vilket ökar boggitrycket med
+  `~1 574 kg` och lyfter framaxeln med `~574 kg` (verkar live i 3D, axeltryck och vägning via `missionExtraLoads`).
+  Provkörning (`P`) startar med 12 t skåpkärran kopplad.
+
+**Tester:** 880 (+10, 32 testfiler).
+
 ## 0.30.0 – 2026-11-29
 
 Nästa detaljsteg för tunga lastbilars fysik och spelkänsla: Housner-modell för dynamiskt vätskeskvalp och fri-yta-effekt i delvis fyllda 1 000 l IBC-tankar (med synligt skvalpande blå vätska i 3D), äkta elektroniska stödsystem (**ESC**, **RSP** vältprevention med ytterframhjulsbromsning, **ASR** antispinn, **ABS**), körbar väglutning (`0 %`, `+10 %`, `−8 %`) i provkörningen, automatisk körprovsmotor för fyra banmoment med snabbstartsknappar och bedömning, synligt 3D-hjullyft och axelspecifika gummispår, samt ett trettonde uppdrag (*Halvfulla vätsketankar*).

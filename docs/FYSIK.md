@@ -374,6 +374,23 @@ tunga 22,5"-skåpbilar enligt UMTRI/Gillespie; påverkar aldrig laglighetskontro
 * **Körbar väglutning (`gradePct`):** Gravitationskraft `m·g·sin θ`, normalkraftsskalning `cos θ` och längsgående
   lastöverföring `g·sin θ` verkar direkt i provkörningen – i nedförsbacke accelererar lastbilen av tyngdkraften så
   färdbromsarna värms och fadar om inte `VEB+` används.
+
+## Ledat ekipage – centralaxelsläp (RWA, inskärning, knäckning & krängning, v0.31)
+
+* **Exakt leddynamik kring dragkroken (`src/physics/trailer.ts`):** För antagna 2-axliga centralaxel-typsläp (12 t
+  och 18 t, märkta som spel-/beräkningsantaganden och ej registrerade profiler) integreras momentjämvikten kring
+  kopplingspunkten (`I_H = I_zz,t + m_t·c_t²`):
+  `I_H · ṙ_t = −L_t · F_y,t + m_t · c_t · a_h,t_lat − M_scrub,t + M_TSM`
+  med Fiala/tanh-däckkrafter, lastkänslighet, EBS-bromsning och släpets egen 1-DOF krängningspendel (hjullyft och
+  släpvältning). Dragkrokskrafterna (`hitchLongForce_N`, `hitchHoldForce_N`, `hitchLatForce_N`, `hitchYawTorque_Nm`)
+  och släpets längsmassa (`externalMass_kg`) kopplas tvåvägs tillbaka in i dragbilens `stepDrive`.
+* **Bakåtförstärkning (RWA) & inskärning (`trailerOffTracking`, `analyzeTrailerCombination`):** I snabb 0,5 Hz dubbel
+  undanmanöver ger ledoscillatorn och dragkrokens bakre överhäng äkta pisksnärtsförstärkning (`RWA > 1,15–1,8×`). I
+  stadig kurva av radie `R` med bakre överhäng `d_oh` blir geometrisk inskärning
+  `ΔR = R − √(R² + d_oh² − L_t²)`. Vid krypfart och backning övergår modellen till exakt ledkinematik
+  `r_t = v_hitch_lat / L_t` med knäckvarning vid `45°` och fysiskt stopp vid `70°`.
+* **Manuell I-Shift-växling (`manualGear`):** Låter föraren låsa vald växel (`1–12`) för högre varvtal och maximal
+  `VEB+`-effekt i nedförsbackar med 40+ t tågvikt, med inbyggt övervarvningsskydd vid `2 450 rpm`.
   Momentjämvikt kring det yttre hjulet ger a_y/g = (T/2) / (h + (h − h_r)·R_φ). Hela massan antas kränga, vilket är
   försiktigt.
 * **Bromsfördelning:** `brakeLimit`. Axel i låser när s_i·m·a > μ·g·N_i(a). N_i(a) räknas ur fysikmotorn och är inte

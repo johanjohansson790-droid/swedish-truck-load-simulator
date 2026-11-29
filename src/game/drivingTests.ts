@@ -140,7 +140,38 @@ export interface DrivingTestState {
 
 export const initDrivingTests = (): DrivingTestState => ({ active: null, lastResult: null, cooldown: 0 });
 
+export type TrackTestKind = Exclude<TrackId, 'dock'>;
+export type TrackRecords = Partial<Record<TrackTestKind, { value: number; headline: string }>>;
+
 const fmt1 = (x: number) => x.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+/** Formatera ett sparat banrekord kort för provkörningens topprad. */
+export function formatTrackRecord(kind: TrackTestKind, value: number): string {
+  if (kind === 'moose') return `${Math.round(value)} km/h`;
+  if (kind === 'brake') return `${fmt1(value)} m`;
+  if (kind === 'circle') return `${value.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} g`;
+  return `${fmt1(value)} s`;
+}
+
+/**
+ * Uppdatera personbästa för ett avklarat körprov (ren funktion utan sidoproblem):
+ * - Älgtest (km/h) och Kurvcirkel (g): högre värde är bättre.
+ * - Bromsprov (m) och Slalom (s): lägre värde (> 0) är bättre.
+ */
+export function updateTrackRecord(
+  records: TrackRecords,
+  res: DrivingTestResult,
+): { records: TrackRecords; isNewRecord: boolean } {
+  if (!res.passed || !(res.metricValue > 0)) return { records, isNewRecord: false };
+  const prev = records[res.kind];
+  const lowerBetter = res.kind === 'brake' || res.kind === 'slalom';
+  const better = !prev || (lowerBetter ? res.metricValue < prev.value - 1e-6 : res.metricValue > prev.value + 1e-6);
+  if (!better) return { records, isNewRecord: false };
+  return {
+    records: { ...records, [res.kind]: { value: res.metricValue, headline: res.headline } },
+    isNewRecord: true,
+  };
+}
 
 export function stepDrivingTests(
   prev: DrivingTestState,
