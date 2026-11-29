@@ -1,5 +1,5 @@
 import type { Analysis } from '../../analysis';
-import type { Rollover } from '../../physics/stability';
+import type { Rollover, WheelLoad } from '../../physics/stability';
 import {
   BLOCKING_MAX_FREE,
   FRICTION_TABLE,
@@ -36,6 +36,10 @@ export interface SecuringSettings {
   barCount: number;
   /** Märkt kapacitet per balk [daN], null = okänd */
   barLc: number | null;
+  /** Grimma framåt (EN 12195-1 ekv. 35) i stället för överfallssurrning framåt */
+  loop: boolean;
+  /** Grimmans LC [daN] enligt etiketten */
+  loopLc: number;
 }
 
 /** Lastsäkring enligt TSFS 2017:25 med surrning enligt EN 12195-1. */
@@ -261,6 +265,21 @@ export function SecuringPanel({
               <input type="checkbox" checked={settings.deformable} disabled={dis} onChange={(e) => onSettings({ deformable: e.target.checked })} /> Deformerbart gods (F
               <sub>T</sub> × 0,5)
             </label>
+            <label className="check">
+              <input type="checkbox" checked={settings.loop} disabled={dis} onChange={(e) => onSettings({ loop: e.target.checked })} /> Grimma framåt
+            </label>
+            {settings.loop && (
+              <label className="field">
+                <span>Grimmans LC (etiketten)</span>
+                <select value={settings.loopLc} disabled={dis} onChange={(e) => onSettings({ loopLc: Number(e.target.value) })} aria-label="Grimmans LC">
+                  {[1600, 2000, 2500].map((v) => (
+                    <option key={v} value={v}>
+                      {v.toLocaleString('sv-SE')} daN
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
           {!plan.feasible ? (
             <div className="notice err small">Med μ = 0 ger överfallssurrning ingen friktion. Använd förstängning eller direktsurrning.</div>
@@ -288,7 +307,9 @@ export function SecuringPanel({
                         <td>{r.index}</td>
                         <td className="r num">{kgs(r.mass)}</td>
                         <td className="r num">{int((r.alpha * 180) / Math.PI)}°</td>
-                        <td className="r num">{r.sliding.forward || '–'}</td>
+                        <td className="r num" title={r.loopAlpha !== null ? `Grimma: α ${int((r.loopAlpha * 180) / Math.PI)}°, β ${int(((r.loopBeta ?? 0) * 180) / Math.PI)}°` : undefined}>
+                          {settings.loop ? (r.loops ? `${r.loops} grimma` : '–') : r.sliding.forward || '–'}
+                        </td>
                         <td className="r num">{Math.max(r.sliding.left, r.sliding.right, r.tipping) || '–'}</td>
                         <td className="r num">{r.sliding.backward || '–'}</td>
                         <td className="r num">
@@ -351,6 +372,10 @@ export function DynamicsPanel({
   curves,
   stopping,
   cargoAy,
+  slope,
+  onSlope,
+  curveBraking,
+  combined,
 }: {
   analysis: Analysis;
   rollover: Rollover | null;
@@ -360,6 +385,10 @@ export function DynamicsPanel({
   traction: TractionComparison | null;
   curves: CurveLimit[];
   stopping: StoppingDistance[];
+  slope: number;
+  onSlope: (v: number) => void;
+  curveBraking: { speed: number; radius: number; r: { ay: number; ax: number; share: number } | null }[];
+  combined: { decel: number; ay: number; wheels: WheelLoad[]; min: WheelLoad | null } | null;
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
 }) {
   const g = (a: number | null) => (a === null ? '–' : `${nf(a, 1)} m/s² (${nf(a / G, 2)} g)`);
@@ -422,6 +451,18 @@ export function DynamicsPanel({
       </div>
 
       <h3>Stoppsträcka</h3>
+      <div className="seg" role="radiogroup" aria-label="Lutning">
+        {[
+          [-8, '8 % uppför'],
+          [0, 'Plan väg'],
+          [6, '6 % nedför'],
+          [10, '10 % nedför'],
+        ].map(([v, l]) => (
+          <button key={v} role="radio" aria-checked={slope === v} className={`btn ${slope === v ? 'sel' : ''}`} onClick={() => onSlope(v as number)}>
+            {l}
+          </button>
+        ))}
+      </div>
       <table className="checks phys-table">
         <thead>
           <tr>
@@ -433,20 +474,78 @@ export function DynamicsPanel({
         </thead>
         <tbody>
           {stopping.map((s) => (
-            <tr key={s.speed_kmh}>
+            <tr key={s.speed_kmh} className={Number.isFinite(s.total_m) ? '' : 'over'}>
               <td className="num">{s.speed_kmh} km/h</td>
               <td className="r num">{int(s.reaction_m)} m</td>
-              <td className="r num">{int(s.braking_m)} m</td>
+              <td className="r num">{Number.isFinite(s.braking_m) ? `${int(s.braking_m)} m` : 'stannar inte'}</td>
               <td className="r num">
-                <strong>{int(s.total_m)} m</strong>
+                <strong>{Number.isFinite(s.total_m) ? `${int(s.total_m)} m` : '∞'}</strong>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
       <div className="small muted">
-        Reaktionstid {nf(ROAD_DEFAULTS.reaction_s, 1)} s (uppskattad). Bromsning med μ·g och ideala bromsar – verklig sträcka är längre.
+        Reaktionstid {nf(ROAD_DEFAULTS.reaction_s, 1)} s (uppskattad). Retardation g·(μ·cos θ ∓ sin θ) med ideala bromsar – verklig sträcka är
+        längre. I nedförsbacke där sin θ ≥ μ·cos θ kan bilen inte stanna på greppet.
       </div>
+
+      <h3>Inbromsning i kurva (friktionscirkeln)</h3>
+      <table className="checks phys-table">
+        <thead>
+          <tr>
+            <td>Kurva</td>
+            <td className="r">Sidoacc.</td>
+            <td className="r">Kvar för broms</td>
+          </tr>
+        </thead>
+        <tbody>
+          {curveBraking.map((c) => (
+            <tr key={`${c.speed}-${c.radius}`} className={c.r ? '' : 'over'}>
+              <td className="num">
+                {c.speed} km/h, R {c.radius} m
+              </td>
+              <td className="r num">{nf(((c.speed / 3.6) ** 2 / c.radius) / G, 2)} g</td>
+              <td className="r num">{c.r ? `${nf(c.r.ax / G, 2)} g (${int(c.r.share * 100)} %)` : 'sladd'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="small muted">Däcken ger högst μ·g sammanlagt: kurvan tar a_y = v²/R och resten, √((μg)² − a_y²), finns kvar för inbromsning.</div>
+
+      {combined && (
+        <>
+          <h3>Broms {nf(combined.decel / G, 2)} g i kurva {nf(combined.ay / G, 2)} g – hjullaster</h3>
+          <table className="checks phys-table">
+            <thead>
+              <tr>
+                <td>Axel</td>
+                <td className="r">Vänster</td>
+                <td className="r">Höger</td>
+              </tr>
+            </thead>
+            <tbody>
+              {[...new Set(combined.wheels.map((w) => w.axle))].map((ax) => (
+                <tr key={ax}>
+                  <td>{ax}</td>
+                  {(['left', 'right'] as const).map((sd) => {
+                    const w = combined.wheels.find((x) => x.axle === ax && x.side === sd)!;
+                    return (
+                      <td key={sd} className={`r num ${w.kg < 0 ? 'over' : ''}`}>
+                        {w.kg < 0 ? 'lyfter' : kgs(w.kg)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="small muted">
+            Högerkurva och inbromsning samtidigt (kvasistatiskt, stel kropp). Lättast belastat: {combined.min ? `${combined.min.axle} ${combined.min.side === 'left' ? 'vänster' : 'höger'}` : '–'}. Fallen påverkar
+            varandra: sidolasten fördelas efter axlarnas vertikala last, som ändras vid inbromsning.
+          </div>
+        </>
+      )}
 
       <h3>Högsta fart i kurva</h3>
       <table className="checks phys-table">

@@ -96,6 +96,7 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
   visas "kan inte fastställas".
 * **Spärrbalk** bakom sista raden (fritt läge): förstänger bakåt. Kapaciteten anges enligt balkens märkning, annars
   "kan inte fastställas". Balkarna syns i 3D.
+* **Grimma framåt** (EN 12195-1 ekv. 35) kan ersätta överfallssurrning framåt.
 * **Bandplan:** antal överfallssurrningar per rad enligt EN 12195-1 ekv. 10 och 16. Bocka i *Banden är monterade
   enligt planen* så syns blå spännband i 3D och pallarna märks "surrad".
 * **L** visar säkringen i 3D:
@@ -109,7 +110,8 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
 
 * väglag (V byter även vädret i scenen)
 * start i uppförsbacke, med stödaxeln nere och uppe
-* stoppsträcka
+* stoppsträcka i plan väg, uppför eller nedför
+* inbromsning i kurva (friktionscirkeln) och hjullaster vid samtidig inbromsning och kurva
 * högsta fart i kurva, begränsad av sladd, tippning eller osäkrat gods
 * tippgräns (stel kropp, övre gräns)
 * axeltryck vid inbromsning

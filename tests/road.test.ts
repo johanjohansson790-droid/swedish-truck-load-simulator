@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
 import { defaultScenarioFor, makePallet } from '../src/cargo/scenario';
 import type { CargoItem } from '../src/cargo/types';
-import { cargoLateralLimit, curveLimit, ROAD, startability, stoppingDistance, tractionComparison } from '../src/physics/road';
+import { brakingInCurve, cargoLateralLimit, curveLimit, ROAD, startability, stoppingDistance, tractionComparison } from '../src/physics/road';
+import { combinedWheelLoads } from '../src/physics/stability';
 import { securingAnalysis } from '../src/physics/securing';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
 
@@ -115,5 +116,44 @@ describe('Godsets sidogräns', () => {
     const c = cargoLateralLimit(items, sec)!;
     expect(c.reason).toBe('tip');
     expect(c.ay).toBeCloseTo((9.80665 * 0.4) / 1.0, 6);
+  });
+});
+
+describe('Backe och friktionscirkel', () => {
+  it('stoppsträcka 80 km/h i 8 % nedförsbacke, μ 0,5: a = g(0,5·cos θ − sin θ)', () => {
+    const th = Math.atan(0.08);
+    const a = g * (0.5 * Math.cos(th) - Math.sin(th));
+    const s = stoppingDistance(80, 0.5, 1.0, 8);
+    expect(s.decel).toBeCloseTo(a, 12);
+    expect(s.braking_m).toBeCloseTo((80 / 3.6) ** 2 / (2 * a), 9);
+    expect(stoppingDistance(80, 0.5, 1.0, -8).braking_m).toBeLessThan(stoppingDistance(80, 0.5).braking_m);
+  });
+  it('på is i 12 % nedförsbacke räcker inte greppet: bilen kan inte stanna', () => {
+    expect(stoppingDistance(30, 0.1, 1.0, 12).braking_m).toBe(Infinity);
+  });
+  it('broms i kurva: 70 km/h, R 100 m, μ 0,8 → a_y 3,78, a_x = √((0,8g)² − a_y²)', () => {
+    const r = brakingInCurve(70, 100, 0.8)!;
+    const ay = (70 / 3.6) ** 2 / 100;
+    expect(r.ay).toBeCloseTo(ay, 12);
+    expect(r.ax).toBeCloseTo(Math.sqrt((0.8 * g) ** 2 - ay * ay), 12);
+    expect(brakingInCurve(70, 25, 0.5)).toBeNull(); // 15,1 m/s² > 4,9 → sladd
+  });
+});
+
+describe('Kombinerad inbromsning och kurva', () => {
+  it('kurvan flyttar last mellan sidorna men inte mellan axlarna; totalen bevaras', () => {
+    const items = Array.from({ length: 9 }, (_, k) => P(`P${k}`, Math.floor(k / 3) * 1.2, 0.025 + (k % 3) * 0.8));
+    const base = combinedWheelLoads(CMO123, items, o, 0, 0);
+    const bx = combinedWheelLoads(CMO123, items, o, 3, 0);
+    const both = combinedWheelLoads(CMO123, items, o, 3, 2);
+    // Inte linjärt: sidomomentet fördelas efter axlarnas vertikallast, som ändras vid inbromsning.
+    for (const ax of ['A1', 'A2', 'A3']) {
+      const per = (w: typeof both.wheels) => w.filter((x) => x.axle === ax).reduce((s, x) => s + x.kg, 0);
+      expect(per(both.wheels)).toBeCloseTo(per(bx.wheels), 6);
+    }
+    const sum = (w: typeof base.wheels) => w.reduce((s, x) => s + x.kg, 0);
+    expect(sum(both.wheels)).toBeCloseTo(sum(base.wheels), 6);
+    // Vänsterkurva + inbromsning: högra framhjulet tyngst, vänstra bakre lättast
+    expect(both.min!.side).toBe('left');
   });
 });

@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { makePallet } from '../src/cargo/scenario';
 import type { CargoItem } from '../src/cargo/types';
-import { crossRows, lashedIds, LASHING, lashingPlan, lashingsFor, loopLashingForward, topOverSliding, topOverTipping } from '../src/physics/lashing';
+import { crossRows, lashedIds, LASHING, lashingPlan, lashingsFor, loopGeometry, loopLashingForward, topOverSliding, topOverTipping } from '../src/physics/lashing';
 import { securingAnalysis } from '../src/physics/securing';
 
 const deg = (d: number) => (d * Math.PI) / 180;
@@ -101,5 +101,42 @@ describe('Rader och plan', () => {
     const plan = lashingPlan(items, space, sec, { stf_daN: 500 });
     expect(plan.feasible).toBe(false);
     expect(plan.rows[0]!.total).toBe(Infinity);
+  });
+});
+
+describe('Riktlinjernas exempel 1 (låda på påhängsvagn, α 55°, grimma α 39° β 35°)', () => {
+  it('ekv. 10: 13,7 t sida och bak, 1,7 t fram; ekv. 35: 7,5 t', () => {
+    const base = { n: 2, mu: 0.45, alphaRad: deg(55), ft_N: 5000 };
+    expect(t(topOverSliding({ ...base, c: 0.5, fs: 1.1 }))).toBe(13.7);
+    expect(t(topOverSliding({ ...base, c: 0.8, fs: 1.25 }))).toBe(1.7);
+    expect(t(loopLashingForward({ n: 1, fr_N: 20000, mu: 0.45, alphaRad: deg(39), betaRad: deg(35) }))).toBe(7.5);
+  });
+});
+
+describe('Grimma framåt i planen', () => {
+  it('geometri (antagande): rad 1,2 m, höjd 1,2 m, ingen sidoglipa → α = atan(0,6/1,2), β = 0', () => {
+    const g = loopGeometry(1.2, 1.2, 0);
+    expect(g.alpha).toBeCloseTo(Math.atan(0.5), 12);
+    expect(g.beta).toBe(0);
+    const h = loopGeometry(1.2, 1.2, 0.4);
+    expect(h.beta).toBeCloseTo(Math.atan(0.4 / 1.2), 12);
+    expect(h.alpha).toBeCloseTo(Math.atan2(0.6, Math.hypot(1.2, 0.4)), 12);
+  });
+  it('rad utan stöd framåt: grimmor ersätter de många överfallssurrningarna framåt', () => {
+    const items = [P('L', 3, 0.025), P('M', 3, 0.825), P('R', 3, 1.625)];
+    const sec = securingAnalysis(items, space, { mu: 0.2 });
+    const plain = lashingPlan(items, space, sec, { stf_daN: 500 });
+    const loop = lashingPlan(items, space, sec, { stf_daN: 500, loop: { lc_daN: 2000 } });
+    const r0 = plain.rows[0]!;
+    const r1 = loop.rows[0]!;
+    expect(r0.governing).toBe('forward');
+    // Handräknat: per grimma 2·20 000·(0,2·0,75·sin α + cos α)/(g·(0,8 − 0,15)), α = atan(0,6/1,2)
+    const a = Math.atan(0.5);
+    const per = (2 * 20000 * (0.2 * 0.75 * Math.sin(a) + Math.cos(a))) / (9.80665 * 0.65);
+    expect(r1.loops).toBe(Math.ceil(2100 / per));
+    expect(r1.loops).toBe(1);
+    expect(r1.total).toBe(r1.loops + Math.max(r1.sliding.backward, r1.sliding.left, r1.sliding.right, r1.tipping));
+    expect(r1.total).toBeLessThan(r0.total);
+    expect(loop.forwardHeavy).toBe(0);
   });
 });

@@ -266,3 +266,25 @@ Reglerna och källorna beskrivs i [REGLER.md](REGLER.md#lastsäkring-tsfs-201725
   kortaste hävarmen till tippkanten. För en tyngdpunkt i mitten är det samma sak som h/w.
 * **Provbromsning och provsväng** (`slideForward`, `slideSideways`) är illustrationer. Kollin som kräver säkring och
   inte är surrade glider tills de tar emot ett annat kolli eller väggen.
+
+## Backe, friktionscirkel och kombinerade fall (v0.15)
+
+**Stoppsträcka i backe.** a = g·(μ·cos θ − sin θ) nedför och g·(μ·cos θ + sin θ) uppför. Om a ≤ 0 kan bilen inte
+stanna på greppet.
+
+**Inbromsning i kurva.** Däcken ger högst μ·g sammanlagt (friktionscirkeln). Med a_y = v²/R återstår
+√((μg)² − a_y²) för inbromsning.
+
+**Kombinerat fall.** Fysikmotorn tar a_x och a_y samtidigt. Sidomomentet fördelas på axlarna efter deras
+vertikallast, och den ändras av lastöverföringen vid inbromsning. Fallet är därför inte linjärt i (a_x, a_y), men
+axellasterna blir desamma som vid bara inbromsning. Det kontrolleras i `tests/road.test.ts`.
+
+**Grimma framåt** (EN 12195-1 ekv. 35):
+
+```
+m = 2·n·F_R·(μ·f_μ·sin α + cos α·cos β) / (g·(c_x − μ·f_μ))
+```
+
+Här är F_R = LC och f_μ = 0,75. Geometrin är antagen: grimman ligger an mot radens framsida på halva höjden och fästs
+i golvkanten vid sidoväggarna, en radlängd bakåt. Då blir α = atan((h/2)/√(L² + s²)) och β = atan(s/L), där s är
+sidoglipan.

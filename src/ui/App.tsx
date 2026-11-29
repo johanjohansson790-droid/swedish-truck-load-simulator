@@ -36,15 +36,15 @@ import { MenuButton, type MenuItem } from './components/MenuButton';
 import { DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
 import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
 import { lashedIds, lashingPlan } from '../physics/lashing';
-import { cargoLateralLimit, curveLimit, ROAD, stoppingDistance, tractionComparison, type RoadSurface } from '../physics/road';
-import { brakingLoads, rolloverThreshold } from '../physics/stability';
+import { brakingInCurve, cargoLateralLimit, curveLimit, ROAD, stoppingDistance, tractionComparison, type RoadSurface } from '../physics/road';
+import { brakingLoads, combinedWheelLoads, rolloverThreshold } from '../physics/stability';
 import { G } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.14.0';
+const VERSION = '0.15.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -187,6 +187,8 @@ export function App() {
     bar: false,
     barCount: 2,
     barLc: null,
+    loop: false,
+    loopLc: 2000,
     ...readJson<Partial<SecuringSettings>>('stls.securing.v2', {}),
   }));
   const [road, setRoad] = useState<RoadSurface>(() => readJson<RoadSurface>('stls.road.v1', 'dry'));
@@ -285,7 +287,7 @@ export function App() {
   const effSec: SecuringSettings = useMemo(
     () =>
       premise
-        ? { ...secSettings, frictionId: premise.frictionId, body: premise.body, stf: premise.stf_daN, deformable: false, lashOn: true, bar: false }
+        ? { ...secSettings, frictionId: premise.frictionId, body: premise.body, stf: premise.stf_daN, deformable: false, lashOn: true, bar: false, loop: false }
         : secSettings,
     [premise, secSettings],
   );
@@ -297,13 +299,30 @@ export function App() {
     [deferredItems, space, mu, effSec.body, payload, barOpt],
   );
   const lashing = useMemo(
-    () => lashingPlan(deferredItems, space, securing, { stf_daN: effSec.stf, deformable: effSec.deformable }),
-    [deferredItems, space, securing, effSec.stf, effSec.deformable],
+    () => lashingPlan(deferredItems, space, securing, { stf_daN: effSec.stf, deformable: effSec.deformable, loop: effSec.loop ? { lc_daN: effSec.loopLc } : null }),
+    [deferredItems, space, securing, effSec.stf, effSec.deformable, effSec.loop, effSec.loopLc],
   );
   const lashed = useMemo(() => (effSec.lashOn ? lashedIds(lashing) : new Set<string>()), [effSec.lashOn, lashing]);
   const roadMu = ROAD[road].mu;
   const traction = useMemo(() => tractionComparison(vehicle, deferredItems, heavyOpts, roadMu), [vehicle, deferredItems, heavyOpts, roadMu]);
-  const stopping = useMemo(() => [30, 50, 70, 80].map((s) => stoppingDistance(s, roadMu)), [roadMu]);
+  const [slope, setSlope] = useState(0);
+  const stopping = useMemo(() => [30, 50, 70, 80].map((s) => stoppingDistance(s, roadMu, undefined, slope)), [roadMu, slope]);
+  const curveBraking = useMemo(
+    () =>
+      [
+        [50, 50],
+        [70, 100],
+        [80, 200],
+      ].map(([speed, radius]) => ({ speed: speed!, radius: radius!, r: brakingInCurve(speed!, radius!, roadMu) })),
+    [roadMu],
+  );
+  const combined = useMemo(() => {
+    // Högerkurva (a_y < 0) med inbromsning, inom greppet: a_y 0,3 g och resten av friktionscirkeln (högst 0,5 g) till broms
+    const ay = Math.min(0.3 * G, 0.9 * roadMu * G);
+    const decel = Math.min(0.5 * G, Math.sqrt(Math.max(0, (roadMu * G) ** 2 - ay * ay)));
+    const r = combinedWheelLoads(vehicle, deferredItems, heavyOpts, decel, -ay);
+    return r.wheels.length ? { decel, ay, wheels: r.wheels, min: r.min } : null;
+  }, [vehicle, deferredItems, heavyOpts, roadMu]);
   const cargoAy = useMemo(() => cargoLateralLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
@@ -917,6 +936,10 @@ export function App() {
                       traction={traction}
                       curves={curves}
                       stopping={stopping}
+                      slope={slope}
+                      onSlope={setSlope}
+                      curveBraking={curveBraking}
+                      combined={combined}
                       cargoAy={cargoAy}
                     />
                   </div>

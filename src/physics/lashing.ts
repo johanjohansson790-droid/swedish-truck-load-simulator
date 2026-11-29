@@ -79,7 +79,12 @@ export interface LashingRow {
   sliding: Record<Dir, number>;
   /** Band som krävs mot tippning i sidled (ekv. 16) */
   tipping: number;
-  /** Band som krävs för raden (största av ovanstående; samma band verkar i alla riktningar) */
+  /** Surrningar med grimma framåt (ekv. 35), om valt; ersätter då överfallssurrning framåt */
+  loops: number;
+  /** Grimmans vinklar [rad] (antagen geometri, se loopGeometry) */
+  loopAlpha: number | null;
+  loopBeta: number | null;
+  /** Band för raden: överfallssurrningar (största behovet; samma band verkar i alla riktningar) + grimmor */
   total: number;
   /** Riktning som kräver flest band */
   governing: Dir | 'tipping' | null;
@@ -94,6 +99,16 @@ export interface LashingPlan {
   mu: number;
   /** false om μ = 0 (överfallssurrning ger ingen friktion) */
   feasible: boolean;
+}
+
+/**
+ * Grimmans geometri (ANTAGANDE): grimman ligger an mot radens framsida på halva lasthöjden och fästs i golvkanten vid
+ * sidoväggarna, en radlängd bakom framsidan. α är vinkeln mot flaket och β vinkeln mot fordonets längsaxel.
+ */
+export function loopGeometry(rowLength: number, height: number, sideGap: number): { alpha: number; beta: number } {
+  const dx = Math.max(rowLength, 0.1);
+  const dy = Math.max(sideGap, 0);
+  return { alpha: Math.atan2(height / 2, Math.hypot(dx, dy)), beta: Math.atan2(dy, dx) };
 }
 
 /** Grupperar golvkollin i tvärgående rader (överlapp längs u minst halva det kortare kollit). Staplat gods följer kollit under. */
@@ -125,7 +140,12 @@ export function crossRows(items: CargoItem[]): CargoItem[][] {
  * Antal överfallssurrningar per tvärgående rad. Massan som räknas per riktning är bara de kollin som varken
  * är blockerade (16 §) eller hålls av friktionen. Tippning räknas för kollin med tipprisk i sidled.
  */
-export function lashingPlan(items: CargoItem[], space: Space, sec: SecuringResult, o: { stf_daN: number; deformable?: boolean }): LashingPlan {
+export function lashingPlan(
+  items: CargoItem[],
+  space: Space,
+  sec: SecuringResult,
+  o: { stf_daN: number; deformable?: boolean; /** Grimma framåt med bandets LC [daN] */ loop?: { lc_daN: number } | null },
+): LashingPlan {
   const ft_N = daN(o.stf_daN) * (o.deformable ? 0.5 : 1);
   const mu = sec.mu;
   const byId = new Map(sec.items.map((r) => [r.id, r] as const));
@@ -159,20 +179,33 @@ export function lashingPlan(items: CargoItem[], space: Space, sec: SecuringResul
       const per = topOverTipping({ n: 1, ft_N, alphaRad: alpha, cy: SECURING_REQ.sidewaysTipping, hOverW: it.cogHeight / Math.max(b, 1e-6), fs: LASHING.fs.left });
       tipping = Math.max(tipping, lashingsFor(it.mass, per));
     }
-    let total = tipping;
+    // Grimma framåt: ersätter överfallssurrningens behov framåt (konservativt: friktionen från överfallssurrningen räknas inte med)
+    let loops = 0;
+    let loopAlpha: number | null = null;
+    let loopBeta: number | null = null;
+    if (o.loop && massNeeding.forward > 0) {
+      const g = loopGeometry(u1 - u0, height, dx);
+      loopAlpha = g.alpha;
+      loopBeta = g.beta;
+      loops = lashingsFor(massNeeding.forward, loopLashingForward({ n: 1, fr_N: daN(o.loop.lc_daN), mu, alphaRad: g.alpha, betaRad: g.beta }));
+    }
+    let top = tipping;
     let governing: LashingRow['governing'] = tipping > 0 ? 'tipping' : null;
-    for (const d of DIRS)
-      if (sliding[d] > total) {
-        total = sliding[d];
+    for (const d of DIRS) {
+      if (o.loop && d === 'forward') continue;
+      if (sliding[d] > top) {
+        top = sliding[d];
         governing = d;
       }
-    return { index: index + 1, ids: list.map((i) => i.id), u0, u1, v0, v1, height, mass: list.reduce((s, i) => s + i.mass, 0), alpha, massNeeding, sliding, tipping, total, governing };
+    }
+    const total = top + loops;
+    return { index: index + 1, ids: list.map((i) => i.id), u0, u1, v0, v1, height, mass: list.reduce((s, i) => s + i.mass, 0), alpha, massNeeding, sliding, tipping, loops, loopAlpha, loopBeta, total, governing };
   });
   const total = rows.reduce((s, r) => s + r.total, 0);
   return {
     rows,
     total,
-    forwardHeavy: rows.filter((r) => r.sliding.forward > Math.max(r.sliding.left, r.sliding.right, r.sliding.backward, r.tipping, 0) && r.sliding.forward >= 3).length,
+    forwardHeavy: o.loop ? 0 : rows.filter((r) => r.sliding.forward > Math.max(r.sliding.left, r.sliding.right, r.sliding.backward, r.tipping, 0) && r.sliding.forward >= 3).length,
     ft_N,
     mu,
     feasible: mu > 1e-9,

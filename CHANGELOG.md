@@ -1,5 +1,40 @@
 # Versionshistorik
 
+## 0.15.0 – 2026-11-29
+
+Djupare fysik.
+
+**Surrning med grimma framåt** (EN 12195-1 ekv. 35)
+
+* Kryssa i *Grimma framåt* och välj grimmans LC enligt etiketten (1 600, 2 000 eller 2 500 daN). Rader som saknar
+  stöd framåt får då grimmor i stället för de många överfallssurrningar som annars krävs framåt.
+* Grimmans vinklar räknas ur en *antagen* geometri: grimman ligger an mot radens framsida på halva höjden och fästs
+  vid golvkanten en radlängd bakåt.
+* Beräkningen är konservativ, eftersom friktionen från överfallssurrningen inte räknas med framåt.
+* Formeln är kontrollerad mot riktlinjernas båda räkneexempel (7,5 t och 8,2 t). Exempel 1:s överfallssurrning
+  (13,7 och 1,7 t) testas också.
+
+**Bromsning i backe** (Dynamikfliken)
+
+* Retardationen blir g·(μ·cos θ ∓ sin θ). Välj plan väg, 8 % uppför, eller 6 eller 10 % nedför.
+* Stoppsträckan räknas för varje fart. Om backen är brantare än greppet visas "stannar inte", till exempel på is i
+  10 % nedförsbacke.
+
+**Inbromsning i kurva (friktionscirkeln)**
+
+* Kurvan tar a_y = v²/R av greppet, och kvar för inbromsning blir √((μg)² − a_y²).
+* Visas för 50 km/h vid R 50 m, 70 km/h vid R 100 m och 80 km/h vid R 200 m. Om kurvan redan tar mer än greppet
+  visas "sladd".
+
+**Hjullaster vid samtidig inbromsning och högerkurva** (`combinedWheelLoads`)
+
+* Fysikmotorns kvasistatiska fall med både a_x och a_y, per axel och sida. Det lättast belastade hjulet och
+  hjullyft redovisas.
+* Fallen påverkar varandra. Sidolasten fördelas efter axlarnas vertikala last, som ändras vid inbromsning, så
+  resultatet är inte summan av de separata fallen. Ett test visar det.
+
+**Tester:** 763 (+7).
+
 ## 0.14.0 – 2026-11-28
 
 Lastsäkringen har blivit en del av spelet. Uppdragen har fått en instruktör.

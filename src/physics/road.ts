@@ -41,17 +41,37 @@ type Opts = Pick<AnalyzeOptions, 'roadClass' | 'lifted'>;
 export interface StoppingDistance {
   speed_kmh: number;
   reaction_m: number;
+  /** Bromssträcka [m], Infinity om bilen inte kan stanna (backen brantare än greppet) */
   braking_m: number;
   total_m: number;
+  /** Retardation [m/s²] */
   decel: number;
 }
 
-export function stoppingDistance(speed_kmh: number, mu: number, reaction_s: number = ROAD_DEFAULTS.reaction_s): StoppingDistance {
+/**
+ * Stoppsträcka i backe. slopePct > 0 = nedförsbacke (100·tan θ). Retardationen blir g·(μ·cos θ − sin θ) nedför och
+ * g·(μ·cos θ + sin θ) uppför – greppet minskar med cos θ och tyngdkraften verkar längs vägen.
+ */
+export function stoppingDistance(speed_kmh: number, mu: number, reaction_s: number = ROAD_DEFAULTS.reaction_s, slopePct = 0): StoppingDistance {
   const v = speed_kmh / 3.6;
-  const decel = mu * G;
+  const th = Math.atan(slopePct / 100);
+  const decel = G * (mu * Math.cos(th) - Math.sin(th));
   const reaction_m = v * reaction_s;
-  const braking_m = decel > 0 ? (v * v) / (2 * decel) : Infinity;
+  const braking_m = decel > 1e-9 ? (v * v) / (2 * decel) : Infinity;
   return { speed_kmh, reaction_m, braking_m, total_m: reaction_m + braking_m, decel };
+}
+
+/**
+ * Inbromsning i kurva (friktionscirkeln): däcken ger högst μ·g totalt. Kurvan tar a_y = v²/R, så den största
+ * retardationen blir √((μ·g)² − a_y²). null om kurvan redan kräver mer än greppet (sladd).
+ */
+export function brakingInCurve(speed_kmh: number, radius: number, mu: number): { ay: number; ax: number; share: number } | null {
+  const v = speed_kmh / 3.6;
+  const ay = (v * v) / radius;
+  const lim = mu * G;
+  if (ay > lim + 1e-12) return null;
+  const ax = Math.sqrt(Math.max(0, lim * lim - ay * ay));
+  return { ay, ax, share: ax / lim };
 }
 
 export interface Startability {

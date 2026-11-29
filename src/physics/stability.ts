@@ -76,3 +76,25 @@ export function brakingLoads(v: VehicleProfile, items: CargoItem[], o: Opts, dec
 }
 
 export const inG = (a: number) => a / G;
+
+export interface WheelLoad {
+  axle: string;
+  side: 'left' | 'right';
+  kg: number;
+}
+
+/**
+ * Hjullaster vid samtidig inbromsning och kurvtagning (kvasistatiskt, stel kropp): decel > 0 = retardation,
+ * ay > 0 = vänsterkurva. Fysikmotorn är linjär i a_x och a_y, så fallet är summan av de två separata fallen.
+ * Returnerar hjullasterna och den lägsta (null om spårvidd saknas).
+ */
+export function combinedWheelLoads(v: VehicleProfile, items: CargoItem[], o: Opts, decel: number, ay: number): { analysis: Analysis; wheels: WheelLoad[]; min: WheelLoad | null } {
+  const analysis = analyze(v, items, { ...o, samples: 0, quasiStatic: { gradeRad: 0, ax: -Math.abs(decel), ay } });
+  const wheels: WheelLoad[] = [];
+  for (const a of analysis.axles) {
+    if (a.lifted || a.left === null || a.right === null) continue;
+    wheels.push({ axle: a.id, side: 'left', kg: a.left }, { axle: a.id, side: 'right', kg: a.right });
+  }
+  const min = wheels.length ? wheels.reduce((m, w) => (w.kg < m.kg ? w : m)) : null;
+  return { analysis, wheels, min };
+}
