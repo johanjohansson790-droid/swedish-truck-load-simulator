@@ -321,7 +321,8 @@ fördröjning ingår inte.
 * Tippning vid |a_y| ≥ tippgränsen. Gränsen är den lägsta av den stela gränsen och den valda externa uppskattningen.
 * Hjullyft vid den externa uppskattningens gräns för första hjulet.
 * Osäkrat gods glider vid |a_y| > godsets gräns, ur `cargoLateralLimit`. Framåt glider det när inbromsningen är
-  större än μ_gods·g och något kolli saknar säkring framåt.
+  större än μ_gods·g och något kolli saknar säkring framåt. Vid samtidig kurva och inbromsning prövas även
+  friktionsellipsen (|a_y|/gräns_y)² + (a_broms/gräns_x)² > 1 (v0.23).
 
 **Antaganden.** Största hjulvinkel 40°, eftersom styrgeometrin är okänd. C_d = 0,6. Krängningen i 3D är illustrativ
 med 6 °/g, om profilen inte har en krängvinkel.

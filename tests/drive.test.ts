@@ -184,3 +184,34 @@ describe('Friktionscirkel på drivaxeln (v0.22)', () => {
     expect(turning.out.wheelspin).toBe(true);
   });
 });
+
+describe('Kombinerad godsbelastning (v0.23)', () => {
+  it('osäkrat gods glider vid kombinerad kurva och inbromsning (friktionsellips)', () => {
+    // v = 10 m/s, L = 5 m, tan(delta) = 0,075 => R = 66,67 m => a_y = 1,5 m/s²
+    // cargoAy = 2,0 m/s², cargoAx = 2,0 m/s²: varken a_y = 1,5 eller broms ~1,66 räcker ensamt,
+    // men (1,5/2,0)² + (1,66/2,0)² ≈ 0,56 + 0,69 = 1,25 > 1 => godset glider framåt.
+    const p: DriveCarParams = {
+      mass_kg: 20000,
+      power_kW: 345,
+      driveLoad_kg: 10000,
+      wheelbase: 5,
+      mu: 0.8,
+      frontArea: 10,
+      rolloverAy: null,
+      wheelLiftAy: null,
+      cargoAy: 2.0,
+      cargoAx: 2.0,
+    };
+    const steer = Math.atan(0.075);
+    const s = { x: 0, z: 0, heading: 0, v: 10, steer };
+    // Bara kurva (ingen broms): glider inte
+    const curveOnly = stepDrive(s, { throttle: 0, brake: 0, steer: steer / DRIVE_TEST.maxSteer, reverse: false }, p, 0.005);
+    expect(curveOnly.out.cargoSlide).toBeNull();
+    // Bara mild broms (brake = 0,2 => ~1,57 m/s² + motstånd ≈ 1,66 m/s² < 2,0): glider inte
+    const brakeOnly = stepDrive({ ...s, steer: 0 }, { throttle: 0, brake: 0.2, steer: 0, reverse: false }, p, 0.005);
+    expect(brakeOnly.out.cargoSlide).toBeNull();
+    // Kurva + samma milda broms: kombinerad belastning > 1 => godset glider
+    const combined = stepDrive(s, { throttle: 0, brake: 0.2, steer: steer / DRIVE_TEST.maxSteer, reverse: false }, p, 0.005);
+    expect(combined.out.cargoSlide).toBe('forward');
+  });
+});

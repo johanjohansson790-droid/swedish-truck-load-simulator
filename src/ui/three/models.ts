@@ -164,8 +164,9 @@ export interface TruckModel {
   /** Hjulpar per axel: grupp för lyft, spinner för rotation */
   axles: { id: string; group: THREE.Group; spinners: THREE.Object3D[]; R: number; x: number }[];
   rearLamp: THREE.MeshStandardMaterial;
-  /** Strålkastare, sidomarkeringsljus och backljus (emissive styrs av tid på dygnet respektive backväxel) */
+  /** Strålkastare, strålkastarkäglor, sidomarkeringsljus och backljus (styrs av tid på dygnet, väglag och backväxel) */
   headLamp: THREE.MeshStandardMaterial;
+  headBeam: THREE.MeshBasicMaterial;
   markerLamp: THREE.MeshStandardMaterial;
   reverseLamp: THREE.MeshStandardMaterial;
   doors: { left: THREE.Object3D; right: THREE.Object3D };
@@ -225,13 +226,29 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   rig.add(body);
 
   // --- Material ---
-  const paint = cache.std(0xe9ecef, { roughness: 0.32, metalness: 0.35 });
+  const paint = cache.m(
+    'cabPaint',
+    () => new THREE.MeshPhysicalMaterial({ color: 0xe9ecef, roughness: 0.28, metalness: 0.3, clearcoat: 0.65, clearcoatRoughness: 0.14 }),
+  );
   const dark = cache.std(0x1d2228, { roughness: 0.6, metalness: 0.2 });
   const black = cache.std(0x0f1113, { roughness: 0.85 });
-  const glass = cache.std(0x1d3347, { roughness: 0.05, metalness: 0.85 });
+  const glass = cache.m(
+    'cabGlass',
+    () => new THREE.MeshPhysicalMaterial({ color: 0x1d3347, roughness: 0.05, metalness: 0.8, clearcoat: 1.0, clearcoatRoughness: 0.05 }),
+  );
   const chrome = cache.std(0xc9d1d8, { roughness: 0.2, metalness: 0.9 });
   const frameMat = cache.std(0x22272d, { roughness: 0.7, metalness: 0.3 });
   const headLamp = cache.std(0xfff6dc, { emissive: 0xfff0c0, emissiveIntensity: 0.25, roughness: 0.35 });
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfff3d4,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  beamMat.visible = false;
+  const beamGeo = cache.get('headBeamGeo', () => new THREE.ConeGeometry(1.6, 14, 20, 1, true));
   const markerLamp = cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.25 });
   const reverseLamp = cache.std(0xf7f8fa, { emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.4 });
 
@@ -259,8 +276,20 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
     // Insteg
     body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.62, s * (cabW / 2 - 0.08)));
     body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.92, s * (cabW / 2 - 0.05)));
-    // Strålkastare (intensiteten sätts efter tid på dygnet)
+    // Strålkastare (intensiteten sätts efter tid på dygnet) och ljuskägla för kväll/natt
     body.add(mesh(cache.box(0.05, 0.16, 0.42), headLamp, cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
+    const beamLen = 14;
+    const beamTilt = 0.055;
+    const beam = mesh(
+      beamGeo,
+      beamMat,
+      cabX0 - 0.05 - (beamLen / 2) * Math.cos(beamTilt),
+      1.05 - (beamLen / 2) * Math.sin(beamTilt),
+      s * (cabW / 2 - 0.33),
+      false,
+    );
+    beam.rotation.z = -Math.PI / 2 + beamTilt;
+    body.add(noPick(beam));
     // Hjulhus fram
     body.add(mesh(cache.box(1.25, 0.12, 0.42), black, 0, geo.wheels[0]!.R * 2 + 0.08, s * (cabW / 2 - 0.2)));
   }
@@ -313,7 +342,10 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   const bl = xb1 - xb0;
   const tWall = Math.max(0.03, (EW - W) / 2);
   const wallH = boxTop - floorY;
-  const boxPaint = cache.std(0xf3f4f1, { roughness: 0.45, metalness: 0.1 });
+  const boxPaint = cache.m(
+    'boxPaint',
+    () => new THREE.MeshPhysicalMaterial({ color: 0xf3f4f1, roughness: 0.42, metalness: 0.08, clearcoat: 0.25, clearcoatRoughness: 0.3 }),
+  );
   const ghost = cache.std(0xcfe0f0, { transparent: true, opacity: 0.1, depthWrite: false, roughness: 0.3 });
   const panels: CutPanel[] = [];
   const panel = (g: THREE.BufferGeometry, x: number, y: number, z: number, normal: THREE.Vector3 | null) => {
@@ -402,7 +434,7 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   const last = geo.wheels.at(-1)!;
   for (const s of [-1, 1]) body.add(mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false));
 
-  return { rig, body, axles, doors, panels, rearLamp, headLamp, markerLamp, reverseLamp };
+  return { rig, body, axles, doors, panels, rearLamp, headLamp, headBeam: beamMat, markerLamp, reverseLamp };
 }
 
 /** Dörrarna: 0 = stängda, 1 = helt öppna (270°, mot skåpets sidor). */

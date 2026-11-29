@@ -276,6 +276,8 @@ interface Three {
   /** Provkörning pågår */
   driving?: boolean;
   setTimeOfDay: (tod: TimeOfDay) => void;
+  /** Uppdatera strålkastarkäglornas synlighet och opacitet efter tid på dygnet och väglag */
+  updateHeadBeam: (tod: TimeOfDay, road: RoadSurface) => void;
   /** Låt solens skuggkamera följa en punkt (provkörning) */
   follow: (x: number, z: number) => void;
   /** Nederbörd (regn/snö) som animeras i varje bildruta, null = uppehåll */
@@ -554,6 +556,12 @@ export default function Scene3D(props: Scene3DProps) {
       sun.position.set(x, 0, z).add(lightDir.clone().multiplyScalar(45));
       sun.target.position.set(x, 0, z);
     };
+    const updateHeadBeam = (tod: TimeOfDay, road: RoadSurface) => {
+      const misty = road === 'wet' || road === 'snow';
+      const op = tod === 'night' ? (misty ? 0.11 : 0.075) : tod === 'evening' ? (misty ? 0.055 : 0.035) : 0;
+      truck.headBeam.opacity = op;
+      truck.headBeam.visible = truck.headBeam.opacity > 0;
+    };
     const setTimeOfDay = (tod: TimeOfDay) => {
       todNow = tod;
       const c = TOD[tod];
@@ -574,6 +582,7 @@ export default function Scene3D(props: Scene3DProps) {
       const lampGlow = tod === 'night' ? { head: 2.6, marker: 1.5 } : tod === 'evening' ? { head: 1.4, marker: 0.9 } : { head: 0.25, marker: 0.25 };
       truck.headLamp.emissiveIntensity = lampGlow.head;
       truck.markerLamp.emissiveIntensity = lampGlow.marker;
+      updateHeadBeam(tod, propsRef.current.road ?? 'dry');
       buildEnv(c.envGround);
       follow(truck.rig.position.x + rearEnd - 2, truck.rig.position.z);
     };
@@ -615,6 +624,19 @@ export default function Scene3D(props: Scene3DProps) {
       const ao = new GTAOPass(scene, camera, 1, 1);
       ao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: ultra ? 24 : 16 });
       ao.blendIntensity = 0.85;
+      // Dölj strålkastarkäglorna i GTAO:s normalpass så att de inte ger falsk AO-skugga
+      let beamVis = false;
+      const origAoHide = ao.overrideVisibility.bind(ao);
+      const origAoShow = ao.restoreVisibility.bind(ao);
+      ao.overrideVisibility = () => {
+        origAoHide();
+        beamVis = truck.headBeam.visible;
+        truck.headBeam.visible = false;
+      };
+      ao.restoreVisibility = () => {
+        origAoShow();
+        truck.headBeam.visible = beamVis;
+      };
       composer.addPass(ao);
       composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.16, 0.4, 0.95));
       composer.addPass(new OutputPass());
@@ -840,7 +862,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, asphaltBump: null, wetRough: null, weather: null, setTimeOfDay, follow, asphalt, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, asphaltBump: null, wetRough: null, weather: null, setTimeOfDay, updateHeadBeam, follow, asphalt, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -1567,6 +1589,12 @@ export default function Scene3D(props: Scene3DProps) {
       t.camera.position.copy(camPos);
       t.controls.target.copy(camTgt);
       t.camera.lookAt(camTgt);
+      // Fartberoende synfält (FOV): vidgas mjukt med farten
+      const targetFov = 40 + Math.min(7, (Math.abs(st.v) / 25) * 7);
+      if (Math.abs(t.camera.fov - targetFov) > 0.01) {
+        t.camera.fov += (targetFov - t.camera.fov) * k;
+        t.camera.updateProjectionMatrix();
+      }
       t.kick();
       if (now - hudAt > 100) {
         hudAt = now;
@@ -1615,6 +1643,8 @@ export default function Scene3D(props: Scene3DProps) {
         sprayPoints.geometry.dispose();
         (sprayPoints.material as THREE.Material).dispose();
       }
+      t.camera.fov = 40;
+      t.camera.updateProjectionMatrix();
       setCamera('snett');
       t.kick();
     };
@@ -2079,6 +2109,7 @@ export default function Scene3D(props: Scene3DProps) {
       t.scene.fog.color.setHex(l.fog);
       t.scene.fog.near = road === 'wet' || road === 'snow' ? 45 : 80;
     }
+    t.updateHeadBeam(propsRef.current.timeOfDay ?? 'day', road);
     // Nederbörd (inte på låg grafiknivå)
     if (t.weather) {
       t.scene.remove(t.weather.obj);

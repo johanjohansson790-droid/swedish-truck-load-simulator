@@ -19,7 +19,7 @@
  * Bedömningar varje steg (ingen förenkling åt det milda hållet):
  *   - tippning när |a_y| ≥ tippgränsen (appens stela gräns eller lägre extern uppskattning)
  *   - hjullyft när |a_y| ≥ hjullyftgränsen (om känd)
- *   - osäkrat gods glider när |a_y| eller inbromsningen överstiger godsets gräns
+ *   - osäkrat gods glider när |a_y|, inbromsningen eller deras kombinerade belastning (friktionsellips) överstiger gränsen
  *
  * Koordinater som i 3D-scenen: X bakåt (bilen står med fronten mot −X), Z åt vänster. Kursvinkeln h = 0 betyder
  * färd mot −X; framåtriktningen är (−cos h, sin h). Positionen avser den effektiva bakaxeln (girningscentrum).
@@ -190,8 +190,26 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const wheelLift = p.wheelLiftAy !== null && aay >= p.wheelLiftAy;
   // Gods: i en vänsterkurva (a_y > 0) verkar tröghetskraften åt höger
   let cargoSlide: DriveOutput['cargoSlide'] = null;
-  if (p.cargoAy !== null && aay > p.cargoAy) cargoSlide = ay > 0 ? 'right' : 'left';
-  else if (p.cargoAx !== null && nv > 0 && -ax > p.cargoAx) cargoSlide = 'forward';
+  const brakeA = nv > 0 ? Math.max(0, -ax) : 0;
+  if (p.cargoAy !== null && aay > p.cargoAy) {
+    cargoSlide = ay > 0 ? 'right' : 'left';
+  } else if (p.cargoAx !== null && brakeA > p.cargoAx) {
+    cargoSlide = 'forward';
+  } else if (
+    p.cargoAy !== null &&
+    p.cargoAx !== null &&
+    p.cargoAy > 1e-9 &&
+    p.cargoAx > 1e-9 &&
+    aay > 0 &&
+    brakeA > 0
+  ) {
+    // Friktionsellips vid samtidig kurva och inbromsning: (|a_y|/gräns_y)² + (a_broms/gräns_x)² > 1
+    const ry = aay / p.cargoAy;
+    const rx = brakeA / p.cargoAx;
+    if (ry * ry + rx * rx > 1) {
+      cargoSlide = ry >= rx ? (ay > 0 ? 'right' : 'left') : 'forward';
+    }
+  }
   return {
     state,
     out: { ax, ay, rollRatio, skidding, wheelspin, wheelLift, tipped, cargoSlide, radius: Math.abs(steer) > 1e-6 ? p.wheelbase / Math.tan(Math.abs(steer)) : Infinity },

@@ -1,5 +1,29 @@
 # Versionshistorik
 
+## 0.23.0 – 2026-11-29
+
+Kombinerad belastning på osäkrat gods vid samtidig kurva och inbromsning, klarlack på lastbilen, strålkastarkäglor på kväll/natt samt fartberoende synfält i provkörningen.
+
+**Fysik** (`src/physics/drive.ts`)
+
+* **Friktionsellips på osäkrat gods.** Vid samtidig kurva och inbromsning räknas nu den kombinerade belastningen
+  `(|a_y| / cargoAy)² + (a_broms / cargoAx)² > 1`. Om summan överstiger 1 glider godset åt den riktning som har störst
+  kvot (`left`/`right` eller `forward`), även när varken sidoaccelerationen eller inbromsningen ensam överstiger sin
+  gräns.
+
+**Grafik** (`src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Klarlack (`MeshPhysicalMaterial`).** Hyttens lack, skåpets ytterväggar och hyttens rutor använder nu
+  `MeshPhysicalMaterial` med klarlacksskikt (`clearcoat`).
+* **Strålkastarkäglor på kväll och natt.** Halvtransparenta, svagt nedåtlutade ljuskäglor framför strålkastarna som
+  följer både tid på dygnet och väglag: dolda på dagen, svaga på kvällen (0,035; 0,055 i regn/snö) och tydligare på
+  natten (0,075; 0,11 i regn/snö). Käglorna döljs under GTAO:s normalpass så att de inte ger falsk AO-skugga.
+* **Fartberoende synfält (FOV).** Kameran i provkörningen vidgar synfältet mjukt från 40° upp till 47° med farten och
+  återställs till 40° när provkörningen avslutas.
+
+**Tester:** 792 (+1), handräknat. 10 m/s, tan δ = 0,075 (a_y ≈ 1,5 m/s²), broms 0,2 (≈ 1,66 m/s²) med gränser 2,0 m/s²:
+glider inte vid enbart kurva eller enbart broms, men glider framåt vid kombinerad kurva och inbromsning.
+
 ## 0.22.0 – 2026-11-29
 
 Provkörningens drivaxel följer friktionscirkeln, och gården visar däckmönster, flakgolv, backljus och vägspray.
