@@ -12,7 +12,7 @@
  */
 import { G } from '../physics/units';
 
-export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock' | 'split_mu' | 'hydroplane';
+export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock' | 'split_mu' | 'hydroplane' | 'swept_turn';
 
 /** Geometri för den spegelblanka Split-μ-isfläcken längs höger hjulspår på z ≈ +36 m. */
 export const SPLIT_MU_ZONE = {
@@ -32,6 +32,15 @@ export const WATER_POOL_ZONE = {
   z1: 17.8,
   centerZ: 15.5,
   depth_mm: 6.0,
+} as const;
+
+/** Geometri för 24 m rondell / svepprov (inskäring & bakutsväng) norr om Split-μ vid (−64, +68). */
+export const SWEPT_TURN_ZONE = {
+  cx: -64,
+  cz: 68,
+  rInner: 11.5,
+  rMid: 15.5,
+  rOuter: 19.5,
 } as const;
 
 export interface TrackStartPreset {
@@ -118,6 +127,16 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     heading: 0,
     startV: 20.8, // 75 km/h rullande ansats mot 6 mm vattenbassängen
     hint: 'Passera 6 mm vattenbassängen i hög fart utan att sladda ur spåret – testa 10 mm mot slitna 2 mm däck!',
+  },
+  {
+    id: 'swept_turn',
+    label: '24 m Rondell & Svepprov',
+    short: 'Rondell',
+    frontX: -40,
+    frontZ: SWEPT_TURN_ZONE.cz - SWEPT_TURN_ZONE.rMid,
+    heading: 0,
+    startV: 6.5, // ~23 km/h infart i vänstervarvsrondellen
+    hint: 'Kör 270° vänstervarv genom 24 m-rondellen utan att fälla inner- eller ytterkoner – med 32 t fullsläp krävs ytterspår mot 1,8 m inskärning!',
   },
 ];
 
@@ -228,7 +247,11 @@ export function updateTrackRecord(
   if (!res.passed || !(res.metricValue > 0)) return { records, isNewRecord: false };
   const prev = records[res.kind];
   const lowerBetter =
-    res.kind === 'brake' || res.kind === 'split_mu' || res.kind === 'slalom' || res.kind === 'reverse_dock';
+    res.kind === 'brake' ||
+    res.kind === 'split_mu' ||
+    res.kind === 'slalom' ||
+    res.kind === 'reverse_dock' ||
+    res.kind === 'swept_turn';
   const better = !prev || (lowerBetter ? res.metricValue < prev.value - 1e-6 : res.metricValue > prev.value + 1e-6);
   if (!better) return { records, isNewRecord: false };
   return {
@@ -285,7 +308,10 @@ export function stepDrivingTests(
       brakeStartZ: null,
       brakeStartV: s.v,
       circleArc: 0,
-      circleLastAng: Math.atan2(s.frontZ + 20, s.frontX + 56),
+      circleLastAng:
+        kind === 'swept_turn'
+          ? Math.atan2(s.frontZ - SWEPT_TURN_ZONE.cz, s.frontX - SWEPT_TURN_ZONE.cx)
+          : Math.atan2(s.frontZ + 20, s.frontX + 56),
       circleSpeedSum: 0,
       circleSteps: 0,
       slalomLastSide: s.frontZ >= -46 ? 1 : -1,
@@ -319,11 +345,14 @@ export function stepDrivingTests(
       else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
         active = baseRun('slalom');
       }
-      // 4. Kurvcirkel R 16 m kring (−56, −20)
+      // 4. Kurvcirkel R 16 m kring (−56, −20) eller 8. 24 m Rondell & Svepprov kring (−64, +68)
       else {
         const dist = Math.hypot(s.frontX + 56, s.frontZ + 20);
+        const distSwept = Math.hypot(s.frontX - SWEPT_TURN_ZONE.cx, s.frontZ - SWEPT_TURN_ZONE.cz);
         if (Math.abs(dist - 16) <= 3.0 && s.v >= 4.0) {
           active = baseRun('circle');
+        } else if (distSwept >= SWEPT_TURN_ZONE.rInner - 0.5 && distSwept <= SWEPT_TURN_ZONE.rOuter + 0.5 && s.v >= 2.8) {
+          active = baseRun('swept_turn');
         }
       }
     } else if (s.v <= -0.35 && rearX >= -4.5 && rearX <= 6.5 && Math.abs(rearZ + 16) <= 5.5) {
@@ -345,7 +374,7 @@ export function stepDrivingTests(
   const cargoMoved = s.shiftedCount > active.startShifted || s.tippedCargoCount > active.startTippedCargo;
 
   // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ och backprov)
-  const maxRunT = active.kind === 'reverse_dock' ? 95 : 25;
+  const maxRunT = active.kind === 'reverse_dock' ? 95 : active.kind === 'swept_turn' ? 50 : 25;
   if (
     active.t > maxRunT ||
     (active.kind !== 'brake' && active.kind !== 'split_mu' && active.kind !== 'reverse_dock' && s.v < 0.8 && active.t > 1.5)
@@ -607,6 +636,47 @@ export function stepDrivingTests(
     }
     if (Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ) > 7.5) {
       return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+    }
+  }
+
+  // ---- 8. 24 m RONDELL & SVEPPROV (INSKÄRNING & BAKUTSVÄNG VID (−64, +68)) ----
+  if (active.kind === 'swept_turn') {
+    const dist = Math.hypot(s.frontX - SWEPT_TURN_ZONE.cx, s.frontZ - SWEPT_TURN_ZONE.cz);
+    if (dist < SWEPT_TURN_ZONE.rInner - 2.2 || dist > SWEPT_TURN_ZONE.rOuter + 2.8) {
+      return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+    }
+    const ang = Math.atan2(s.frontZ - SWEPT_TURN_ZONE.cz, s.frontX - SWEPT_TURN_ZONE.cx);
+    let dAng = ang - active.circleLastAng;
+    while (dAng > Math.PI) dAng -= 2 * Math.PI;
+    while (dAng < -Math.PI) dAng += 2 * Math.PI;
+    active.circleLastAng = ang;
+    active.circleArc += Math.abs(dAng);
+    active.circleSpeedSum += s.v;
+    active.circleSteps += 1;
+
+    if (active.circleArc >= Math.PI * 1.5) {
+      const avgKmh = Math.round((active.circleSpeedSum / Math.max(1, active.circleSteps)) * 3.6);
+      const passed = conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} klippt${conesHit > 1 ? 'a' : ''} i rondellen`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'swept_turn',
+        title: '24 m Rondell & Svepprov',
+        passed,
+        headline: passed ? `GODKÄND på ${fmt1(active.t)} s (${avgKmh} km/h)` : `Underkänd (${fmt1(active.t)} s)`,
+        detail: passed
+          ? `0 fällda koner · max ${fmt1(active.maxRoll_deg)}° krängning · ${fmt1(active.maxAy_g)} g.`
+          : `${fails.join(', ')} · ta ut svängen mot ytterkanten med släp!`,
+        metricValue: passed ? active.t : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.5 }, completed: r };
     }
   }
 

@@ -6,6 +6,7 @@ import {
   formatTrackRecord,
   initDrivingTests,
   stepDrivingTests,
+  SWEPT_TURN_ZONE,
   TRACK_PRESETS,
   updateTrackRecord,
   WATER_POOL_ZONE,
@@ -31,7 +32,7 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 8 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+  it('alla 9 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
     expect(TRACK_PRESETS.map((p) => p.id)).toEqual([
       'dock',
       'moose',
@@ -41,12 +42,14 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
       'reverse_dock',
       'split_mu',
       'hydroplane',
+      'swept_turn',
     ]);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);
     expect(TRACK_PRESETS.find((p) => p.id === 'reverse_dock')!.startV).toBe(0);
     expect(TRACK_PRESETS.find((p) => p.id === 'split_mu')!.frontZ).toBe(36);
     expect(TRACK_PRESETS.find((p) => p.id === 'hydroplane')!.frontZ).toBe(WATER_POOL_ZONE.centerZ);
+    expect(TRACK_PRESETS.find((p) => p.id === 'swept_turn')!.frontZ).toBeCloseTo(SWEPT_TURN_ZONE.cz - SWEPT_TURN_ZONE.rMid, 2);
   });
 
   it('ISO Älgtest: korrekt dubbel undanmanöver utan koner eller lastförskjutning ger GODKÄND', () => {
@@ -281,5 +284,57 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(fail.completed!.detail).toContain('spåravvikelse');
     expect(fail.completed!.detail).toContain('giravvikelse');
     expect(fail.completed!.detail).toContain('tappade greppet i vattenplaning');
+  });
+
+  it('24 m Rondell & Svepprov (swept_turn): godkänner 270° varv utan fällda koner, lägst tid i s vinner och fälld kon ger underkänt', () => {
+    let st = initDrivingTests();
+    const { cx, cz, rMid } = SWEPT_TURN_ZONE;
+    let completed: DrivingTestResult | null = null;
+    for (let deg = 0; deg <= 285; deg += 15) {
+      const ang = (deg * Math.PI) / 180;
+      const fx = cx + rMid * Math.cos(ang);
+      const fz = cz + rMid * Math.sin(ang);
+      const r = stepDrivingTests(st, S({ frontX: fx, frontZ: fz, v: 6.5, ay: 2.6, rollDeg: 3.1 }), 0.65);
+      st = r.state;
+      if (r.completed) {
+        completed = r.completed;
+        break;
+      }
+    }
+    expect(completed).not.toBeNull();
+    expect(completed!.kind).toBe('swept_turn');
+    expect(completed!.passed).toBe(true);
+    expect(completed!.headline).toContain('GODKÄND');
+    expect(completed!.metricValue).toBeGreaterThan(5);
+
+    // Personbästa: kortare godkänd varvtid i sekunder vinner
+    const rec1 = updateTrackRecord({}, completed!);
+    expect(rec1.isNewRecord).toBe(true);
+    expect(formatTrackRecord('swept_turn', rec1.records.swept_turn!.value)).toContain('s');
+    expect(updateTrackRecord(rec1.records, { ...completed!, metricValue: completed!.metricValue + 2 }).isNewRecord).toBe(false);
+    expect(updateTrackRecord(rec1.records, { ...completed!, metricValue: completed!.metricValue - 1.5 }).isNewRecord).toBe(true);
+
+    // Om släpet skär in och fäller 1 rondellkon blir svepprovet underkänt
+    let stBad = initDrivingTests();
+    let badDone: DrivingTestResult | null = null;
+    for (let deg = 0; deg <= 285; deg += 15) {
+      const ang = (deg * Math.PI) / 180;
+      const fx = cx + rMid * Math.cos(ang);
+      const fz = cz + rMid * Math.sin(ang);
+      const r = stepDrivingTests(
+        stBad,
+        S({ frontX: fx, frontZ: fz, v: 6.5, ay: 2.6, conesKnocked: deg >= 120 ? 1 : 0 }),
+        0.65,
+      );
+      stBad = r.state;
+      if (r.completed) {
+        badDone = r.completed;
+        break;
+      }
+    }
+    expect(badDone).not.toBeNull();
+    expect(badDone!.passed).toBe(false);
+    expect(badDone!.conesHit).toBe(1);
+    expect(badDone!.detail).toContain('kon');
   });
 });

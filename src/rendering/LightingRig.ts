@@ -13,6 +13,7 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { getGraphicsProfile, type ExtendedQuality, type GraphicsProfile } from './GraphicsConfig';
 
 export type LightingTimeOfDay = 'day' | 'evening' | 'night';
+export type LightingWeather = 'clear' | 'rain' | 'snow' | 'ice';
 
 export interface SkyParameters {
   readonly turbidity: number;
@@ -44,6 +45,8 @@ interface TodPreset {
   hemiIntensity: number;
   envIntensity: number;
   fogColor: number;
+  fogNear: number;
+  fogFar: number;
 }
 
 const TOD_PRESETS: Record<LightingTimeOfDay, TodPreset> = {
@@ -56,6 +59,8 @@ const TOD_PRESETS: Record<LightingTimeOfDay, TodPreset> = {
     hemiIntensity: 0.35,
     envIntensity: 1.0,
     fogColor: 0xc8d6e5,
+    fogNear: 95,
+    fogFar: 295,
   },
   evening: {
     sky: {
@@ -73,6 +78,8 @@ const TOD_PRESETS: Record<LightingTimeOfDay, TodPreset> = {
     hemiIntensity: 0.28,
     envIntensity: 0.65,
     fogColor: 0x9c8584,
+    fogNear: 85,
+    fogFar: 265,
   },
   night: {
     sky: {
@@ -90,6 +97,67 @@ const TOD_PRESETS: Record<LightingTimeOfDay, TodPreset> = {
     hemiIntensity: 0.14,
     envIntensity: 0.18,
     fogColor: 0x0b1119,
+    fogNear: 70,
+    fogFar: 225,
+  },
+};
+
+interface WeatherMod {
+  turbidityAdd: number;
+  rayleighScale: number;
+  mieAdd: number;
+  sunScale: number;
+  hemiScale: number;
+  envScale: number;
+  fogNearScale: number;
+  fogFarScale: number;
+  dayFogHex: number | null;
+}
+
+const WEATHER_MODS: Record<LightingWeather, WeatherMod> = {
+  clear: {
+    turbidityAdd: 0,
+    rayleighScale: 1,
+    mieAdd: 0,
+    sunScale: 1,
+    hemiScale: 1,
+    envScale: 1,
+    fogNearScale: 1,
+    fogFarScale: 1,
+    dayFogHex: null,
+  },
+  rain: {
+    turbidityAdd: 4.5,
+    rayleighScale: 0.52,
+    mieAdd: 0.006,
+    sunScale: 0.45,
+    hemiScale: 1.15,
+    envScale: 0.72,
+    fogNearScale: 0.55,
+    fogFarScale: 0.62,
+    dayFogHex: 0x8d9aa8,
+  },
+  snow: {
+    turbidityAdd: 3.2,
+    rayleighScale: 0.75,
+    mieAdd: 0.005,
+    sunScale: 0.62,
+    hemiScale: 1.35,
+    envScale: 0.88,
+    fogNearScale: 0.52,
+    fogFarScale: 0.58,
+    dayFogHex: 0xcbd5e0,
+  },
+  ice: {
+    turbidityAdd: -0.4,
+    rayleighScale: 1.12,
+    mieAdd: -0.001,
+    sunScale: 0.96,
+    hemiScale: 1.08,
+    envScale: 1.05,
+    fogNearScale: 0.9,
+    fogFarScale: 0.92,
+    dayFogHex: 0xc6d9eb,
   },
 };
 
@@ -143,6 +211,7 @@ export class LightingRig {
   private lightDir: THREE.Vector3;
   private focusPoint = new THREE.Vector3(0, 0, 0);
   private currentTod: LightingTimeOfDay = 'day';
+  private currentWeather: LightingWeather = 'clear';
   private isDisposed = false;
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer | null, quality: ExtendedQuality = 'high') {
@@ -167,7 +236,7 @@ export class LightingRig {
     this.applyShadowFrustum();
     this.scene.add(this.sunLight, this.sunLight.target);
 
-    this.setTimeOfDay('day');
+    this.applyAtmosphere();
     this.updateShadowTarget(0, 0);
   }
 
@@ -181,6 +250,10 @@ export class LightingRig {
 
   get timeOfDay(): LightingTimeOfDay {
     return this.currentTod;
+  }
+
+  get weather(): LightingWeather {
+    return this.currentWeather;
   }
 
   private applyShadowFrustum(): void {
@@ -210,32 +283,48 @@ export class LightingRig {
     }
   }
 
-  /** Uppdatera himmel, sol, fyllnadsljus och PMREM-miljökarta. */
+  /** Uppdatera himmel, sol, fyllnadsljus och PMREM-miljökarta efter dygnstid. */
   setTimeOfDay(tod: LightingTimeOfDay): void {
     if (this.isDisposed) return;
     this.currentTod = tod;
-    const p = TOD_PRESETS[tod];
+    this.applyAtmosphere();
+  }
+
+  /** Uppdatera väderatmosfär (klar sol, regndis, snödis eller klar vinteris) utan att ändra dygnstid. */
+  setWeather(weather: LightingWeather): void {
+    if (this.isDisposed) return;
+    if (this.currentWeather === weather) return;
+    this.currentWeather = weather;
+    this.applyAtmosphere();
+  }
+
+  private applyAtmosphere(): void {
+    const p = TOD_PRESETS[this.currentTod];
+    const w = WEATHER_MODS[this.currentWeather];
     const su = this.sky.material.uniforms;
-    su.turbidity!.value = p.sky.turbidity;
-    su.rayleigh!.value = p.sky.rayleigh;
-    su.mieCoefficient!.value = p.sky.mieCoefficient;
+    su.turbidity!.value = Math.max(1.2, p.sky.turbidity + w.turbidityAdd);
+    su.rayleigh!.value = Math.max(0.25, p.sky.rayleigh * w.rayleighScale);
+    su.mieCoefficient!.value = Math.max(0.001, p.sky.mieCoefficient + w.mieAdd);
     su.mieDirectionalG!.value = p.sky.mieDirectionalG;
 
     this.sunDir = sunDirectionFromAngles(p.sky.elevation_deg, p.sky.azimuth_deg);
     su.sunPosition!.value.copy(this.sunDir);
 
     // På natten står månljuset högt så skuggor på gården förblir naturliga
-    this.lightDir = tod === 'night' ? new THREE.Vector3(14, 30, -10).normalize() : this.sunDir.clone();
+    this.lightDir = this.currentTod === 'night' ? new THREE.Vector3(14, 30, -10).normalize() : this.sunDir.clone();
 
     this.sunLight.color.setHex(p.sunColor);
-    this.sunLight.intensity = p.sunIntensity;
+    this.sunLight.intensity = p.sunIntensity * w.sunScale;
     this.hemiLight.color.setHex(p.hemiSky);
     this.hemiLight.groundColor.setHex(p.hemiGround);
-    this.hemiLight.intensity = p.hemiIntensity;
-    this.scene.environmentIntensity = p.envIntensity;
+    this.hemiLight.intensity = p.hemiIntensity * w.hemiScale;
+    this.scene.environmentIntensity = p.envIntensity * w.envScale;
 
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.setHex(p.fogColor);
+      const fogHex = this.currentTod === 'day' && w.dayFogHex !== null ? w.dayFogHex : p.fogColor;
+      this.scene.fog.color.setHex(fogHex);
+      this.scene.fog.near = p.fogNear * w.fogNearScale;
+      this.scene.fog.far = p.fogFar * w.fogFarScale;
     }
 
     this.bakeSkyEnvironment();

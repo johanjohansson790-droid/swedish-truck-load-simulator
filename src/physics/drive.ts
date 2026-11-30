@@ -307,11 +307,53 @@ export interface DriveOutput {
   frontHydroplaning: boolean;
   rearHydroplaning: boolean;
   hydroplaningSpeed_kmh: number | null;
+  /** Utnyttjat motorvridmoment [Nm] och effekt [kW] ur varvtalskurvan i detta steg */
+  engineTorque_Nm: number;
+  enginePower_kW: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 
 export const forwardVector = (h: number): [number, number] => [-Math.cos(h), Math.sin(h)];
+
+/**
+ * Varvtalsberoende motorvridmoment [Nm] och effekt [kW] för tung Euro VI-motor, härlett direkt ur
+ * fordonets registrerade märkeffekt `ratedPower_kW` utan att fabricera separata vridmomentsdata:
+ *  - Konstant maxvridmoment T_max = P_rated / ω(1 400 rpm) i det gröna bandet 950–1 400 rpm
+ *    (t.ex. 345 kW → 2 353 Nm).
+ *  - Laddtrycksuppbyggnad 600–950 rpm (58 % → 100 % av T_max).
+ *  - Konstant märkeffekt P_rated i effektbandet 1 400–1 850 rpm.
+ *  - Regulatoravtrappning över 1 850 rpm ned till 35 % av P_rated vid 2 250 rpm.
+ */
+export function engineTorqueAtRpm(
+  ratedPower_kW: number,
+  rpm: number,
+): { torque_Nm: number; power_kW: number; maxTorque_Nm: number; inGreenBand: boolean } {
+  if (!(ratedPower_kW > 0)) return { torque_Nm: 0, power_kW: 0, maxTorque_Nm: 0, inGreenBand: false };
+  const r = clamp(rpm, 550, 2400);
+  const omega = (r * 2 * Math.PI) / 60;
+  const omegaKnee = (1400 * 2 * Math.PI) / 60;
+  const maxTorque_Nm = (ratedPower_kW * 1000) / omegaKnee;
+  let torque_Nm: number;
+  if (r < 950) {
+    const frac = 0.58 + 0.42 * clamp((r - 600) / 350, 0, 1);
+    torque_Nm = maxTorque_Nm * frac;
+  } else if (r <= 1400) {
+    torque_Nm = maxTorque_Nm;
+  } else if (r <= 1850) {
+    torque_Nm = (ratedPower_kW * 1000) / omega;
+  } else {
+    const drop = clamp((r - 1850) / 400, 0, 1);
+    const effPower_W = ratedPower_kW * 1000 * (1 - 0.65 * drop);
+    torque_Nm = effPower_W / omega;
+  }
+  return {
+    torque_Nm,
+    power_kW: (torque_Nm * omega) / 1000,
+    maxTorque_Nm,
+    inGreenBand: r >= 950 && r <= 1450,
+  };
+}
 
 /** Beräkna bromsfading-faktor (1,0 under 320 °C, linjärt ned till 0,55 vid 650 °C). */
 export function brakeFadeFactor(temp_C: number): number {
@@ -624,9 +666,16 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const cBrk = (muEffDrive * kDrive * G) / m;
   const tractionRetarder = Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (tractionLong - cBrk * (resist + brakeF)) / (1 + cBrk)) : tractionLong;
 
-  // Motorns dragkraft + ASR (antispinn som begränsar effekten när drivhjulen annars skulle spinna)
+  // Motorns dragkraft ur varvtalsberoende momentkurva (härledd ur p.power_kW) + ASR
   const rawPowerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
-  const powerForce = ch ? Math.min(rawPowerForce, (2500 * q.eta * q.gearRatios[Math.max(0, gb.gear - 1)]!) / q.wheelRadius_m) * gb.torqueCut : rawPowerForce;
+  // Under ~2,2 m/s slirar I-Shift-kopplingen runt 1 050 rpm så bilen har fullt startvridmoment i backe
+  const effEngRpm = speed < 2.2 && throttleIn > 0.05 ? Math.max(gb.rpm, 1050) : gb.rpm;
+  const eng = engineTorqueAtRpm(p.power_kW, effEngRpm);
+  const gearRatio = gb.gear > 0 ? q.gearRatios[Math.max(0, gb.gear - 1)]! : q.gearRatios[0]!;
+  const wheelTorqueForce = (eng.torque_Nm * q.eta * gearRatio) / q.wheelRadius_m;
+  const powerForce = ch ? Math.min(rawPowerForce * 1.08, wheelTorqueForce) * gb.torqueCut : rawPowerForce;
+  const engineTorque_Nm = ch ? eng.torque_Nm * throttleIn * gb.torqueCut : eng.torque_Nm * throttleIn;
+  const enginePower_kW = ch ? eng.power_kW * throttleIn * gb.torqueCut : p.power_kW * throttleIn;
   let asrActive = false;
   let drive = throttleIn * Math.min(powerForce, tractionDrive);
   let wheelspin = throttleIn > 0 && powerForce * throttleIn > tractionDrive + 1e-3;
@@ -1039,6 +1088,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         frontHydroplaning,
         rearHydroplaning,
         hydroplaningSpeed_kmh,
+        engineTorque_Nm,
+        enginePower_kW,
       },
     };
   }
@@ -1209,6 +1260,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       frontHydroplaning: false,
       rearHydroplaning: false,
       hydroplaningSpeed_kmh: null,
+      engineTorque_Nm,
+      enginePower_kW,
     },
   };
 }

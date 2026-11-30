@@ -487,4 +487,18 @@ hjulspinn mättad drivaxel (särskilt med upplyft stödaxel på snö/is) ger **b
 * **Direktsurrning / diagonalsurrning enligt EN 12195-1 (`src/physics/lashing.ts`, `src/physics/cargoDynamics.ts`):**
   * `lashingPlan` stöder nu valet `direct: { lc_daN }` (4 symmetriska diagonalband per kryss med geometri `directGeometry` och hållkraft enligt `directDiagonalSliding`). Blir genomförbar även på friktionsfri yta (`μ = 0`), takar effektiv kraft `F_R` mot svagare golvöglor (`anchorLc_daN`, `directCappedByAnchor`) och låser diagonalsurrade kollin direkt i realtidens `cargoDynamics` (`directSecuredIds`).
 
+## 2-leds 24 m vändskivesläp / fullsläp & varvtalsberoende motorvridmomentskurva (v0.36)
 
+* **2-leds svenskt 24 m fullsläp med styrbar dolly (`full32` i `src/physics/trailer.ts`):**
+  * Antaget typsläp (ej registrerad profil): 32 t 4-axligt vändskivesläp (`2-axlig` styrbar främre dolly + `2-axlig` bakboggi, `0 kg` vertikal stödlast på dragkroken, dragkrok → dolly/vändkrans `L_d = 3,15 m`, vändkrans → bakboggi `L_w = 7,45 m`, 12,2 m skåp → ~24 m / ~56 t svenskt fjärrtåg bakom CMO123).
+  * **Exakt 2-leds geometrisk inskärning (`fullTrailerOffTracking`):**
+    `R_H = √(R² + d_oh²)`, `R_D = √(R_H² − L_d²)`, `R_T = √(R_D² − L_w²)`, `ΔR = R − R_T`.
+    I en kurva med radie `R = 16 m` och `d_oh = 3,3 m` blir inskärningen `ΔR ≈ 1,81 m` (över tre gånger så stor som 12 t centralaxelkärrans `0,56 m`).
+  * **Kaskadkopplad 2-leds realtidsdynamik (`stepTrailer`):** Integrerar både främre dollyns kurs/girhastighet (`ψ₁ = θ_dolly − θ_bil`) kring dragkroken och släpskåpets kurs/girhastighet (`ψ₂ = θ_släp − θ_dolly`) kring vändkransen med kaskadkopplad bakåtförstärkning (RWA), individuella Fiala/tanh-sidokrafter på dolly- och bakboggi, egen 1-DOF krängningspendel och 2-leds kinematik vid krypfart/backning med mekaniskt `70°`-knäckstopp på båda lederna.
+* **Varvtalsberoende motorvridmomentskurva (`engineTorqueAtRpm` i `src/physics/drive.ts`):**
+  * Härleds direkt ur fordonets registrerade märkeffekt `P_rated` utan att fabricera separata vridmomentsdata:
+    * **Grönt vridmomentsband (`950–1 400 rpm`):** konstant maxvridmoment `T_max = P_rated / ω(1 400 rpm)` (t.ex. `345 kW` på CMO123 → `2 353 Nm`).
+    * **Laddtrycksuppbyggnad (`600–950 rpm`):** linjärt från `58 %` till `100 %` av `T_max` (lugging på för hög växel i backe tappar dragkraft).
+    * **Konstant effektband (`1 400–1 850 rpm`):** konstant märkeffekt `P_rated` (`T = P_rated / ω`).
+    * **Regulatoravtrappning (`> 1 850 rpm`):** effekten avtar mjukt ned till `35 %` vid `2 250 rpm`.
+  * I `stepDrive` beräknas drivkraften ur `T(rpm) · utväxling · η / R_hjul` (med slirkoppling vid `1 050 rpm` under `2,2 m/s` för backstart med ~56 t ekipage), så rätt växel i 12-stegslådan märks direkt i `+8 % / +10 %` motlut.

@@ -554,3 +554,45 @@ describe('Uppdrag – Skyfall på motorvägen (m17)', () => {
     expect(st.margin!).toBeGreaterThanOrEqual(0.08);
   });
 });
+
+describe('Uppdrag – 24 m-ekipaget med fullsläp (m18)', () => {
+  const m = mission('m18');
+  const all = missionItems(m);
+  const heavy = all.filter((i) => i.mass === 1150);
+  const light = all.filter((i) => i.mass === 600);
+
+  it('spelpremisser: 32 t 4-axligt fullsläp (0 kg stödlast), 24 m Rondell & Svepprov, ≥ 8 % marginal och ≤ 20 mm i sidled', () => {
+    expect(m.defaultTrailer).toBe('full32');
+    expect(m.defaultTrack).toBe('swept_turn');
+    expect(m.couplingLoad_kg).toBeUndefined();
+    expect(m.goals.minMargin).toBe(0.08);
+    expect(m.goals.maxLateralCog_mm).toBe(20);
+    expect(heavy).toHaveLength(6);
+    expect(light).toHaveLength(6);
+  });
+
+  it('tunga 1 150 kg pappersrullar längst fram sänker A1-marginalen under 8 %, och snedlast (> 20 mm) ger underkänt', () => {
+    const frontHeavy = rows([...heavy, ...light], 0);
+    const stFront = stateOf(m, frontHeavy);
+    expect(stFront.objectives.find((o) => o.id === 'margin')!.done).toBe(false);
+    expect(stFront.passed).toBe(false);
+
+    // 6 tunga längs vänster sida + 6 lätta längs höger sida → kraftig sidoförskjutning > 20 mm
+    const skewed = [
+      ...heavy.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v: 0.025 })),
+      ...light.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v: 1.625 })),
+    ];
+    const stSkew = stateOf(m, skewed);
+    expect(stSkew.objectives.find((o) => o.id === 'lateral')!.done).toBe(false);
+    expect(stSkew.passed).toBe(false);
+  });
+
+  it('6 lätta förpackningspallar främst + 6 tunga pappersrullar bakom, helt symmetriskt i bredd, ger ≥ 8 % marginal och ≤ 20 mm sidobalans → klarat', () => {
+    const solved = rows([...light, ...heavy], 0);
+    const st = stateOf(m, solved);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+    expect(st.margin!).toBeGreaterThanOrEqual(0.08);
+  });
+});
+

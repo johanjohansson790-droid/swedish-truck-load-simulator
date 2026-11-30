@@ -121,6 +121,39 @@ describe('LightingRig – fysisk nordisk himmel, skuggparametrar & texel-snappin
     const b = snapTargetToShadowTexel(nudged.x, nudged.y, nudged.z, dir, frustumW, mapSize);
     expect(b.target.distanceTo(a.target)).toBeLessThan(1e-9);
   });
+
+  it('setWeather anpassar himmel (turbidity/rayleigh), solljus och tätare dimma i regn/snö/is och återställer exakt dagsljus vid clear', () => {
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0xc8d6e5, 80, 260);
+    const rig = new LightingRig(scene, null, 'high');
+    const clearSun = rig.sunLight.intensity;
+    const clearTurb = (rig.sky.material.uniforms.turbidity!.value as number);
+    expect(rig.weather).toBe('clear');
+
+    rig.setWeather('rain');
+    expect(rig.weather).toBe('rain');
+    expect(rig.sunLight.intensity).toBeLessThan(clearSun * 0.6);
+    expect(rig.sky.material.uniforms.turbidity!.value as number).toBeGreaterThan(clearTurb);
+    expect((scene.fog as THREE.Fog).near).toBeLessThan(80);
+    expect((scene.fog as THREE.Fog).far).toBeLessThan(260);
+
+    rig.setWeather('snow');
+    expect(rig.weather).toBe('snow');
+    expect(rig.sunLight.intensity).toBeLessThan(clearSun);
+    expect((scene.fog as THREE.Fog).near).toBeLessThan(50);
+
+    rig.setWeather('ice');
+    expect(rig.weather).toBe('ice');
+    expect(rig.sunLight.intensity).toBeGreaterThan(clearSun * 0.6);
+
+    rig.setWeather('clear');
+    expect(rig.weather).toBe('clear');
+    expect(rig.sunLight.intensity).toBeCloseTo(clearSun, 5);
+    expect(rig.sky.material.uniforms.turbidity!.value as number).toBeCloseTo(NORDIC_DAY_SKY.turbidity, 5);
+    expect((scene.fog as THREE.Fog).near).toBe(95);
+
+    rig.dispose();
+  });
 });
 
 describe('MaterialLibrary – PBR-parametrar, HDR-lyktor (toneMapped: false) & strikt dispose()', () => {

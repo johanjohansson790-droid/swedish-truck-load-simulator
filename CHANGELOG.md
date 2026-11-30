@@ -1,5 +1,57 @@
 # Versionshistorik
 
+## 0.36.0 – 2026-11-30
+
+Fyra stora fysiska och 3D-/PBR-lyft: **svenskt 24 m 4-axligt vändskivesläp / fullsläp med styrbar dolly (`full32`, ~56 t tågvikt)** med äkta 2-leds fysik och 2-leds 3D-rigg, **varvtalsberoende motorvridmomentskurva (`engineTorqueAtRpm`)** härledd direkt ur registrerad märkeffekt, en stor **3D-/PBR-uppgradering av hytt, skåp och nordisk väderatmosfär** (live 3D-digitalinstrumentkluster i hyttvy, animerade vindrutetorkare, rostfri takljusbåge med 4 HDR-LED-extraljus, klass V/VI trottoarspegel, vakuumisolerad LNG-kryotank på LNG-fordon, infällda EN 12640-golvöglor och väderkopplad himmel/dimma i `LightingRig`), samt ett åttonde automatiskt körprov (**24 m Rondell & Svepprov**) och ett artonde uppdrag (*24 m-ekipaget med fullsläp*).
+
+**2-leds 24 m vändskivesläp / fullsläp (`full32`)** (`src/physics/trailer.ts`, `src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`, `src/ui/App.tsx`)
+
+* **32 t 4-axligt svenskt fullsläp (`TRAILER_PRESETS.full32`, antaget typsläp — ej registrerad profil).** 2-axlig styrbar
+  främre dolly (`L_d = 3,15 m` dragkrok → vändkrans) + 2-axlig bakboggi (`L_w = 7,45 m` vändkrans → bakboggi) på
+  385-supersingelhjul, 12,2 m skåp och `0 kg` vertikal stödlast på dragkroken (~24 m och ~56 t tågvikt bakom CMO123).
+* **Exakt 2-leds geometrisk inskärning (`fullTrailerOffTracking`) & kaskad-RWA (`analyzeTrailerCombination`).**
+  Beräknar `R_D = √(R² + d_oh² − L_d²)`, `R_T = √(R_D² − L_w²)` och `ΔR = R − R_T` (`1,81 m` vid `R = 16 m`, över tre
+  gånger 12 t-kärrans inskärning) samt kaskadkopplad 2-leds bakåtförstärkning (RWA). Ingår nu i både släpdynamik- och
+  UNECE R13-bromskompatibilitetstabellen i Dynamikfliken.
+* **2-leds realtidsfysik & 3D-rigg (`stepTrailer`, `buildTrailer`, `Scene3D.tsx`).** Integrerar både dollyns ledvinkel
+  `ψ₁` och vändkransens ledvinkel `ψ₂` med Fiala/tanh-sidokrafter per boggi, 2-leds backningskinematik med `70°`-stopp på
+  båda lederna, 4 fjädrande axlar med `TruckWheelRig`-däckbuktning, oberoende glödande bromsskivor, anpassad 24 m-kamera,
+  valknapp **Fullsläp 32 t** i provkörningen och 2-leds `ψ₁/ψ₂`-SVG i HUD:en.
+
+**Varvtalsberoende motorvridmomentskurva (`engineTorqueAtRpm`)** (`src/physics/drive.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Härledd strikt ur registrerad `power_kW` (inga påhittade motordata).** Konstant maxvridmoment
+  `T_max = P_rated / ω(1 400 rpm)` i det gröna bandet `950–1 400 rpm` (`2 353 Nm` för CMO123:s `345 kW`),
+  laddtrycksuppbyggnad `600–950 rpm` (`58 % → 100 %`), konstant märkeffekt `1 400–1 850 rpm` och mjuk regulatoravtrappning
+  över `1 850 rpm`.
+* **Märkbar växling med tungt 56 t-ekipage.** `stepDrive` driver hjulen via `T(rpm) · utväxling · η / R_hjul` (med
+  slirkoppling vid `1 050 rpm` under `2,2 m/s` för backstart) och redovisar `engineTorque_Nm` samt `enginePower_kW` live i
+  HUD:en (grön RPM-stapel i `950–1 450 rpm` + `Nm`-avläsning) och i 3D-instrumentklustret.
+
+**3D-/PBR-lyft: live 3D-instrumentkluster, vindrutetorkare, hytt-/skåpdetaljer & väderatmosfär** (`src/rendering/LightingRig.ts`, `src/ui/three/textures.ts`, `src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Live 3D-digitalinstrumentkluster (`createDashboardDisplay`).** 512×160 `CanvasTexture` monterad i 1:a-persons
+  hyttinteriör (`cabInterior`), uppdaterad i ~12 Hz utan React-state med hastighetsbåge, varvtalsbåge (grönt
+  vridmomentsband + blått VEB+-band), växel, `Nm`, bromstemp, lufttryck och aktiva varningslampor.
+* **Animerade vindrutetorkare & utökade PBR-detaljer.** Två 3D-torkararmar som sveper automatiskt i regn och snöfall och
+  parkerar i torrt/is; rostfri takljusbåge med 4 HDR-LED-extraljus, klass V/VI trottoarspegel, dubbelarmade sidospeglar
+  med spegelglas, dörrhandtag, dimljus, luftintagssnorkel, **rostfri vakuumisolerad LNG-kryotank** med blå LNG-dekal på
+  fordon med verifierad LNG-motor (CMO123), samt infällda EN 12640-golvöglor, sparklister i aluminium och LED-taklampor
+  inne i skåpet. Fixade även så att gummispår (`placeSkid`) nu ligger exakt i respektive hjulspår.
+* **Väderkopplad nordisk atmosfär (`LightingRig.setWeather`).** Modulerar `Sky` (`turbidity`, `rayleigh`, `mie`), solljus,
+  PMREM-miljökarta och `scene.fog` för `'clear' | 'rain' | 'snow' | 'ice'` utan att bryta dygnstid (`day/evening/night`).
+
+**8:e automatiska körprovet & uppdrag 18** (`src/game/drivingTests.ts`, `src/game/missions.ts`, `src/ui/three/models.ts`)
+
+* **8:e körprovet: *24 m Rondell & Svepprov* (`swept_turn`, `SWEPT_TURN_ZONE`).** Ny 3D-rondell vid `(-64, +68)` med
+  upphöjd mittö, blå svenska rondellskyltar, `"24m"`-markering och 32 fällbara inner-/ytterkoner (`R_inre = 11,5 m`,
+  `R_yttre = 19,5 m`). Godkänner `270°`-varv utan fällda koner och sparar kortast varvtid (`s`) som personbästa.
+* **Uppdrag 18: *24 m-ekipaget med fullsläp* (Svår).** `6 × 1 150 kg` pappersrullar + `6 × 600 kg` förpackningar blandat
+  med 32 t 4-axligt fullsläp (`0 kg` stödlast, ~56 t tågvikt): kräver `≥ 8 %` axelmarginal och `|y_G| ≤ 20 mm` i sidled,
+  och öppnar provkörningen direkt med 32 t fullsläp i *24 m Rondell & Svepprov*.
+
+**Tester:** 933 (+13, 37 testfiler).
+
 ## 0.35.0 – 2026-11-30
 
 Fyra stora fysiska och 3D-drivna utbyggnader: dynamisk **vattenplaning (NASA TN D-2056 / Horne)** med lastberoende kontakttryck och 1-nods däcktermik, **2-DOF vertikal fjädring & ISO 8608 vägprofiler** (klass A/B/C + Eisenmann/OECD DIVINE dynamiskt vägslitage), **2-lednings tryckluftsbroms för släp (DUOMATIC)** med UNECE R13 bilaga 10 bromskompatibilitet, släpbromsfading och kopplingskraft, samt full **diagonalsurrning / direktsurrning (EN 12195-1)** ända ut i 3D-scenen, ett sjunde automatiskt körprov (**Vattenplaning 6 mm**) och ett sjuttonde uppdrag (*Skyfall på motorvägen*).

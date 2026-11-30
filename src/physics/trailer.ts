@@ -23,20 +23,29 @@ import {
 import { computeHydroplaningSpeed, computeTyreDeflection, hydroplaningGripFactor } from './tyres';
 import { G } from './units';
 
-export type TrailerPresetId = 'none' | 'box12' | 'box18';
+export type TrailerPresetId = 'none' | 'box12' | 'box18' | 'full32';
+export type TrailerKind = 'center_axle' | 'full_trailer';
 
 export interface TrailerSpec {
   id: Exclude<TrailerPresetId, 'none'>;
+  /** Släptyp: 1-leds centralaxelkärra ('center_axle') eller 2-leds vändskivesläp med styrbar dolly ('full_trailer') */
+  kind?: TrailerKind;
   label: string;
   short: string;
   /** Släpets totala massa (exkl. stödlasten som bärs av dragbilen, eller inkl. – här total massa i rörelse) [kg] */
   mass_kg: number;
-  /** Statisk stödlast på dragkroken [kg] */
+  /** Statisk stödlast på dragkroken [kg] (0 för vändskivesläp / full_trailer) */
   couplingLoad_kg: number;
-  /** Avstånd från kopplingsögla till axelgruppens centrum L_t [m] */
+  /** Avstånd från kopplingsögla till axelgruppens centrum L_t [m] (för full_trailer: totalt avstånd dragkrok → bakboggi) */
   hitchToAxle_m: number;
   /** Avstånd från kopplingsögla till släpets tyngdpunkt c_t [m] */
   hitchToCog_m: number;
+  /** För 2-leds full_trailer: avstånd dragkrok → främre dollyboggi/vändkrans L_d [m] */
+  dollyHitchToAxle_m?: number;
+  /** För 2-leds full_trailer: axelavstånd vändkrans → bakre boggi L_w [m] */
+  turntableToRearAxle_m?: number;
+  /** För 2-leds full_trailer: andel av totalmassan som bärs av främre dollyboggin (0–1) */
+  frontAxleShare?: number;
   /** Total skåplängd [m], skåpbredd [m], totalhöjd [m] och golvhöjd [m] (för 3D-modell och luftmotstånd) */
   boxLength_m: number;
   boxWidth_m: number;
@@ -55,7 +64,7 @@ export interface TrailerSpec {
   /** Girtröghet kring egen tyngdpunkt [kg·m²], krängningströghet kring krängaxeln [kg·m²] */
   izz_kgm2: number;
   ixx_kgm2: number;
-  /** Sammanlagd krängstyvhet [Nm/rad] och krängdämpning [Nms/rad] för släpets 2-axliga luftfjädring */
+  /** Sammanlagd krängstyvhet [Nm/rad] och krängdämpning [Nms/rad] för släpets luftfjädring */
   rollStiffness_NmPerRad: number;
   rollDamping_NmsPerRad: number;
   /** Extra luftmotståndsyta bakom skåpbilen (lä-reducerad) [m²] */
@@ -71,12 +80,13 @@ export const TRAILER_MODEL = {
   crr: 0.0065,
   cd: 0.6,
   rho: 1.2,
-  source: 'Antaget 2-axligt centralaxel-typsläp (UMTRI / SAE J2179 ledfordonsmodell, ej registrerad profil)',
+  source: 'Antagna typsläp: 2-axliga centralaxelkärror och 4-axligt svenskt 24 m vändskivesläp (UMTRI / SAE J2179 ledfordonsmodell, ej registrerade profiler)',
 } as const;
 
 export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSpec> = {
   box12: {
     id: 'box12',
+    kind: 'center_axle',
     label: '2-axlig skåpkärra 12 t (typsläp)',
     short: 'Släp 12 t',
     mass_kg: 12_000,
@@ -102,6 +112,7 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
   },
   box18: {
     id: 'box18',
+    kind: 'center_axle',
     label: 'Tung skåpkärra 18 t (hög TP, typsläp)',
     short: 'Släp 18 t',
     mass_kg: 18_000,
@@ -125,19 +136,54 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     extraAeroArea_m2: 2.6,
     note: 'Typsläp (antagna provdata): 18 t tung centralaxelkärra med hög tyngdpunkt – tydlig bakåtförstärkning (RWA) i älgtest.',
   },
+  full32: {
+    id: 'full32',
+    kind: 'full_trailer',
+    label: '4-axligt vändskivesläp 32 t (24 m typsläp)',
+    short: 'Fullsläp 32 t',
+    mass_kg: 32_000,
+    couplingLoad_kg: 0,
+    hitchToAxle_m: 10.6,
+    hitchToCog_m: 7.05,
+    dollyHitchToAxle_m: 3.15,
+    turntableToRearAxle_m: 7.45,
+    frontAxleShare: 0.48,
+    boxLength_m: 12.2,
+    boxWidth_m: 2.55,
+    boxHeight_m: 4.15,
+    floorHeight_m: 1.22,
+    drawbarLength_m: 2.05,
+    bogieSpread_m: 1.36,
+    trackWidth_m: 2.04,
+    twinTyres: false,
+    cogHeight_m: 2.05,
+    rollAxisHeight_m: 0.72,
+    izz_kgm2: 390_000,
+    ixx_kgm2: 92_000,
+    rollStiffness_NmPerRad: 2_350_000,
+    rollDamping_NmsPerRad: 110_000,
+    extraAeroArea_m2: 3.4,
+    note: 'Typsläp (antagna provdata, ej registrerad profil): 32 t svenskt 4-axligt vändskivesläp (2-axlig dolly + 2-axlig bakboggi, 24 m / ~55–60 t ekipage, 0 kg stödlast på kroken).',
+  },
 };
 
 export interface TrailerState {
-  /** Släpets kurs i världskoordinater [rad] */
+  /** Släpets (skåpets) kurs i världskoordinater [rad] */
   heading: number;
-  /** Släpets girhastighet [rad/s] */
+  /** Släpets (skåpets) girhastighet [rad/s] */
   yawRate: number;
+  /** För 2-leds full_trailer: styrbara främre dollyns kurs [rad] och girhastighet [rad/s] */
+  dollyHeading?: number;
+  dollyYawRate?: number;
   /** Släpets dynamiska krängningsvinkel [rad] (>0 = lutar åt höger) */
   roll: number;
   rollRate: number;
   /** Kopplingspunktens (dragkrokens) världsläge [m] */
   hitchX: number;
   hitchZ: number;
+  /** För 2-leds full_trailer: vändkransens världsläge [m] */
+  turntableX?: number;
+  turntableZ?: number;
   /** Tillryggalagd sträcka för släpets rullande hjul [m] */
   travelled: number;
   /** Högsta uppmätta bakåtförstärkning under manöver (glidande toppvärde) */
@@ -151,9 +197,18 @@ export interface TrailerState {
 }
 
 export interface TrailerOutput {
-  /** Relativ ledvinkel ψ = θ_släp − θ_bil [rad] och [grader] */
+  /** Relativ ledvinkel vid dragkroken (centralaxel: θ_släp − θ_bil; full_trailer: dollyns ψ_1 = θ_dolly − θ_bil) [rad] och [grader] */
   articulationRad: number;
   articulationDeg: number;
+  /** Främre ledens (dollyns) vinkel ψ_1 vid dragkroken [rad] och [grader] */
+  dollyArticulationRad: number;
+  dollyArticulationDeg: number;
+  /** Bakre ledens (vändkransens) vinkel ψ_2 = θ_släp − θ_dolly [rad] och [grader] (0 för centralaxel) */
+  turntableArticulationRad: number;
+  turntableArticulationDeg: number;
+  /** Vändkransens världsläge [m] (samma som dragkroken för centralaxel) */
+  turntableX: number;
+  turntableZ: number;
   /** Släpets sidoacceleration vid tyngdpunkten [m/s²] */
   ay: number;
   /** Släpets krängningsvinkel [rad] och [grader] */
@@ -161,7 +216,7 @@ export interface TrailerOutput {
   rollDeg: number;
   /** Släpets andel av egen tippgräns (0–1+) */
   rollRatio: number;
-  /** Släpets hjullaster (summa vänster / höger över boggins två axlar) [kg] */
+  /** Släpets hjullaster (summa vänster / höger över släpets axlar) [kg] */
   wheelLoads: LiveAxleWheels;
   wheelLift: boolean;
   tipped: boolean;
@@ -223,6 +278,30 @@ export function trailerOffTracking(radius_m: number, truckRearOverhang_m: number
 }
 
 /**
+ * Exakt 2-leds geometrisk inskärning (off-tracking) för ett 4-axligt vändskivesläp (fullsläp med dolly)
+ * i en stadig kurva med radie R [m]:
+ *   R_H = √(R² + d_oh²),  R_D = √(R_H² − L_d²),  R_T = √(R_D² − L_w²),  ΔR = R − R_T
+ * där L_d är avståndet dragkrok → dolly/vändkrans och L_w är avståndet vändkrans → bakboggi.
+ */
+export function fullTrailerOffTracking(
+  radius_m: number,
+  truckRearOverhang_m: number,
+  dollyHitchToAxle_m: number,
+  turntableToRearAxle_m: number,
+): { dollyRadius_m: number; rearRadius_m: number; offTracking_m: number } {
+  const rhSq = radius_m * radius_m + truckRearOverhang_m * truckRearOverhang_m;
+  const rdSq = Math.max(0, rhSq - dollyHitchToAxle_m * dollyHitchToAxle_m);
+  const rtSq = Math.max(0, rdSq - turntableToRearAxle_m * turntableToRearAxle_m);
+  const dollyRadius_m = Math.sqrt(rdSq);
+  const rearRadius_m = Math.sqrt(rtSq);
+  return {
+    dollyRadius_m,
+    rearRadius_m,
+    offTracking_m: Math.max(0, radius_m - rearRadius_m),
+  };
+}
+
+/**
  * Analytisk översikt av ledat ekipage (för Dynamikfliken): inskärning, släpets krängningsfrekvens och
  * beräknad bakåtförstärkning (RWA) vid dubbel undanmanöver (f = 0,5 Hz enligt SAE J2179).
  */
@@ -233,27 +312,56 @@ export function analyzeTrailerCombination(
   spec: TrailerSpec,
 ): TrailerAnalytics {
   const dOh = Math.max(0, hitchBehindA1_m - truckWheelbase_m);
-  const offTrackingR16_m = trailerOffTracking(16, dOh, spec.hitchToAxle_m);
-  const offTrackingR25_m = trailerOffTracking(25, dOh, spec.hitchToAxle_m);
+  const isFull = spec.kind === 'full_trailer';
+  const ld = spec.dollyHitchToAxle_m ?? 3.15;
+  const lw = spec.turntableToRearAxle_m ?? 7.45;
+  const offTrackingR16_m = isFull
+    ? fullTrailerOffTracking(16, dOh, ld, lw).offTracking_m
+    : trailerOffTracking(16, dOh, spec.hitchToAxle_m);
+  const offTrackingR25_m = isFull
+    ? fullTrailerOffTracking(25, dOh, ld, lw).offTracking_m
+    : trailerOffTracking(25, dOh, spec.hitchToAxle_m);
 
   // Släpets P-delta-avstyvade krängningsfrekvens
   const hArm = Math.max(0.2, spec.cogHeight_m - spec.rollAxisHeight_m);
   const kEff = Math.max(100_000, spec.rollStiffness_NmPerRad - spec.mass_kg * G * hArm);
   const rollFreq_Hz = Math.sqrt(kEff / Math.max(1000, spec.ixx_kgm2)) / (2 * Math.PI);
 
-  // Frekvensrespons för 1-DOF ledoscillator (dragkrok → släpets tyngdpunkt) vid f = 0,5 Hz (ω = π rad/s)
+  // Frekvensrespons för 1- eller 2-leds ledoscillator vid f = 0,5 Hz (ω = π rad/s, SAE J2179)
   const rwaAt = (v_ms: number): number => {
     const axleLoad = Math.max(1000, spec.mass_kg - spec.couplingLoad_kg);
+    const w = Math.PI;
+    const vSafe = Math.max(4, v_ms);
+    const hitchAmp = Math.hypot(1, (w * dOh) / vSafe);
+
+    if (isFull) {
+      const fShare = spec.frontAxleShare ?? 0.48;
+      const mFront = axleLoad * fShare;
+      const mRear = axleLoad * (1 - fShare);
+      // Led 1 (dolly): punktmassan som vilar på vändkransen (mFront) på dragstångens hävarm L_d
+      const caD = axleCorneringStiffness(mFront / 2, spec.twinTyres) * 2;
+      const iD = Math.max(12_000, mFront * ld * ld + 12_000);
+      const wn2D = (caD * ld) / iD;
+      const dampD = (caD * ld * ld) / (iD * vSafe);
+      const gainDolly = wn2D / Math.max(1e-3, Math.hypot(wn2D - w * w, dampD * w));
+
+      // Led 2 (skåpvagn kring vändkransen): Steiners sats I_TT = I_zz + m·c² och överföringsfunktion H_ay(jω)
+      const cRear = lw * 0.52;
+      const caR = axleCorneringStiffness(mRear / 2, spec.twinTyres) * 2;
+      const iTT = spec.izz_kgm2 + spec.mass_kg * cRear * cRear;
+      const wn2R = (caR * lw) / iTT;
+      const dampR = (caR * lw * lw) / (iTT * vSafe);
+      const gainRear =
+        Math.hypot(wn2R, dampR * w * (1 - cRear / lw)) /
+        Math.max(1e-3, Math.hypot(wn2R - w * w, dampR * w));
+      // Kaskadförstärkning genom två leder (dragkrok → dolly → vändkrans → bakboggi)
+      return clamp(hitchAmp * gainDolly * gainRear, 1.0, 3.2);
+    }
+
     const ca = axleCorneringStiffness(axleLoad / 2, spec.twinTyres) * 2; // 2 axlar
     const iH = spec.izz_kgm2 + spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m;
-    const w = Math.PI; // 0,5 Hz undanmanöver (2 s period, SAE J2179)
-    // Överföringsfunktion H(jω) = (C_α·L_t + jω·(m_t·c_t·(L_t−c_t)/...)) förenklad ur exakt 2:a ordningens ledmodell:
-    // ω_n² = C_α·L_t / I_H, 2ζω_n = C_α·L_t² / (I_H · v)
     const wn2 = (ca * spec.hitchToAxle_m) / iH;
-    const damp = (ca * spec.hitchToAxle_m * spec.hitchToAxle_m) / (iH * Math.max(4, v_ms));
-    // Dragkrokens egen förstärkning bakom bilens tyngdpunkt (1 + (d_oh / L_truck) vid 0,5 Hz)
-    const hitchAmp = Math.hypot(1, (w * dOh) / Math.max(4, v_ms));
-    // Relativ förstärkning genom släpets ledresonans
+    const damp = (ca * spec.hitchToAxle_m * spec.hitchToAxle_m) / (iH * vSafe);
     const re = wn2 - w * w;
     const im = damp * w;
     const leadGain = wn2 / Math.max(1e-3, Math.hypot(re, im));
@@ -277,15 +385,23 @@ export function initTrailerState(
   truckZ: number,
   truckHeading: number,
   hitchBehindCog_m: number,
+  spec?: TrailerSpec,
 ): TrailerState {
   const [fx, fz] = forwardVector(truckHeading);
+  const hitchX = truckX - hitchBehindCog_m * fx;
+  const hitchZ = truckZ - hitchBehindCog_m * fz;
+  const ld = spec?.kind === 'full_trailer' ? (spec.dollyHitchToAxle_m ?? 3.15) : 0;
   return {
     heading: truckHeading,
     yawRate: 0,
+    dollyHeading: truckHeading,
+    dollyYawRate: 0,
     roll: 0,
     rollRate: 0,
-    hitchX: truckX - hitchBehindCog_m * fx,
-    hitchZ: truckZ - hitchBehindCog_m * fz,
+    hitchX,
+    hitchZ,
+    turntableX: hitchX - ld * fx,
+    turntableZ: hitchZ - ld * fz,
     travelled: 0,
     peakTruckAy: 0,
     peakTrailerAy: 0,
@@ -333,8 +449,9 @@ export interface TrailerStepTruckInput {
 }
 
 /**
- * Stega centralaxelsläpets 2-DOF + krängningspendel ett delsteg `dt` [s] och beräkna dragkrokskrafterna
- * som skickas tillbaka till dragbilen.
+ * Stega släpets realtidsfysik ett delsteg `dt` [s] och beräkna dragkrokskrafterna som skickas tillbaka
+ * till dragbilen. Stöder både 1-leds centralaxel-skåpkärra (`center_axle`) och 2-leds 4-axligt
+ * svenskt vändskivesläp med styrbar dolly (`full_trailer`).
  */
 export function stepTrailer(
   prev: TrailerState,
@@ -350,23 +467,24 @@ export function stepTrailer(
   const cosG = Math.cos(gradeRad);
   const sinG = Math.sin(gradeRad);
   const axleLoad_kg = Math.max(500, (spec.mass_kg - spec.couplingLoad_kg) * cosG);
+  const isFull = spec.kind === 'full_trailer';
+  const totalAxles = isFull ? 4 : 2;
 
-  // Relativ ledvinkel ψ = θ_släp − θ_bil
-  let psi = wrapAngle(prev.heading - trk.heading);
-  const cosP = Math.cos(psi);
-  const sinP = Math.sin(psi);
-
-  // Dragkrokens hastighet i dragbilens ram → projicerad till släpets ram
+  // Dragkrokens hastighet och acceleration i dragbilens lokala ram
   const vHf = trk.v;
   const vHl = trk.vy - trk.hitchBehindCog_m * trk.yawRate;
-  const vTLong = vHf * cosP + vHl * sinP;
-  const vTLatHitch = -vHf * sinP + vHl * cosP;
-
-  // Dragkrokens acceleration i dragbilens ram → projicerad till släpets sidriktning (+vänster) och längsriktning
   const aHf = trk.ax + trk.hitchBehindCog_m * trk.yawRate * trk.yawRate;
   const aHl = trk.ay - trk.hitchBehindCog_m * trk.yawAcc;
-  const aHLongT = aHf * cosP + aHl * sinP;
-  const aHLatT = -aHf * sinP + aHl * cosP;
+
+  // Relativ ledvinkel vid dragkroken (centralaxel: θ_släp − θ_bil; full_trailer: θ_dolly − θ_bil)
+  const prevDollyHeading = isFull ? (prev.dollyHeading ?? prev.heading) : prev.heading;
+  let psi1 = wrapAngle(prevDollyHeading - trk.heading);
+  const cosP1 = Math.cos(psi1);
+  const sinP1 = Math.sin(psi1);
+  const vDLong = vHf * cosP1 + vHl * sinP1;
+  const vDLatHitch = -vHf * sinP1 + vHl * cosP1;
+  const aDLong = aHf * cosP1 + aHl * sinP1;
+  const aDLatHitch = -aHf * sinP1 + aHl * cosP1;
 
   // Släpets egna 2-lednings tryckluftsbroms (DUOMATIC röd matning + gul styrning)
   let airPressure_bar: number = prev.airPressure_bar ?? TRAILER_PNEUMATIC_MODEL.nominalTank_bar;
@@ -391,15 +509,15 @@ export function stepTrailer(
   const prevTemp = prev.brakeTemp_C ?? 40;
   const brakeFade = brakeFadeFactor(prevTemp);
 
-  // Vattenplaning på släpets boggi (lättare släp / slitna däck tappar grepp tidigare i stående vatten)
+  // Vattenplaning på släpets axlar
   const waterDepth = trk.waterDepth_mm ?? 0;
   let muEff = trk.mu;
   let hydroplaning = false;
-  if (waterDepth > 0 && Math.abs(vTLong) > 1.5) {
-    const perWheelSideKg = axleLoad_kg / 4; // 2 axlar × 2 sidor
+  if (waterDepth > 0 && Math.abs(vDLong) > 1.5) {
+    const perWheelSideKg = axleLoad_kg / (totalAxles * 2);
     const defl = computeTyreDeflection(perWheelSideKg, 0.49, spec.twinTyres);
     const vp = computeHydroplaningSpeed(defl.meanPressure_kPa, trk.treadDepth_mm ?? 10, waterDepth);
-    const hg = hydroplaningGripFactor(vTLong, vp?.criticalSpeed_kmh ?? null, waterDepth);
+    const hg = hydroplaningGripFactor(vDLong, vp?.criticalSpeed_kmh ?? null, waterDepth);
     muEff = trk.mu * hg.gripScale;
     hydroplaning = hg.hydroplaning;
   }
@@ -408,15 +526,16 @@ export function stepTrailer(
   const brakeF = effBrakeCmd * brakeFade * muEff * G * cosG * axleLoad_kg;
   const resistF =
     TRAILER_MODEL.crr * spec.mass_kg * G * cosG +
-    0.5 * TRAILER_MODEL.rho * TRAILER_MODEL.cd * spec.extraAeroArea_m2 * vTLong * vTLong;
-  const gradeF = spec.mass_kg * G * sinG; // >0 uppför (drar bakåt), <0 nedför (skjuter på)
+    0.5 * TRAILER_MODEL.rho * TRAILER_MODEL.cd * spec.extraAeroArea_m2 * vDLong * vDLong;
+  const gradeF = spec.mass_kg * G * sinG;
 
-  // Uppdatera släpets egen bromstemperatur (2-axlig boggi värms vid färdbromsning och kyls av fartvind)
-  const spdT = Math.abs(vTLong);
+  // Uppdatera släpets egen bromstemperatur (4-axligt fullsläp har dubbla bromskapaciteten mot 2-axlig kärra)
+  const spdT = Math.abs(vDLong);
   const heatW = brakeF * spdT;
-  const coolW = (32 + 10.5 * spdT) * (prevTemp - DRIVE_TEST.ambientTemp_C);
+  const thermScale = isFull ? 1.85 : 1.0;
+  const coolW = (32 + 10.5 * spdT) * thermScale * (prevTemp - DRIVE_TEST.ambientTemp_C);
   const brakeTemp_C = clamp(
-    prevTemp + ((heatW - coolW) / TRAILER_PNEUMATIC_MODEL.trailerBrakeThermalCap_JPerK) * dt,
+    prevTemp + ((heatW - coolW) / (TRAILER_PNEUMATIC_MODEL.trailerBrakeThermalCap_JPerK * thermScale)) * dt,
     DRIVE_TEST.ambientTemp_C,
     800,
   );
@@ -441,65 +560,194 @@ export function stepTrailer(
     };
   };
 
+  let dollyHeading = prevDollyHeading;
+  let rD = isFull ? (prev.dollyYawRate ?? prev.yawRate) : prev.yawRate;
+  let heading = prev.heading;
   let rT = prev.yawRate;
-  let rTDot = 0;
   let fyT = 0;
+  let fyDolly = 0;
   let skidding = false;
   let ayT = 0;
+  let jackknife = false;
+  let jackknifeWarn = false;
+  let psi2 = 0;
+  let turntableX = hitchX;
+  let turntableZ = hitchZ;
+  let vTLong = vDLong;
+  let aTLong = aDLong;
 
-  // 2-DOF dynamisk släpdynamik vid körfart framåt ≥ 1,5 m/s; exakt kinematik vid krypfart & backning
-  if (vTLong >= 1.5) {
-    const wl0 = calcLoads(roll, rollRate, prev.yawRate * vTLong);
+  if (isFull) {
+    // =========================================================================
+    // 2-LEDS FULLSLÄP (STYRBAR 2-AXLIG DOLLY + VÄNDKRANS + 2-AXLIG SKÅPVAGN)
+    // =========================================================================
+    const ld = spec.dollyHitchToAxle_m ?? 3.15;
+    const lw = spec.turntableToRearAxle_m ?? 7.45;
+    const frontShare = spec.frontAxleShare ?? 0.48;
+    const frontLoad_kg = axleLoad_kg * frontShare;
+    const rearLoad_kg = axleLoad_kg * (1 - frontShare);
+    const mDollyEff = spec.mass_kg * frontShare;
+    const mRearEff = spec.mass_kg - mDollyEff;
+    const cRear = lw * 0.52;
+
+    const wl0 = calcLoads(roll, rollRate, prev.yawRate * vDLong);
     const sumL = wl0.left_kg + wl0.right_kg;
     const asym = sumL > 1 ? Math.abs(wl0.right_kg - wl0.left_kg) / sumL : 0;
     const gripFac = Math.max(0.76, 1 - 0.18 * asym * asym);
 
-    const capT = muEff * gripFac * axleLoad_kg * G;
-    const fyMax = Math.sqrt(Math.max(0, capT * capT - Math.min(capT * 0.92, brakeF) ** 2));
-    const caT = axleCorneringStiffness(axleLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
-    const iH = spec.izz_kgm2 + spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m;
-
-    // Boggiskrubb från släpets 2 ostyrda axlar (arm = bogieSpread / 2 per axel)
-    const scrubArm = axleLoad_kg * (spec.bogieSpread_m / 2);
-    const windLat = trk.windLatForce_N ?? 0;
-    const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
-    const mWindHitch = -windCpDist * windLat;
-
-    const sub = 2;
-    const h = dt / sub;
-    for (let k = 0; k < sub; k++) {
-      const vAxleLat = vTLatHitch - spec.hitchToAxle_m * rT;
-      const alpha = -Math.atan2(vAxleLat, Math.max(1.5, vTLong));
-      const fy = fyMax > 1 ? fyMax * Math.tanh((caT * alpha) / fyMax) : 0;
-      const mScrub = -Math.tanh(rT * 4) * muEff * G * scrubArm;
-      // Släpets egen EBS/ESC-dämpning vid kraftig pendling (TSM – Trailer Stability Mitigation)
-      const psiDot = rT - trk.yawRate;
-      const mTsm = trk.escEnabled && Math.abs(psiDot) > 0.12 && vTLong > 7 ? clamp(-psiDot * 140_000, -180_000, 180_000) : 0;
-      rTDot = (-spec.hitchToAxle_m * fy + spec.mass_kg * spec.hitchToCog_m * aHLatT + mScrub + mTsm + mWindHitch) / Math.max(2000, iH);
-      rT = clamp(rT + rTDot * h, -2.5, 2.5);
-      fyT = fy;
-      if (fyMax > 1 && Math.abs(fy) / fyMax > 0.88) skidding = true;
+    // --- LED 1: Främre 2-axlig dolly kring dragkroken ---
+    let rDDot = 0;
+    if (vDLong >= 1.5) {
+      const capD = muEff * gripFac * frontLoad_kg * G;
+      const brakeFD = brakeF * frontShare;
+      const fyMaxD = Math.sqrt(Math.max(0, capD * capD - Math.min(capD * 0.92, brakeFD) ** 2));
+      const caD = axleCorneringStiffness(frontLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
+      const iHD = Math.max(14_000, mDollyEff * ld * ld + 12_000);
+      const scrubArmD = frontLoad_kg * (spec.bogieSpread_m / 2);
+      const sub = 2;
+      const h = dt / sub;
+      for (let k = 0; k < sub; k++) {
+        const vDLatAxle = vDLatHitch - ld * rD;
+        const alphaD = -Math.atan2(vDLatAxle, Math.max(1.5, vDLong));
+        const fyD = fyMaxD > 1 ? fyMaxD * Math.tanh((caD * alphaD) / fyMaxD) : 0;
+        const mScrubD = -Math.tanh(rD * 4) * muEff * G * scrubArmD;
+        const psi1Dot = rD - trk.yawRate;
+        const mTsmD = trk.escEnabled && Math.abs(psi1Dot) > 0.14 && vDLong > 7 ? clamp(-psi1Dot * 110_000, -140_000, 140_000) : 0;
+        rDDot = (-ld * fyD + mDollyEff * ld * aDLatHitch + mScrubD + mTsmD) / iHD;
+        rD = clamp(rD + rDDot * h, -2.5, 2.5);
+        fyDolly = fyD;
+        if (fyMaxD > 1 && Math.abs(fyD) / fyMaxD > 0.88) skidding = true;
+      }
+    } else {
+      rD = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vDLatHitch / ld, -2.5, 2.5) : 0;
+      fyDolly = mDollyEff * (vDLong * rD);
     }
-    ayT = aHLatT - spec.hitchToCog_m * rTDot;
-  } else {
-    // Krypfart & backning: ren kinematisk ledekvation r_t = v_hitch_lat / L_t (ger äkta inskärning & backningsvikning!)
-    rT = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vTLatHitch / spec.hitchToAxle_m, -2.5, 2.5) : 0;
-    ayT = vTLong * rT;
-    const windLat = trk.windLatForce_N ?? 0;
-    const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
-    fyT = (spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * ayT - (windCpDist / spec.hitchToAxle_m) * windLat;
-  }
 
-  let heading = wrapAngle(prev.heading + rT * dt);
-  psi = wrapAngle(heading - trk.heading);
-  let jackknife = false;
-  if (Math.abs(psi) >= TRAILER_MODEL.maxArticulation_rad) {
-    jackknife = true;
-    psi = Math.sign(psi) * TRAILER_MODEL.maxArticulation_rad;
-    heading = wrapAngle(trk.heading + psi);
-    rT = trk.yawRate;
+    dollyHeading = wrapAngle(prevDollyHeading + rD * dt);
+    psi1 = wrapAngle(dollyHeading - trk.heading);
+    if (Math.abs(psi1) >= TRAILER_MODEL.maxArticulation_rad) {
+      jackknife = true;
+      psi1 = Math.sign(psi1) * TRAILER_MODEL.maxArticulation_rad;
+      dollyHeading = wrapAngle(trk.heading + psi1);
+      rD = trk.yawRate;
+    }
+
+    // Vändkransens läge, hastighet och acceleration i dollyns lokala ram
+    const [dfx, dfz] = forwardVector(dollyHeading);
+    turntableX = hitchX - ld * dfx;
+    turntableZ = hitchZ - ld * dfz;
+    const vTtLongD = vDLong;
+    const vTtLatD = vDLatHitch - ld * rD;
+    const aTtLongD = aDLong + ld * rD * rD;
+    const aTtLatD = aDLatHitch - ld * rDDot;
+
+    // --- LED 2: Släpskåp med bakre 2-axlig boggi kring vändkransen ---
+    psi2 = wrapAngle(prev.heading - dollyHeading);
+    const cosP2 = Math.cos(psi2);
+    const sinP2 = Math.sin(psi2);
+    vTLong = vTtLongD * cosP2 + vTtLatD * sinP2;
+    const vTLatTt = -vTtLongD * sinP2 + vTtLatD * cosP2;
+    aTLong = aTtLongD * cosP2 + aTtLatD * sinP2;
+    const aTLatTt = -aTtLongD * sinP2 + aTtLatD * cosP2;
+
+    let rTDot = 0;
+    if (vTLong >= 1.5) {
+      const capR = muEff * gripFac * rearLoad_kg * G;
+      const brakeFR = brakeF * (1 - frontShare);
+      const fyMaxR = Math.sqrt(Math.max(0, capR * capR - Math.min(capR * 0.92, brakeFR) ** 2));
+      const caR = axleCorneringStiffness(rearLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
+      const iTT = 0.55 * spec.izz_kgm2 + mRearEff * cRear * cRear;
+      const scrubArmR = rearLoad_kg * (spec.bogieSpread_m / 2);
+      const windLat = trk.windLatForce_N ?? 0;
+      const windCpTt = Math.max(1.5, spec.boxLength_m * 0.5 - (ld - spec.drawbarLength_m));
+      const mWindTt = -windCpTt * windLat;
+
+      const sub = 2;
+      const h = dt / sub;
+      for (let k = 0; k < sub; k++) {
+        const vRearLat = vTLatTt - lw * rT;
+        const alphaR = -Math.atan2(vRearLat, Math.max(1.5, vTLong));
+        const fyR = fyMaxR > 1 ? fyMaxR * Math.tanh((caR * alphaR) / fyMaxR) : 0;
+        const mScrubR = -Math.tanh(rT * 4) * muEff * G * scrubArmR;
+        const psi2Dot = rT - rD;
+        const mTsmR = trk.escEnabled && Math.abs(psi2Dot) > 0.12 && vTLong > 7 ? clamp(-psi2Dot * 210_000, -260_000, 260_000) : 0;
+        rTDot = (-lw * fyR + mRearEff * cRear * aTLatTt + mScrubR + mTsmR + mWindTt) / Math.max(5000, iTT);
+        rT = clamp(rT + rTDot * h, -2.5, 2.5);
+        fyT = fyR;
+        if (fyMaxR > 1 && Math.abs(fyR) / fyMaxR > 0.88) skidding = true;
+      }
+      ayT = aTLatTt - cRear * rTDot;
+    } else {
+      rT = Math.abs(vTLong) > 1e-4 || Math.abs(vTLatTt) > 1e-4 ? clamp(vTLatTt / lw, -2.5, 2.5) : 0;
+      ayT = vTLong * rT;
+      const windLat = trk.windLatForce_N ?? 0;
+      fyT = (cRear / lw) * mRearEff * ayT - 0.5 * windLat;
+    }
+
+    heading = wrapAngle(prev.heading + rT * dt);
+    psi2 = wrapAngle(heading - dollyHeading);
+    if (Math.abs(psi2) >= TRAILER_MODEL.maxArticulation_rad) {
+      jackknife = true;
+      psi2 = Math.sign(psi2) * TRAILER_MODEL.maxArticulation_rad;
+      heading = wrapAngle(dollyHeading + psi2);
+      rT = rD;
+    }
+    jackknifeWarn = Math.abs(psi1) >= TRAILER_MODEL.jackknifeWarn_rad || Math.abs(psi2) >= TRAILER_MODEL.jackknifeWarn_rad;
+  } else {
+    // =========================================================================
+    // 1-LEDS CENTRALAXELKÄRRA (EXAKT SAMMA MODELL SOM v0.31–v0.35)
+    // =========================================================================
+    let rTDot = 0;
+    if (vDLong >= 1.5) {
+      const wl0 = calcLoads(roll, rollRate, prev.yawRate * vDLong);
+      const sumL = wl0.left_kg + wl0.right_kg;
+      const asym = sumL > 1 ? Math.abs(wl0.right_kg - wl0.left_kg) / sumL : 0;
+      const gripFac = Math.max(0.76, 1 - 0.18 * asym * asym);
+
+      const capT = muEff * gripFac * axleLoad_kg * G;
+      const fyMax = Math.sqrt(Math.max(0, capT * capT - Math.min(capT * 0.92, brakeF) ** 2));
+      const caT = axleCorneringStiffness(axleLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
+      const iH = spec.izz_kgm2 + spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m;
+
+      const scrubArm = axleLoad_kg * (spec.bogieSpread_m / 2);
+      const windLat = trk.windLatForce_N ?? 0;
+      const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
+      const mWindHitch = -windCpDist * windLat;
+
+      const sub = 2;
+      const h = dt / sub;
+      for (let k = 0; k < sub; k++) {
+        const vAxleLat = vDLatHitch - spec.hitchToAxle_m * rT;
+        const alpha = -Math.atan2(vAxleLat, Math.max(1.5, vDLong));
+        const fy = fyMax > 1 ? fyMax * Math.tanh((caT * alpha) / fyMax) : 0;
+        const mScrub = -Math.tanh(rT * 4) * muEff * G * scrubArm;
+        const psiDot = rT - trk.yawRate;
+        const mTsm = trk.escEnabled && Math.abs(psiDot) > 0.12 && vDLong > 7 ? clamp(-psiDot * 140_000, -180_000, 180_000) : 0;
+        rTDot = (-spec.hitchToAxle_m * fy + spec.mass_kg * spec.hitchToCog_m * aDLatHitch + mScrub + mTsm + mWindHitch) / Math.max(2000, iH);
+        rT = clamp(rT + rTDot * h, -2.5, 2.5);
+        fyT = fy;
+        if (fyMax > 1 && Math.abs(fy) / fyMax > 0.88) skidding = true;
+      }
+      ayT = aDLatHitch - spec.hitchToCog_m * rTDot;
+    } else {
+      rT = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vDLatHitch / spec.hitchToAxle_m, -2.5, 2.5) : 0;
+      ayT = vDLong * rT;
+      const windLat = trk.windLatForce_N ?? 0;
+      const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
+      fyT = (spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * ayT - (windCpDist / spec.hitchToAxle_m) * windLat;
+    }
+
+    heading = wrapAngle(prev.heading + rT * dt);
+    psi1 = wrapAngle(heading - trk.heading);
+    if (Math.abs(psi1) >= TRAILER_MODEL.maxArticulation_rad) {
+      jackknife = true;
+      psi1 = Math.sign(psi1) * TRAILER_MODEL.maxArticulation_rad;
+      heading = wrapAngle(trk.heading + psi1);
+      rT = trk.yawRate;
+    }
+    dollyHeading = heading;
+    rD = rT;
+    jackknifeWarn = Math.abs(psi1) >= TRAILER_MODEL.jackknifeWarn_rad;
   }
-  const jackknifeWarn = Math.abs(psi) >= TRAILER_MODEL.jackknifeWarn_rad;
 
   // Släpets 1-DOF krängningspendel (P-delta + eventuell sidvind på skåpet)
   const mRoll =
@@ -513,34 +761,37 @@ export function stepTrailer(
   const wl = calcLoads(roll, rollRate, ayT);
   const tipped = wl.rollRatio >= 1.0 || Math.abs(roll) >= 0.24;
 
-  // Krafter som släpet skickar tillbaka på dragbilens dragkrok:
-  // Längsled: släpets rull-/luft-/backmotstånd + släpets EBS-broms + vind (släpmassans tröghet hanteras exakt via externalMass_kg!)
+  // Krafter som släpet skickar tillbaka på dragbilens dragkrok (roterade via främre ledvinkeln ψ_1)
   const dirSign = Math.abs(vTLong) > 0.05 ? Math.sign(vTLong) : 0;
   const fTLongOnTruck = -gradeF + (trk.windLongForce_N ?? 0) - dirSign * (resistF + brakeF);
-  // Verklig påskjutande kraft i dragstången [kN]: > 0 när släpets tröghet skjuter hårdare än släpets egen broms!
-  const couplingCompressive_kN = (-spec.mass_kg * aHLongT + fTLongOnTruck) / 1000;
-  // Sidled i släpets ram: F_hitch_on_trailer_lat = m_t·ay_t − fyT − windLat → på dragbilen är den motsatt!
+  const couplingCompressive_kN = (-spec.mass_kg * aTLong + fTLongOnTruck) / 1000;
   const windLatAll = trk.windLatForce_N ?? 0;
-  const fTLatOnTruck = clamp(-(spec.mass_kg * ayT - fyT - windLatAll), -spec.mass_kg * G * 0.6, spec.mass_kg * G * 0.6);
-  // Rotera tillbaka till dragbilens lokala ram (f, l) via ψ
-  const hitchLongForce_N = fTLongOnTruck * cosP - fTLatOnTruck * sinP;
-  const hitchLatForce_N = fTLongOnTruck * sinP + fTLatOnTruck * cosP;
+  const totalFyTrailer = isFull ? fyDolly + fyT : fyT;
+  const fTLatOnTruck = clamp(-(spec.mass_kg * ayT - totalFyTrailer - windLatAll), -spec.mass_kg * G * 0.6, spec.mass_kg * G * 0.6);
+  const cosOut = Math.cos(psi1);
+  const sinOut = Math.sin(psi1);
+  const hitchLongForce_N = fTLongOnTruck * cosOut - fTLatOnTruck * sinOut;
+  const hitchLatForce_N = fTLongOnTruck * sinOut + fTLatOnTruck * cosOut;
   const hitchYawTorque_Nm = -trk.hitchBehindCog_m * hitchLatForce_N;
 
-  // Glidande toppvärden (avklingar långsamt över ~2,5 s) för att visa aktuell RWA-kvot under älgtest/slalom
+  // Glidande toppvärden (avklingar långsamt över ~2,2 s) för att visa aktuell RWA-kvot under älgtest/slalom
   const decay = Math.exp(-dt / 2.2);
   const peakTruckAy = Math.max(prev.peakTruckAy * decay, Math.abs(trk.ay));
   const peakTrailerAy = Math.max(prev.peakTrailerAy * decay, Math.abs(ayT));
-  const rwaRatio = peakTruckAy >= 0.6 ? clamp(peakTrailerAy / peakTruckAy, 0.5, 3.5) : null;
+  const rwaRatio = peakTruckAy >= 0.6 ? clamp(peakTrailerAy / peakTruckAy, 0.5, 3.8) : null;
 
   return {
     state: {
       heading,
       yawRate: rT,
+      dollyHeading,
+      dollyYawRate: rD,
       roll,
       rollRate,
       hitchX,
       hitchZ,
+      turntableX,
+      turntableZ,
       travelled: prev.travelled + vTLong * dt,
       peakTruckAy,
       peakTrailerAy,
@@ -549,8 +800,14 @@ export function stepTrailer(
       brakeChamber,
     },
     out: {
-      articulationRad: psi,
-      articulationDeg: (psi * 180) / Math.PI,
+      articulationRad: psi1,
+      articulationDeg: (psi1 * 180) / Math.PI,
+      dollyArticulationRad: psi1,
+      dollyArticulationDeg: (psi1 * 180) / Math.PI,
+      turntableArticulationRad: psi2,
+      turntableArticulationDeg: (psi2 * 180) / Math.PI,
+      turntableX,
+      turntableZ,
       ay: ayT,
       rollRad: roll,
       rollDeg: (roll * 180) / Math.PI,

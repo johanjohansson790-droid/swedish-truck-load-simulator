@@ -365,3 +365,190 @@ export function distanceMarkTexture(label: string): THREE.CanvasTexture {
   g.fillText(label, 128, 98, 232);
   return tex(c);
 }
+
+/** Blå LNG-kryotankmärkning (visas på höger sida för fordon med verifierad LNG-motor, t.ex. CMO123). */
+export function lngBadgeTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 96);
+  g.fillStyle = '#0c3b6e';
+  g.fillRect(0, 0, 256, 96);
+  g.strokeStyle = '#e6f2ff';
+  g.lineWidth = 5;
+  g.strokeRect(4, 4, 248, 88);
+  g.fillStyle = '#ffffff';
+  g.font = `800 46px system-ui, 'Segoe UI', sans-serif`;
+  g.textAlign = 'center';
+  g.fillText('LNG', 128, 56);
+  g.fillStyle = '#9fd0ff';
+  g.font = `600 18px system-ui, 'Segoe UI', sans-serif`;
+  g.fillText('FLYTANDE GAS · −162 °C', 128, 80);
+  return tex(c);
+}
+
+export interface DashboardTelemetry {
+  speedKmh: number;
+  rpm: number;
+  gearLabel: string;
+  airBar: number;
+  brakeTempC: number;
+  torqueNm: number;
+  retarder: boolean;
+  abs: boolean;
+  esc: boolean;
+  diffLock: boolean;
+  lowAir: boolean;
+  hydroplaning: boolean;
+}
+
+export interface DashboardDisplay {
+  texture: THREE.CanvasTexture;
+  update: (t: DashboardTelemetry) => void;
+  dispose: () => void;
+}
+
+/**
+ * Fysikdrivet digitalt kombiinstrument för 1:a-persons 3D-hyttvyn:
+ * ritar hastighet, växel, varvräknare med grönt momentband (950–1 450 rpm) och blått VEB+-band,
+ * lufttryck (bar), bromstemperatur (°C) samt aktiva varningslampor direkt på 3D-instrumentbrädan.
+ */
+export function createDashboardDisplay(): DashboardDisplay {
+  const [c, g] = canvas(512, 160);
+  const texture = new THREE.CanvasTexture(c);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+
+  const update = (t: DashboardTelemetry) => {
+    g.fillStyle = '#071019';
+    g.fillRect(0, 0, 512, 160);
+    g.strokeStyle = '#1b3148';
+    g.lineWidth = 3;
+    g.strokeRect(2, 2, 508, 156);
+
+    // --- Vänster: Hastighetsmätare (0–100 km/h) ---
+    const sx = 92;
+    const sy = 90;
+    const sr = 58;
+    const a0 = Math.PI * 0.78;
+    const a1 = Math.PI * 2.22;
+    g.lineWidth = 9;
+    g.strokeStyle = '#182b3f';
+    g.beginPath();
+    g.arc(sx, sy, sr, a0, a1);
+    g.stroke();
+    const spdFrac = Math.max(0, Math.min(1, t.speedKmh / 100));
+    g.strokeStyle = t.hydroplaning ? '#38bdf8' : t.speedKmh > 82 ? '#f59e0b' : '#22c55e';
+    g.beginPath();
+    g.arc(sx, sy, sr, a0, a0 + (a1 - a0) * spdFrac);
+    g.stroke();
+    g.fillStyle = '#f0f6fc';
+    g.font = `800 42px ui-monospace, 'Cascadia Mono', Consolas, sans-serif`;
+    g.textAlign = 'center';
+    g.fillText(`${Math.round(Math.abs(t.speedKmh))}`, sx, sy + 10);
+    g.fillStyle = '#7d9ab8';
+    g.font = `600 13px system-ui, sans-serif`;
+    g.fillText('km/h', sx, sy + 28);
+
+    // --- Höger: Varvräknare (0–2 500 rpm) med grönt eko-/momentband + blått VEB+-band ---
+    const rx = 420;
+    const ry = 90;
+    const rr = 58;
+    g.lineWidth = 9;
+    g.strokeStyle = '#182b3f';
+    g.beginPath();
+    g.arc(rx, ry, rr, a0, a1);
+    g.stroke();
+    // Grönt vridmomentsband 950–1 450 rpm
+    g.strokeStyle = 'rgba(34,197,94,0.45)';
+    g.beginPath();
+    g.arc(rx, ry, rr, a0 + (a1 - a0) * (950 / 2500), a0 + (a1 - a0) * (1450 / 2500));
+    g.stroke();
+    // Blått VEB+-band 1 850–2 350 rpm
+    g.strokeStyle = 'rgba(56,189,248,0.5)';
+    g.beginPath();
+    g.arc(rx, ry, rr, a0 + (a1 - a0) * (1850 / 2500), a0 + (a1 - a0) * (2350 / 2500));
+    g.stroke();
+    const rpmFrac = Math.max(0, Math.min(1, t.rpm / 2500));
+    const rpmAng = a0 + (a1 - a0) * rpmFrac;
+    g.strokeStyle = t.retarder ? '#38bdf8' : t.rpm > 2150 ? '#ef4444' : '#f8fafc';
+    g.lineWidth = 4;
+    g.beginPath();
+    g.moveTo(rx, ry);
+    g.lineTo(rx + Math.cos(rpmAng) * (rr - 6), ry + Math.sin(rpmAng) * (rr - 6));
+    g.stroke();
+    g.fillStyle = '#e6edf3';
+    g.font = `700 22px ui-monospace, Consolas, sans-serif`;
+    g.fillText(`${Math.round(t.rpm)}`, rx, ry + 34);
+    g.fillStyle = '#7d9ab8';
+    g.font = `600 12px system-ui, sans-serif`;
+    g.fillText('RPM', rx, ry + 48);
+
+    // --- Mitten: Växel, lufttryck, bromstemp & varningsikoner ---
+    g.fillStyle = '#102234';
+    g.fillRect(172, 16, 168, 54);
+    g.strokeStyle = '#284a6b';
+    g.lineWidth = 2;
+    g.strokeRect(172, 16, 168, 54);
+    g.fillStyle = t.gearLabel.startsWith('M') ? '#f59e0b' : '#60a5fa';
+    g.font = `800 34px ui-monospace, Consolas, sans-serif`;
+    g.fillText(t.gearLabel, 224, 54);
+    g.fillStyle = '#cbd5e1';
+    g.font = `600 13px ui-monospace, Consolas, sans-serif`;
+    g.fillText(`${Math.round(t.torqueNm)} Nm`, 298, 38);
+    g.fillStyle = t.brakeTempC > 320 ? '#f87171' : '#94a3b8';
+    g.fillText(`${Math.round(t.brakeTempC)}°C`, 298, 58);
+
+    // Lufttrycksstapel (bar)
+    g.fillStyle = '#7d9ab8';
+    g.font = `600 12px system-ui, sans-serif`;
+    g.textAlign = 'left';
+    g.fillText(`LUFT ${t.airBar.toFixed(1)} bar`, 174, 88);
+    g.fillStyle = '#182b3f';
+    g.fillRect(174, 94, 164, 10);
+    const airW = Math.max(0, Math.min(1, t.airBar / 11)) * 164;
+    g.fillStyle = t.lowAir ? '#ef4444' : t.airBar < 7.5 ? '#f59e0b' : '#22c55e';
+    g.fillRect(174, 94, airW, 10);
+
+    // Varnings- och statuslampor längst ned i mitten
+    const badges: [string, boolean, string][] = [
+      ['VEB', t.retarder, '#38bdf8'],
+      ['ABS', t.abs, '#f59e0b'],
+      ['ESC', t.esc, '#f59e0b'],
+      ['DIFF', t.diffLock, '#eab308'],
+      ['H₂O', t.hydroplaning, '#38bdf8'],
+      ['AIR!', t.lowAir, '#ef4444'],
+    ];
+    let bx = 172;
+    g.textAlign = 'center';
+    g.font = `700 11px system-ui, sans-serif`;
+    for (const [lbl, on, col] of badges) {
+      g.fillStyle = on ? col : '#122232';
+      g.fillRect(bx, 114, 26, 22);
+      g.fillStyle = on ? '#071019' : '#3d556e';
+      g.fillText(lbl, bx + 13, 129);
+      bx += 28;
+    }
+
+    texture.needsUpdate = true;
+  };
+
+  // Initial bild direkt
+  update({
+    speedKmh: 0,
+    rpm: 650,
+    gearLabel: 'D1',
+    airBar: 10.5,
+    brakeTempC: 35,
+    torqueNm: 0,
+    retarder: false,
+    abs: false,
+    esc: false,
+    diffLock: false,
+    lowAir: false,
+    hydroplaning: false,
+  });
+
+  return {
+    texture,
+    update,
+    dispose: () => texture.dispose(),
+  };
+}

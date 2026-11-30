@@ -507,6 +507,32 @@ export const MISSIONS: Mission[] = [
     parSeconds: 200,
     parMoves: 9,
   },
+  {
+    id: 'm18',
+    title: '24 m-ekipaget med fullsläp',
+    difficulty: 'Svår',
+    road: 'dry',
+    defaultTrailer: 'full32',
+    defaultTrack: 'swept_turn',
+    briefing:
+      'Dags för svenskt 24 m fjärrtåg! Bakom dragbilen ska du koppla ett 4-axligt 32 tons vändskivesläp (fullsläp med styrbar dolly → 0 kg vertikal stödlast på dragkroken, totalt ~56 ton tågvikt). ' +
+      'På kajen står 6 tunga pappersrullpallar à 1 150 kg och 6 lättare förpackningspallar à 600 kg blandat. ' +
+      'Lasta allt med minst 8 % marginal på varje axel och knivskarp sidbalans (≤ 20 mm), och provkör sedan 24 m-ekipaget genom 24 m Rondell & Svepprov!',
+    summary: '6 × 1 150 kg + 6 × 600 kg med 32 t 4-axligt fullsläp (~56 t tågvikt) – balansera utan stödlast (≥ 8 %, ≤ 20 mm) och klara rondellen.',
+    tip: 'Till skillnad från 12 t-kärran ger vändskivesläpet 0 kg stödlast på kroken – men ställer du alla 6 tunga 1 150 kg-pallar längst fram slår framaxeln A1 i 9 000 kg (< 1 % marginal)! Lasta de 6 lätta 600 kg-pallarna främst och de 6 tunga bakom, helt symmetriskt i bredd. Provkör sedan (P) direkt i 24 m Rondell & Svepprov!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 1150, count: 6, name: 'Pappersrulle' },
+      { kind: 'EUR', mass: 600, count: 6, name: 'Förpackning' },
+    ],
+    goals: { allLoaded: true, minMargin: 0.08, maxLateralCog_mm: 20 },
+    mixed: true,
+    parSeconds: 220,
+    parMoves: 12,
+  },
 ];
 
 export interface Objective {

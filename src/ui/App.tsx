@@ -73,7 +73,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.35.0';
+const VERSION = '0.36.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -457,7 +457,7 @@ export function App() {
     const wbM = (baseAn.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
     const hitchM =
       (vehicle.coupling?.position_mm ?? (vehicle.axles.at(-1)!.position_mm + (vehicle.rearOverhang_mm ?? 2600))) / 1000;
-    const trailers = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18].map((sp) =>
+    const trailers = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18, TRAILER_PRESETS.full32].map((sp) =>
       analyzeTrailerCombination(gross, wbM, hitchM, sp),
     );
     const rollTorsion = torsionalRolloverThreshold(vehicle, deferredItems, heavyOpts);
@@ -515,7 +515,7 @@ export function App() {
       }),
       80,
     );
-    const brakeCompat = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18].map((sp) => ({
+    const brakeCompat = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18, TRAILER_PRESETS.full32].map((sp) => ({
       spec: sp,
       ebs: analyzeBrakeCompatibility(gross, sp.mass_kg, 4.5, 'ebs'),
       delayed: analyzeBrakeCompatibility(gross, sp.mass_kg, 4.5, 'delayed'),
