@@ -16,6 +16,8 @@ import {
   snapTargetToShadowTexel,
   sunDirectionFromAngles,
 } from '../src/rendering/LightingRig';
+import { AsphaltMaterial } from '../src/rendering/materials/AsphaltMaterial';
+import { ACTIVE_LAMP_EMISSIVE_INTENSITY, MaterialLibrary } from '../src/rendering/materials/MaterialLibrary';
 
 describe('GraphicsConfig – kvalitetsprofiler & tonmappningsgaranti', () => {
   it('aktiverar aldrig dubbel tone mapping samtidigt som PostProcessingPipeline är påslagen', () => {
@@ -116,3 +118,108 @@ describe('LightingRig – fysisk nordisk himmel, skuggparametrar & texel-snappin
     expect(b.target.distanceTo(a.target)).toBeLessThan(1e-9);
   });
 });
+
+describe('MaterialLibrary – PBR-parametrar, HDR-lyktor (toneMapped: false) & strikt dispose()', () => {
+  it('sätter klarlack, Fresnel-hyttglas utan transmission, samt toneMapped: false & emissiveIntensity > 1.0 på aktiva lyktor', () => {
+    const dummyBump = new THREE.DataTexture(new Uint8Array(16), 2, 2);
+    let bumpDisposed = false;
+    dummyBump.addEventListener('dispose', () => {
+      bumpDisposed = true;
+    });
+
+    const lib = new MaterialLibrary({ tyreBumpMap: dummyBump, ownTyreBumpMap: true });
+
+    // Klarlack (hytt & skåp)
+    expect(lib.cabPaint).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(lib.cabPaint.clearcoat).toBeCloseTo(0.9, 5);
+    expect(lib.cabPaint.clearcoatRoughness).toBeCloseTo(0.1, 5);
+    expect(lib.cabPaint.metalness).toBeCloseTo(0.15, 5);
+    expect(lib.cabPaint.roughness).toBeCloseTo(0.32, 5);
+    expect(lib.cabPaint.envMapIntensity).toBeCloseTo(1.15, 5);
+
+    // Chassiram, gummi, fälgaluminium
+    expect(lib.chassisSteel.color.getHex()).toBe(0x26292e);
+    expect(lib.chassisSteel.metalness).toBeCloseTo(0.65, 5);
+    expect(lib.tyreRubber.metalness).toBe(0);
+    expect(lib.tyreRubber.roughness).toBeCloseTo(0.88, 5);
+    expect(lib.brushedAluminum.metalness).toBeCloseTo(0.85, 5);
+
+    // Hyttglas: ingen transmission (>0 förbjudet p.g.a. extra pass & n8ao-artefakter!)
+    expect(lib.cabGlass.transmission).toBe(0);
+    expect(lib.cabGlass.transparent).toBe(true);
+    expect(lib.cabGlass.opacity).toBeCloseTo(0.52, 5);
+    expect(lib.cabGlass.envMapIntensity).toBeCloseTo(1.6, 5);
+
+    // Alla lyktor har toneMapped: false och 0.0 i släckt utgångsläge
+    for (const lamp of [lib.headlight, lib.positionLight, lib.brakeLight, lib.reverseLight]) {
+      expect(lamp.toneMapped).toBe(false);
+      expect(lamp.emissiveIntensity).toBe(0);
+    }
+
+    // Aktivera ljussignaler → emissiveIntensity = 2.5 (> 1.1 luminanceThreshold för selektiv HDR-bloom!)
+    lib.setLightSignals({ headlights: true, positionLights: true, brakeLights: true, reverseLights: true });
+    expect(ACTIVE_LAMP_EMISSIVE_INTENSITY).toBeCloseTo(2.5, 5);
+    for (const lamp of [lib.headlight, lib.positionLight, lib.brakeLight, lib.reverseLight]) {
+      expect(lamp.emissiveIntensity).toBeGreaterThan(1.0);
+      expect(lamp.emissiveIntensity).toBeCloseTo(2.5, 5);
+    }
+
+    // Släck broms- och backljus igen
+    lib.setLightSignals({ brakeLights: false, reverseLights: false });
+    expect(lib.brakeLight.emissiveIntensity).toBe(0);
+    expect(lib.reverseLight.emissiveIntensity).toBe(0);
+
+    // Extra släplykta ska också spåras och frigöras i dispose()
+    const trailerBrake = lib.createLampMaterial('brake');
+    expect(trailerBrake.toneMapped).toBe(false);
+    const totalTracked = lib.materialCount;
+    expect(totalTracked).toBeGreaterThanOrEqual(12);
+
+    lib.dispose();
+    expect(lib.disposed).toBe(true);
+    expect(lib.disposedMaterialCount).toBe(totalTracked);
+    expect(bumpDisposed).toBe(true);
+  });
+});
+
+describe('AsphaltMaterial – färgrymder, anisotropi, anti-tiling shader & dispose()', () => {
+  it('sätter SRGB på albedo, NoColorSpace på normal/roughness, anisotropi per profil och injicerar anti-tiling 0.68–0.92', () => {
+    const asphalt = new AsphaltMaterial({ quality: 'high', maxRendererAnisotropy: 16, textureSize: 128 });
+
+    expect(asphalt.albedoMap.colorSpace).toBe(THREE.SRGBColorSpace);
+    expect(asphalt.normalMap.colorSpace).toBe(THREE.NoColorSpace);
+    expect(asphalt.roughnessMap.colorSpace).toBe(THREE.NoColorSpace);
+
+    expect(asphalt.albedoMap.anisotropy).toBe(16);
+    expect(asphalt.normalMap.anisotropy).toBe(16);
+    expect(asphalt.roughnessMap.anisotropy).toBe(16);
+
+    // Kvalitetsväxling respekterar både profil och hårdvarutak
+    asphalt.setQuality('medium', 16);
+    expect(asphalt.albedoMap.anisotropy).toBe(8);
+    asphalt.setQuality('high', 4);
+    expect(asphalt.albedoMap.anisotropy).toBe(4);
+
+    // Verifiera att onBeforeCompile injicerar makrovariationen (0.68–0.92) utan shaderfel
+    const fakeShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: '#include <common>\nvoid main() {\n#include <worldpos_vertex>\n}',
+      fragmentShader: '#include <common>\nvoid main() {\n#include <map_fragment>\n#include <roughnessmap_fragment>\n}',
+    };
+    asphalt.material.onBeforeCompile(fakeShader as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+    expect(fakeShader.uniforms.uAsphaltMacro).toBeDefined();
+    expect(fakeShader.vertexShader).toContain('vAsphaltWorldXZ');
+    expect(fakeShader.fragmentShader).toContain('mix(0.68, 0.92');
+
+    let disposedCount = 0;
+    for (const r of [asphalt.albedoMap, asphalt.normalMap, asphalt.roughnessMap, asphalt.material]) {
+      r.addEventListener('dispose', () => {
+        disposedCount++;
+      });
+    }
+    asphalt.dispose();
+    expect(asphalt.disposed).toBe(true);
+    expect(disposedCount).toBe(4);
+  });
+});
+

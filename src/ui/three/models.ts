@@ -14,6 +14,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
 import type { TrailerSpec } from '../../physics/trailer';
+import type { MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
 import type { VehicleProfile } from '../../vehicles/types';
 import {
   cargoFloorTexture,
@@ -209,21 +210,25 @@ function tyreGeometry(cache: Cache, R: number, w: number) {
 }
 
 /** Hjul (däck + fälg + nav + muttrar) med axeln längs z, yttersidan åt +z. */
-function wheel(cache: Cache, R: number, w: number, outerRim: boolean): THREE.Group {
+function wheel(cache: Cache, R: number, w: number, outerRim: boolean, matLib?: MaterialLibrary): THREE.Group {
   const g = new THREE.Group();
   const tread = cache.texture('tyreTread', tyreTreadTexture);
-  const tyreMat = cache.m('tyreTreadMat', () => new THREE.MeshStandardMaterial({ color: 0x151719, roughness: 0.92, bumpMap: tread, bumpScale: 0.015 }));
+  const tyreMat =
+    matLib?.tyreRubber ??
+    cache.m('tyreTreadMat', () => new THREE.MeshStandardMaterial({ color: 0x1a1a1d, metalness: 0.0, roughness: 0.88, envMapIntensity: 0.4, bumpMap: tread, bumpScale: 0.015 }));
   g.add(mesh(tyreGeometry(cache, R, w), tyreMat));
   const rimR = R * 0.56;
-  const rim = mesh(cache.cyl(rimR, w * 0.92, 32).clone().rotateX(Math.PI / 2), cache.std(0xb8c0c8, { metalness: 0.75, roughness: 0.3 }));
+  const aluMat = matLib?.brushedAluminum ?? cache.std(0xc9cdd2, { metalness: 0.85, roughness: 0.28, envMapIntensity: 1.2 });
+  const rim = mesh(cache.cyl(rimR, w * 0.92, 32).clone().rotateX(Math.PI / 2), aluMat);
   g.add(rim);
   if (outerRim) {
     const face = new THREE.Group();
     face.position.z = w * 0.46 + 0.002;
-    face.add(mesh(cache.cyl(rimR * 0.42, 0.04, 24).clone().rotateX(Math.PI / 2), cache.std(0x6d757e, { metalness: 0.6, roughness: 0.4 })));
+    const hubMat = matLib?.chassisSteel ?? cache.std(0x26292e, { metalness: 0.65, roughness: 0.55 });
+    face.add(mesh(cache.cyl(rimR * 0.42, 0.04, 24).clone().rotateX(Math.PI / 2), hubMat));
     for (let k = 0; k < 10; k++) {
       const a = (k / 10) * Math.PI * 2;
-      const nut = mesh(cache.cyl(0.018, 0.05, 6).clone().rotateX(Math.PI / 2), cache.std(0xd9dde1, { metalness: 0.8, roughness: 0.25 }));
+      const nut = mesh(cache.cyl(0.018, 0.05, 6).clone().rotateX(Math.PI / 2), aluMat);
       nut.position.set(Math.cos(a) * rimR * 0.62, Math.sin(a) * rimR * 0.62, 0.02);
       face.add(nut);
     }
@@ -234,26 +239,43 @@ function wheel(cache: Cache, R: number, w: number, outerRim: boolean): THREE.Gro
   return g;
 }
 
-export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache): TruckModel {
+export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, matLib?: MaterialLibrary): TruckModel {
   const { W, L, front, floorY, rearEnd, frontOverhang: fo, extWidth: EW, boxTop, cabBack } = geo;
   const rig = new THREE.Group();
   const body = new THREE.Group();
   rig.add(body);
 
-  // --- Material ---
-  const paint = cache.m(
-    'cabPaint',
-    () => new THREE.MeshPhysicalMaterial({ color: 0xe9ecef, roughness: 0.28, metalness: 0.3, clearcoat: 0.65, clearcoatRoughness: 0.14 }),
-  );
-  const dark = cache.std(0x1d2228, { roughness: 0.6, metalness: 0.2 });
-  const black = cache.std(0x0f1113, { roughness: 0.85 });
-  const glass = cache.m(
-    'cabGlass',
-    () => new THREE.MeshPhysicalMaterial({ color: 0x1d3347, roughness: 0.05, metalness: 0.8, clearcoat: 1.0, clearcoatRoughness: 0.05 }),
-  );
-  const chrome = cache.std(0xc9d1d8, { roughness: 0.2, metalness: 0.9 });
-  const frameMat = cache.std(0x22272d, { roughness: 0.7, metalness: 0.3 });
-  const headLamp = cache.std(0xfff6dc, { emissive: 0xfff0c0, emissiveIntensity: 0.25, roughness: 0.35 });
+  // --- PBR-material (från MaterialLibrary om angiven, annars cache med samma PBR-parametrar) ---
+  const paint =
+    matLib?.cabPaint ??
+    cache.m(
+      'cabPaint',
+      () => new THREE.MeshPhysicalMaterial({ color: 0xeaeef2, metalness: 0.15, roughness: 0.32, clearcoat: 0.9, clearcoatRoughness: 0.1, envMapIntensity: 1.15 }),
+    );
+  const dark = matLib?.darkTrim ?? cache.std(0x1b1f24, { roughness: 0.62, metalness: 0.25 });
+  const black = matLib?.tyreRubber ?? cache.std(0x1a1a1d, { metalness: 0.0, roughness: 0.88, envMapIntensity: 0.4 });
+  const glass =
+    matLib?.cabGlass ??
+    cache.m(
+      'cabGlass',
+      () =>
+        new THREE.MeshPhysicalMaterial({
+          color: 0x101820,
+          roughness: 0.05,
+          metalness: 0.1,
+          transparent: true,
+          opacity: 0.52,
+          reflectivity: 0.95,
+          envMapIntensity: 1.6,
+          transmission: 0,
+        }),
+    );
+  const alu = matLib?.brushedAluminum ?? cache.std(0xc9cdd2, { metalness: 0.85, roughness: 0.28, envMapIntensity: 1.2 });
+  const chrome = cache.std(0xd4dce3, { roughness: 0.16, metalness: 0.92, envMapIntensity: 1.3 });
+  const frameMat = matLib?.chassisSteel ?? cache.std(0x26292e, { metalness: 0.65, roughness: 0.55, envMapIntensity: 0.9 });
+  const headLamp =
+    matLib?.headlight ??
+    cache.std(0xfff6dc, { emissive: 0xfff2cc, emissiveIntensity: 0.0, roughness: 0.28, toneMapped: false });
   const beamMat = new THREE.MeshBasicMaterial({
     color: 0xfff3d4,
     transparent: true,
@@ -264,8 +286,12 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   });
   beamMat.visible = false;
   const beamGeo = cache.get('headBeamGeo', () => new THREE.ConeGeometry(1.6, 14, 20, 1, true));
-  const markerLamp = cache.std(0xffa020, { emissive: 0xcc7000, emissiveIntensity: 0.25 });
-  const reverseLamp = cache.std(0xf7f8fa, { emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.4 });
+  const markerLamp =
+    matLib?.positionLight ??
+    cache.std(0xffa020, { emissive: 0xff8c12, emissiveIntensity: 0.25, roughness: 0.28, toneMapped: false });
+  const reverseLamp =
+    matLib?.reverseLight ??
+    cache.std(0xf5f7fa, { emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.28, toneMapped: false });
 
   // --- Hytt (generisk modern förarhytt) ---
   const cabX0 = -fo;
@@ -336,7 +362,7 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   for (const s of [-1, 1]) body.add(mesh(cache.box(rearEnd - cabX0 - 0.4, 0.27, 0.08), frameMat, (rearEnd + cabX0 + 0.4) / 2, 0.98, s * (railSpan / 2)));
   // Bränsletank (cylinder) höger sida, batteri/tryckluft vänster
   const tankLen = Math.min(1.8, Math.max(0.8, geo.wheels[1] ? geo.wheels[1].x - geo.wheels[1].R - 1.3 : 1.5));
-  body.add(mesh(cache.cyl(0.32, tankLen, 28).clone().rotateZ(Math.PI / 2), cache.std(0xd5dbe0, { metalness: 0.85, roughness: 0.25 }), 1.0 + tankLen / 2, 0.72, -(railSpan / 2 + 0.38)));
+  body.add(mesh(cache.cyl(0.32, tankLen, 28).clone().rotateZ(Math.PI / 2), alu, 1.0 + tankLen / 2, 0.72, -(railSpan / 2 + 0.38)));
   body.add(mesh(cache.box(0.8, 0.5, 0.45), dark, 1.5, 0.75, railSpan / 2 + 0.3));
   // Sidoskydd mellan axlarna
   const a2 = geo.wheels[1];
@@ -344,11 +370,13 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
     const x0 = geo.wheels[0]!.x + geo.wheels[0]!.R + 0.25;
     const x1 = a2.x - a2.R - 0.2;
     for (const s of [-1, 1])
-      for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), cache.std(0x8a939c, { metalness: 0.6 }), (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
+      for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), alu, (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
   }
-  const rearLamp = cache.std(0xd01818, { emissive: 0xb00000, emissiveIntensity: 0.35 });
+  const rearLamp =
+    matLib?.brakeLight ??
+    cache.std(0xb81414, { emissive: 0xff1e18, emissiveIntensity: 0.28, roughness: 0.28, toneMapped: false });
   // Bakre underkörningsskydd, baklyktor, vita backljus, skylt bak och eventuell dragkoppling
-  body.add(mesh(cache.box(0.12, 0.12, EW - 0.25), cache.std(0x30363d, { metalness: 0.5 }), rearEnd - 0.25, 0.5, 0));
+  body.add(mesh(cache.box(0.12, 0.12, EW - 0.25), frameMat, rearEnd - 0.25, 0.5, 0));
   const rearPlate = mesh(cache.plane(0.52, 0.13), plateMat, rearEnd - 0.185, 0.5, 0, false);
   rearPlate.rotation.y = Math.PI / 2;
   body.add(noPick(rearPlate));
@@ -369,10 +397,12 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
   const bl = xb1 - xb0;
   const tWall = Math.max(0.03, (EW - W) / 2);
   const wallH = boxTop - floorY;
-  const boxPaint = cache.m(
-    'boxPaint',
-    () => new THREE.MeshPhysicalMaterial({ color: 0xf3f4f1, roughness: 0.42, metalness: 0.08, clearcoat: 0.25, clearcoatRoughness: 0.3 }),
-  );
+  const boxPaint =
+    matLib?.boxPaint ??
+    cache.m(
+      'boxPaint',
+      () => new THREE.MeshPhysicalMaterial({ color: 0xf3f4f1, metalness: 0.15, roughness: 0.32, clearcoat: 0.9, clearcoatRoughness: 0.1, envMapIntensity: 1.15 }),
+    );
   const ghost = cache.std(0xcfe0f0, { transparent: true, opacity: 0.1, depthWrite: false, roughness: 0.3 });
   const panels: CutPanel[] = [];
   const panel = (g: THREE.BufferGeometry, x: number, y: number, z: number, normal: THREE.Vector3 | null) => {
@@ -445,14 +475,14 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache):
       sp.position.z = (s * w.track) / 2;
       if (w.twin) {
         const tw = (w.width - 0.03) / 2;
-        const outer = wheel(cache, w.R, tw, true);
+        const outer = wheel(cache, w.R, tw, true, matLib);
         outer.position.z = s * (tw / 2 + 0.015);
-        const inner = wheel(cache, w.R, tw, false);
+        const inner = wheel(cache, w.R, tw, false, matLib);
         inner.position.z = -s * (tw / 2 + 0.015);
         if (s < 0) outer.rotation.y = Math.PI;
         sp.add(outer, inner);
       } else {
-        const wh = wheel(cache, w.R, w.width, true);
+        const wh = wheel(cache, w.R, w.width, true, matLib);
         if (s < 0) wh.rotation.y = Math.PI;
         sp.add(wh);
       }
@@ -537,7 +567,7 @@ export interface TrailerModel {
  * 3D-modell av 2-axlig centralaxel-skåpkärra (typsläp för provkörningen, ej registrerad profil).
  * Riggens origo = kopplingsöglan (x = 0, y = 0, z = 0), +X bakåt, +Z vänster.
  */
-export function buildTrailer(spec: TrailerSpec, cache: Cache): TrailerModel {
+export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialLibrary): TrailerModel {
   const rig = new THREE.Group();
   const body = new THREE.Group();
   rig.add(body);
@@ -550,20 +580,27 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache): TrailerModel {
   const wallH = Math.max(2.0, spec.boxHeight_m - floorY);
   const boxTop = floorY + wallH;
 
-  const frameMat = cache.std(0x22272d, { roughness: 0.7, metalness: 0.35 });
-  const dark = cache.std(0x1b2026, { roughness: 0.65, metalness: 0.25 });
-  const black = cache.std(0x0f1113, { roughness: 0.85 });
-  const alu = cache.std(0xbcc4cd, { metalness: 0.72, roughness: 0.35 });
+  const frameMat = matLib?.chassisSteel ?? cache.std(0x26292e, { metalness: 0.65, roughness: 0.55, envMapIntensity: 0.9 });
+  const dark = matLib?.darkTrim ?? cache.std(0x1b2026, { roughness: 0.65, metalness: 0.25 });
+  const black = matLib?.tyreRubber ?? cache.std(0x1a1a1d, { metalness: 0.0, roughness: 0.88, envMapIntensity: 0.4 });
+  const alu = matLib?.brushedAluminum ?? cache.std(0xc9cdd2, { metalness: 0.85, roughness: 0.28, envMapIntensity: 1.2 });
   const chrome = cache.std(0xc9d1d8, { roughness: 0.2, metalness: 0.9 });
-  const boxPaint = cache.m(
-    'trailerBoxPaint',
-    () => new THREE.MeshPhysicalMaterial({ color: 0xf0f3f6, roughness: 0.36, metalness: 0.08, clearcoat: 0.45, clearcoatRoughness: 0.22 }),
-  );
-  const rearLamp = new THREE.MeshStandardMaterial({ color: 0xaa1a1a, emissive: 0xff2222, emissiveIntensity: 0.35, roughness: 0.35 });
-  const reverseLamp = new THREE.MeshStandardMaterial({ color: 0xd8dee4, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.3 });
+  const boxPaint =
+    matLib?.boxPaint ??
+    cache.m(
+      'trailerBoxPaint',
+      () => new THREE.MeshPhysicalMaterial({ color: 0xf3f4f1, metalness: 0.15, roughness: 0.32, clearcoat: 0.9, clearcoatRoughness: 0.1, envMapIntensity: 1.15 }),
+    );
+  const rearLamp = matLib
+    ? matLib.createLampMaterial('brake')
+    : new THREE.MeshStandardMaterial({ color: 0xb81414, emissive: 0xff1e18, emissiveIntensity: 0.28, roughness: 0.28, toneMapped: false });
+  rearLamp.emissiveIntensity = 0.28;
+  const reverseLamp = matLib
+    ? matLib.createLampMaterial('reverse')
+    : new THREE.MeshStandardMaterial({ color: 0xf5f7fa, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.28, toneMapped: false });
   const reflYellow = cache.std(0xf2c94c, { emissive: 0xc99c22, emissiveIntensity: 0.2, roughness: 0.3 });
   const reflRed = cache.std(0xd63638, { emissive: 0x9e1c1e, emissiveIntensity: 0.22, roughness: 0.3 });
-  const markerLamp = cache.std(0xff9b20, { emissive: 0xff8000, emissiveIntensity: 0.35, roughness: 0.3 });
+  const markerLamp = matLib?.positionLight ?? cache.std(0xff9b20, { emissive: 0xff8000, emissiveIntensity: 0.35, roughness: 0.3, toneMapped: false });
 
   // Kopplingsögla (origo x = 0) + V-formad dragstång till skåpets framkant
   const hitchY = 0.56;
@@ -644,14 +681,14 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache): TrailerModel {
       sp.position.z = (s * spec.trackWidth_m) / 2;
       if (spec.twinTyres) {
         const tw = (wTyre - 0.03) / 2;
-        const outer = wheel(cache, R, tw, true);
+        const outer = wheel(cache, R, tw, true, matLib);
         outer.position.z = s * (tw / 2 + 0.015);
-        const inner = wheel(cache, R, tw, false);
+        const inner = wheel(cache, R, tw, false, matLib);
         inner.position.z = -s * (tw / 2 + 0.015);
         if (s < 0) outer.rotation.y = Math.PI;
         sp.add(outer, inner);
       } else {
-        const wh = wheel(cache, R, wTyre, true);
+        const wh = wheel(cache, R, wTyre, true, matLib);
         if (s < 0) wh.rotation.y = Math.PI;
         sp.add(wh);
       }
@@ -956,9 +993,14 @@ export interface YardModel {
   bumps: YardBump[];
 }
 
-export function buildYard(geo: TruckGeometry, cache: Cache, asphalt: THREE.Texture): YardModel {
+export function buildYard(
+  geo: TruckGeometry,
+  cache: Cache,
+  asphalt: THREE.Texture,
+  groundMaterial?: THREE.MeshStandardMaterial,
+): YardModel {
   const g = new THREE.Group();
-  const groundMat = new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.97 });
+  const groundMat = groundMaterial ?? new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.92 });
   const ground = mesh(new THREE.PlaneGeometry(300, 300), groundMat, -30, 0, 0);
   ground.rotation.x = -Math.PI / 2;
   ground.castShadow = false;

@@ -21,6 +21,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { configureRendererForProfile, getGraphicsProfile } from '../../rendering/GraphicsConfig';
 import { LightingRig } from '../../rendering/LightingRig';
+import { AsphaltMaterial } from '../../rendering/materials/AsphaltMaterial';
+import { ACTIVE_LAMP_EMISSIVE_INTENSITY, MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
 import { analyze, type Analysis } from '../../analysis';
 import { initCargoDyn, stepCargoDyn } from '../../physics/cargoDynamics';
 import { PNEUMATIC_MODEL } from '../../physics/pneumatics';
@@ -63,7 +65,7 @@ import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
 import { createDriveAudio, sfx } from '../sound';
 import { buildDock, buildPallet, buildPalletJack, buildTrailer, buildTruck, buildYard, Cache, palletKey, setDoors, truckGeometry, updateCutaway, type DockModel, type TrailerModel, type TruckModel, type YardModel } from './models';
-import { asphaltBumpTexture, asphaltTexture, ledCanvas, snowTexture, wetRoughnessTexture } from './textures';
+import { ledCanvas, snowTexture, tyreTreadTexture, wetRoughnessTexture } from './textures';
 
 /**
  * Grafiknivå: låg (ingen skugga), medel (skuggor), hög (skarpa skuggor, ambient occlusion, glöd, kantutjämning),
@@ -313,6 +315,8 @@ interface Three {
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
   cache: Cache;
+  matLib: MaterialLibrary;
+  asphaltPbr: AsphaltMaterial;
   truck: TruckModel;
   dock: DockModel;
   yard: YardModel;
@@ -340,11 +344,9 @@ interface Three {
   follow: (x: number, z: number) => void;
   /** Nederbörd (regn/snö) som animeras i varje bildruta, null = uppehåll */
   weather: { obj: THREE.Object3D; update: (dt: number) => void } | null;
-  asphalt: THREE.Texture;
   snow: THREE.Texture | null;
   /** Planspegel för våt asfalt och is (bara Ultra) */
   reflector: Reflector | null;
-  asphaltBump: THREE.Texture | null;
   wetRough: THREE.Texture | null;
   render: () => void;
   kick: () => void;
@@ -595,7 +597,9 @@ export default function Scene3D(props: Scene3DProps) {
     controls.maxDistance = 55;
     controls.screenSpacePanning = false;
 
-    const truck = buildTruck(vehicle, geo, cache);
+    const matLib = new MaterialLibrary({ tyreBumpMap: cache.texture('tyreTread', tyreTreadTexture) });
+    matLib.setLightSignals({ headlights: false, positionLights: 0.1, brakeLights: 0.11, reverseLights: false });
+    const truck = buildTruck(vehicle, geo, cache, matLib);
     scene.add(truck.rig);
     setDoors(truck, 1);
     for (const x of [front + L * 0.3, front + L * 0.75]) {
@@ -610,10 +614,11 @@ export default function Scene3D(props: Scene3DProps) {
       l.position.set(x, floorY + 4.2, 1);
       scene.add(l);
     }
-    const asphalt = asphaltTexture();
-    // Ultra: full anisotrop filtrering (skarp asfalt även långt bort)
-    if (ultra) asphalt.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    const yard = buildYard(geo, cache, asphalt);
+    const asphaltPbr = new AsphaltMaterial({
+      quality,
+      maxRendererAnisotropy: renderer.capabilities.getMaxAnisotropy(),
+    });
+    const yard = buildYard(geo, cache, asphaltPbr.albedoMap, asphaltPbr.material);
     scene.add(yard.group);
     // Ultra: planspegel strax över marken för våt asfalt och is. Egen skuggare som blandar in speglingen med
     // genomskinlighet (Reflectors standardskuggare ritar helt ogenomskinligt). Spärras när scene.overrideMaterial är
@@ -706,9 +711,10 @@ export default function Scene3D(props: Scene3DProps) {
       renderer.toneMappingExposure = tod === 'day' ? gfxProfile.toneMappingExposure : c.exposure;
       for (const l of lampLights) l.intensity = c.lamps;
       for (const l of headLights) l.intensity = c.head;
-      const lampGlow = tod === 'night' ? { head: 2.5, marker: 2.2 } : tod === 'evening' ? { head: 1.8, marker: 1.4 } : { head: 0.0, marker: 0.25 };
-      truck.headLamp.emissiveIntensity = lampGlow.head;
-      truck.markerLamp.emissiveIntensity = lampGlow.marker;
+      matLib.setLightSignals({
+        headlights: tod === 'night' ? true : tod === 'evening' ? 0.72 : false,
+        positionLights: tod === 'night' ? 0.85 : tod === 'evening' ? 0.55 : 0.1,
+      });
       yard.windowMat.emissiveIntensity = tod === 'night' ? 1.4 : tod === 'evening' ? 0.65 : 0;
       updateHeadBeam(tod, propsRef.current.road ?? 'dry');
       follow(truck.rig.position.x + rearEnd - 2, truck.rig.position.z);
@@ -1030,7 +1036,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, mirrorCam, controls, cache, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, asphaltBump: null, wetRough: null, weather: null, setTimeOfDay, updateHeadBeam, follow, asphalt, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, mirrorCam, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, wetRough: null, weather: null, setTimeOfDay, updateHeadBeam, follow, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -1396,8 +1402,10 @@ export default function Scene3D(props: Scene3DProps) {
       mirrorQuad.geometry.dispose();
       (mirrorQuad.material as THREE.Material).dispose();
       reflector?.dispose();
-      three.current?.asphaltBump?.dispose();
       three.current?.wetRough?.dispose();
+      three.current?.snow?.dispose();
+      asphaltPbr.dispose();
+      matLib.dispose();
       composer?.dispose();
       cache.dispose();
       renderer.dispose();
@@ -1609,7 +1617,7 @@ export default function Scene3D(props: Scene3DProps) {
       if (resetTruckIfNearDock && st.x > -12 && Math.abs(st.z) < 8) {
         st = makeStart({ id: 'dock', label: '', short: '', frontX: -14, frontZ: 0, heading: 0, startV: 0, hint: '' });
       }
-      trailerModel = buildTrailer(spec, t.cache);
+      trailerModel = buildTrailer(spec, t.cache, t.matLib);
       t.scene.add(trailerModel.rig);
       trailerState = initTrailerState(st.x, st.z, st.heading, g.rearEnd - refOffset());
       trailerOut = null;
@@ -2270,8 +2278,8 @@ export default function Scene3D(props: Scene3DProps) {
             : -trailerOut.rollRad
           : 0;
         trailerModel.body.rotation.x = tRollVis;
-        trailerModel.rearLamp.emissiveIntensity = baseInp.brake > 0 ? 2.5 : 0.35;
-        trailerModel.reverseLamp.emissiveIntensity = reverse ? 2.2 : 0;
+        trailerModel.rearLamp.emissiveIntensity = baseInp.brake > 0 ? ACTIVE_LAMP_EMISSIVE_INTENSITY : 0.28;
+        trailerModel.reverseLamp.emissiveIntensity = reverse ? ACTIVE_LAMP_EMISSIVE_INTENSITY : 0;
         for (const ax of trailerModel.axles) {
           for (const sp of ax.spinners) {
             sp.rotation.z = trailerState.travelled / ax.R;
@@ -2348,8 +2356,10 @@ export default function Scene3D(props: Scene3DProps) {
         t.anim.tSagR = base.tSagR + (td.limR > 1e-6 ? ((td.kR * out.ax) / td.limR) * SAG_DYN : 0);
       }
 
-      t.truck.rearLamp.emissiveIntensity = baseInp.brake > 0 ? 2.5 : 0.35;
-      t.truck.reverseLamp.emissiveIntensity = reverse ? 2.2 : 0;
+      t.matLib.setLightSignals({
+        brakeLights: baseInp.brake > 0 ? true : 0.11,
+        reverseLights: reverse,
+      });
       if (sprayPos && sprayVel && sprayLife && sprayAlpha && sprayPoints) {
         const spraying = Math.abs(st.v) > 3 || out.wheelspin || out.skidding;
         if (spraying) {
@@ -2603,8 +2613,7 @@ export default function Scene3D(props: Scene3DProps) {
       t.anim.tRoll = base.tRoll;
       t.anim.tSagF = base.tSagF;
       t.anim.tSagR = base.tSagR;
-      t.truck.rearLamp.emissiveIntensity = 0.35;
-      t.truck.reverseLamp.emissiveIntensity = 0;
+      t.matLib.setLightSignals({ brakeLights: 0.11, reverseLights: false });
       t.controls.enabled = true;
       t.labels.visible = true;
       t.marker.visible = true;
@@ -3061,10 +3070,10 @@ export default function Scene3D(props: Scene3DProps) {
     if (road === 'snow') {
       t.snow ??= snowTexture();
       gm.map = t.snow;
-    } else gm.map = t.asphalt;
+    } else gm.map = t.asphaltPbr.albedoMap;
     const look: Record<RoadSurface, { color: number; rough: number; metal: number; fog: number }> = {
-      dry: { color: 0xffffff, rough: 0.97, metal: 0, fog: 0xc4d2de },
-      wet: { color: 0x9a9fa6, rough: 0.28, metal: 0.15, fog: 0xa9b4bf },
+      dry: { color: 0xffffff, rough: 1.0, metal: 0, fog: 0xc8d6e5 },
+      wet: { color: 0x9a9fa6, rough: 0.78, metal: 0.12, fog: 0xa9b4bf },
       snow: { color: 0xffffff, rough: 0.85, metal: 0, fog: 0xd4dce4 },
       ice: { color: 0xb9c9d8, rough: 0.1, metal: 0.25, fog: 0xc8d6e2 },
     };
@@ -3072,20 +3081,20 @@ export default function Scene3D(props: Scene3DProps) {
     gm.color.setHex(l.color);
     gm.roughness = l.rough;
     gm.metalness = l.metal;
-    if (road === 'dry' || road === 'wet') {
-      t.asphaltBump ??= asphaltBumpTexture();
-      gm.bumpMap = t.asphaltBump;
-      gm.bumpScale = road === 'wet' ? 0.008 : 0.018;
-    } else {
-      gm.bumpMap = null;
-    }
-    if (road === 'wet') {
-      // Vattenpölar: roughness-kartan multipliceras med grundvärdet
+    gm.bumpMap = null;
+    if (road === 'dry') {
+      gm.normalMap = t.asphaltPbr.normalMap;
+      gm.roughnessMap = t.asphaltPbr.roughnessMap;
+      t.asphaltPbr.macroStrengthUniform.value = 1.0;
+    } else if (road === 'wet') {
+      gm.normalMap = t.asphaltPbr.normalMap;
       t.wetRough ??= wetRoughnessTexture();
       gm.roughnessMap = t.wetRough;
-      gm.roughness = 0.85;
+      t.asphaltPbr.macroStrengthUniform.value = 0.0;
     } else {
+      gm.normalMap = null;
       gm.roughnessMap = null;
+      t.asphaltPbr.macroStrengthUniform.value = 0.0;
     }
     if (t.reflector) {
       const showRefl = road === 'wet' || road === 'ice';
