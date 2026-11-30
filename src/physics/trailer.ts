@@ -23,8 +23,55 @@ import {
 import { computeHydroplaningSpeed, computeTyreDeflection, hydroplaningGripFactor } from './tyres';
 import { G } from './units';
 
-export type TrailerPresetId = 'none' | 'box12' | 'box18' | 'full32';
+export type TrailerPresetId = 'none' | 'box12' | 'box18' | 'full32' | 'full38';
 export type TrailerKind = 'center_axle' | 'full_trailer';
+export type TrailerLoadPreset = 'balanced' | 'front' | 'rear' | 'high';
+
+export interface TrailerLoadPresetMeta {
+  id: TrailerLoadPreset;
+  label: string;
+  short: string;
+  /** Relativ tyngdpunktsförskjutning av nyttolasten längs skåpet (− framåt, + bakåt) */
+  shiftRatio: number;
+  /** Extra tyngdpunktshöjd [m] för topptungt gods */
+  cogHeightDelta_m: number;
+  note: string;
+}
+
+export const TRAILER_LOAD_PRESETS: Record<TrailerLoadPreset, TrailerLoadPresetMeta> = {
+  balanced: {
+    id: 'balanced',
+    label: 'Balanserad last',
+    short: 'Mitt',
+    shiftRatio: 0,
+    cogHeightDelta_m: 0,
+    note: 'Jämnt fördelad last i släpets skåp – balanserade axeltryck och förutsägbar följsamhet.',
+  },
+  front: {
+    id: 'front',
+    label: 'Framtungt släp',
+    short: 'Fram',
+    shiftRatio: -0.18,
+    cogHeightDelta_m: 0,
+    note: 'Tungt lastat fram i släpet – överlastar den korta dollyboggin och höjer led-1-pisksnärten (RWA) på fullsläp, eller ger för hög stödlast S på centralaxelkärra.',
+  },
+  rear: {
+    id: 'rear',
+    label: 'Baktungt släp',
+    short: 'Bak',
+    shiftRatio: 0.18,
+    cogHeightDelta_m: 0,
+    note: 'Tungt lastat bak i släpet – överlastar trippel-/bakboggin på fullsläp och ger negativ lyftande stödlast samt kraftigt ökad pisksnärt (RWA) på centralaxelkärra!',
+  },
+  high: {
+    id: 'high',
+    label: 'Topptungt släp (+0,48 m TP)',
+    short: 'Hög TP',
+    shiftRatio: 0,
+    cogHeightDelta_m: 0.48,
+    note: 'Högt staplat gods i släpet – sänker krängningsfrekvens och tippgräns kraftigt i kurvor och rondell.',
+  },
+};
 
 export interface TrailerSpec {
   id: Exclude<TrailerPresetId, 'none'>;
@@ -42,10 +89,12 @@ export interface TrailerSpec {
   hitchToCog_m: number;
   /** För 2-leds full_trailer: avstånd dragkrok → främre dollyboggi/vändkrans L_d [m] */
   dollyHitchToAxle_m?: number;
-  /** För 2-leds full_trailer: axelavstånd vändkrans → bakre boggi L_w [m] */
+  /** För 2-leds full_trailer: axelavstånd vändkrans → bakre boggi/trippelboggi L_w [m] */
   turntableToRearAxle_m?: number;
   /** För 2-leds full_trailer: andel av totalmassan som bärs av främre dollyboggin (0–1) */
   frontAxleShare?: number;
+  /** Antal axlar i släpets bakre axelgrupp (2 = boggi, 3 = trippelboggi för 5-axligt BK4-fullsläp) */
+  rearBogieAxles?: 2 | 3;
   /** Total skåplängd [m], skåpbredd [m], totalhöjd [m] och golvhöjd [m] (för 3D-modell och luftmotstånd) */
   boxLength_m: number;
   boxWidth_m: number;
@@ -80,7 +129,7 @@ export const TRAILER_MODEL = {
   crr: 0.0065,
   cd: 0.6,
   rho: 1.2,
-  source: 'Antagna typsläp: 2-axliga centralaxelkärror och 4-axligt svenskt 24 m vändskivesläp (UMTRI / SAE J2179 ledfordonsmodell, ej registrerade profiler)',
+  source: 'Antagna typsläp: 2-axliga centralaxelkärror, 4-axligt 24 m och 5-axligt 25,25 m BK4-vändskivesläp (UMTRI / SAE J2179 ledfordonsmodell, ej registrerade profiler)',
 } as const;
 
 export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSpec> = {
@@ -93,6 +142,7 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     couplingLoad_kg: 1_000,
     hitchToAxle_m: 5.4,
     hitchToCog_m: 4.95,
+    rearBogieAxles: 2,
     boxLength_m: 7.4,
     boxWidth_m: 2.55,
     boxHeight_m: 3.9,
@@ -119,6 +169,7 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     couplingLoad_kg: 1_000,
     hitchToAxle_m: 5.6,
     hitchToCog_m: 5.29,
+    rearBogieAxles: 2,
     boxLength_m: 7.8,
     boxWidth_m: 2.55,
     boxHeight_m: 4.05,
@@ -144,10 +195,11 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     mass_kg: 32_000,
     couplingLoad_kg: 0,
     hitchToAxle_m: 10.6,
-    hitchToCog_m: 7.05,
+    hitchToCog_m: 7.024,
     dollyHitchToAxle_m: 3.15,
     turntableToRearAxle_m: 7.45,
     frontAxleShare: 0.48,
+    rearBogieAxles: 2,
     boxLength_m: 12.2,
     boxWidth_m: 2.55,
     boxHeight_m: 4.15,
@@ -165,7 +217,59 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     extraAeroArea_m2: 3.4,
     note: 'Typsläp (antagna provdata, ej registrerad profil): 32 t svenskt 4-axligt vändskivesläp (2-axlig dolly + 2-axlig bakboggi, 24 m / ~55–60 t ekipage, 0 kg stödlast på kroken).',
   },
+  full38: {
+    id: 'full38',
+    kind: 'full_trailer',
+    label: '5-axligt BK4-fullsläp 38 t (25,25 m typsläp)',
+    short: 'BK4 38 t',
+    mass_kg: 38_000,
+    couplingLoad_kg: 0,
+    hitchToAxle_m: 11.5,
+    hitchToCog_m: 7.993,
+    dollyHitchToAxle_m: 3.15,
+    turntableToRearAxle_m: 8.35,
+    frontAxleShare: 0.42,
+    rearBogieAxles: 3,
+    boxLength_m: 13.6,
+    boxWidth_m: 2.55,
+    boxHeight_m: 4.15,
+    floorHeight_m: 1.22,
+    drawbarLength_m: 2.05,
+    bogieSpread_m: 1.32,
+    trackWidth_m: 2.04,
+    twinTyres: false,
+    cogHeight_m: 2.08,
+    rollAxisHeight_m: 0.72,
+    izz_kgm2: 560_000,
+    ixx_kgm2: 115_000,
+    rollStiffness_NmPerRad: 2_950_000,
+    rollDamping_NmsPerRad: 135_000,
+    extraAeroArea_m2: 3.8,
+    note: 'Typsläp (antagna provdata, ej registrerad profil): 38 t svenskt 5-axligt BK4-vändskivesläp (2-axlig dolly + 3-axlig trippelboggi bak, 13,6 m skåp → 25,25 m / ~64 t BK4-tågvikt, 0 kg stödlast på kroken).',
+  },
 };
+
+export interface TrailerAxleLoadBreakdown {
+  preset: TrailerLoadPreset;
+  /** Totalt axeltryck på främre dollyboggin [kg] (0 för centralaxelkärra) */
+  frontGroup_kg: number;
+  /** Antal axlar i främre dollyboggin (0 eller 2) */
+  frontAxles: number;
+  /** Referensgräns för främre boggi på BK1/BK4 [kg] (18 000 kg vid 1,3–1,8 m) */
+  frontGroupLimit_kg: number | null;
+  /** Totalt axeltryck på bakre boggi / trippelboggi [kg] */
+  rearGroup_kg: number;
+  /** Antal axlar i bakre axelgrupp (2 eller 3) */
+  rearAxles: number;
+  /** Referensgräns för bakre boggi/trippel på BK1/BK4 [kg] (18 000 kg för 2-axlig boggi, 24 000 kg för 3-axlig trippel 2,64 m) */
+  rearGroupLimit_kg: number;
+  /** Statisk stödlast S på dragkroken [kg] (0 för fullsläp; negativ = lyftande dragkrok vid baktung kärra!) */
+  couplingLoad_kg: number;
+  /** Om någon axelgrupp eller stödlast överskrider typgränsen */
+  overloaded: boolean;
+  /** Svensk sammanfattning av eventuell obalans/överlast på släpet */
+  warning: string | null;
+}
 
 export interface TrailerState {
   /** Släpets (skåpets) kurs i världskoordinater [rad] */
@@ -259,6 +363,123 @@ export interface TrailerAnalytics {
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 
+/**
+ * Tillämpar ett lastfördelningsläge ('balanced' | 'front' | 'rear' | 'high') på ett typsläp med exakt
+ * statisk balkjämvikt (tyngdpunktssatsen med antagen egenvikt 30 % för fullsläp, 34 % för centralaxelkärra).
+ */
+export function applyTrailerLoadPreset(base: TrailerSpec, preset: TrailerLoadPreset): TrailerSpec {
+  if (preset === 'balanced') return base;
+  const meta = TRAILER_LOAD_PRESETS[preset];
+  const isFull = base.kind === 'full_trailer';
+  const tareShare = isFull ? 0.3 : 0.34;
+  const cargoShare = 1 - tareShare;
+  const deltaCog_m = cargoShare * meta.shiftRatio * base.boxLength_m;
+
+  const cogHeight_m = base.cogHeight_m + meta.cogHeightDelta_m;
+  const hArm0 = Math.max(0.2, base.cogHeight_m - base.rollAxisHeight_m);
+  const hArm1 = Math.max(0.2, cogHeight_m - base.rollAxisHeight_m);
+  const ixx_kgm2 = base.ixx_kgm2 * (1 + 0.68 * ((hArm1 * hArm1) / (hArm0 * hArm0) - 1));
+
+  if (isFull) {
+    const ld = base.dollyHitchToAxle_m ?? 3.15;
+    const lw = base.turntableToRearAxle_m ?? 7.45;
+    const c0 = lw * (1 - (base.frontAxleShare ?? 0.48));
+    const cNew = clamp(c0 + deltaCog_m, lw * 0.2, lw * 0.82);
+    const frontAxleShare = clamp(1 - cNew / lw, 0.18, 0.8);
+    // Förskjuten last mot någon ände ökar girtrögheten enligt Steiners sats (m_cargo · Δx²)
+    const cargoMass = base.mass_kg * cargoShare;
+    const izz_kgm2 = base.izz_kgm2 + cargoMass * deltaCog_m * deltaCog_m;
+    return {
+      ...base,
+      frontAxleShare,
+      hitchToCog_m: ld + cNew,
+      cogHeight_m,
+      ixx_kgm2,
+      izz_kgm2,
+    };
+  }
+
+  // Centralaxelkärra: jämvikt kring dragkrok (x = 0) och centralaxelboggi (x = hitchToAxle_m)
+  const lt = base.hitchToAxle_m;
+  const cNew = clamp(base.hitchToCog_m + deltaCog_m, lt * 0.65, lt * 1.08);
+  const couplingLoad_kg = Math.round(base.mass_kg * (1 - cNew / lt));
+  const cargoMass = base.mass_kg * cargoShare;
+  const izz_kgm2 = base.izz_kgm2 + cargoMass * deltaCog_m * deltaCog_m;
+  return {
+    ...base,
+    hitchToCog_m: cNew,
+    couplingLoad_kg,
+    cogHeight_m,
+    ixx_kgm2,
+    izz_kgm2,
+  };
+}
+
+/**
+ * Statisk axel- och boggilastfördelning på släpet enligt exakt balkjämvikt, inkl. kontroll mot svenska
+ * BK1/BK4-typgränser (18 t 2-axlig boggi vid ≥ 1,3 m axelavstånd, 24 t 3-axlig trippelboggi vid ≥ 2,6 m).
+ */
+export function computeTrailerAxleLoads(
+  base: TrailerSpec,
+  preset: TrailerLoadPreset = 'balanced',
+): TrailerAxleLoadBreakdown {
+  const eff = applyTrailerLoadPreset(base, preset);
+  const isFull = eff.kind === 'full_trailer';
+  const rearAxles = eff.rearBogieAxles ?? 2;
+  const rearGroupLimit_kg = rearAxles >= 3 ? 24_000 : 18_000;
+
+  if (isFull) {
+    const fShare = eff.frontAxleShare ?? 0.48;
+    const frontGroup_kg = eff.mass_kg * fShare;
+    const rearGroup_kg = eff.mass_kg * (1 - fShare);
+    const frontGroupLimit_kg = 18_000;
+    const frontOver = frontGroup_kg > frontGroupLimit_kg + 1;
+    const rearOver = rearGroup_kg > rearGroupLimit_kg + 1;
+    const warning = frontOver
+      ? `Dollyboggi överlastad (${Math.round(frontGroup_kg).toLocaleString('sv-SE')} > 18 000 kg)`
+      : rearOver
+        ? `${rearAxles >= 3 ? 'Trippelboggi' : 'Bakboggi'} överlastad (${Math.round(rearGroup_kg).toLocaleString('sv-SE')} > ${rearGroupLimit_kg.toLocaleString('sv-SE')} kg)`
+        : null;
+    return {
+      preset,
+      frontGroup_kg,
+      frontAxles: 2,
+      frontGroupLimit_kg,
+      rearGroup_kg,
+      rearAxles,
+      rearGroupLimit_kg,
+      couplingLoad_kg: 0,
+      overloaded: frontOver || rearOver,
+      warning,
+    };
+  }
+
+  const couplingLoad_kg = eff.couplingLoad_kg;
+  const rearGroup_kg = eff.mass_kg - couplingLoad_kg;
+  const rearOver = rearGroup_kg > rearGroupLimit_kg + 1;
+  const badCoupling = couplingLoad_kg < 0 || couplingLoad_kg > 1500;
+  const warning =
+    couplingLoad_kg < 0
+      ? `Negativ stödlast (${Math.round(couplingLoad_kg)} kg) – släpkärran lyfter dragkroken och pendlar!`
+      : couplingLoad_kg > 1500
+        ? `Hög stödlast på kroken (${Math.round(couplingLoad_kg).toLocaleString('sv-SE')} kg > 1 500 kg)`
+        : rearOver
+          ? `Kärrboggi överlastad (${Math.round(rearGroup_kg).toLocaleString('sv-SE')} > 18 000 kg)`
+          : null;
+  return {
+    preset,
+    frontGroup_kg: 0,
+    frontAxles: 0,
+    frontGroupLimit_kg: null,
+    rearGroup_kg,
+    rearAxles,
+    rearGroupLimit_kg,
+    couplingLoad_kg,
+    overloaded: rearOver || badCoupling,
+    warning,
+  };
+}
+
 export function wrapAngle(a: number): number {
   let x = a;
   while (x > Math.PI) x -= 2 * Math.PI;
@@ -278,10 +499,10 @@ export function trailerOffTracking(radius_m: number, truckRearOverhang_m: number
 }
 
 /**
- * Exakt 2-leds geometrisk inskärning (off-tracking) för ett 4-axligt vändskivesläp (fullsläp med dolly)
+ * Exakt 2-leds geometrisk inskärning (off-tracking) för ett 4- eller 5-axligt vändskivesläp (fullsläp med dolly)
  * i en stadig kurva med radie R [m]:
  *   R_H = √(R² + d_oh²),  R_D = √(R_H² − L_d²),  R_T = √(R_D² − L_w²),  ΔR = R − R_T
- * där L_d är avståndet dragkrok → dolly/vändkrans och L_w är avståndet vändkrans → bakboggi.
+ * där L_d är avståndet dragkrok → dolly/vändkrans och L_w är avståndet vändkrans → bakboggi/trippelboggi.
  */
 export function fullTrailerOffTracking(
   radius_m: number,
@@ -315,6 +536,7 @@ export function analyzeTrailerCombination(
   const isFull = spec.kind === 'full_trailer';
   const ld = spec.dollyHitchToAxle_m ?? 3.15;
   const lw = spec.turntableToRearAxle_m ?? 7.45;
+  const rearAxles = spec.rearBogieAxles ?? 2;
   const offTrackingR16_m = isFull
     ? fullTrailerOffTracking(16, dOh, ld, lw).offTracking_m
     : trailerOffTracking(16, dOh, spec.hitchToAxle_m);
@@ -345,20 +567,20 @@ export function analyzeTrailerCombination(
       const dampD = (caD * ld * ld) / (iD * vSafe);
       const gainDolly = wn2D / Math.max(1e-3, Math.hypot(wn2D - w * w, dampD * w));
 
-      // Led 2 (skåpvagn kring vändkransen): Steiners sats I_TT = I_zz + m·c² och överföringsfunktion H_ay(jω)
-      const cRear = lw * 0.52;
-      const caR = axleCorneringStiffness(mRear / 2, spec.twinTyres) * 2;
+      // Led 2 (skåpvagn kring vändkransen): Steiners sats I_TT = I_zz + m·c² med faktisk TP-position cRear
+      const cRear = clamp(spec.hitchToCog_m - ld, lw * 0.18, lw * 0.85);
+      const caR = axleCorneringStiffness(mRear / rearAxles, spec.twinTyres) * rearAxles;
       const iTT = spec.izz_kgm2 + spec.mass_kg * cRear * cRear;
       const wn2R = (caR * lw) / iTT;
       const dampR = (caR * lw * lw) / (iTT * vSafe);
       const gainRear =
         Math.hypot(wn2R, dampR * w * (1 - cRear / lw)) /
         Math.max(1e-3, Math.hypot(wn2R - w * w, dampR * w));
-      // Kaskadförstärkning genom två leder (dragkrok → dolly → vändkrans → bakboggi)
+      // Kaskadförstärkning genom två leder (dragkrok → dolly → vändkrans → bakboggi/trippelboggi)
       return clamp(hitchAmp * gainDolly * gainRear, 1.0, 3.2);
     }
 
-    const ca = axleCorneringStiffness(axleLoad / 2, spec.twinTyres) * 2; // 2 axlar
+    const ca = axleCorneringStiffness(axleLoad / rearAxles, spec.twinTyres) * rearAxles;
     const iH = spec.izz_kgm2 + spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m;
     const wn2 = (ca * spec.hitchToAxle_m) / iH;
     const damp = (ca * spec.hitchToAxle_m * spec.hitchToAxle_m) / (iH * vSafe);
@@ -468,7 +690,8 @@ export function stepTrailer(
   const sinG = Math.sin(gradeRad);
   const axleLoad_kg = Math.max(500, (spec.mass_kg - spec.couplingLoad_kg) * cosG);
   const isFull = spec.kind === 'full_trailer';
-  const totalAxles = isFull ? 4 : 2;
+  const rearAxles = spec.rearBogieAxles ?? 2;
+  const totalAxles = isFull ? 2 + rearAxles : rearAxles;
 
   // Dragkrokens hastighet och acceleration i dragbilens lokala ram
   const vHf = trk.v;
@@ -529,10 +752,10 @@ export function stepTrailer(
     0.5 * TRAILER_MODEL.rho * TRAILER_MODEL.cd * spec.extraAeroArea_m2 * vDLong * vDLong;
   const gradeF = spec.mass_kg * G * sinG;
 
-  // Uppdatera släpets egen bromstemperatur (4-axligt fullsläp har dubbla bromskapaciteten mot 2-axlig kärra)
+  // Uppdatera släpets egen bromstemperatur (4-/5-axligt fullsläp har motsvarande större bromskapacitet än 2-axlig kärra)
   const spdT = Math.abs(vDLong);
   const heatW = brakeF * spdT;
-  const thermScale = isFull ? 1.85 : 1.0;
+  const thermScale = totalAxles >= 5 ? 2.25 : isFull ? 1.85 : 1.0;
   const coolW = (32 + 10.5 * spdT) * thermScale * (prevTemp - DRIVE_TEST.ambientTemp_C);
   const brakeTemp_C = clamp(
     prevTemp + ((heatW - coolW) / (TRAILER_PNEUMATIC_MODEL.trailerBrakeThermalCap_JPerK * thermScale)) * dt,
@@ -578,7 +801,7 @@ export function stepTrailer(
 
   if (isFull) {
     // =========================================================================
-    // 2-LEDS FULLSLÄP (STYRBAR 2-AXLIG DOLLY + VÄNDKRANS + 2-AXLIG SKÅPVAGN)
+    // 2-LEDS FULLSLÄP (STYRBAR 2-AXLIG DOLLY + VÄNDKRANS + 2-/3-AXLIG SKÅPVAGN)
     // =========================================================================
     const ld = spec.dollyHitchToAxle_m ?? 3.15;
     const lw = spec.turntableToRearAxle_m ?? 7.45;
@@ -587,7 +810,7 @@ export function stepTrailer(
     const rearLoad_kg = axleLoad_kg * (1 - frontShare);
     const mDollyEff = spec.mass_kg * frontShare;
     const mRearEff = spec.mass_kg - mDollyEff;
-    const cRear = lw * 0.52;
+    const cRear = clamp(spec.hitchToCog_m - ld, lw * 0.18, lw * 0.85);
 
     const wl0 = calcLoads(roll, rollRate, prev.yawRate * vDLong);
     const sumL = wl0.left_kg + wl0.right_kg;
@@ -640,7 +863,7 @@ export function stepTrailer(
     const aTtLongD = aDLong + ld * rD * rD;
     const aTtLatD = aDLatHitch - ld * rDDot;
 
-    // --- LED 2: Släpskåp med bakre 2-axlig boggi kring vändkransen ---
+    // --- LED 2: Släpskåp med bakre 2- eller 3-axlig boggi/trippelboggi kring vändkransen ---
     psi2 = wrapAngle(prev.heading - dollyHeading);
     const cosP2 = Math.cos(psi2);
     const sinP2 = Math.sin(psi2);
@@ -654,9 +877,10 @@ export function stepTrailer(
       const capR = muEff * gripFac * rearLoad_kg * G;
       const brakeFR = brakeF * (1 - frontShare);
       const fyMaxR = Math.sqrt(Math.max(0, capR * capR - Math.min(capR * 0.92, brakeFR) ** 2));
-      const caR = axleCorneringStiffness(rearLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
+      const caR = axleCorneringStiffness(rearLoad_kg / rearAxles, spec.twinTyres) * rearAxles * gripFac;
       const iTT = 0.55 * spec.izz_kgm2 + mRearEff * cRear * cRear;
-      const scrubArmR = rearLoad_kg * (spec.bogieSpread_m / 2);
+      // Exakt Coulomb-skrubbarm: 2-axlig boggi = N·(s/2), symmetrisk 3-axlig trippelboggi = (2/3)·N·s
+      const scrubArmR = rearAxles >= 3 ? (2 / 3) * rearLoad_kg * spec.bogieSpread_m : rearLoad_kg * (spec.bogieSpread_m / 2);
       const windLat = trk.windLatForce_N ?? 0;
       const windCpTt = Math.max(1.5, spec.boxLength_m * 0.5 - (ld - spec.drawbarLength_m));
       const mWindTt = -windCpTt * windLat;

@@ -13,8 +13,8 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
-import { SPLIT_MU_ZONE, SWEPT_TURN_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
-import type { TrailerSpec } from '../../physics/trailer';
+import { HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
+import type { TrailerLoadPreset, TrailerSpec } from '../../physics/trailer';
 import { parseTyreSize } from '../../physics/tyres';
 import type { MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -58,6 +58,9 @@ export class Cache {
   }
   cyl(r: number, h: number, seg = 24) {
     return this.get(`c${r.toFixed(3)}|${h.toFixed(3)}|${seg}`, () => new THREE.CylinderGeometry(r, r, h, seg));
+  }
+  cone(r: number, h: number, seg = 12) {
+    return this.get(`co${r.toFixed(3)}|${h.toFixed(3)}|${seg}`, () => new THREE.ConeGeometry(r, h, seg));
   }
   sphere(r: number) {
     return this.get(`s${r}`, () => new THREE.SphereGeometry(r, 20, 14));
@@ -179,6 +182,19 @@ export interface TruckWheelRig {
   spinner: THREE.Group;
 }
 
+export interface TailLiftRig {
+  /** Skjutsläde under bakstammen (skjuts ut i +X vid användning av underhängd bakgavellyft) */
+  slider: THREE.Group;
+  /** Parallellogram-lyftarm (svänger nedåt mot marknivå kring Z) */
+  armPivot: THREE.Group;
+  /** Aluminiumplattform (fälls ut vågrätt och kompenserar armvinkeln) */
+  platformPivot: THREE.Group;
+  /** Viloposition för slädens X [m] och utskjuten längd [m] */
+  stowedX: number;
+  armLen: number;
+  floorY: number;
+}
+
 export interface TruckModel {
   rig: THREE.Group;
   /** Fjädrande del (hytt, ram, skåp) */
@@ -202,6 +218,8 @@ export interface TruckModel {
   wipers: THREE.Object3D[];
   /** Live-uppdaterad digital 3D-instrumentpanel i hyttvyn */
   dashboard: DashboardDisplay | null;
+  /** Underhängd skjut-/parallellogram-bakgavellyft (stowed / level / ground) */
+  tailLift: TailLiftRig;
 }
 
 function tyreGeometry(cache: Cache, R: number, w: number) {
@@ -735,7 +753,103 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, 
   noPick(cabInterior);
   body.add(cabInterior);
 
-  return { rig, body, axles, propShaft, doors, panels, rearLamp, headLamp, headBeam: beamMat, markerLamp, reverseLamp, cabInterior, steeringWheel, wipers, dashboard };
+  // --- Underhängd skjut-/parallellogram-bakgavellyft (Zepro-stil) under bakre överhänget ---
+  // Skjuts in under chassit vid transport och kajlastning (krockar aldrig med 270°-bakdörrar),
+  // dras ut och viker upp sig i flakhöjd ('level') samt sänks horisontellt till marken ('ground')!
+  const liftAlu = matLib?.brushedAluminum ?? cache.std(0xc9cdd2, { metalness: 0.85, roughness: 0.28 });
+  const liftPlateMat = cache.m('tailLiftChecker', () => new THREE.MeshStandardMaterial({ map: checkerPlateTexture(), metalness: 0.65, roughness: 0.38 }));
+  const liftWarnMat = cache.m('tailLiftWarn', () => new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.5 }));
+  const liftArmLen = 0.96;
+  const liftMountY = Math.max(0.55, floorY - 0.36);
+  const liftStowedX = xb1 - 1.32;
+  const liftSlider = new THREE.Group();
+  liftSlider.position.set(liftStowedX, liftMountY, 0);
+  // Lyftslädens tvärbalk + dubbla hydraulcylindrar
+  liftSlider.add(mesh(cache.box(0.14, 0.14, 1.56), frameMat, 0, 0, 0));
+  for (const s of [-1, 1]) {
+    liftSlider.add(mesh(cache.box(0.75, 0.08, 0.06), dark, -0.35, 0.06, s * 0.56, false));
+  }
+  const liftArmPivot = new THREE.Group();
+  liftSlider.add(liftArmPivot);
+  for (const s of [-1, 1]) {
+    // Parallellogram-lyftarmar + hydraulcylinder
+    liftArmPivot.add(mesh(cache.box(liftArmLen, 0.075, 0.055), frameMat, liftArmLen / 2, 0, s * 0.56));
+    liftArmPivot.add(mesh(cache.cyl(0.032, liftArmLen * 0.82, 10).clone().rotateZ(Math.PI / 2), dark, liftArmLen * 0.45, -0.09, s * 0.48, false));
+  }
+  const liftPlatformPivot = new THREE.Group();
+  liftPlatformPivot.position.set(liftArmLen, 0, 0);
+  liftArmPivot.add(liftPlatformPivot);
+  const platW = Math.min(2.38, EW - 0.14);
+  // Inre halva (0,75 m) + vikbar yttre halva (0,75 m) med halkmönstrad durk och gulsvarta varningsflaggor
+  liftPlatformPivot.add(mesh(cache.box(0.76, 0.055, platW), liftPlateMat, 0.38, 0, 0));
+  const liftLeaf = new THREE.Group();
+  liftLeaf.position.set(0.76, 0, 0);
+  liftLeaf.add(mesh(cache.box(0.74, 0.048, platW), liftPlateMat, 0.37, 0, 0));
+  // Avfasad aluminiumramp ytterst + gulsvarta varningsflaggor på båda hörnen
+  liftLeaf.add(mesh(cache.box(0.14, 0.025, platW), liftAlu, 0.78, -0.012, 0, false));
+  for (const s of [-1, 1]) {
+    liftLeaf.add(mesh(cache.box(0.28, 0.065, 0.03), liftWarnMat, 0.56, 0.01, s * (platW / 2 + 0.015), false));
+  }
+  liftPlatformPivot.add(liftLeaf);
+  liftPlatformPivot.userData.leaf = liftLeaf;
+  noPick(liftSlider);
+  body.add(liftSlider);
+  const tailLift: TailLiftRig = {
+    slider: liftSlider,
+    armPivot: liftArmPivot,
+    platformPivot: liftPlatformPivot,
+    stowedX: liftStowedX,
+    armLen: liftArmLen,
+    floorY,
+  };
+  const model: TruckModel = {
+    rig,
+    body,
+    axles,
+    propShaft,
+    doors,
+    panels,
+    rearLamp,
+    headLamp,
+    headBeam: beamMat,
+    markerLamp,
+    reverseLamp,
+    cabInterior,
+    steeringWheel,
+    wipers,
+    dashboard,
+    tailLift,
+  };
+  setTailLift(model, 0, 0);
+  return model;
+}
+
+/**
+ * Styr underhängd bakgavellyft (Zepro-stil):
+ *  - `deploy` 0→1: skjuter ut släden bakom bakstammen, lyfter armen till flakhöjd och viker ut yttre halvan.
+ *  - `drop` 0→1: sänker parallellogramarmen mjukt från flakhöjd ned till marknivå (plattformen hålls vågrät!).
+ */
+export function setTailLift(t: TruckModel, deploy: number, drop: number) {
+  const tl = t.tailLift;
+  const dep = Math.max(0, Math.min(1, deploy));
+  const drp = Math.max(0, Math.min(1, drop));
+  const mountY = Math.max(0.55, tl.floorY - 0.36);
+  const sinUp = Math.max(-0.9, Math.min(0.9, (tl.floorY - 0.03 - mountY) / tl.armLen));
+  const armUp = Math.asin(sinUp);
+  const sinDown = Math.max(-0.95, Math.min(0.95, (mountY - 0.07) / tl.armLen));
+  const armDown = -Math.asin(sinDown);
+
+  // Skjut ut från infällt läge under chassit (+0,58 m bakåt)
+  tl.slider.position.x = tl.stowedX + dep * 0.58;
+  // Armvinkel: 0 när infälld, armUp i flakhöjd, armDown vid marknivå
+  const deployedAngle = armUp + (armDown - armUp) * drp;
+  const armAngle = deployedAngle * dep;
+  tl.armPivot.rotation.z = armAngle;
+  // Parallellogramlänk håller alltid plattformen vågrät
+  tl.platformPivot.rotation.z = -armAngle;
+  // Yttre ramp-halvan ligger dubbelvikt (π rad) vid infälld och viks ut rakt (0 rad) vid utfälld
+  const leaf = tl.platformPivot.userData.leaf as THREE.Group | undefined;
+  if (leaf) leaf.rotation.z = (1 - dep) * (Math.PI - 0.08);
 }
 
 /** Dörrarna: 0 = stängda, 1 = helt öppna (270°, mot skåpets sidor). */
@@ -746,13 +860,24 @@ export function setDoors(t: TruckModel, f: number) {
 
 export interface TrailerModel {
   rig: THREE.Group;
-  /** För 2-leds full_trailer: skåpvagnens grupp monterad i vändkransen (vrids med −ψ_2); null för centralaxel */
+  /** För 2-leds full_trailer: skåpvagnens grupp monterad i vändkransen (vrids med +ψ_2); null för centralaxel */
   boxRig: THREE.Group | null;
   isFullTrailer: boolean;
   /** Avstånd dragkrok → vändkrans L_d [m] (0 för centralaxel) */
   dollyOffsetX: number;
   body: THREE.Group;
   axles: { x: number; R: number; group: THREE.Group; spinners: THREE.Object3D[]; wheels: TruckWheelRig[]; isDolly: boolean }[];
+  /** Antal axlar i släpets bakre axelgrupp (2 = boggi, 3 = trippelboggi för 5-axligt BK4-fullsläp) */
+  rearAxles: number;
+  /** Synliga 3D-pallar inne i släpets skåp (förskjuts/höjs med lastfördelningsvalet) */
+  cargoGroup: THREE.Group;
+  cargoBaseX: number;
+  cargoFloorY: number;
+  boxLength: number;
+  /** Skåpväggens mesh + solitt/genomskinligt material för X-ray (tangent X) */
+  boxMesh: THREE.Mesh;
+  boxSolidMat: THREE.Material;
+  boxGhostMat: THREE.Material;
   /** Röda (matning) & gula (styrning) DUOMATIC-luftslangar mellan dragbil och släp (animeras med ledvinkel ψ_1) */
   hoses: { red: THREE.Mesh; yellow: THREE.Mesh; anchorX: number; hitchY: number };
   rearLamp: THREE.MeshStandardMaterial;
@@ -764,11 +889,13 @@ export interface TrailerModel {
 /**
  * 3D-modell av släp (typsläp för provkörningen, ej registrerad profil):
  *  - `center_axle` (12 t / 18 t): 1-leds centralaxel-skåpkärra.
- *  - `full_trailer` (32 t, 24 m): 2-leds 4-axligt svenskt vändskivesläp (styrbar 2-axlig dolly + vändkrans + 12,2 m skåpvagn).
+ *  - `full_trailer` (32 t 4-axligt 24 m / 38 t 5-axligt 25,25 m BK4): 2-leds vändskivesläp
+ *    (styrbar 2-axlig dolly + vändkrans + 12,2–13,6 m skåpvagn med 2- eller 3-axlig bakboggi).
  * Riggens origo = kopplingsöglan (x = 0, y = 0, z = 0), +X bakåt, +Z vänster.
  */
 export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialLibrary): TrailerModel {
   const isFull = spec.kind === 'full_trailer';
+  const rearAxles = spec.rearBogieAxles ?? 2;
   const ld = isFull ? (spec.dollyHitchToAxle_m ?? 3.15) : 0;
   const lw = isFull ? (spec.turntableToRearAxle_m ?? 7.45) : 0;
 
@@ -804,6 +931,10 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
       'trailerBoxPaint',
       () => new THREE.MeshPhysicalMaterial({ color: 0xf3f4f1, metalness: 0.15, roughness: 0.32, clearcoat: 0.9, clearcoatRoughness: 0.1, envMapIntensity: 1.15 }),
     );
+  const boxGhostMat = cache.m(
+    'trailerBoxGhost',
+    () => new THREE.MeshStandardMaterial({ color: 0xe6edf3, transparent: true, opacity: 0.16, depthWrite: false, roughness: 0.4, side: THREE.DoubleSide }),
+  );
   const rearLamp = matLib
     ? matLib.createLampMaterial('brake')
     : new THREE.MeshStandardMaterial({ color: 0xb81414, emissive: 0xff1e18, emissiveIntensity: 0.28, roughness: 0.28, toneMapped: false });
@@ -831,7 +962,7 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
     rig.add(beam);
   }
   if (isFull) {
-    // Dollyram + vändkrans/vändskiva under främre delen av 12,2 m-skåpet
+    // Dollyram + vändkrans/vändskiva under främre delen av släpskåpet
     for (const s of [-1, 1]) {
       rig.add(mesh(cache.box(spec.bogieSpread_m + 1.1, 0.18, 0.09), frameMat, ld, floorY - 0.34, s * 0.44));
     }
@@ -850,10 +981,11 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
   rig.add(redHose, yellowHose);
 
   // Chassiram + sidokjolar + bakre underkörningsskydd på skåpvagnen
+  const rearSpreadHalf = rearAxles >= 3 ? spec.bogieSpread_m : spec.bogieSpread_m / 2;
   for (const s of [-1, 1]) {
     body.add(mesh(cache.box(L - 0.1, 0.22, 0.09), frameMat, x0 + L / 2, floorY - 0.18, s * 0.44));
     const guardStart = isFull ? spec.bogieSpread_m / 2 + 0.72 : x0 + 0.1;
-    const guardEnd = isFull ? lw - spec.bogieSpread_m / 2 - 0.72 : spec.hitchToAxle_m - spec.bogieSpread_m / 2 - 0.7;
+    const guardEnd = isFull ? lw - rearSpreadHalf - 0.72 : spec.hitchToAxle_m - rearSpreadHalf - 0.7;
     const guardLen = Math.max(0, guardEnd - guardStart);
     if (guardLen > 0.5) {
       for (const y of [0.46, 0.68]) {
@@ -863,8 +995,27 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
   }
   body.add(mesh(cache.box(0.09, 0.12, EW - 0.24), dark, x1 - 0.12, 0.44, 0));
 
-  // Skåp (huvudvolym + aluminiumlister + bakdörrsram + låsstänger)
-  body.add(mesh(cache.box(L, wallH, EW), boxPaint, x0 + L / 2, floorY + wallH / 2, 0));
+  // Skåp (huvudvolym – kan växlas till X-ray med tangent X så släppallarna syns inuti!)
+  const boxMesh = mesh(cache.box(L, wallH, EW), boxPaint, x0 + L / 2, floorY + wallH / 2, 0);
+  body.add(boxMesh);
+  // Släpets inre golvskiva + synliga 3D-pallar inuti skåpet (flyttas när lastfördelningen ändras!)
+  body.add(mesh(cache.box(L - 0.14, 0.06, EW - 0.14), cache.std(0x4b433b, { roughness: 0.9 }), x0 + L / 2, floorY + 0.03, 0, false));
+  const cargoGroup = new THREE.Group();
+  const cargoBaseX = x0 + L / 2;
+  cargoGroup.position.set(cargoBaseX, floorY + 0.06, 0);
+  const trWood = cache.m('trPalletWood', () => new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.85 }));
+  const trCargoMat = cache.m('trCargoBox', () => new THREE.MeshStandardMaterial({ map: cartonTexture(1.12, 1.05, '#2f6fa3'), roughness: 0.62 }));
+  const rowCount = isFull ? (rearAxles >= 3 ? 6 : 5) : 3;
+  const rowStep = 1.28;
+  for (let r = 0; r < rowCount; r++) {
+    const px = (r - (rowCount - 1) / 2) * rowStep;
+    for (const pz of [-0.78, 0, 0.78]) {
+      cargoGroup.add(mesh(cache.box(1.16, 0.14, 0.74), trWood, px, 0.07, pz, false));
+      cargoGroup.add(mesh(cache.box(1.12, 1.05, 0.72), trCargoMat, px, 0.14 + 0.525, pz, false));
+    }
+  }
+  body.add(cargoGroup);
+
   for (const s of [-1, 1]) {
     body.add(mesh(cache.box(L + 0.02, 0.08, 0.03), alu, x0 + L / 2, boxTop - 0.04, s * (EW / 2 + 0.004), false));
     body.add(mesh(cache.box(L + 0.02, 0.1, 0.03), alu, x0 + L / 2, floorY + 0.05, s * (EW / 2 + 0.004), false));
@@ -887,31 +1038,34 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
     if (trTurn) body.add(mesh(cache.box(0.062, 0.085, 0.12), trTurn, x1 - 0.018, 0.72, s * (EW / 2 - 0.16), false));
     body.add(mesh(cache.box(0.06, 0.08, 0.12), reverseLamp, x1 - 0.02, 0.72, s * (EW / 2 - 0.62), false));
   }
-  const signLabel = isFull ? `TYPSLÄP ${Math.round(spec.mass_kg / 1000)}T · 24M` : `TYPSLÄP ${Math.round(spec.mass_kg / 1000)}T`;
+  const signLabel =
+    isFull && rearAxles >= 3
+      ? `TYPSLÄP ${Math.round(spec.mass_kg / 1000)}T · BK4 25M`
+      : isFull
+        ? `TYPSLÄP ${Math.round(spec.mass_kg / 1000)}T · 24M`
+        : `TYPSLÄP ${Math.round(spec.mass_kg / 1000)}T`;
   const signMat = cache.m(`trSign${spec.id}`, () =>
     new THREE.MeshStandardMaterial({
       map: plateTexture(signLabel),
       roughness: 0.4,
     }),
   );
-  const sign = mesh(cache.plane(isFull ? 0.92 : 0.76, 0.18), signMat, x1 + 0.012, 0.74, 0, false);
+  const sign = mesh(cache.plane(isFull ? 1.02 : 0.76, 0.18), signMat, x1 + 0.012, 0.74, 0, false);
   sign.rotation.y = Math.PI / 2;
   body.add(sign);
 
-  // Hjulaxlar (2 för centralaxelkärra; 2 på styrbar dolly + 2 på bakboggi för full_trailer)
+  // Hjulaxlar (2 för centralaxelkärra; 2 dolly + 2 bakboggi för full32; 2 dolly + 3 trippelboggi för BK4 full38)
   const R = 0.49;
   const wTyre = spec.twinTyres ? 0.56 : 0.385;
+  const rearOffsets =
+    rearAxles >= 3 ? [-spec.bogieSpread_m, 0, spec.bogieSpread_m] : [-spec.bogieSpread_m / 2, spec.bogieSpread_m / 2];
   const axleDefs: { x: number; parent: THREE.Group; fenderParent: THREE.Group; isDolly: boolean }[] = isFull
     ? [
         { x: ld - spec.bogieSpread_m / 2, parent: rig, fenderParent: rig, isDolly: true },
         { x: ld + spec.bogieSpread_m / 2, parent: rig, fenderParent: rig, isDolly: true },
-        { x: lw - spec.bogieSpread_m / 2, parent: bodyParent, fenderParent: body, isDolly: false },
-        { x: lw + spec.bogieSpread_m / 2, parent: bodyParent, fenderParent: body, isDolly: false },
+        ...rearOffsets.map((off) => ({ x: lw + off, parent: bodyParent, fenderParent: body, isDolly: false })),
       ]
-    : [
-        { x: spec.hitchToAxle_m - spec.bogieSpread_m / 2, parent: rig, fenderParent: body, isDolly: false },
-        { x: spec.hitchToAxle_m + spec.bogieSpread_m / 2, parent: rig, fenderParent: body, isDolly: false },
-      ];
+    : rearOffsets.map((off) => ({ x: spec.hitchToAxle_m + off, parent: rig, fenderParent: body, isDolly: false }));
 
   const axles: TrailerModel['axles'] = [];
   const trDiscMat = matLib?.trailerBrakeDisc;
@@ -974,12 +1128,34 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
     dollyOffsetX: ld,
     body,
     axles,
+    rearAxles,
+    cargoGroup,
+    cargoBaseX,
+    cargoFloorY: floorY + 0.06,
+    boxLength: L,
+    boxMesh,
+    boxSolidMat: boxPaint,
+    boxGhostMat,
     hoses: { red: redHose, yellow: yellowHose, anchorX: x0Abs, hitchY },
     rearLamp,
     reverseLamp,
     rearEnd: x1Abs,
     extWidth: EW,
   };
+}
+
+/** Uppdatera 3D-pallarnas position och höjd inne i släpet efter valt lastfördelningsläge. */
+export function setTrailerCargoVisual(tr: TrailerModel, preset: TrailerLoadPreset) {
+  const maxShift = Math.max(0.8, tr.boxLength * 0.21);
+  const dx = preset === 'front' ? -maxShift : preset === 'rear' ? maxShift : 0;
+  tr.cargoGroup.position.x = tr.cargoBaseX + dx;
+  tr.cargoGroup.scale.set(1, preset === 'high' ? 1.85 : 1.0, 1);
+}
+
+/** Växla genomskinlighet (X-ray) på släpets skåpväggar så lastfördelningen inne i släpet syns live. */
+export function setTrailerXray(tr: TrailerModel, xray: boolean) {
+  tr.boxMesh.material = xray ? tr.boxGhostMat : tr.boxSolidMat;
+  tr.boxMesh.castShadow = !xray;
 }
 
 /** Genomskärning: väggar mot kameran och taket (sett ovanifrån) blir genomskinliga. */
@@ -1190,8 +1366,20 @@ export function buildDock(geo: TruckGeometry, cache: Cache): DockModel {
   const hz = cache.m('hazard', () => new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.6 }));
   const edge = mesh(cache.box(0.02, 0.16, z1 - z0), hz, x0 - 0.011, floorY - 0.08, (z0 + z1) / 2, false);
   g.add(edge);
-  // Kajbuffertar
-  for (const s of [-1, 1]) g.add(mesh(cache.box(0.12, 0.45, 0.3), cache.std(0x111111, { roughness: 1 }), x0 - 0.06, floorY - 0.38, s * 1.3));
+  // Kajbuffertar + gula säkerhetspollare vid kajhörnen + vädertätning (gummikuddar med gula inriktningsränder)
+  const dockRubber = cache.std(0x181b20, { roughness: 0.94 });
+  const bollardMat = cache.std(0xe6b422, { roughness: 0.45, metalness: 0.25 });
+  for (const s of [-1, 1]) {
+    g.add(mesh(cache.box(0.12, 0.45, 0.3), dockRubber, x0 - 0.06, floorY - 0.38, s * 1.3));
+    // Vädertätning längs portkanten (mörk gummikudde + gul styrremsa för backning)
+    g.add(mesh(cache.box(0.24, 3.05, 0.26), dockRubber, x0 + 0.1, floorY + 1.52, s * 1.48));
+    g.add(mesh(cache.box(0.03, 0.72, 0.12), bollardMat, x0 - 0.025, floorY + 0.85, s * 1.48, false));
+  }
+  g.add(mesh(cache.box(0.26, 0.36, 3.22), dockRubber, x0 + 0.1, floorY + 3.12, 0));
+  for (const bz of [z0 + 0.32, z1 - 0.32]) {
+    g.add(mesh(cache.cyl(0.085, 1.05, 12), bollardMat, x0 - 0.28, 0.525, bz));
+    g.add(mesh(cache.cyl(0.088, 0.14, 12), dockRubber, x0 - 0.28, 0.88, bz, false));
+  }
   // Lastbrygga (durkplåt) med fällbar läpp in i skåpet
   const plate = cache.m('checker', () => new THREE.MeshStandardMaterial({ map: checkerPlateTexture(), metalness: 0.6, roughness: 0.45 }));
   g.add(mesh(cache.box(2.6, 0.04, 2.1), plate, x0 + 1.3, floorY + 0.005, 0));
@@ -1359,7 +1547,7 @@ export function buildYard(
   const crown1 = cache.get('pineC1', () => new THREE.ConeGeometry(1.7, 3.8, 7));
   const crown2 = cache.get('pineC2', () => new THREE.ConeGeometry(1.25, 3.0, 7));
   for (const [tx, tz, sc] of [
-    [-118, -52, 1.1], [-94, -56, 0.95], [-18, -56, 1.05], [-8, -58, 0.9], [42, -52, 1.15],
+    [42, -52, 1.15], [56, -42, 1.05],
     [-122, 42, 1.0], [-98, 48, 1.15], [-28, 48, 0.95], [14, 46, 1.05], [70, 32, 1.1],
   ] as [number, number, number][]) {
     const tr = new THREE.Group();
@@ -1632,7 +1820,7 @@ export function buildYard(
   rdMark.rotation.x = -Math.PI / 2;
   rdMark.rotation.z = -Math.PI / 2;
   g.add(rdMark);
-  // 16 innerkoner (r = 11,8 m) + 16 ytterkoner (r = 19,8 m) – avslöjar direkt om 32 t-fullsläpet skär in!
+  // 16 innerkoner (r = 11,8 m) + 16 ytterkoner (r = 19,8 m) – avslöjar direkt om 32/38 t-fullsläpet skär in!
   for (let k = 0; k < 16; k++) {
     const a = (k / 16) * Math.PI * 2;
     // Lämna en liten fri infartslucka på södra yttre kanten runt (−48..−64, +52,5)
@@ -1640,6 +1828,107 @@ export function buildYard(
     if (!(a > Math.PI * 1.48 && a < Math.PI * 1.72)) {
       addCone(stz.cx + Math.cos(a) * (stz.rOuter + 0.3), stz.cz + Math.sin(a) * (stz.rOuter + 0.3));
     }
+  }
+
+  // 9. Backprov +8 % (HILL_CLIMB_ZONE: 80 m raksträcka längs z = −60 m, helt fri från slalom)
+  const hcz = HILL_CLIMB_ZONE;
+  const hcLen = hcz.startX - hcz.finishX;
+  const hcMidX = (hcz.startX + hcz.finishX) / 2;
+  for (const lz of [hcz.centerZ - 2.6, hcz.centerZ + 2.6]) {
+    const ln = mesh(cache.plane(hcLen + 10, 0.14), white, hcMidX + 2, 0.006, lz, false);
+    ln.rotation.x = -Math.PI / 2;
+    g.add(ln);
+  }
+  for (const gx of [hcz.startX, hcz.finishX]) {
+    const gate = mesh(cache.plane(0.36, 5.4), yellow, gx, 0.008, hcz.centerZ, false);
+    gate.rotation.x = -Math.PI / 2;
+    g.add(gate);
+  }
+  for (const [label, mx] of [
+    ['+8% START', hcz.startX + 3.2],
+    ['MÅL 80m', hcz.finishX + 3.2],
+  ] as [string, number][]) {
+    const dm = mesh(
+      cache.plane(3.2, 1.15),
+      cache.m(`dmark|${label}`, () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture(label), transparent: true, depthWrite: false })),
+      mx,
+      0.009,
+      hcz.centerZ,
+      false,
+    );
+    dm.rotation.x = -Math.PI / 2;
+    dm.rotation.z = -Math.PI / 2;
+    g.add(dm);
+  }
+  for (const gx of [hcz.startX, hcMidX, hcz.finishX]) {
+    addCone(gx, hcz.centerZ - 3.3);
+    addCone(gx, hcz.centerZ + 3.3);
+  }
+
+  // 10. Svensk lastgårdsmiljö (helt utanför alla 9 provbanor för djup och fartsensation!)
+  const poleSteel = cache.std(0x88929c, { metalness: 0.72, roughness: 0.35 });
+  const signYellow = cache.std(0xf2c94c, { roughness: 0.35, metalness: 0.1 });
+  const signRed = cache.std(0xc92a2a, { roughness: 0.35, metalness: 0.1 });
+  // Svensk skyltstolpe vid infarten till axelvågen (x = −24, z = −6,8): 30 km/h + BK4 64T
+  g.add(mesh(cache.cyl(0.05, 3.6, 10), poleSteel, -24, 1.8, -6.8));
+  const spdRing = mesh(cache.cyl(0.42, 0.04, 24).clone().rotateZ(Math.PI / 2), signRed, -24.04, 3.05, -6.8, false);
+  const spdInner = mesh(cache.cyl(0.32, 0.045, 24).clone().rotateZ(Math.PI / 2), signYellow, -24.04, 3.05, -6.8, false);
+  g.add(spdRing, spdInner);
+  const bk4SignMat = cache.m('yardBk4Sign', () =>
+    new THREE.MeshStandardMaterial({ map: plateTexture('BK4 · MAX 64T'), roughness: 0.4 }),
+  );
+  const bk4Board = mesh(cache.plane(1.35, 0.38), bk4SignMat, -24.05, 2.35, -6.8, false);
+  bk4Board.rotation.y = Math.PI / 2;
+  g.add(bk4Board);
+
+  // Blå 40-fots lastcontainer + staplade tomma EUR-pallar bakom terminalen (x = +28, z = +18)
+  const contMat = cache.std(0x1f4e79, { metalness: 0.45, roughness: 0.52 });
+  const contRib = cache.std(0x183f63, { metalness: 0.5, roughness: 0.55 });
+  g.add(mesh(cache.box(12.2, 2.59, 2.44), contMat, 28, 1.295, 18.5));
+  for (let cx = 22.4; cx <= 33.6; cx += 0.9) {
+    for (const s of [-1, 1]) {
+      g.add(mesh(cache.box(0.12, 2.38, 0.05), contRib, cx, 1.3, 18.5 + s * 1.23, false));
+    }
+  }
+  const stackWood = cache.m('yardStackWood', () => new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.88 }));
+  for (const [sx, sz, hCount] of [
+    [24.5, 14.2, 6],
+    [26.0, 14.2, 4],
+    [24.5, 15.6, 5],
+  ] as [number, number, number][]) {
+    for (let k = 0; k < hCount; k++) {
+      g.add(mesh(cache.box(1.2, 0.13, 0.8), stackWood, sx, 0.065 + k * 0.145, sz, false));
+    }
+  }
+
+  // Industristaket längs södra (z = −72 m) och norra (z = +94 m) gårdsgränsen
+  const fencePostMat = cache.std(0x525b65, { metalness: 0.6, roughness: 0.45 });
+  const fenceMeshMat = cache.std(0x6d7782, { metalness: 0.4, roughness: 0.6, transparent: true, opacity: 0.45 });
+  for (const fz of [-72, 94]) {
+    g.add(mesh(cache.box(170, 2.0, 0.04), fenceMeshMat, -45, 1.0, fz, false));
+    g.add(mesh(cache.box(170, 0.06, 0.06), fencePostMat, -45, 2.02, fz, false));
+    for (let fx = -128; fx <= 38; fx += 8) {
+      g.add(mesh(cache.cyl(0.04, 2.1, 6), fencePostMat, fx, 1.05, fz, false));
+    }
+  }
+
+  // Nordiska granar längs horisontlinjen (låga polygoner, placerade väl utanför staket och provbanor)
+  const foliageA = cache.std(0x23422b, { roughness: 0.92 });
+  const foliageB = cache.std(0x2c4f33, { roughness: 0.9 });
+  const addSpruce = (tx: number, tz: number, scale: number) => {
+    g.add(mesh(cache.cyl(0.18 * scale, 2.4 * scale, 6), trunkMat, tx, 1.2 * scale, tz, false));
+    g.add(mesh(cache.cone(1.9 * scale, 3.8 * scale, 7), foliageA, tx, 3.3 * scale, tz, false));
+    g.add(mesh(cache.cone(1.45 * scale, 3.3 * scale, 7), foliageB, tx, 5.4 * scale, tz, false));
+    g.add(mesh(cache.cone(0.92 * scale, 2.6 * scale, 7), foliageA, tx, 7.2 * scale, tz, false));
+  };
+  for (let i = 0; i < 14; i++) {
+    const tx = -124 + i * 11.5;
+    addSpruce(tx, -77 - (i % 3) * 2.5, 0.95 + (i % 4) * 0.14);
+    addSpruce(tx + 3, 99 + (i % 3) * 2.5, 0.92 + ((i + 1) % 4) * 0.15);
+  }
+  for (let i = 0; i < 12; i++) {
+    const tz = -66 + i * 14;
+    addSpruce(-136 - (i % 3) * 3, tz, 1.0 + (i % 3) * 0.16);
   }
 
   noPick(g);

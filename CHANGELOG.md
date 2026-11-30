@@ -1,5 +1,49 @@
 # Versionshistorik
 
+## 0.37.0 – 2026-11-30
+
+Tre stora fysiska, 3D- och spelmässiga lyft: **svenskt 25,25 m / ~64 t BK4 5-axligt fullsläp (`full38`, 2-axlig dolly + 3-axlig trippelboggi)** med **live lastfördelning på släp (`Mitt / Fram / Bak / Hög TP`)**, exakt balkjämvikt per axelgrupp och **synliga 3D-pallar inuti släpskåpet** (med X-ray på tangent `X`), **animerad underhängd bakgavellyft (Zepro-stil, tangent `T`)** + en kraftigt uppgraderad **svensk logistikterminal i 3D** (vädertätning & skyddspollare vid kajen, `30 km/h` + `BK4 · MAX 64T`-skyltning, blå 40-fotscontainer, EUR-pallstaplar, industristaket och nordisk granskog längs horisonten), samt ett nionde automatiskt körprov (**Backprov +8 % (80 m)**) och ett nittonde uppdrag (*BK4 64 t fjärrtåg*).
+
+**5-axligt 25,25 m BK4-fullsläp (`full38`) & live släplastfördelning** (`src/physics/trailer.ts`, `src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`, `src/ui/App.tsx`)
+
+* **38 t 5-axligt BK4-vändskivesläp (`TRAILER_PRESETS.full38`, antaget typsläp — ej registrerad profil).** 2-axlig styrbar
+  främre dolly (`L_d = 3,15 m`) + 3-axlig bakre trippelboggi (`rearBogieAxles = 3`, `1,32 m` inbördes avstånd → `2,64 m`
+  spännvidd, BK1/BK4-gräns `24 t`), `L_w = 8,35 m`, 13,6 m skåp och `0 kg` stödlast (~25,25 m och ~63,6 t BK4-tågvikt
+  bakom CMO123). Ger `2,32 m` inskärning i `R = 16 m` (`+0,51 m` djupare än 24 m `full32`), trippelboggi-skrubb
+  `(2/3)·m_bak·s_boggi`, 5-axels bromstermik och anpassad 25,25 m-kamera + trippelboggi-SVG i släp-HUD:en. Ingår även i
+  Dynamikflikens släpdynamik- och UNECE R13-tabeller.
+* **Live släplastfördelning & exakt balkjämvikt (`applyTrailerLoadPreset`, `computeTrailerAxleLoads`).** Fyra lägen
+  (**Mitt / Fram / Bak / Hög TP**) i provkörningens topprad förskjuter nyttolastens tyngdpunkt (`±18 %` av skåplängden)
+  eller höjer tyngdpunkten (`+0,48 m`, lägre `f_φ` och nära fördubblad krängningsvinkel), uppdaterar `I_zz` via Steiners
+  sats och varnar i HUD:en vid överlastad dollyboggi (`> 18 t`, höjer led-1-RWA), överlastad trippel-/bakboggi
+  (`> 24 / 18 t`), för hög stödlast (`> 1 500 kg`) eller **negativ lyftande stödlast** (`< 0 kg`, ökad RWA på kärra).
+* **Synliga 3D-pallar inne i släpet & X-ray på släpskåp (`setTrailerCargoVisual`, `setTrailerXray`).** Släpskåpet
+  innehåller 3D-EUR-pallar som flyttas framåt/bakåt eller staplas högt direkt när lastläget byts och syns genom
+  släpväggarna med genomsiktstangenten `X`.
+
+**Animerad underhängd bakgavellyft & uppgraderad svensk terminalmiljö** (`src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Underhängd parallellogram-bakgavellyft (`TailLiftRig`, `setTailLift`).** Glidram under chassit, dubbla
+  hydraulcylindrar och tvådelad fällbar aluminiumplattform med varningsflaggor i 3 sekventiella lägen vid kajen
+  (`Inne → Kaj → Mark`, tangent `T` eller knappen *Lyft* i kameraraden). Fälls automatiskt in vid avfärd och provkörning.
+* **Svensk logistikterminal runt kaj och provbana (`buildDock`, `buildYard`).** Gummitätning med gula inriktningsränder
+  och gula skyddspollare vid kajporten, hastighets- och bärighetsskylt (`30` + `BK4 · MAX 64T`), blå 40-fotscontainer,
+  EUR-pallstaplar, industristaket längs södra och norra gårdsgränsen samt nordiska granar längs horisontlinjen (flyttade
+  helt fria från samtliga 9 provbanor).
+
+**9:e automatiska körprovet & uppdrag 19** (`src/game/drivingTests.ts`, `src/game/missions.ts`, `src/ui/three/models.ts`)
+
+* **9:e körprovet: *Backprov +8 % (80 m)* (`hill_climb`, `HILL_CLIMB_ZONE`).** Ny 80 m backprovssträcka längs `z = −60 m`
+  med `+8 % START` / `MÅL 80m`-markeringar, 6 fällbara koner och automatisk `+8 %` väglutning (ny `+8 %`-knapp i
+  toppraden). Mäter tid (`s`) och toppfart från stillastående, underkänner bakåtrullning (`v < −0,35 m/s`) eller sänkt
+  lutning (`< +6 %`), och sparar snabbaste klättringstid som personbästa.
+* **Uppdrag 19: *BK4 64 t fjärrtåg* (Svår).** `6 × 1 100 kg` stålrullar + `9 × 600 kg` emballage (`12 000 kg` nyttolast)
+  på bärighetsklass **BK4** med 38 t 5-axligt 25,25 m fullsläp (~63,6 t tågvikt): kräver `≥ 5 %` axelmarginal (varken
+  tunga rullar längst fram eller längst bak klarar 5 % – de måste centreras på rad 2–3) och `|y_G| ≤ 20 mm`, och öppnar
+  provkörningen direkt med 38 t BK4-fullsläpet i *Backprov +8 %*.
+
+**Tester:** 942 (+9, 38 testfiler).
+
 ## 0.36.0 – 2026-11-30
 
 Fyra stora fysiska och 3D-/PBR-lyft: **svenskt 24 m 4-axligt vändskivesläp / fullsläp med styrbar dolly (`full32`, ~56 t tågvikt)** med äkta 2-leds fysik och 2-leds 3D-rigg, **varvtalsberoende motorvridmomentskurva (`engineTorqueAtRpm`)** härledd direkt ur registrerad märkeffekt, en stor **3D-/PBR-uppgradering av hytt, skåp och nordisk väderatmosfär** (live 3D-digitalinstrumentkluster i hyttvy, animerade vindrutetorkare, rostfri takljusbåge med 4 HDR-LED-extraljus, klass V/VI trottoarspegel, vakuumisolerad LNG-kryotank på LNG-fordon, infällda EN 12640-golvöglor och väderkopplad himmel/dimma i `LightingRig`), samt ett åttonde automatiskt körprov (**24 m Rondell & Svepprov**) och ett artonde uppdrag (*24 m-ekipaget med fullsläp*).

@@ -596,3 +596,51 @@ describe('Uppdrag – 24 m-ekipaget med fullsläp (m18)', () => {
   });
 });
 
+describe('Uppdrag – BK4 64 t fjärrtåg (m19)', () => {
+  const m = mission('m19');
+  const all = missionItems(m);
+  const heavy = all.filter((i) => i.mass === 1100);
+  const light = all.filter((i) => i.mass === 600);
+
+  it('spelpremisser: BK4 bärighetsklass, 38 t 5-axligt 25,25 m fullsläp (0 kg stödlast), Backprov +8 %, ≥ 5 % marginal och ≤ 20 mm sidobalans', () => {
+    expect(m.roadClass).toBe('BK4');
+    expect(m.defaultTrailer).toBe('full38');
+    expect(m.defaultTrack).toBe('hill_climb');
+    expect(m.couplingLoad_kg).toBeUndefined();
+    expect(m.goals.minMargin).toBe(0.05);
+    expect(m.goals.maxLateralCog_mm).toBe(20);
+    expect(heavy).toHaveLength(6);
+    expect(light).toHaveLength(9);
+  });
+
+  it('varken tunga stålrullar längst fram (A1 marginal < 5 %), längst bak (A2 marginal < 5 %) eller snedlast (> 20 mm) klarar målen', () => {
+    const frontHeavy = rows([...heavy, ...light], 0);
+    const stFront = stateOf(m, frontHeavy);
+    expect(stFront.objectives.find((o) => o.id === 'margin')!.done).toBe(false);
+    expect(stFront.passed).toBe(false);
+
+    const rearHeavy = rows([...light, ...heavy], 0);
+    const stRear = stateOf(m, rearHeavy);
+    expect(stRear.objectives.find((o) => o.id === 'margin')!.done).toBe(false);
+    expect(stRear.passed).toBe(false);
+
+    // 6 tunga längs vänster kant + 9 lätta i mitt/höger fil → kraftig sidoförskjutning > 20 mm
+    const skewed = [
+      ...heavy.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v: 0.025 })),
+      ...light.map((it, k) => ({ ...it, loaded: true, u: Math.floor(k / 2) * 1.2, v: 0.825 + (k % 2) * 0.8 })),
+    ];
+    const stSkew = stateOf(m, skewed);
+    expect(stSkew.objectives.find((o) => o.id === 'lateral')!.done).toBe(false);
+    expect(stSkew.passed).toBe(false);
+  });
+
+  it('1 rad emballage främst + 2 rader stålrullar i mitten (rad 2–3) + 2 rader emballage bakom klarar BK4 med ≥ 5 % marginal och ≤ 20 mm sidobalans', () => {
+    const solved = rows([...light.slice(0, 3), ...heavy, ...light.slice(3)], 0);
+    const st = stateOf(m, solved);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+    expect(st.margin!).toBeGreaterThanOrEqual(0.05);
+  });
+});
+
+

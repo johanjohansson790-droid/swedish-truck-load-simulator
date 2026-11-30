@@ -12,7 +12,17 @@
  */
 import { G } from '../physics/units';
 
-export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock' | 'split_mu' | 'hydroplane' | 'swept_turn';
+export type TrackId =
+  | 'dock'
+  | 'moose'
+  | 'brake'
+  | 'circle'
+  | 'slalom'
+  | 'reverse_dock'
+  | 'split_mu'
+  | 'hydroplane'
+  | 'swept_turn'
+  | 'hill_climb';
 
 /** Geometri för den spegelblanka Split-μ-isfläcken längs höger hjulspår på z ≈ +36 m. */
 export const SPLIT_MU_ZONE = {
@@ -43,6 +53,14 @@ export const SWEPT_TURN_ZONE = {
   rOuter: 19.5,
 } as const;
 
+/** Geometri för 80 m backprovssträcka i +8 % motlut längs sydkanten (z = −60 m, helt fri från slalom). */
+export const HILL_CLIMB_ZONE = {
+  startX: -18,
+  finishX: -98,
+  centerZ: -60,
+  defaultGradePct: 8,
+} as const;
+
 export interface TrackStartPreset {
   id: TrackId;
   label: string;
@@ -53,6 +71,8 @@ export interface TrackStartPreset {
   heading: number;
   /** Rullande startfart [m/s] (0 = stillastående) */
   startV: number;
+  /** Eventuell förvald körbar backlutning [%] när man hoppar till detta provmoment */
+  defaultGradePct?: number;
   hint: string;
 }
 
@@ -136,7 +156,18 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     frontZ: SWEPT_TURN_ZONE.cz - SWEPT_TURN_ZONE.rMid,
     heading: 0,
     startV: 6.5, // ~23 km/h infart i vänstervarvsrondellen
-    hint: 'Kör 270° vänstervarv genom 24 m-rondellen utan att fälla inner- eller ytterkoner – med 32 t fullsläp krävs ytterspår mot 1,8 m inskärning!',
+    hint: 'Kör 270° vänstervarv genom 24 m-rondellen utan att fälla inner- eller ytterkoner – med 32/38 t fullsläp krävs ytterspår mot 1,8–2,3 m inskärning!',
+  },
+  {
+    id: 'hill_climb',
+    label: 'Backprov +8 % (80 m)',
+    short: 'Backe +8 %',
+    frontX: -14,
+    frontZ: HILL_CLIMB_ZONE.centerZ,
+    heading: 0,
+    startV: 0,
+    defaultGradePct: HILL_CLIMB_ZONE.defaultGradePct,
+    hint: 'Starta från stillastående i +8 % motlut (passera 0 m-linjen vid x = −18) och klättra 80 m med fullt vridmoment utan att rulla bakåt eller tappa last!',
   },
 ];
 
@@ -178,6 +209,8 @@ export interface TrackTelemetrySample {
   headingRad?: number;
   /** Om bilen just nu vattenplanar i 6 mm vattenbassängen */
   hydroplaning?: boolean;
+  /** Aktiv backlutning [%] (för Backprov +8 %) */
+  gradePct?: number;
 }
 
 interface ActiveRun {
@@ -211,6 +244,9 @@ interface ActiveRun {
   splitMaxYawErr_deg: number;
   /** Vattenplaning: om någon axel vattenplanade under passagen */
   didHydroplane: boolean;
+  /** Backprov: toppfart under klättringen [km/h] och minsta aktiva backlutning [%] */
+  hillMaxSpeed_kmh: number;
+  hillMinGradePct: number;
 }
 
 export interface DrivingTestState {
@@ -238,7 +274,7 @@ export function formatTrackRecord(kind: TrackTestKind, value: number): string {
 /**
  * Uppdatera personbästa för ett avklarat körprov (ren funktion utan sidoproblem):
  * - Älgtest (km/h), Vattenplaning (km/h) och Kurvcirkel (g): högre värde är bättre.
- * - Bromsprov (m), Split-μ (m), Backprov (s) och Slalom (s): lägre värde (> 0) är bättre.
+ * - Bromsprov (m), Split-μ (m), Backprov (s), Slalom (s), Rondell (s) och Backe +8 % (s): lägre värde (> 0) är bättre.
  */
 export function updateTrackRecord(
   records: TrackRecords,
@@ -251,7 +287,8 @@ export function updateTrackRecord(
     res.kind === 'split_mu' ||
     res.kind === 'slalom' ||
     res.kind === 'reverse_dock' ||
-    res.kind === 'swept_turn';
+    res.kind === 'swept_turn' ||
+    res.kind === 'hill_climb';
   const better = !prev || (lowerBetter ? res.metricValue < prev.value - 1e-6 : res.metricValue > prev.value + 1e-6);
   if (!better) return { records, isNewRecord: false };
   return {
@@ -322,6 +359,8 @@ export function stepDrivingTests(
           : Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
       splitMaxYawErr_deg: 0,
       didHydroplane: Boolean(s.hydroplaning),
+      hillMaxSpeed_kmh: Math.abs(s.v) * 3.6,
+      hillMinGradePct: s.gradePct ?? HILL_CLIMB_ZONE.defaultGradePct,
     });
 
     if (s.v >= 2.8) {
@@ -345,6 +384,14 @@ export function stepDrivingTests(
       else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
         active = baseRun('slalom');
       }
+      // 9. Backprov +8 % (80 m klättring längs z = −60)
+      else if (
+        s.frontX <= HILL_CLIMB_ZONE.startX &&
+        s.frontX >= HILL_CLIMB_ZONE.startX - 8 &&
+        Math.abs(s.frontZ - HILL_CLIMB_ZONE.centerZ) <= 4.2
+      ) {
+        active = baseRun('hill_climb');
+      }
       // 4. Kurvcirkel R 16 m kring (−56, −20) eller 8. 24 m Rondell & Svepprov kring (−64, +68)
       else {
         const dist = Math.hypot(s.frontX + 56, s.frontZ + 20);
@@ -355,6 +402,14 @@ export function stepDrivingTests(
           active = baseRun('swept_turn');
         }
       }
+    } else if (
+      s.v >= 0.35 &&
+      s.frontX <= HILL_CLIMB_ZONE.startX &&
+      s.frontX >= HILL_CLIMB_ZONE.startX - 8 &&
+      Math.abs(s.frontZ - HILL_CLIMB_ZONE.centerZ) <= 4.2
+    ) {
+      // 9. Backprov +8 % från stillastående (tungt 64 t-ekipage hinner inte upp i 2,8 m/s före startlinjen)
+      active = baseRun('hill_climb');
     } else if (s.v <= -0.35 && rearX >= -4.5 && rearX <= 6.5 && Math.abs(rearZ + 16) <= 5.5) {
       // 5. Backficka B2 (startar när bakändan backar in mot fickans förzon vid z ≈ −16)
       active = baseRun('reverse_dock');
@@ -373,11 +428,17 @@ export function stepDrivingTests(
   const conesHit = Math.max(0, s.conesKnocked - active.startCones);
   const cargoMoved = s.shiftedCount > active.startShifted || s.tippedCargoCount > active.startTippedCargo;
 
-  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ och backprov)
-  const maxRunT = active.kind === 'reverse_dock' ? 95 : active.kind === 'swept_turn' ? 50 : 25;
+  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ, backprov och backtagning)
+  const maxRunT =
+    active.kind === 'reverse_dock' ? 95 : active.kind === 'hill_climb' ? 65 : active.kind === 'swept_turn' ? 50 : 25;
   if (
     active.t > maxRunT ||
-    (active.kind !== 'brake' && active.kind !== 'split_mu' && active.kind !== 'reverse_dock' && s.v < 0.8 && active.t > 1.5)
+    (active.kind !== 'brake' &&
+      active.kind !== 'split_mu' &&
+      active.kind !== 'reverse_dock' &&
+      active.kind !== 'hill_climb' &&
+      s.v < 0.8 &&
+      active.t > 1.5)
   ) {
     return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
   }
@@ -677,6 +738,60 @@ export function stepDrivingTests(
         wheelLift: active.wheelLift,
       };
       return { state: { active: null, lastResult: r, cooldown: 3.5 }, completed: r };
+    }
+  }
+
+  // ---- 9. BACKPROV +8 % (80 m KLÄTTRING FRÅN STILLASTÅENDE LÄNGS z = −60 m) ----
+  if (active.kind === 'hill_climb') {
+    active.hillMaxSpeed_kmh = Math.max(active.hillMaxSpeed_kmh, Math.max(0, s.v) * 3.6);
+    if (s.gradePct !== undefined) active.hillMinGradePct = Math.min(active.hillMinGradePct, s.gradePct);
+
+    if (s.v < -0.35) {
+      const r: DrivingTestResult = {
+        kind: 'hill_climb',
+        title: 'Backprov +8 % (80 m)',
+        passed: false,
+        headline: 'Rullade bakåt i backen',
+        detail: `Fästet eller växelvalet räckte inte i motlutet (${fmt1(active.t)} s) – använd låg växel i gröna fältet och ev. G diffspärr!`,
+        metricValue: 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 2.5 }, completed: r };
+    }
+
+    if (s.frontX <= HILL_CLIMB_ZONE.finishX) {
+      const gradeOk = active.hillMinGradePct >= 6;
+      const passed = gradeOk && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (!gradeOk) fails.push(`backlutning under +6 % (minst +${Math.round(active.hillMinGradePct)} %)`);
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'hill_climb',
+        title: 'Backprov +8 % (80 m)',
+        passed,
+        headline: passed ? `GODKÄND på ${fmt1(active.t)} s (toppfart ${Math.round(active.hillMaxSpeed_kmh)} km/h)` : `Underkänd (${fmt1(active.t)} s)`,
+        detail: passed
+          ? `80 m klättring i +${Math.round(active.hillMinGradePct)} % motlut · 0 koner · godset stilla.`
+          : `${fails.join(', ')}.`,
+        metricValue: passed ? active.t : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.5 }, completed: r };
+    }
+
+    if (Math.abs(s.frontZ - HILL_CLIMB_ZONE.centerZ) > 8.5) {
+      return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
     }
   }
 

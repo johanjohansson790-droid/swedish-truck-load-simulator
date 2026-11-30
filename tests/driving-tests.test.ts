@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatTrackRecord,
+  HILL_CLIMB_ZONE,
   initDrivingTests,
   stepDrivingTests,
   SWEPT_TURN_ZONE,
@@ -32,7 +33,7 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 9 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+  it('alla 10 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
     expect(TRACK_PRESETS.map((p) => p.id)).toEqual([
       'dock',
       'moose',
@@ -43,6 +44,7 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
       'split_mu',
       'hydroplane',
       'swept_turn',
+      'hill_climb',
     ]);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);
@@ -50,6 +52,10 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(TRACK_PRESETS.find((p) => p.id === 'split_mu')!.frontZ).toBe(36);
     expect(TRACK_PRESETS.find((p) => p.id === 'hydroplane')!.frontZ).toBe(WATER_POOL_ZONE.centerZ);
     expect(TRACK_PRESETS.find((p) => p.id === 'swept_turn')!.frontZ).toBeCloseTo(SWEPT_TURN_ZONE.cz - SWEPT_TURN_ZONE.rMid, 2);
+    const hill = TRACK_PRESETS.find((p) => p.id === 'hill_climb')!;
+    expect(hill.frontZ).toBe(HILL_CLIMB_ZONE.centerZ);
+    expect(hill.startV).toBe(0);
+    expect(hill.defaultGradePct).toBe(8);
   });
 
   it('ISO Älgtest: korrekt dubbel undanmanöver utan koner eller lastförskjutning ger GODKÄND', () => {
@@ -336,5 +342,76 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(badDone!.passed).toBe(false);
     expect(badDone!.conesHit).toBe(1);
     expect(badDone!.detail).toContain('kon');
+  });
+
+  it('Backprov +8 % (hill_climb): godkänner 80 m klättring i +8 % motlut, lägst tid i s vinner, och underkänner bakåtrullning eller sänkt lutning (< 6 %)', () => {
+    let st = initDrivingTests();
+    // Passera startlinjen vid x = −18, z = −60 från stillastående (v = 0,8 m/s) i +8 % motlut
+    ({ state: st } = stepDrivingTests(
+      st,
+      S({ frontX: HILL_CLIMB_ZONE.startX - 0.5, frontZ: HILL_CLIMB_ZONE.centerZ, v: 0.8, gradePct: 8 }),
+      0.5,
+    ));
+    expect(st.active?.kind).toBe('hill_climb');
+    // Klättra 40 m med 7,5 m/s (27 km/h)
+    ({ state: st } = stepDrivingTests(
+      st,
+      S({ frontX: -58, frontZ: HILL_CLIMB_ZONE.centerZ, v: 7.5, gradePct: 8 }),
+      8.0,
+    ));
+    // Passera mållinjen vid x = −98
+    const ok = stepDrivingTests(
+      st,
+      S({ frontX: HILL_CLIMB_ZONE.finishX - 0.5, frontZ: HILL_CLIMB_ZONE.centerZ, v: 8.2, gradePct: 8 }),
+      5.5,
+    );
+    expect(ok.completed).not.toBeNull();
+    expect(ok.completed!.kind).toBe('hill_climb');
+    expect(ok.completed!.passed).toBe(true);
+    expect(ok.completed!.headline).toContain('GODKÄND');
+    expect(ok.completed!.metricValue).toBeCloseTo(14.0, 4);
+
+    // Personbästa: snabbare klättring (lägre tid i s) vinner
+    const rec1 = updateTrackRecord({}, ok.completed!);
+    expect(rec1.isNewRecord).toBe(true);
+    expect(formatTrackRecord('hill_climb', rec1.records.hill_climb!.value)).toContain('s');
+    expect(updateTrackRecord(rec1.records, { ...ok.completed!, metricValue: 16.5 }).isNewRecord).toBe(false);
+    expect(updateTrackRecord(rec1.records, { ...ok.completed!, metricValue: 11.8 }).isNewRecord).toBe(true);
+
+    // Bakåtrullning (v < −0,35 m/s) avbryter omedelbart med underkänt
+    let stRoll = initDrivingTests();
+    ({ state: stRoll } = stepDrivingTests(
+      stRoll,
+      S({ frontX: HILL_CLIMB_ZONE.startX - 0.5, frontZ: HILL_CLIMB_ZONE.centerZ, v: 0.7, gradePct: 8 }),
+      0.5,
+    ));
+    const rolled = stepDrivingTests(
+      stRoll,
+      S({ frontX: -19, frontZ: HILL_CLIMB_ZONE.centerZ, v: -0.6, gradePct: 8 }),
+      1.2,
+    );
+    expect(rolled.completed).not.toBeNull();
+    expect(rolled.completed!.passed).toBe(false);
+    expect(rolled.completed!.headline).toContain('Rullade bakåt');
+
+    // Sänkt väglutning under +6 % (t.ex. 0 %) ger underkänt vid målgång
+    let stFlat = initDrivingTests();
+    ({ state: stFlat } = stepDrivingTests(
+      stFlat,
+      S({ frontX: HILL_CLIMB_ZONE.startX - 0.5, frontZ: HILL_CLIMB_ZONE.centerZ, v: 3.0, gradePct: 8 }),
+      0.5,
+    ));
+    ({ state: stFlat } = stepDrivingTests(
+      stFlat,
+      S({ frontX: -55, frontZ: HILL_CLIMB_ZONE.centerZ, v: 10.0, gradePct: 0 }),
+      4.0,
+    ));
+    const flatDone = stepDrivingTests(
+      stFlat,
+      S({ frontX: HILL_CLIMB_ZONE.finishX - 0.5, frontZ: HILL_CLIMB_ZONE.centerZ, v: 12.0, gradePct: 0 }),
+      3.5,
+    );
+    expect(flatDone.completed!.passed).toBe(false);
+    expect(flatDone.completed!.detail).toContain('under +6 %');
   });
 });

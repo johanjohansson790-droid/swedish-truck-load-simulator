@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.36.0, 2026-11-30)
+# Överlämning – Lastsimulator (v0.37.0, 2026-11-30)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -22,7 +22,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 933 tester (37 testfiler), alla gröna i v0.36.0 |
+| Tester | Vitest: `npm test`, 942 tester (38 testfiler), alla gröna i v0.37.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -110,8 +110,9 @@ Alla är märkta i koden:
     motorvridmomentskurva ur registrerad `power_kW`, 2-krets pneumatiskt tryckluftsbromssystem + 2-lednings DUOMATIC-släpbroms
     med svälltid, UNECE R13 bilaga 10 kompatibilitet och katastrof-/fjäderbroms `< 4,5 bar`, termisk bromsfading med
     oberoende glödande 3D-bromsskivor på bil och släp, ESC/RSP/ASR/ABS, körbar väglutning, aerodynamisk sidvind &
-    stormbyar, kopplingsbar 2-axlig centralaxelkärra och 4-axligt 2-leds 24 m vändskivesläp (`full32`) med RWA och 2-leds
-    inskärning, tvåvägs lastfysik med framåttippning/klämkraft/diagonalsurrning/fall i skåpet och Housner-vätskeskvalp
+    stormbyar, kopplingsbar 2-axlig centralaxelkärra samt 4-axligt 24 m (`full32`) och 5-axligt 25,25 m BK4 (`full38`)
+    vändskivesläp med live lastfördelning (`Mitt / Fram / Bak / Hög TP`), axelgruppslaster, RWA och 2-leds inskärning,
+    tvåvägs lastfysik med framåttippning/klämkraft/diagonalsurrning/fall i skåpet och Housner-vätskeskvalp
     för IBC-tankar). Använder uppskattade chassi-, däck-, fjädrings-, pneumatik-, ramvridnings- och aerodynamikparametrar
     (UMTRI/Gillespie/ETRTO/NASA TN D-2056/ISO 8608/UNECE R13/SAE J1252), helt separerade från laglighetskontrollen. Utan
     `chassis` faller `stepDrive` tillbaka på enkel kinematisk cykelmodell.
@@ -127,10 +128,10 @@ Alla är märkta i koden:
    externa beräkningen. Fälten och formeln (`rolloverWithRoll`) finns redan.
 3. **Verifierade släpprofiler.** Regelkontrollen för fordonståg enligt 4 kap. 13 § (1–2 st inkl. bilaga 1
    släpvagnstabell), UNECE R55 D/Dc/V, stödlastens hävstångsverkan på dragbilens axlar (`src/regulations/combination.ts`,
-   `src/analysis.ts`) samt både 1-leds 3D-centralaxelkärra och 2-leds 24 m 4-axligt vändskivesläp (`full32`) med tvåvägs
-   realtidsfysik (RWA, inskärning, knäckning och egen krängningspendel i `src/physics/trailer.ts`) finns från
-   v0.25–v0.36 för användarangivna släpdata och antagna typsläp. Verifierade profiler för specifika registrerade
-   släpfordon återstår.
+   `src/analysis.ts`) samt 1-leds 3D-centralaxelkärror och 2-leds 24–25,25 m vändskivesläp (`full32`, `full38`) med
+   live lastfördelning och tvåvägs realtidsfysik (RWA, inskärning, knäckning och egen krängningspendel i
+   `src/physics/trailer.ts`) finns från v0.25–v0.37 för användarangivna släpdata och antagna typsläp. Verifierade
+   profiler för specifika registrerade släpfordon återstår.
 4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
 5. **Fler fordon** med verifierade profiler.
 

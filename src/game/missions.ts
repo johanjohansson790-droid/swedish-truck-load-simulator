@@ -533,6 +533,32 @@ export const MISSIONS: Mission[] = [
     parSeconds: 220,
     parMoves: 12,
   },
+  {
+    id: 'm19',
+    title: 'BK4 64 t fjärrtåg',
+    difficulty: 'Svår',
+    road: 'dry',
+    defaultTrailer: 'full38',
+    defaultTrack: 'hill_climb',
+    briefing:
+      'Svenskt 25,25 m BK4-fjärrtåg på närmare 64 ton! Dragbilen går på bärighetsklass BK4 (upp till 28 t brutto och 19 t boggi) och kopplas mot ett 5-axligt 38 t BK4-fullsläp (2-axlig dolly + 3-axlig trippelboggi, 0 kg stödlast). ' +
+      'På kajen står 15 EUR-pallar blandat: 6 tunga stålrullar à 1 100 kg och 9 emballagepallar à 600 kg (12 000 kg nyttolast → 63,6 t tågvikt). ' +
+      'Lasta allt inom BK4-gränserna med minst 5 % marginal och knivskarp sidbalans (≤ 20 mm), och provkör sedan 64 t-ekipaget i Backprov +8 % och 24 m-rondellen!',
+    summary: '15 pallar (12 000 kg) på BK4 + 38 t 5-axligt 25,25 m fullsläp (~63,6 t tågvikt) – ≥ 5 % marginal, ≤ 20 mm sidobalans och backtagning +8 %.',
+    tip: 'Med 12 000 kg nyttolast räcker varken alla 6 tunga stålrullar längst fram (A1 går upp till ~8 610 kg, 4,3 % marginal) eller längst bak (drivaxeln A2 går upp till ~11 370 kg, 1,1 % marginal)! Ställ 1 rad lätta 600 kg-emballage mot framstammen, de 6 tunga 1 100 kg-stålrullarna i mitten (rad 2–3) och de sista 6 emballagepallarna bakom, helt symmetriskt i bredd. Provkör sedan (P) direkt i Backprov +8 % med 38 t BK4-fullsläpet!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK4',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 1100, count: 6, name: 'Stålrulle' },
+      { kind: 'EUR', mass: 600, count: 9, name: 'Emballage' },
+    ],
+    goals: { allLoaded: true, minMargin: 0.05, maxLateralCog_mm: 20 },
+    mixed: true,
+    parSeconds: 260,
+    parMoves: 15,
+  },
 ];
 
 export interface Objective {

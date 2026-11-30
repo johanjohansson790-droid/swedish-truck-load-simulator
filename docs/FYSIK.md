@@ -501,4 +501,16 @@ hjulspinn mättad drivaxel (särskilt med upplyft stödaxel på snö/is) ger **b
     * **Laddtrycksuppbyggnad (`600–950 rpm`):** linjärt från `58 %` till `100 %` av `T_max` (lugging på för hög växel i backe tappar dragkraft).
     * **Konstant effektband (`1 400–1 850 rpm`):** konstant märkeffekt `P_rated` (`T = P_rated / ω`).
     * **Regulatoravtrappning (`> 1 850 rpm`):** effekten avtar mjukt ned till `35 %` vid `2 250 rpm`.
-  * I `stepDrive` beräknas drivkraften ur `T(rpm) · utväxling · η / R_hjul` (med slirkoppling vid `1 050 rpm` under `2,2 m/s` för backstart med ~56 t ekipage), så rätt växel i 12-stegslådan märks direkt i `+8 % / +10 %` motlut.
+  * I `stepDrive` beräknas drivkraften ur `T(rpm) · utväxling · η / R_hjul` (med slirkoppling vid `1 050 rpm` under `2,2 m/s` för backstart med ~56–64 t ekipage), så rätt växel i 12-stegslådan märks direkt i `+8 % / +10 %` motlut.
+
+## 5-axligt 25,25 m BK4-fullsläp & live lastfördelning på släp (v0.37)
+
+* **5-axligt 38 t BK4-vändskivesläp (`full38` i `src/physics/trailer.ts`):**
+  * Antaget typsläp (ej registrerad profil): `2-axlig` styrbar främre dolly (`L_d = 3,15 m`) + `3-axlig` bakre trippelboggi (`rearBogieAxles = 3`, inbördes avstånd `1,32 m`, total trippelspännvidd `2,64 m` → svensk BK1/BK4-gräns `24 t`), axelavstånd vändkrans → trippelcentrum `L_w = 8,35 m`, 13,6 m skåp och `0 kg` stödlast på dragkroken (~25,25 m och ~63,6 t BK4-tågvikt bakom CMO123).
+  * **Djupare 2-leds inskärning:** Med `d_oh = 3,3 m`, `L_d = 3,15 m` och `L_w = 8,35 m` ger `fullTrailerOffTracking(16, 3.3, 3.15, 8.35)` bakspårsradien `R_T = √(16² + 3,3² − 3,15² − 8,35²) ≈ 13,684 m` → `ΔR ≈ 2,32 m` (`+0,51 m` djupare än 24 m `full32`).
+  * **Trippelboggi-skrubb & 5-axels bromstermik:** I `stepTrailer` beräknas Coulomb-skrubbmomentet för 3-axlig trippelboggi från ytteraxlarnas hävarm (`(2/3) · m_bak · s_boggi`, där mittaxeln har noll hävarm), och bromsvärmen skalas över samtliga 5 axlar (`thermalScale = 2,25`).
+* **Live lastfördelning & exakt statisk balkjämvikt på släp (`applyTrailerLoadPreset`, `computeTrailerAxleLoads`):**
+  * Fyra lägen (`balanced` / `front` / `rear` / `high`) förskjuter nyttolastens tyngdpunkt (`Δx = ±0,18 · L_skåp · (1 − egenviktsandel)`) eller höjer tyngdpunkten (`+0,48 m`, ökat `I_xx` och sänkt krängningsfrekvens `f_φ`).
+  * **Fullsläp (`full32`, `full38`):** Jämvikt mellan främre dollyboggi (gräns `18 t`) och bakre boggi/trippelboggi (gräns `18 t / 24 t`). Framtung last på `full38` höjer dollylasten från `15,96 t` till `23,76 t` (`> 18 t`, höjer led-1-RWA); baktung last höjer trippelboggin från `22,04 t` till `29,84 t` (`> 24 t`). Steiners sats ökar `I_zz` med `m_last · Δx²`.
+  * **Centralaxelkärra (`box12`, `box18`):** Jämvikt kring dragkroken (`S = m · (1 − c / L_t)`). Framtung last på `box12` driver upp kroktrycket `S` från `1 000 kg` till `2 954 kg` (`> 1 500 kg`); baktung last ger **negativ lyftande stödlast** (`S = −954 kg < 0`) samt strikt högre bakåtförstärkning (RWA).
+
