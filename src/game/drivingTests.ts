@@ -22,7 +22,8 @@ export type TrackId =
   | 'split_mu'
   | 'hydroplane'
   | 'swept_turn'
-  | 'hill_climb';
+  | 'hill_climb'
+  | 'blowout_test';
 
 /** Geometri för den spegelblanka Split-μ-isfläcken längs höger hjulspår på z ≈ +36 m. */
 export const SPLIT_MU_ZONE = {
@@ -59,6 +60,15 @@ export const HILL_CLIMB_ZONE = {
   finishX: -98,
   centerZ: -60,
   defaultGradePct: 8,
+} as const;
+
+/** Geometri för 80 m punkteringskorridor norr om rondellen (z = +96 m): höger framdäck (FR) smäller vid 0 m-porten. */
+export const BLOWOUT_ZONE = {
+  startX: -22,
+  finishX: -102,
+  centerZ: 96,
+  corridorHalfWidth_m: 2.35,
+  triggerWheel: 'FR' as const,
 } as const;
 
 export interface TrackStartPreset {
@@ -169,6 +179,16 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     defaultGradePct: HILL_CLIMB_ZONE.defaultGradePct,
     hint: 'Starta från stillastående i +8 % motlut (passera 0 m-linjen vid x = −18) och klättra 80 m med fullt vridmoment utan att rulla bakåt eller tappa last!',
   },
+  {
+    id: 'blowout_test',
+    label: 'Punkteringsprov 70 km/h',
+    short: 'Punka 70',
+    frontX: 4,
+    frontZ: BLOWOUT_ZONE.centerZ,
+    heading: 0,
+    startV: 19.44, // 70 km/h rullande ansats mot 0 m-porten där höger framdäck (FR) smäller!
+    hint: 'Vid 0 m-porten smäller höger framdäck (FR) i 70 km/h! Styr bestämt emot åt vänster (A), undvik panikbroms och håll konkorridoren till mål eller kontrollerat stopp!',
+  },
 ];
 
 export interface DrivingTestResult {
@@ -265,7 +285,7 @@ const fmt1 = (x: number) => x.toLocaleString('sv-SE', { minimumFractionDigits: 1
 
 /** Formatera ett sparat banrekord kort för provkörningens topprad. */
 export function formatTrackRecord(kind: TrackTestKind, value: number): string {
-  if (kind === 'moose' || kind === 'hydroplane') return `${Math.round(value)} km/h`;
+  if (kind === 'moose' || kind === 'hydroplane' || kind === 'blowout_test') return `${Math.round(value)} km/h`;
   if (kind === 'brake' || kind === 'split_mu') return `${fmt1(value)} m`;
   if (kind === 'circle') return `${value.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} g`;
   return `${fmt1(value)} s`;
@@ -273,7 +293,7 @@ export function formatTrackRecord(kind: TrackTestKind, value: number): string {
 
 /**
  * Uppdatera personbästa för ett avklarat körprov (ren funktion utan sidoproblem):
- * - Älgtest (km/h), Vattenplaning (km/h) och Kurvcirkel (g): högre värde är bättre.
+ * - Älgtest (km/h), Vattenplaning (km/h), Punkteringsprov (km/h) och Kurvcirkel (g): högre värde är bättre.
  * - Bromsprov (m), Split-μ (m), Backprov (s), Slalom (s), Rondell (s) och Backe +8 % (s): lägre värde (> 0) är bättre.
  */
 export function updateTrackRecord(
@@ -301,7 +321,7 @@ export function stepDrivingTests(
   prev: DrivingTestState,
   s: TrackTelemetrySample,
   dt: number,
-): { state: DrivingTestState; completed: DrivingTestResult | null } {
+): { state: DrivingTestState; completed: DrivingTestResult | null; triggerBlowout?: 'FR' } {
   const cooldown = Math.max(0, prev.cooldown - dt);
   if (s.tipped) {
     if (!prev.active) return { state: { ...prev, cooldown }, completed: null };
@@ -323,6 +343,7 @@ export function stepDrivingTests(
   }
 
   let active = prev.active ? { ...prev.active } : null;
+  let triggerBlowout: 'FR' | undefined;
   const rearX = s.rearX ?? s.frontX + 8.8;
   const rearZ = s.rearZ ?? s.frontZ;
 
@@ -356,7 +377,9 @@ export function stepDrivingTests(
       splitMaxLatErr_m:
         kind === 'hydroplane'
           ? Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ)
-          : Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
+          : kind === 'blowout_test'
+            ? Math.abs(s.frontZ - BLOWOUT_ZONE.centerZ)
+            : Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
       splitMaxYawErr_deg: 0,
       didHydroplane: Boolean(s.hydroplaning),
       hillMaxSpeed_kmh: Math.abs(s.v) * 3.6,
@@ -379,6 +402,16 @@ export function stepDrivingTests(
       // 7. Vattenplaningsbassäng 6 mm (x = −22, z ≈ +15,5, fart ≥ 35 km/h)
       else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ) <= 2.6 && s.v >= 9.5) {
         active = baseRun('hydroplane');
+      }
+      // 10. Punkteringsprov 70 km/h (x = −22, z ≈ +96, fart ≥ 35 km/h → löser ut höger framdäck FR!)
+      else if (
+        s.frontX <= BLOWOUT_ZONE.startX &&
+        s.frontX >= BLOWOUT_ZONE.startX - 8 &&
+        Math.abs(s.frontZ - BLOWOUT_ZONE.centerZ) <= 3.2 &&
+        s.v >= 9.5
+      ) {
+        active = baseRun('blowout_test');
+        triggerBlowout = BLOWOUT_ZONE.triggerWheel;
       }
       // 3. Slalom ingångsport (x = −26, z ≈ −46)
       else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
@@ -428,15 +461,24 @@ export function stepDrivingTests(
   const conesHit = Math.max(0, s.conesKnocked - active.startCones);
   const cargoMoved = s.shiftedCount > active.startShifted || s.tippedCargoCount > active.startTippedCargo;
 
-  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ, backprov och backtagning)
+  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ, backprov, backtagning och punktering)
   const maxRunT =
-    active.kind === 'reverse_dock' ? 95 : active.kind === 'hill_climb' ? 65 : active.kind === 'swept_turn' ? 50 : 25;
+    active.kind === 'reverse_dock'
+      ? 95
+      : active.kind === 'hill_climb'
+        ? 65
+        : active.kind === 'swept_turn'
+          ? 50
+          : active.kind === 'blowout_test'
+            ? 35
+            : 25;
   if (
     active.t > maxRunT ||
     (active.kind !== 'brake' &&
       active.kind !== 'split_mu' &&
       active.kind !== 'reverse_dock' &&
       active.kind !== 'hill_climb' &&
+      active.kind !== 'blowout_test' &&
       s.v < 0.8 &&
       active.t > 1.5)
   ) {
@@ -795,5 +837,67 @@ export function stepDrivingTests(
     }
   }
 
-  return { state: { active, lastResult: prev.lastResult, cooldown }, completed: null };
+  // ---- 10. PUNKTERINGSPROV 70 km/h (80 m KORRIDOR VID z = +96 m, FR SMÄLLER VID 0 m-LINJEN) ----
+  if (active.kind === 'blowout_test') {
+    const latErr = Math.abs(s.frontZ - BLOWOUT_ZONE.centerZ);
+    active.splitMaxLatErr_m = Math.max(active.splitMaxLatErr_m, latErr);
+    let yawRad = s.headingRad ?? 0;
+    while (yawRad > Math.PI) yawRad -= 2 * Math.PI;
+    while (yawRad < -Math.PI) yawRad += 2 * Math.PI;
+    active.splitMaxYawErr_deg = Math.max(active.splitMaxYawErr_deg, (Math.abs(yawRad) * 180) / Math.PI);
+
+    if (latErr > 9.5) {
+      const kmh = Math.round(active.entryV * 3.6);
+      const r: DrivingTestResult = {
+        kind: 'blowout_test',
+        title: 'Punkteringsprov 70 km/h',
+        passed: false,
+        headline: `Körde av banan (${kmh} km/h)`,
+        detail: `Sladdade ut ${fmt1(active.splitMaxLatErr_m)} m från spårmitten efter FR-punktering – styr bestämt emot åt vänster och undvik panikbroms!`,
+        metricValue: 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+
+    const reachedGoal = s.frontX <= BLOWOUT_ZONE.finishX;
+    const safeStop = s.v <= 0.25 && s.frontX <= BLOWOUT_ZONE.startX - 25;
+    if (reachedGoal || safeStop) {
+      const kmh = Math.round(active.entryV * 3.6);
+      const laneOk = active.splitMaxLatErr_m <= BLOWOUT_ZONE.corridorHalfWidth_m;
+      const passed = laneOk && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (!laneOk) fails.push(`spåravvikelse ${fmt1(active.splitMaxLatErr_m)} m (> ${fmt1(BLOWOUT_ZONE.corridorHalfWidth_m)} m)`);
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'blowout_test',
+        title: 'Punkteringsprov 70 km/h',
+        passed,
+        headline: passed ? `GODKÄND i ${kmh} km/h` : `Underkänd (${kmh} km/h)`,
+        detail: passed
+          ? `Höll korridoren trots FR-punktering (max ${fmt1(active.splitMaxLatErr_m)} m sidfel · ${fmt1(active.splitMaxYawErr_deg)}° gir · 0 koner${safeStop ? ' · kontrollerat stopp' : ''}).`
+          : `${fails.join(', ')} · max ${fmt1(active.splitMaxYawErr_deg)}° giravvikelse.`,
+        metricValue: passed ? kmh : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.5 }, completed: r };
+    }
+  }
+
+  return {
+    state: { active, lastResult: prev.lastResult, cooldown },
+    completed: null,
+    ...(triggerBlowout ? { triggerBlowout } : {}),
+  };
 }

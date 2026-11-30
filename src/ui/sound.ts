@@ -108,6 +108,14 @@ export const sfx = {
     tone(95 + k * 25, 0.18 + k * 0.12, 'triangle', 0.18 * k, 0, 34);
     hiss(0.14 + k * 0.1, 0.08 * k, 420);
   },
+  /** Däckexplosion / punktering (8,5 bar trycksmäll + gummiduns) */
+  blowout: () => {
+    tone(110, 0.24, 'sawtooth', 0.28, 0, 26);
+    hiss(0.42, 0.24, 900);
+    hiss(0.28, 0.16, 2600);
+    tone(68, 0.12, 'triangle', 0.14, 0.16, 36);
+    tone(64, 0.12, 'triangle', 0.12, 0.31, 34);
+  },
   /** Fjädringsduns vid farthinder / ojämnhet */
   bump: (intensity = 0.6) => {
     const k = Math.max(0.2, Math.min(1, intensity));

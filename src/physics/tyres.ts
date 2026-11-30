@@ -428,3 +428,201 @@ export function analyzeHydroplaning(
   return { waterDepth_mm, axles: rows, lowestNew_kmh, lowestWorn_kmh, firstAxleId };
 }
 
+// ============================================================================================================
+// Däckpunktering (framdäck enkelmontage vs. drivhjul dubbelmontage – UMTRI / NHTSA heavy-truck blowout)
+// ============================================================================================================
+
+export type BlowoutWheel = 'none' | 'FL' | 'FR' | 'RL' | 'RR';
+
+export const BLOWOUT_MODEL = {
+  /** Rullmotståndskoefficient på punkterat enkelhjul (krossad däckstomme/fälgkontakt, UPPSKATTAD) */
+  flatSingleCrr: 0.24,
+  /** Rullmotståndskoefficient på dubbelmontage där ena däcket brustit (tvillingdäcket bär lasten, UPPSKATTAD) */
+  flatTwinCrr: 0.085,
+  /** Nominellt rullmotstånd som dras bort för att få netto-ökningen Δc_rr */
+  normalCrr: 0.0065,
+  /** Kvarvarande sidostyvhetsandel för det punkterade hjulet/hjulparet (enkelhjul 22 %, tvillingpar 68 %) */
+  singleCorneringRemain: 0.22,
+  twinCorneringRemain: 0.68,
+  /** Kvarvarande sidogreppsandel för det punkterade hjulet/hjulparet (enkelhjul 28 %, tvillingpar 74 %) */
+  singleGripRemain: 0.28,
+  twinGripRemain: 0.74,
+  /** Vertikal sänkning av hjulet vid punktering [m] (enkelhjul 130 mm, tvillingpar 35 mm) */
+  singleDrop_m: 0.13,
+  twinDrop_m: 0.035,
+  /** Spindelbultens skrubbradie på framaxel för rattdrag vid framdäckspunktering [m] (UPPSKATTAD) */
+  kingpinScrubRadius_m: 0.075,
+  /** Effektiv vridstyvhet i styrväxel/parallellstag vid plötsligt spindelbultsslag [Nm/rad] (UPPSKATTAD) */
+  kingpinComplianceStiffness_NmPerRad: 15_000,
+  source:
+    'Uppskattad punkteringsmodell (UMTRI / NHTSA heavy-truck tire blowout dynamics: Δc_rr 0,24 enkelhjul / 0,085 dubbelmontage, asymmetriskt girmoment M_z = ±ΔF_x·T/2 och spindelbultsdrag)',
+} as const;
+
+export interface BlowoutEffect {
+  wheel: BlowoutWheel;
+  isFront: boolean;
+  /** Netto-ökning i längsgående rullmotståndskraft ΔF_x [N] (alltid ≥ 0) */
+  dragForce_N: number;
+  /** Asymmetriskt girmoment M_z [Nm] (+ = drar nosen åt vänster, − = drar nosen åt höger) */
+  yawTorque_Nm: number;
+  /** Extra statiskt/dynamiskt krängningsmoment från det hopsjunkna däcket [Nm] (+ = lutar åt höger) */
+  rollTorque_Nm: number;
+  /** Ryckande vridmoment i förarens rattkrans [Nm] (endast framhjul FL/FR) */
+  steeringPull_Nm: number;
+  /** Oavsiktlig hjulvinkelavböjning kring spindelbulten [rad] (+ vänster, − höger; 0 på bakaxel) */
+  steerDeflection_rad: number;
+  /** Skalfaktor för den påverkade axelns totala sidostyvhet C_α och sidogrepp ∈ (0, 1] */
+  frontCorneringScale: number;
+  frontGripScale: number;
+  rearCorneringScale: number;
+  rearGripScale: number;
+  /** Vertikal däcksänkning på det punkterade hjulet [m] */
+  wheelDrop_m: number;
+}
+
+/**
+ * Realtidseffekter av ett punkterat däck ('FL' | 'FR' | 'RL' | 'RR'):
+ *  - Asymmetrisk rullmotståndsspik ΔF_x = Δc_rr · F_z som ger ett starkt sidodragande girmoment M_z = ±ΔF_x · (T/2)
+ *  - Halverad/kollapsad sidostyvhet och sidogrepp på den drabbade axeln (mycket lindrigare på dubbelmontage)
+ *  - Chassilutning mot det punkterade hjulet samt rattdrag och spindelbultsavböjning vid framdäckspunktering.
+ */
+export function computeBlowoutEffects(
+  wheel: BlowoutWheel,
+  wheelLoad_kg: number,
+  trackWidth_m: number,
+  isTwinSide: boolean,
+  speed_ms: number,
+): BlowoutEffect {
+  if (wheel === 'none' || !(wheelLoad_kg > 1) || !(trackWidth_m > 0.3)) {
+    return {
+      wheel: 'none',
+      isFront: false,
+      dragForce_N: 0,
+      yawTorque_Nm: 0,
+      rollTorque_Nm: 0,
+      steeringPull_Nm: 0,
+      steerDeflection_rad: 0,
+      frontCorneringScale: 1,
+      frontGripScale: 1,
+      rearCorneringScale: 1,
+      rearGripScale: 1,
+      wheelDrop_m: 0,
+    };
+  }
+  const cleanZero = (x: number) => (Math.abs(x) < 1e-12 ? 0 : x);
+  const isFront = wheel === 'FL' || wheel === 'FR';
+  const sideSign = wheel === 'FL' || wheel === 'RL' ? 1 : -1; // +1 vänster, −1 höger
+  const deltaCrr =
+    (isTwinSide ? BLOWOUT_MODEL.flatTwinCrr : BLOWOUT_MODEL.flatSingleCrr) - BLOWOUT_MODEL.normalCrr;
+  const fz_N = wheelLoad_kg * G;
+  // Mjuk rampning vid krypfart < 0,5 m/s så stillastående fordon inte oscillerar
+  const spdRamp = Math.tanh(Math.abs(speed_ms) / 0.5);
+  const dirSign = speed_ms >= 0 ? 1 : -1;
+  const dragForce_N = cleanZero(deltaCrr * fz_N * spdRamp);
+  const yawTorque_Nm = cleanZero(dirSign * sideSign * dragForce_N * (trackWidth_m * 0.5));
+  const wheelDrop_m = isTwinSide ? BLOWOUT_MODEL.twinDrop_m : BLOWOUT_MODEL.singleDrop_m;
+  const rollTorque_Nm = cleanZero(-sideSign * fz_N * wheelDrop_m * 3.8);
+  const kingpinMoment_Nm = dirSign * sideSign * dragForce_N * BLOWOUT_MODEL.kingpinScrubRadius_m;
+  const steeringPull_Nm = isFront
+    ? cleanZero(kingpinMoment_Nm * TYRE_COMPLIANCE_MODEL.steeringTorqueToHandwheel * 2.2)
+    : 0;
+  const steerDeflection_rad = isFront
+    ? cleanZero(
+        Math.max(-0.065, Math.min(0.065, kingpinMoment_Nm / BLOWOUT_MODEL.kingpinComplianceStiffness_NmPerRad)),
+      )
+    : 0;
+
+  const cornerRemain = isTwinSide ? BLOWOUT_MODEL.twinCorneringRemain : BLOWOUT_MODEL.singleCorneringRemain;
+  const gripRemain = isTwinSide ? BLOWOUT_MODEL.twinGripRemain : BLOWOUT_MODEL.singleGripRemain;
+  const axleCornerScale = 0.5 * (1 + cornerRemain);
+  const axleGripScale = 0.5 * (1 + gripRemain);
+
+  return {
+    wheel,
+    isFront,
+    dragForce_N,
+    yawTorque_Nm,
+    rollTorque_Nm,
+    steeringPull_Nm,
+    steerDeflection_rad,
+    frontCorneringScale: isFront ? axleCornerScale : 1,
+    frontGripScale: isFront ? axleGripScale : 1,
+    rearCorneringScale: isFront ? 1 : axleCornerScale,
+    rearGripScale: isFront ? 1 : axleGripScale,
+    wheelDrop_m,
+  };
+}
+
+export interface BlowoutScenarioRow {
+  label: string;
+  twin: boolean;
+  wheelLoad_kg: number;
+  dragForce_kN: number;
+  yawMoment_kNm: number;
+  /** Uppskattat hjulvinkelutslag (motstyrning) som krävs för att hålla rak kurs [grader] */
+  countersteer_deg: number;
+  wheelDrop_mm: number;
+}
+
+export interface BlowoutAnalysisSummary {
+  front: BlowoutScenarioRow;
+  drive: BlowoutScenarioRow;
+}
+
+/**
+ * Analytisk jämförelse mellan framhjulspunktering (A1 enkelhjul) och drivhjulspunktering (A2 dubbelmontage)
+ * för Dynamikfliken. Returnerar `null` ("kan inte fastställas") om spårvidder eller laster saknas.
+ */
+export function analyzeBlowout(
+  frontLoad_kg: number,
+  driveLoad_kg: number,
+  frontTrack_m: number | null,
+  rearTrack_m: number | null,
+  wheelbase_m: number,
+  frontTwin = false,
+  driveTwin = true,
+): BlowoutAnalysisSummary | null {
+  if (
+    !(frontLoad_kg > 100) ||
+    !(driveLoad_kg > 100) ||
+    frontTrack_m === null ||
+    rearTrack_m === null ||
+    !(frontTrack_m > 0.5) ||
+    !(rearTrack_m > 0.5) ||
+    !(wheelbase_m > 0.5)
+  ) {
+    return null;
+  }
+  const fSide = frontLoad_kg * 0.5;
+  const dSide = driveLoad_kg * 0.5;
+  const fEff = computeBlowoutEffects('FR', fSide, frontTrack_m, frontTwin, 20);
+  const dEff = computeBlowoutEffects('RR', dSide, rearTrack_m, driveTwin, 20);
+  // Uppskattad framaxel-sidostyvhet (≈ 7,5 · F_z,front) efter ev. framhjulspunktering för motstyrningsvinkel
+  const caFrontNom = frontLoad_kg * G * 7.5;
+  const aEst = wheelbase_m * 0.55;
+  const degFor = (mNm: number, caScale: number, deflRad: number) =>
+    ((Math.abs(mNm) / Math.max(1, caFrontNom * caScale * aEst)) + Math.abs(deflRad)) * (180 / Math.PI);
+
+  return {
+    front: {
+      label: frontTwin ? 'Framaxel A1 (dubbel)' : 'Framaxel A1 (enkelhjul)',
+      twin: frontTwin,
+      wheelLoad_kg: fSide,
+      dragForce_kN: fEff.dragForce_N / 1000,
+      yawMoment_kNm: Math.abs(fEff.yawTorque_Nm) / 1000,
+      countersteer_deg: degFor(fEff.yawTorque_Nm, fEff.frontCorneringScale, fEff.steerDeflection_rad),
+      wheelDrop_mm: fEff.wheelDrop_m * 1000,
+    },
+    drive: {
+      label: driveTwin ? 'Drivaxel A2 (dubbelmontage)' : 'Drivaxel A2 (enkelhjul)',
+      twin: driveTwin,
+      wheelLoad_kg: dSide,
+      dragForce_kN: dEff.dragForce_N / 1000,
+      yawMoment_kNm: Math.abs(dEff.yawTorque_Nm) / 1000,
+      countersteer_deg: degFor(dEff.yawTorque_Nm, dEff.frontCorneringScale, dEff.steerDeflection_rad),
+      wheelDrop_mm: dEff.wheelDrop_m * 1000,
+    },
+  };
+}
+
+

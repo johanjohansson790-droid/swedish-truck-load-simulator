@@ -31,7 +31,7 @@ import {
   stepSuspension,
   type IsoRoadClass,
 } from '../../physics/suspension';
-import { computeTyreDeflection, roadMicroElevation } from '../../physics/tyres';
+import { computeTyreDeflection, roadMicroElevation, type BlowoutWheel } from '../../physics/tyres';
 import { computeWindForces, gustAtTime, WIND_PRESETS, type WindPresetId } from '../../physics/wind';
 import {
   applyTrailerLoadPreset,
@@ -49,6 +49,7 @@ import {
 import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
 import { forwardVector, stepDrive, type DriveCarParams, type DriveOutput, type DriveState, type LiveAxleWheels } from '../../physics/drive';
 import {
+  BLOWOUT_ZONE,
   formatTrackRecord,
   HILL_CLIMB_ZONE,
   initDrivingTests,
@@ -473,6 +474,8 @@ export default function Scene3D(props: Scene3DProps) {
     dlc: number;
     treadDepth_mm: number;
     engineTorque_Nm: number;
+    blowout: BlowoutWheel;
+    blowoutYawTorque_Nm: number;
     trailer: {
       id: Exclude<TrailerPresetId, 'none'>;
       isFullTrailer: boolean;
@@ -511,6 +514,8 @@ export default function Scene3D(props: Scene3DProps) {
   const isoRoadClassRef = useRef<IsoRoadClass>('A');
   const [treadDepthMm, setTreadDepthMm] = useState<10 | 2>(10);
   const treadDepthRef = useRef<10 | 2>(10);
+  const [blowoutWheel, setBlowoutWheel] = useState<BlowoutWheel>('none');
+  const blowoutRef = useRef<BlowoutWheel>('none');
   const [trailerBrakeMode, setTrailerBrakeMode] = useState<TrailerBrakeMode>('ebs');
   const trailerBrakeModeRef = useRef<TrailerBrakeMode>('ebs');
   const [trailerLoadPreset, setTrailerLoadPreset] = useState<TrailerLoadPreset>('balanced');
@@ -553,6 +558,12 @@ export default function Scene3D(props: Scene3DProps) {
   const selectTreadDepth = (mm: 10 | 2) => {
     treadDepthRef.current = mm;
     setTreadDepthMm(mm);
+  };
+  const triggerBlowoutWheel = (w: BlowoutWheel) => {
+    if (w !== 'none' && w !== blowoutRef.current) sfx.blowout();
+    else if (w === 'none' && blowoutRef.current !== 'none') sfx.air();
+    blowoutRef.current = w;
+    setBlowoutWheel(w);
   };
   const selectTrailerBrakeMode = (mode: TrailerBrakeMode) => {
     trailerBrakeModeRef.current = mode;
@@ -1049,6 +1060,7 @@ export default function Scene3D(props: Scene3DProps) {
       if (anim.seq && !anim.seq.done) {
         active = runSequence(now) || active;
       }
+      if (active && !three.current?.driving) yard.forklift.update(now / 1000);
       render();
       if (active) raf = requestAnimationFrame(tick);
     };
@@ -1811,6 +1823,8 @@ export default function Scene3D(props: Scene3DProps) {
     setIsoRoadClass('A');
     treadDepthRef.current = 10;
     setTreadDepthMm(10);
+    blowoutRef.current = 'none';
+    setBlowoutWheel('none');
     trailerBrakeModeRef.current = 'ebs';
     setTrailerBrakeMode('ebs');
     trailerLoadRef.current = 'balanced';
@@ -1941,6 +1955,84 @@ export default function Scene3D(props: Scene3DProps) {
       sprayPoints.raycast = () => undefined;
       t.scene.add(sprayPoints);
     }
+    // Fysikdrivet rök- och avgaspartikelsystem (1 draw call, noll allokeringar per frame):
+    // vitgrå däckrök (sladd/spinn/ABS), mörkgrå punkteringsrök, blågrå bromsrök (> 240 °C på bil/släp) och avgasplym!
+    const SMOKE_N = 180;
+    const smokePos = new Float32Array(SMOKE_N * 3);
+    const smokeVel = new Float32Array(SMOKE_N * 3);
+    const smokeLife = new Float32Array(SMOKE_N);
+    const smokeMaxLife = new Float32Array(SMOKE_N);
+    const smokeAlpha = new Float32Array(SMOKE_N);
+    const smokeSize = new Float32Array(SMOKE_N);
+    const smokeCol = new Float32Array(SMOKE_N * 3);
+    let smokeCursor = 0;
+    for (let i = 0; i < SMOKE_N; i++) smokePos[i * 3 + 1] = -6;
+    const smokeGeo = new THREE.BufferGeometry();
+    smokeGeo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
+    smokeGeo.setAttribute('aAlpha', new THREE.BufferAttribute(smokeAlpha, 1));
+    smokeGeo.setAttribute('aSize', new THREE.BufferAttribute(smokeSize, 1));
+    smokeGeo.setAttribute('aColor', new THREE.BufferAttribute(smokeCol, 3));
+    const smokeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `
+        attribute float aAlpha;
+        attribute float aSize;
+        attribute vec3 aColor;
+        varying float vAlpha;
+        varying vec3 vColor;
+        void main() {
+          vAlpha = aAlpha;
+          vColor = aColor;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = clamp(aSize / max(1.0, -mv.z), 2.0, 96.0);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying float vAlpha;
+        varying vec3 vColor;
+        void main() {
+          vec2 p = gl_PointCoord - vec2(0.5);
+          float r2 = dot(p, p);
+          if (r2 > 0.25) discard;
+          float soft = pow(1.0 - r2 * 4.0, 1.45);
+          gl_FragColor = vec4(vColor, vAlpha * soft);
+        }`,
+    });
+    const smokePoints = new THREE.Points(smokeGeo, smokeMat);
+    smokePoints.frustumCulled = false;
+    smokePoints.raycast = () => undefined;
+    t.scene.add(smokePoints);
+    const spawnSmoke = (
+      x: number,
+      y: number,
+      z: number,
+      vx: number,
+      vy: number,
+      vz: number,
+      life: number,
+      size: number,
+      rC: number,
+      gC: number,
+      bC: number,
+    ) => {
+      const i = smokeCursor;
+      smokeCursor = (smokeCursor + 1) % SMOKE_N;
+      smokePos[i * 3] = x;
+      smokePos[i * 3 + 1] = y;
+      smokePos[i * 3 + 2] = z;
+      smokeVel[i * 3] = vx;
+      smokeVel[i * 3 + 1] = vy;
+      smokeVel[i * 3 + 2] = vz;
+      smokeLife[i] = life;
+      smokeMaxLife[i] = life;
+      smokeSize[i] = size;
+      smokeCol[i * 3] = rC;
+      smokeCol[i * 3 + 1] = gC;
+      smokeCol[i * 3 + 2] = bC;
+    };
+    let exhaustTimer = 0;
+    let smokeTimer = 0;
     const wheelLoadForAxle = (ax: TruckModel['axles'][number], wl: DriveOutput['wheelLoads']): LiveAxleWheels | null => {
       if (ax === a1) return wl.front;
       if (axleById.get(ax.id)?.driven === true) return wl.drive;
@@ -2086,6 +2178,8 @@ export default function Scene3D(props: Scene3DProps) {
       st = makeStart(preset);
       reverse = id === 'reverse_dock';
       tipped = false;
+      blowoutRef.current = 'none';
+      setBlowoutWheel('none');
       brakeRun = null;
       lastStop = null;
       prevFrontBump = -1;
@@ -2346,6 +2440,7 @@ export default function Scene3D(props: Scene3DProps) {
             rearWaterDepth_mm: rearWaterStep,
             treadDepth_mm: treadDepthRef.current,
             ambientTemp_C: ambientTempNow,
+            blowout: blowoutRef.current,
             frontGripScale: suspOut.frontGripScale,
             rearGripScale: suspOut.rearGripScale,
             cogShiftX_m: cargoDyn.cogShiftX_m + slosh.cogShiftX_m,
@@ -2497,6 +2592,11 @@ export default function Scene3D(props: Scene3DProps) {
           subDt,
         );
         dTests = dtRes.state;
+        if (dtRes.triggerBlowout && blowoutRef.current === 'none') {
+          blowoutRef.current = dtRes.triggerBlowout;
+          setBlowoutWheel(dtRes.triggerBlowout);
+          sfx.blowout();
+        }
         if (dtRes.completed) {
           const rec = updateTrackRecord(trackRecordsRef.current, dtRes.completed);
           lastWasRecord = rec.isNewRecord;
@@ -2665,16 +2765,23 @@ export default function Scene3D(props: Scene3DProps) {
           } else {
             w.pivot.rotation.y = 0;
           }
-          // Fysisk 3D-däcknedfjädring & däcksidesbuktning + synligt hjullyft när hjullasten faller till 0 kg!
+          // Fysisk 3D-däcknedfjädring & däcksidesbuktning + synligt hjullyft + punkteringskollaps & vobbel!
           const wKg = wl ? (w.side === 'left' ? wl.left_kg : wl.right_kg) : 1000;
           const defl = computeTyreDeflection(wKg, ax.R, w.twin);
-          const eps = defl.squishRatio;
+          const bo = blowoutRef.current;
+          const isBlown =
+            (bo === 'FL' && ax === a1 && w.side === 'left') ||
+            (bo === 'FR' && ax === a1 && w.side === 'right') ||
+            (bo === 'RL' && axleById.get(ax.id)?.driven === true && w.side === 'left') ||
+            (bo === 'RR' && axleById.get(ax.id)?.driven === true && w.side === 'right');
+          const eps = isBlown ? (w.twin ? 0.14 : 0.28) : defl.squishRatio;
+          const wobbleY = isBlown ? Math.sin(travelled * 4.8) * (w.twin ? 0.012 : 0.032) : 0;
           const liftY = wKg <= 10 ? 0.11 : 0;
-          const targetPivotY = liftY - defl.deflection_m;
+          const targetPivotY = liftY - (isBlown ? (w.twin ? 0.04 : 0.12) : defl.deflection_m) + wobbleY;
           w.pivot.position.y += (targetPivotY - w.pivot.position.y) * Math.min(1, dt * 16);
           const curEps = w.squish.scale.y > 0 ? 1 - w.squish.scale.y : 0;
           const smEps = curEps + (eps - curEps) * Math.min(1, dt * 16);
-          w.squish.scale.set(1 + 0.14 * smEps, 1 - smEps, 1 + 0.36 * smEps);
+          w.squish.scale.set(1 + 0.14 * smEps, 1 - smEps, 1 + (isBlown ? 0.52 : 0.36) * smEps);
         }
       }
       t.truck.propShaft.rotation.x = (travelled / 0.506) * 2.64;
@@ -2772,6 +2879,164 @@ export default function Scene3D(props: Scene3DProps) {
         attrs.aAlpha!.needsUpdate = true;
       }
 
+      // Levande terminal: patrullerande 3D-motviktstruck med blinkande rotorljus
+      t.yard.forklift.update(driveElapsed_s);
+
+      // Fysikdrivna 3D-rökpartiklar: avgasplym, däcksladdrök, punkteringsrök & varm bromsrök (> 240 °C på bil och släp)
+      {
+        const cS = Math.cos(st.heading);
+        const snS = Math.sin(st.heading);
+        const rxS = st.x + offNow * fx;
+        const rzS = st.z + offNow * fz;
+        const spdAbsS = Math.abs(st.v);
+        const coldAir = rdNow === 'snow' || rdNow === 'ice';
+
+        // 1. Avgasplym bakom hytt/ljuddämpare (skalar med gaspådrag + vridmoment, vitare och synligare i kyla)
+        exhaustTimer += dt;
+        const exInterval = baseInp.throttle > 0.2 ? 0.045 : coldAir ? 0.095 : 0.16;
+        if (exhaustTimer >= exInterval) {
+          exhaustTimer = 0;
+          const exLx = 1.65;
+          const exLz = -1.02;
+          const exWx = rxS + exLx * cS + exLz * snS;
+          const exWz = rzS - exLx * snS + exLz * cS;
+          const loadFac = Math.min(1, out.engineTorque_Nm / 2200);
+          const shade = coldAir ? 0.86 : 0.42 - loadFac * 0.16;
+          spawnSmoke(
+            exWx,
+            0.52,
+            exWz,
+            fx * st.v * 0.35 - snS * (0.9 + loadFac * 0.9) + (Math.random() - 0.5) * 0.3,
+            0.65 + Math.random() * 0.45 + loadFac * 0.4,
+            fz * st.v * 0.35 - cS * (0.9 + loadFac * 0.9) + (Math.random() - 0.5) * 0.3,
+            coldAir ? 1.15 : 0.72 + loadFac * 0.35,
+            coldAir ? 78 + loadFac * 42 : 48 + loadFac * 48,
+            shade,
+            shade + (coldAir ? 0.03 : 0.01),
+            shade + (coldAir ? 0.06 : 0.03),
+          );
+        }
+
+        // 2. Däcksladdrök, punkteringsrök och varm bromsrök (> 240 °C)
+        smokeTimer += dt;
+        if (smokeTimer >= 0.032) {
+          smokeTimer = 0;
+          const boNow = blowoutRef.current;
+          const brakeSmoking = out.brakeTemp_C >= 240;
+          const tyreSmoking = !onSnow && spdAbsS > 2.2 && (out.wheelspin || out.skidding || out.absActive);
+          if (tyreSmoking || brakeSmoking || (boNow !== 'none' && spdAbsS > 2.0)) {
+            for (const ax of t.truck.axles) {
+              if (isAxleLiftedNow(ax.id)) continue;
+              const isDrv = axleById.get(ax.id)?.driven === true;
+              for (const w of ax.wheels) {
+                const isBlownW =
+                  (boNow === 'FL' && ax === a1 && w.side === 'left') ||
+                  (boNow === 'FR' && ax === a1 && w.side === 'right') ||
+                  (boNow === 'RL' && isDrv && w.side === 'left') ||
+                  (boNow === 'RR' && isDrv && w.side === 'right');
+                const emitSkid =
+                  tyreSmoking &&
+                  (out.absActive || (out.wheelspin && isDrv) || (out.skidding && (out.skidMode === 'understeer' ? ax === a1 : isDrv)));
+                const emitBrake = brakeSmoking && (ax === a1 || isDrv) && Math.random() < Math.min(1, (out.brakeTemp_C - 230) / 140);
+                if (!isBlownW && !emitSkid && !emitBrake) continue;
+                const lx = ax.x;
+                const lz = w.pivot.position.z;
+                const wx = rxS + lx * cS + lz * snS;
+                const wz = rzS - lx * snS + lz * cS;
+                if (isBlownW) {
+                  spawnSmoke(
+                    wx,
+                    0.22,
+                    wz,
+                    fx * st.v * 0.25 + (Math.random() - 0.5) * 0.9,
+                    0.8 + Math.random() * 0.7,
+                    fz * st.v * 0.25 + (Math.random() - 0.5) * 0.9,
+                    1.05,
+                    118,
+                    0.26,
+                    0.27,
+                    0.3,
+                  );
+                } else if (emitSkid) {
+                  spawnSmoke(
+                    wx,
+                    0.18,
+                    wz,
+                    fx * st.v * 0.2 + (Math.random() - 0.5) * 0.8,
+                    0.65 + Math.random() * 0.65,
+                    fz * st.v * 0.2 + (Math.random() - 0.5) * 0.8,
+                    1.15,
+                    128,
+                    0.82,
+                    0.84,
+                    0.87,
+                  );
+                } else if (emitBrake) {
+                  spawnSmoke(
+                    wx,
+                    0.44,
+                    wz,
+                    fx * st.v * 0.15 + (Math.random() - 0.5) * 0.5,
+                    0.95 + Math.random() * 0.55,
+                    fz * st.v * 0.15 + (Math.random() - 0.5) * 0.5,
+                    1.25,
+                    112,
+                    0.64,
+                    0.71,
+                    0.82,
+                  );
+                }
+              }
+            }
+          }
+          // Varm bromsrök från överhettade släpbromsar (> 240 °C)
+          if (trailerOut && trailerState && trailerModel && trailerOut.brakeTemp_C >= 240 && Math.random() < 0.75) {
+            const [trFx, trFz] = forwardVector(trailerState.heading);
+            const trAxX = trailerState.hitchX - TRAILER_PRESETS[activeTrailerId as Exclude<TrailerPresetId, 'none'>].hitchToAxle_m * trFx;
+            const trAxZ = trailerState.hitchZ - TRAILER_PRESETS[activeTrailerId as Exclude<TrailerPresetId, 'none'>].hitchToAxle_m * trFz;
+            for (const sSide of [-1, 1]) {
+              spawnSmoke(
+                trAxX + Math.sin(trailerState.heading) * sSide * 0.98,
+                0.45,
+                trAxZ + Math.cos(trailerState.heading) * sSide * 0.98,
+                trFx * st.v * 0.15 + (Math.random() - 0.5) * 0.6,
+                1.0 + Math.random() * 0.5,
+                trFz * st.v * 0.15 + (Math.random() - 0.5) * 0.6,
+                1.2,
+                115,
+                0.66,
+                0.73,
+                0.84,
+              );
+            }
+          }
+        }
+
+        const smDrag = Math.exp(-1.9 * dt);
+        for (let i = 0; i < SMOKE_N; i++) {
+          if (smokeLife[i]! <= 0) continue;
+          smokeLife[i] = smokeLife[i]! - dt;
+          smokeVel[i * 3] = smokeVel[i * 3]! * smDrag;
+          smokeVel[i * 3 + 1] = smokeVel[i * 3 + 1]! * Math.exp(-0.7 * dt) + 0.35 * dt;
+          smokeVel[i * 3 + 2] = smokeVel[i * 3 + 2]! * smDrag;
+          smokePos[i * 3] = smokePos[i * 3]! + smokeVel[i * 3]! * dt;
+          smokePos[i * 3 + 1] = smokePos[i * 3 + 1]! + smokeVel[i * 3 + 1]! * dt;
+          smokePos[i * 3 + 2] = smokePos[i * 3 + 2]! + smokeVel[i * 3 + 2]! * dt;
+          smokeSize[i] = smokeSize[i]! + 34 * dt;
+          const frac = Math.max(0, smokeLife[i]! / Math.max(0.1, smokeMaxLife[i]!));
+          smokeAlpha[i] = frac * 0.44;
+          if (smokeLife[i]! <= 0) {
+            smokePos[i * 3 + 1] = -6;
+            smokeAlpha[i] = 0;
+          }
+        }
+        const sAttrs = smokePoints.geometry.attributes;
+        sAttrs.position!.needsUpdate = true;
+        sAttrs.aAlpha!.needsUpdate = true;
+        sAttrs.aSize!.needsUpdate = true;
+        sAttrs.aColor!.needsUpdate = true;
+      }
+
       // Körkamera (C växlar): följekamera, 1:a-persons hyttvy (med hyttfjädring & ratt), hjulvy eller ovanifrån
       const rp = t.truck.rig.position;
       const camMode = driveCamRef.current;
@@ -2867,6 +3132,7 @@ export default function Scene3D(props: Scene3DProps) {
             diffLock: out.diffLockActive,
             lowAir: out.lowAirWarn || out.springBrakeActive,
             hydroplaning: out.hydroplaning,
+            blowout: blowoutRef.current !== 'none',
           });
         }
         const activeTest = dTests.active
@@ -2899,7 +3165,9 @@ export default function Scene3D(props: Scene3DProps) {
                                 : 'I 6 mm vattenbassängen – håll spåret rakt till utgången!'
                               : a.kind === 'hill_climb'
                                 ? `${Math.max(0, Math.min(100, Math.round(((HILL_CLIMB_ZONE.startX - frontHudX) / (HILL_CLIMB_ZONE.startX - HILL_CLIMB_ZONE.finishX)) * 100)))} % av +8 %-backen · ${Math.round(Math.max(0, st.v) * 3.6)} km/h`
-                                : `${a.slalomSwitches} sidbyten – växla höger/vänster om konerna!`;
+                                : a.kind === 'blowout_test'
+                                  ? `PUNKTERING HÖGER FRAM (HF)! ${Math.max(0, Math.min(100, Math.round(((BLOWOUT_ZONE.startX - frontHudX) / (BLOWOUT_ZONE.startX - BLOWOUT_ZONE.finishX)) * 100)))} % av korridoren – styr emot åt vänster (A)!`
+                                  : `${a.slalomSwitches} sidbyten – växla höger/vänster om konerna!`;
               return { title, progress };
             })()
           : null;
@@ -2963,6 +3231,8 @@ export default function Scene3D(props: Scene3DProps) {
           isoRoadClass: isoRoadClassRef.current,
           dlc: suspOut.dynamicLoadCoeff,
           treadDepth_mm: treadDepthRef.current,
+          blowout: out.blowout,
+          blowoutYawTorque_Nm: out.blowoutYawTorque_Nm,
           trailer:
             activeTrailerId !== 'none'
               ? {
@@ -3017,6 +3287,8 @@ export default function Scene3D(props: Scene3DProps) {
       setIsoRoadClass('A');
       treadDepthRef.current = 10;
       setTreadDepthMm(10);
+      blowoutRef.current = 'none';
+      setBlowoutWheel('none');
       trailerBrakeModeRef.current = 'ebs';
       setTrailerBrakeMode('ebs');
       trailerLoadRef.current = 'balanced';
@@ -3064,6 +3336,9 @@ export default function Scene3D(props: Scene3DProps) {
       t.scene.remove(skidGroup);
       skidGeo.dispose();
       skidMat.dispose();
+      t.scene.remove(smokePoints);
+      smokeGeo.dispose();
+      smokeMat.dispose();
       if (sprayPoints) {
         t.scene.remove(sprayPoints);
         sprayPoints.geometry.dispose();
@@ -3815,6 +4090,16 @@ export default function Scene3D(props: Scene3DProps) {
         const tRef = wl.tag ? Math.max(800, (wl.tag.left_kg + wl.tag.right_kg) / 2) : 1000;
         const t1k = (kg: number) => (kg <= 10 ? '0,0' : (kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
         const activePreset = TRACK_PRESETS.find((p) => p.id === activeTrack);
+        const blowoutLbl =
+          testHud.blowout === 'FL'
+            ? 'VF'
+            : testHud.blowout === 'FR'
+              ? 'HF'
+              : testHud.blowout === 'RL'
+                ? 'VB'
+                : testHud.blowout === 'RR'
+                  ? 'HB'
+                  : '';
         return (
           <>
           <div className={`track-bar ${touchUi ? 'touch-bar' : ''}`} role="region" aria-label="Provbana och körhjälpmedel">
@@ -3943,6 +4228,27 @@ export default function Scene3D(props: Scene3DProps) {
                 </button>
               ))}
             </div>
+            <div className="tb-sep" />
+            <div className="tb-group" role="group" aria-label="Simulera däckpunktering">
+              {(
+                [
+                  { id: 'none', lbl: 'Däck OK', tip: 'Alla däck hela (normalt rullmotstånd och kurvstyvhet)' },
+                  { id: 'FL', lbl: 'Punka VF', tip: 'Punktering vänster framhjul (enkelhjul) – kraftigt vänsterdrag och styrryck!' },
+                  { id: 'FR', lbl: 'Punka HF', tip: 'Punktering höger framhjul (enkelhjul) – kraftigt högerdrag och styrryck!' },
+                  { id: 'RL', lbl: 'Punka VB', tip: 'Punktering vänster drivhjul (dubbelmontage) – mildare sidodrag då grannhjulet bär!' },
+                ] as { id: BlowoutWheel; lbl: string; tip: string }[]
+              ).map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  className={`btn ghost small ${blowoutWheel === b.id ? 'sel' : ''}`}
+                  onClick={() => triggerBlowoutWheel(b.id)}
+                  title={b.tip}
+                >
+                  {b.lbl}
+                </button>
+              ))}
+            </div>
             {trailerId !== 'none' && (
               <>
                 <div className="tb-sep" />
@@ -4063,6 +4369,14 @@ export default function Scene3D(props: Scene3DProps) {
                       VIND {Math.round(testHud.windSpeed_ms)} m/s
                     </span>
                   )}
+                  {testHud.blowout !== 'none' && (
+                    <span
+                      className="th-lamp on bad"
+                      title={`Däckpunktering på ${blowoutLbl} – sidodrag ${(Math.abs(testHud.blowoutYawTorque_Nm) / 1000).toLocaleString('sv-SE', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} kNm`}
+                    >
+                      PUNKA {blowoutLbl}
+                    </span>
+                  )}
                   {testHud.sloshCount > 0 && (
                     <span
                       className={`th-lamp ${testHud.sloshIntensity >= 0.6 ? 'on bad' : testHud.sloshIntensity >= 0.28 ? 'on warn' : 'on info'}`}
@@ -4130,14 +4444,58 @@ export default function Scene3D(props: Scene3DProps) {
                 <line x1="40" y1="45" x2="90" y2="45" stroke="rgba(160,180,200,0.4)" strokeWidth="2" />
                 <line x1="40" y1="60" x2="90" y2="60" stroke="rgba(160,180,200,0.28)" strokeWidth="1.5" strokeDasharray={wl.tag ? undefined : '2 2'} />
                 {/* A1 framhjul */}
-                <rect x="34" y="12" width="7" height="12" rx="1.5" fill={wheelColor(wl.front.left_kg, fRef)} opacity={wl.front.left_kg <= 10 ? 0.35 : 0.9} stroke={wl.front.left_kg <= 10 ? '#f85149' : 'none'} />
-                <rect x="89" y="12" width="7" height="12" rx="1.5" fill={wheelColor(wl.front.right_kg, fRef)} opacity={wl.front.right_kg <= 10 ? 0.35 : 0.9} stroke={wl.front.right_kg <= 10 ? '#f85149' : 'none'} />
+                <rect
+                  x="34"
+                  y="12"
+                  width="7"
+                  height="12"
+                  rx="1.5"
+                  fill={testHud.blowout === 'FL' ? '#f85149' : wheelColor(wl.front.left_kg, fRef)}
+                  opacity={testHud.blowout === 'FL' ? 0.95 : wl.front.left_kg <= 10 ? 0.35 : 0.9}
+                  stroke={testHud.blowout === 'FL' ? '#ffffff' : wl.front.left_kg <= 10 ? '#f85149' : 'none'}
+                  strokeWidth={testHud.blowout === 'FL' ? 1.4 : undefined}
+                  strokeDasharray={testHud.blowout === 'FL' ? '2 1' : undefined}
+                />
+                <rect
+                  x="89"
+                  y="12"
+                  width="7"
+                  height="12"
+                  rx="1.5"
+                  fill={testHud.blowout === 'FR' ? '#f85149' : wheelColor(wl.front.right_kg, fRef)}
+                  opacity={testHud.blowout === 'FR' ? 0.95 : wl.front.right_kg <= 10 ? 0.35 : 0.9}
+                  stroke={testHud.blowout === 'FR' ? '#ffffff' : wl.front.right_kg <= 10 ? '#f85149' : 'none'}
+                  strokeWidth={testHud.blowout === 'FR' ? 1.4 : undefined}
+                  strokeDasharray={testHud.blowout === 'FR' ? '2 1' : undefined}
+                />
                 <text x="31" y="21" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(wl.front.left_kg)}</text>
                 <text x="99" y="21" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(wl.front.right_kg)}</text>
                 <text x="65" y="21" textAnchor="middle" fontSize="7" fill="#8b98a8">A1</text>
                 {/* A2 drivaxel (dubbelmontage) */}
-                <rect x="31" y="39" width="10" height="12" rx="1.5" fill={wheelColor(wl.drive.left_kg, dRef)} opacity={wl.drive.left_kg <= 10 ? 0.35 : 0.9} stroke={wl.drive.left_kg <= 10 ? '#f85149' : 'none'} />
-                <rect x="89" y="39" width="10" height="12" rx="1.5" fill={wheelColor(wl.drive.right_kg, dRef)} opacity={wl.drive.right_kg <= 10 ? 0.35 : 0.9} stroke={wl.drive.right_kg <= 10 ? '#f85149' : 'none'} />
+                <rect
+                  x="31"
+                  y="39"
+                  width="10"
+                  height="12"
+                  rx="1.5"
+                  fill={testHud.blowout === 'RL' ? '#f85149' : wheelColor(wl.drive.left_kg, dRef)}
+                  opacity={testHud.blowout === 'RL' ? 0.95 : wl.drive.left_kg <= 10 ? 0.35 : 0.9}
+                  stroke={testHud.blowout === 'RL' ? '#ffffff' : wl.drive.left_kg <= 10 ? '#f85149' : 'none'}
+                  strokeWidth={testHud.blowout === 'RL' ? 1.4 : undefined}
+                  strokeDasharray={testHud.blowout === 'RL' ? '2 1' : undefined}
+                />
+                <rect
+                  x="89"
+                  y="39"
+                  width="10"
+                  height="12"
+                  rx="1.5"
+                  fill={testHud.blowout === 'RR' ? '#f85149' : wheelColor(wl.drive.right_kg, dRef)}
+                  opacity={testHud.blowout === 'RR' ? 0.95 : wl.drive.right_kg <= 10 ? 0.35 : 0.9}
+                  stroke={testHud.blowout === 'RR' ? '#ffffff' : wl.drive.right_kg <= 10 ? '#f85149' : 'none'}
+                  strokeWidth={testHud.blowout === 'RR' ? 1.4 : undefined}
+                  strokeDasharray={testHud.blowout === 'RR' ? '2 1' : undefined}
+                />
                 <text x="28" y="48" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(wl.drive.left_kg)}</text>
                 <text x="102" y="48" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(wl.drive.right_kg)}</text>
                 <text x="65" y="48" textAnchor="middle" fontSize="7" fill="#8b98a8">A2</text>
@@ -4371,6 +4729,13 @@ export default function Scene3D(props: Scene3DProps) {
               );
             })()}
             <div className="th-warn">
+              {testHud.blowout !== 'none' && (
+                <div className="bad">
+                  DÄCKPUNKTERING ({blowoutLbl}) – sidodrag{' '}
+                  {(Math.abs(testHud.blowoutYawTorque_Nm) / 1000).toLocaleString('sv-SE', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}{' '}
+                  kNm! Styr emot och undvik panikbromsning!
+                </div>
+              )}
               {testHud.trailer?.axleLoads.warning && (
                 <div className="warn">{testHud.trailer.axleLoads.warning}</div>
               )}

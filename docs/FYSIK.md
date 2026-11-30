@@ -514,3 +514,19 @@ hjulspinn mättad drivaxel (särskilt med upplyft stödaxel på snö/is) ger **b
   * **Fullsläp (`full32`, `full38`):** Jämvikt mellan främre dollyboggi (gräns `18 t`) och bakre boggi/trippelboggi (gräns `18 t / 24 t`). Framtung last på `full38` höjer dollylasten från `15,96 t` till `23,76 t` (`> 18 t`, höjer led-1-RWA); baktung last höjer trippelboggin från `22,04 t` till `29,84 t` (`> 24 t`). Steiners sats ökar `I_zz` med `m_last · Δx²`.
   * **Centralaxelkärra (`box12`, `box18`):** Jämvikt kring dragkroken (`S = m · (1 − c / L_t)`). Framtung last på `box12` driver upp kroktrycket `S` från `1 000 kg` till `2 954 kg` (`> 1 500 kg`); baktung last ger **negativ lyftande stödlast** (`S = −954 kg < 0`) samt strikt högre bakåtförstärkning (RWA).
 
+## Däckpunktering – enkelhjul fram vs. dubbelmontage bak (v0.38)
+
+* **Asymmetrisk rullmotståndsspik & girmoment (`BLOWOUT_MODEL`, `computeBlowoutEffects` i `src/physics/tyres.ts`):**
+  * Modellparametrar (uppskattade enligt UMTRI/NHTSA *heavy-truck tire blowout dynamics*, helt separerade från laglighetskontrollen):
+    * **Enkelhjul fram (`FL` / `FR`):** krossad stomme/fälgkontakt ger `c_rr = 0,24` (`Δc_rr = 0,2335`), kvarvarande sidostyvhet `22 %` (`0,61×` för hela framaxeln), kvarvarande sidogrepp `28 %` (`0,64×`), vertikal hjulsänkning `130 mm` samt spindelbultsmoment (`r_scrub = 75 mm`) som ger både rattdrag och direkt styrspindelavböjning `δ_pull = ±ΔF_x · r_scrub / K_kp` (`K_kp = 15 000 Nm/rad`, begränsat till `±3,7°`) i 4-DOF-steget innan föraren styr emot.
+    * **Dubbelmontage drivaxel (`RL` / `RR`):** grannhjulet i tvillingparet tar lasten → betydligt mildare `c_rr = 0,085` (`Δc_rr = 0,0785`), kvarvarande sidostyvhet `68 %` (`0,84×` för drivaxeln), kvarvarande sidogrepp `74 %` (`0,87×`), hjulsänkning `35 mm` och inget direkt spindelbultsryck i ratten.
+  * Netto-bromskraften på det punkterade hjulet är `ΔF_x = Δc_rr · F_z · tanh(|v| / 0,5)` (mjuk ramp under `0,5 m/s` för att undvika stillastående oscillation) och genererar ett asymmetriskt sidodragande girmoment kring tyngdpunkten:
+    `M_z = ±ΔF_x · (T / 2)` (`+` drar nosen åt vänster vid `FL`/`RL`, `−` drar nosen åt höger vid `FR`/`RR`).
+  * Med `4 500 kg` på ett höger framhjul (`T_f = 2,05 m`) i `20 m/s` ger enkelhjulspunktering `ΔF_x ≈ 10,30 kN` och `M_z ≈ −10,56 kNm` (mer än dubbelt så hårt sidodrag som `5 500 kg` på ett drivhjulspar i dubbelmontage, `ΔF_x ≈ 4,23 kN` och `M_z ≈ −3,87 kNm`).
+* **Dynamisk viktöverföring & panikbromsfälla i 4-DOF (`stepDrive` i `src/physics/drive.ts`):**
+  * `computeBlowoutEffects` matas i varje 5 ms-steg med den **faktiska dynamiska hjullasten** (`wl.front` / `wl.drive` inkl. längsgående viktöverföring vid broms och lateral viktöverföring vid krängning).
+  * **Panikbromsning förvärrar en framdäckspunktering:** hård inbromsning flyttar 1–2 ton extra last till framaxeln A1, vilket omedelbart förstärker både `ΔF_x` och girmomentet `|M_z|` samtidigt som framaxelns återstående sidogrepp (`0,64×`) och kurvstyvhet (`0,61×`) är kraftigt reducerade. Kontrollerad motstyrning utan panikbromsning håller kursen betydligt stabilare.
+  * Det punkterade hjulet skapar dessutom ett ihållande chassilutningsmoment (`rollTorque_Nm`), höjer däcktemperaturen (`stepTyreTemperature`) och avger mörkgrå gummirök + pulserande 3D-vobbel och sänkt hjulradie i 3D-scenen.
+* **Analytisk jämförelse (`analyzeBlowout`):** Jämför framaxel A1 mot drivaxel A2 i Dynamikfliken (`ΔF_x`, `|M_z|`, nödvändig motstyrningsvinkel `δ_mot` och hjulsänkning i `mm`). Returnerar `null` (*"kan inte fastställas"*) om spårvidder eller axellaster saknas.
+
+

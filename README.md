@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.37.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic) samt fysikdriven 3D-mekanik (2-DOF fjädringsrörelse, 3D-däckbuktning och termiskt glödande bromsskivor på både bil och släp, animerade DUOMATIC-slangar, 6 mm vattenbassäng med hjulstänk, live 3D-digitalinstrumentkluster i hytten, animerade vindrutetorkare, **animerad underhängd bakgavellyft `T`**, takljusbåge med 4 LED-extraljus, rostfri LNG-kryotank på LNG-bilar, EN 12640-golvöglor, uppgraderad svensk logistikterminal med vädertätning/container/skyltning/granskog, axelbalkar, luftbälgar och roterande kardanaxel).
+Version **0.38.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic) samt fysikdriven 3D-mekanik (2-DOF fjädringsrörelse, 3D-däckbuktning, **nedsjunket vobblande punkterat 3D-hjul**, termiskt glödande bromsskivor på både bil och släp, **poolat 3D-partikelsystem för däck-, broms-, punkteringsrök och avgasplym**, animerade DUOMATIC-slangar, 6 mm vattenbassäng med hjulstänk, live 3D-digitalinstrumentkluster i hytten med `PUNK`-lampa, animerade vindrutetorkare, animerad underhängd bakgavellyft `T`, takljusbåge med 4 LED-extraljus, rostfri LNG-kryotank på LNG-bilar, EN 12640-golvöglor, levande svensk logistikterminal med vädertätning/container/skyltning/granskog och **animerad 3D-motviktstruck med varningsljus**, axelbalkar, luftbälgar och roterande kardanaxel).
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -12,29 +12,31 @@ Version **0.37.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. 
 * **Provkör bilen – solo, med 2-axlig skåpkärra (40+ t), som 24 m / ~56 t 4-axligt fullsläp eller som 25,25 m / ~64 t BK4 5-axligt fjärrtåg – på en komplett provbana** (P) med 4-DOF
   realtidsfysik + **2-DOF vertikal fjädring & ISO 8608 vägprofiler (`Väg A/B/C`)** (3D-tröghetstensor, 2:a ordningens
   krängningspendel, däckens lastkänslighet, **dynamisk vattenplaning NASA TN D-2056** med `Däck 10/2 mm` och 1-nods
-  däcktermik, motstyrning vid sladd, 12-stegs automat/manuell I-Shift-växellåda `Q`/`Z`/`M` med **varvtalsberoende
-  motorvridmomentskurva** ur fordonets registrerade märkeffekt, **2-krets
-  tryckluftsbromssystem + 2-lednings DUOMATIC-släpbroms** med valbar EBS/fördröjd ventil och katastrofbroms `< 4,5 bar`,
+  däcktermik, **realtidspunktering enkelhjul fram vs. dubbelmontage bak** med asymmetriskt girmoment, spindelbultsdrag och
+  panikbromsförstärkning, motstyrning vid sladd, 12-stegs automat/manuell I-Shift-växellåda `Q`/`Z`/`M` med varvtalsberoende
+  motorvridmomentskurva ur fordonets registrerade märkeffekt, 2-krets
+  tryckluftsbromssystem + 2-lednings DUOMATIC-släpbroms med valbar EBS/fördröjd ventil och katastrofbroms `< 4,5 bar`,
   termisk bromsfading med oberoende glödande bromsskivor på bil och släp, elektroniska stödsystem **ESC/RSP/ASR/ABS** (`E`),
   **Split-μ & mekanisk diffspärr** (`G`), **sidvind & stormbyar** `0 / 14 / 21 m/s`, körbar backlutning `0 % / +8 % / +10 % / −8 %` och live stödaxelväxling `L`),
   **tvåvägskopplad lastfysik** (glidning, sid- och framåttippning, ändlig klämkraft, diagonalsurrning och fallande travat gods),
   **Housner-vätskeskvalp i delvis fyllda IBC-tankar** (med synligt skvalpande blå vätska och genomsikt med `X`) samt
   **kopplingsbara typsläp med live lastfördelning (`Mitt / Fram / Bak / Hög TP`)** (2-axlig centralaxelkärra 12 t / 18 t,
-  4-axligt 32 t 24 m fullsläp samt **5-axligt 38 t 25,25 m BK4-fullsläp med 3-axlig trippelboggi**, synliga 3D-pallar
+  4-axligt 32 t 24 m fullsläp samt 5-axligt 38 t 25,25 m BK4-fullsläp med 3-axlig trippelboggi, synliga 3D-pallar
   och X-ray i släpskåpet, axelgruppslaster i HUD:en, äkta bakåtförstärkning RWA, 2-leds inskärning, kopplingskraft i
-  dragstången och knäckvarning). På gården finns 9 snabbstartsbanor
+  dragstången och knäckvarning). På gården finns 10 snabbstartsbanor
   med automatisk bedömningsmotor och sparade personbästa för ISO-älgtest, 0–80 m bromsprov, R 16 m kurvcirkel, 5-portars slalom,
-  **Backficka B2**, **Isbroms Split-μ**, **Vattenplaning 6 mm**, **24 m Rondell & Svepprov** och **Backprov +8 % (80 m)**,
-  1:a-persons hyttinteriör med animerad ratt, **live 3D-instrumentkluster**, animerade vindrutetorkare, 4-punkts
-  hyttfjädring och **live-backspegel**, fysiska vägbulor, fällbara koner och steglös touch-ratt på iPad.
-* Det finns nitton uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar*,
+  **Backficka B2**, **Isbroms Split-μ**, **Vattenplaning 6 mm**, **24 m Rondell & Svepprov**, **Backprov +8 % (80 m)** och
+  **Punkteringsprov 70 km/h**,
+  1:a-persons hyttinteriör med animerad ratt, live 3D-instrumentkluster, animerade vindrutetorkare, 4-punkts
+  hyttfjädring och live-backspegel, fysiska vägbulor, fällbara koner och steglös touch-ratt på iPad.
+* Det finns tjugo uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar*,
   *Framaxelfällan*, *Snedlast & kurvstabilitet*, *Halvfulla vätsketankar* (IBC), *Skåp med kärra – stödlastfällan*,
-  *Stormbron & höga skåp*, *Isfläcken vid utfarten*, *Skyfall på motorvägen*, *24 m-ekipaget med fullsläp* och
-  *BK4 64 t fjärrtåg*.
+  *Stormbron & höga skåp*, *Isfläcken vid utfarten*, *Skyfall på motorvägen*, *24 m-ekipaget med fullsläp*,
+  *BK4 64 t fjärrtåg* och *Punktering på E4*.
   En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive tröghets-, ramvridnings-,
-  vattenplanings-, 2-DOF fjädrings-/ISO 8608-, UNECE R13 bilaga 10 bromskompatibilitets-, sidvinds-, skvalp-, ekipage-
-  (RWA/2-leds inskärning) och krängningspendelanalys, live-förhandsgranskning av lossningsstopp i 3D, exporterbart
-  svenskt beräkningsbesked (`.txt`) och kombinationskontroll för fordonståg enligt TrF 4 kap. 13 § och UNECE R55
+  vattenplanings-, **däckpunkterings-**, 2-DOF fjädrings-/ISO 8608-, UNECE R13 bilaga 10 bromskompatibilitets-, sidvinds-,
+  skvalp-, ekipage- (RWA/2-leds inskärning) och krängningspendelanalys, live-förhandsgranskning av lossningsstopp i 3D,
+  exporterbart svenskt beräkningsbesked (`.txt`) och kombinationskontroll för fordonståg enligt TrF 4 kap. 13 § och UNECE R55
   (D/Dc/V).
 * Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas och surrningspunkternas
   hållfasthet (15 § / EN 12640 / EN 12642), formsluten kapacitet samt överfallssurrning, grimma och **diagonalsurrning /
@@ -116,7 +118,7 @@ pallyft in den genom bakdörrarna, och den kan bara komma fram där vägen är f
   överskrids, rött att den inte kan det. Lila betyder att det inte kan fastställas.
 * **Den orange kulan** är lastens tyngdpunkt. **Siffrorna vid hjulen** är axeltrycken mot styrande gräns.
   Vikten står på varje pall. Flakets sviktning är överdriven för att synas och är inte beräknad.
-* **Uppdrag:** tio nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
+* **Uppdrag:** tjugo nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
   varje stopp utan att flytta annat gods (bakifrån, eller från vänster sida med truck), säkra last enligt TSFS 2017:25,
   starta i vinterbacke eller uppfylla BK2.
   * Tryck **Kör iväg** när du är klar. Bilen kör till **axelvågen**, och vid överlast underkänns uppdraget med

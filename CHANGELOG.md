@@ -1,5 +1,52 @@
 # Versionshistorik
 
+## 0.38.0 – 2026-11-30
+
+Tre samordnade lyft för fysik, 3D-inlevelse och provbana: **realtidsfysik för däckpunktering (enkelhjul fram vs. dubbelmontage bak)** i 4-DOF-motorn med spindelbultsavböjning, panikbromsförstärkning, ljud, 3D-hjulskollaps och Dynamikflikens jämförelsetabell, ett **poolat 1-draw-call 3D-partikelsystem** (däckrök, punkteringsrök, het bromsrök `> 240 °C` på dragbil/släp och last-/kallvädersberoende avgasplym) + en **animerad 3D-motviktstruck med blinkande varningsljus** på logistikterminalen, samt det tionde automatiska körprovet (**Punkteringsprov 70 km/h**) och tjugonde uppdraget (*Punktering på E4*).
+
+**Realtidsfysik för däckpunktering & analyspanel** (`src/physics/tyres.ts`, `src/physics/drive.ts`, `src/ui/sound.ts`, `src/ui/three/textures.ts`, `src/ui/components/PhysicsPanels.tsx`, `src/ui/three/Scene3D.tsx`, `src/ui/App.tsx`)
+
+* **Enkelhjul fram (`FL`/`FR`) vs. dubbelmontage bak (`RL`/`RR`) (`BLOWOUT_MODEL`, `computeBlowoutEffects`).**
+  Uppskattad punkteringsmodell (UMTRI/NHTSA *heavy-truck blowout*, helt separerad från laglighetskontrollen):
+  * Rullmotståndsspik `Δc_rr = 0,2335` på enkelhjul (`c_rr = 0,24`) mot `0,0785` på tvillingpar (`c_rr = 0,085`),
+    asymmetriskt girmoment `M_z = ±ΔF_x · T/2`, kollapsad sidostyvhet (`0,61×` fram / `0,84×` bak) och sidogrepp
+    (`0,64×` / `0,87×`), hjulsänkning (`130 mm` / `35 mm`), ihållande krängningsmoment samt framaxelns spindelbultsmoment
+    (`r_scrub = 75 mm`, rattdrag + styrspindelavböjning `δ_pull` i 4-DOF innan föraren styr emot).
+  * **Dynamisk panikbromsfälla i `stepDrive`:** punkteringskrafterna räknas på faktisk dynamisk hjullast i varje 5 ms-steg
+    – hård bromsning flyttar last framåt och förstärker sidodraget `|M_z|` kraftigt, medan kontrollerad motstyrning håller
+    kursen rak.
+* **Analytisk punkteringstabell i Dynamikfliken (`analyzeBlowout`, `PhysicsPanels.tsx`).** Jämför framaxel A1 mot
+  drivaxel A2 (`ΔF_x`, sidodrag `kNm`, motstyrning och hjulsänkning). Returnerar `null` (*"Kan inte fastställas"*) om
+  spårvidder eller laster saknas.
+* **Live-kontroller, 3D-hjulskollaps, ljud & instrumentering.** Ny grupp **Däck OK / Punka VF / Punka HF / Punka VB** i
+  provkörningens topprad, `sfx.blowout()` (8,5 bar smäll + gummidunk), nedsjunket vobblande 3D-hjul, röd **`PUNK`**-lampa
+  och röd varningsram i hyttens live 3D-instrumentkluster, rött streckat hjul i 6-hjuls-SVG:n samt `PUNKA`-lampa och
+  sidodragsvarning i kNm i HUD:en.
+
+**Fysikdrivet 3D-partikelsystem & levande logistikterminal** (`src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Poolat rök- och avgaspartikelsystem (180 partiklar, 1 draw call, noll frame-allokeringar).** Genererar vitgrå
+  **däckrök** vid sladd/hjulspinn/ABS, mörkgrå **gummirök** från punkterat hjul, blågrå **bromsrök** från glödande
+  bromsskivor (`≥ 240 °C`) på både dragbil och släp, samt **avgasplym** som förtätas under hög motormomentlast och i
+  kallt väder (snö/is).
+* **Animerad 3D-motviktstruck (`YardForklift`).** Patrullerar en elliptisk terminalslinga kring `(28, −18)` (helt fri från
+  kaj, backficka B2 och samtliga 10 provbanor) med gaffelstativ, lastad EUR-pall, rullande hjul och blinkande orange
+  varningsljus. Bevarar 0 % GPU-belastning i viloläge vid kajen.
+
+**10:e automatiska körprovet & uppdrag 20** (`src/game/drivingTests.ts`, `src/game/missions.ts`, `src/ui/three/models.ts`)
+
+* **10:e körprovet: *Punkteringsprov 70 km/h* (`blowout_test`, `BLOWOUT_ZONE`).** Ny 80 m konkorridor längs `z = +96 m`
+  (norra staket/granskog flyttade till `z = +106 / +111 m`) med röd startport (`PUNKA FR!`), gul målport (`MÅL 80m`) och
+  12 koner. Höger framdäck (`FR`) smäller automatiskt vid 0 m-linjen i 70 km/h; kräver bestämd vänster motstyrning och
+  korridorhållning (`±2,35 m`, 0 fällda koner) till mål eller kontrollerat stopp (`≥ 25 m`). Högsta godkända ingångsfart i
+  `km/h` sparas som personbästa.
+* **Uppdrag 20: *Punktering på E4* (Svår).** `6 × 1 050 kg` maskinblock + `6 × 450 kg` reservdel, sågat trä på aluminium
+  (`μ = 0,4`), EN 12642 kod L, `STF 500 daN`, högst `4` spännband, `≥ 12 %` axelmarginal (lätta pallar främst för att
+  avlasta framaxeln A1 inför framdäckspunktering) och knivskarp sidbalans `|y_G| ≤ 15 mm`. Öppnar provkörningen direkt i
+  *Punkteringsprov 70 km/h*.
+
+**Tester:** 956 (+14, 39 testfiler).
+
 ## 0.37.0 – 2026-11-30
 
 Tre stora fysiska, 3D- och spelmässiga lyft: **svenskt 25,25 m / ~64 t BK4 5-axligt fullsläp (`full38`, 2-axlig dolly + 3-axlig trippelboggi)** med **live lastfördelning på släp (`Mitt / Fram / Bak / Hög TP`)**, exakt balkjämvikt per axelgrupp och **synliga 3D-pallar inuti släpskåpet** (med X-ray på tangent `X`), **animerad underhängd bakgavellyft (Zepro-stil, tangent `T`)** + en kraftigt uppgraderad **svensk logistikterminal i 3D** (vädertätning & skyddspollare vid kajen, `30 km/h` + `BK4 · MAX 64T`-skyltning, blå 40-fotscontainer, EUR-pallstaplar, industristaket och nordisk granskog längs horisonten), samt ett nionde automatiskt körprov (**Backprov +8 % (80 m)**) och ett nittonde uppdrag (*BK4 64 t fjärrtåg*).

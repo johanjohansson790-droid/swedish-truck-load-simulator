@@ -36,7 +36,7 @@ import { TRAILER_PNEUMATIC_MODEL, type BrakeCompatibilityResult } from '../../ph
 import { SLOSH_MODEL, type SloshSummary } from '../../physics/slosh';
 import { SUSPENSION_MODEL, type SuspensionSummary } from '../../physics/suspension';
 import { TRAILER_MODEL, type TrailerAnalytics, type TrailerSpec } from '../../physics/trailer';
-import { HYDROPLANING_MODEL, type HydroplaningSummary, type SplitMuSummary } from '../../physics/tyres';
+import { BLOWOUT_MODEL, HYDROPLANING_MODEL, type BlowoutAnalysisSummary, type HydroplaningSummary, type SplitMuSummary } from '../../physics/tyres';
 import { WIND_MODEL, type CrosswindSummary } from '../../physics/wind';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
@@ -582,6 +582,7 @@ export function DynamicsPanel({
       meanPressure_kPa: number;
     }[];
     splitMu: SplitMuSummary | null;
+    blowout: BlowoutAnalysisSummary | null;
     hydroplaning: HydroplaningSummary;
     suspension: SuspensionSummary;
     brakeCompat: {
@@ -1205,6 +1206,46 @@ export function DynamicsPanel({
             <div className="small muted">
               Uppskattade radialdäcksstyvheter (980 / 1 720 kN/m; Gillespie / ETRTO) och {HYDROPLANING_MODEL.source}. Lätt belastade axlar eller slitna 2 mm däck vattenplanar långt tidigare – testa 6 mm vattenbassängen i provkörningen (P)!
             </div>
+
+            <h3>Däckpunktering – enkelhjul fram vs. dubbelmontage bak</h3>
+            {vehicleDyn.blowout === null ? (
+              <div className="small muted">Kan inte fastställas (spårvidd eller axellast saknas i fordonsprofilen).</div>
+            ) : (
+              <>
+                <table className="checks phys-table">
+                  <thead>
+                    <tr>
+                      <td>Punkterat hjul</td>
+                      <td className="r">Sidodrag ΔF_x</td>
+                      <td className="r">Girmoment M_z</td>
+                      <td className="r">Motstyrn. / Sänkn.</td>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[vehicleDyn.blowout.front, vehicleDyn.blowout.drive].map((row) => (
+                      <tr key={row.label} className={!row.twin && row.yawMoment_kNm >= 8 ? 'over' : ''}>
+                        <td>
+                          {row.label}
+                          <div className="small muted">hjulsida {int(row.wheelLoad_kg)} kg</div>
+                        </td>
+                        <td className="r num">
+                          <strong>{nf(row.dragForce_kN, 1)} kN</strong>
+                        </td>
+                        <td className="r num">
+                          <strong>{nf(row.yawMoment_kNm, 1)} kNm</strong>
+                        </td>
+                        <td className="r num">
+                          ≈ {nf(row.countersteer_deg, 1)}° · −{Math.round(row.wheelDrop_mm)} mm
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="small muted">
+                  {BLOWOUT_MODEL.source}. Enkelhjul fram ger kraftigt sidodrag mot diket (undvik panikbromsning som ökar framaxellasten!) – testa <em>Punkteringsprov 70 km/h</em> eller <em>Däck: Punka</em> live i provkörningen (P)!
+                </div>
+              </>
+            )}
 
             <h3>Vertikal fjädring &amp; ISO 8608 dynamiskt vägslitage (80 km/h)</h3>
             <table className="checks phys-table">

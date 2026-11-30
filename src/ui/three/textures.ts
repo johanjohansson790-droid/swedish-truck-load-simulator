@@ -397,6 +397,7 @@ export interface DashboardTelemetry {
   diffLock: boolean;
   lowAir: boolean;
   hydroplaning: boolean;
+  blowout?: boolean;
 }
 
 export interface DashboardDisplay {
@@ -419,7 +420,7 @@ export function createDashboardDisplay(): DashboardDisplay {
   const update = (t: DashboardTelemetry) => {
     g.fillStyle = '#071019';
     g.fillRect(0, 0, 512, 160);
-    g.strokeStyle = '#1b3148';
+    g.strokeStyle = t.blowout ? '#ef4444' : '#1b3148';
     g.lineWidth = 3;
     g.strokeRect(2, 2, 508, 156);
 
@@ -435,7 +436,7 @@ export function createDashboardDisplay(): DashboardDisplay {
     g.arc(sx, sy, sr, a0, a1);
     g.stroke();
     const spdFrac = Math.max(0, Math.min(1, t.speedKmh / 100));
-    g.strokeStyle = t.hydroplaning ? '#38bdf8' : t.speedKmh > 82 ? '#f59e0b' : '#22c55e';
+    g.strokeStyle = t.blowout ? '#ef4444' : t.hydroplaning ? '#38bdf8' : t.speedKmh > 82 ? '#f59e0b' : '#22c55e';
     g.beginPath();
     g.arc(sx, sy, sr, a0, a0 + (a1 - a0) * spdFrac);
     g.stroke();
@@ -513,7 +514,7 @@ export function createDashboardDisplay(): DashboardDisplay {
       ['ABS', t.abs, '#f59e0b'],
       ['ESC', t.esc, '#f59e0b'],
       ['DIFF', t.diffLock, '#eab308'],
-      ['H₂O', t.hydroplaning, '#38bdf8'],
+      [t.blowout ? 'PUNK' : 'H₂O', Boolean(t.blowout || t.hydroplaning), t.blowout ? '#ef4444' : '#38bdf8'],
       ['AIR!', t.lowAir, '#ef4444'],
     ];
     let bx = 172;
@@ -544,6 +545,7 @@ export function createDashboardDisplay(): DashboardDisplay {
     diffLock: false,
     lowAir: false,
     hydroplaning: false,
+    blowout: false,
   });
 
   return {

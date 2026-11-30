@@ -24,12 +24,14 @@
 import { axleCorneringStiffness, CHASSIS_MODEL } from './inertia';
 import { PNEUMATIC_MODEL, stepPneumatics } from './pneumatics';
 import {
+  computeBlowoutEffects,
   computeHydroplaningSpeed,
   computeSteeringFeelTorque,
   computeTyreDeflection,
   hydroplaningGripFactor,
   stepTyreTemperature,
   TYRE_COMPLIANCE_MODEL,
+  type BlowoutWheel,
 } from './tyres';
 import { G } from './units';
 
@@ -219,6 +221,8 @@ export interface DriveInput {
   /** Dynamisk vertikal kontaktkraftsfaktor från 2-DOF-fjädringsmodellen (suspension.ts) ∈ (0, 1] */
   frontGripScale?: number;
   rearGripScale?: number;
+  /** Eventuellt punkterat hjul ('none' | 'FL' | 'FR' | 'RL' | 'RR') – skapar asymmetriskt drag, girmoment och grepptapp */
+  blowout?: BlowoutWheel;
 }
 
 export interface LiveAxleWheels {
@@ -310,6 +314,9 @@ export interface DriveOutput {
   /** Utnyttjat motorvridmoment [Nm] och effekt [kW] ur varvtalskurvan i detta steg */
   engineTorque_Nm: number;
   enginePower_kW: number;
+  /** Eventuell aktiv däckpunktering och det asymmetriska girmoment den ger på chassit [Nm] */
+  blowout: BlowoutWheel;
+  blowoutYawTorque_Nm: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -558,7 +565,18 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const muHigh = Math.max(muLeft, muRight);
   const isSplitMu = Math.abs(muLeft - muRight) > 1e-4;
   const diffLockActive = Boolean(inp.diffLock) && speed <= TYRE_COMPLIANCE_MODEL.diffLockMaxSpeed_ms;
-  const resist = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v;
+  const blowoutWheel: BlowoutWheel = inp.blowout ?? 'none';
+  const blowoutStaticDrag =
+    blowoutWheel !== 'none'
+      ? computeBlowoutEffects(
+          blowoutWheel,
+          blowoutWheel === 'FL' || blowoutWheel === 'FR' ? (baseFront ?? m * 0.33) * 0.5 : baseDrive * 0.5,
+          blowoutWheel === 'FL' || blowoutWheel === 'FR' ? (ch?.frontTrack_m ?? 2.02) : (ch?.rearTrack_m ?? 1.84),
+          blowoutWheel === 'FL' || blowoutWheel === 'FR' ? (ch?.frontTwin ?? false) : (ch?.driveTwin ?? true),
+          v,
+        ).dragForce_N
+      : 0;
+  const resist = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v + blowoutStaticDrag;
   const lim = muMean * G * cosG;
 
   // Ingående sidoacceleration för driv- och bromsfriktionscirkeln
@@ -801,6 +819,25 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     const wl0 = computeWheelLoads(roll, rollRate, ay0);
     let steeringFeel_Nm = 0;
 
+    // Dynamiska punkteringseffekter baserade på den faktiska dynamiska hjullasten på det punkterade hjulet
+    const blowoutWheelLoad_kg =
+      blowoutWheel === 'FL'
+        ? wl0.fl.left_kg
+        : blowoutWheel === 'FR'
+          ? wl0.fl.right_kg
+          : blowoutWheel === 'RL'
+            ? wl0.dr.left_kg
+            : blowoutWheel === 'RR'
+              ? wl0.dr.right_kg
+              : 0;
+    const blowoutEff = computeBlowoutEffects(
+      blowoutWheel,
+      blowoutWheelLoad_kg,
+      blowoutWheel === 'FL' || blowoutWheel === 'FR' ? ch.frontTrack_m : ch.rearTrack_m,
+      blowoutWheel === 'FL' || blowoutWheel === 'FR' ? ch.frontTwin : ch.driveTwin,
+      nv,
+    );
+
     // Girmoment från asymmetrisk bromsning på Split-μ (högfriktionssidan drar bakåt hårdare → vrider nosen mot högfriktionssidan)
     const meanTrack_m = 0.5 * (ch.frontTrack_m + ch.rearTrack_m);
     const totalServiceScale = brakeF > 1e-6 ? appliedServiceBrakeF / brakeF : 0;
@@ -823,25 +860,26 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       const gDrive = loadTransferGripFactor(wl0.dr.left_kg, wl0.dr.right_kg);
       const gTag = wl0.tg ? loadTransferGripFactor(wl0.tg.left_kg, wl0.tg.right_kg) : 1;
 
-      // Sidokapacitet per axel viktas med vänster/höger normalkraftandel ∈ [0, 1] och respektive axels vattenplaning/fjädringsgrepp
+      // Sidokapacitet per axel viktas med vänster/höger normalkraftandel ∈ [0, 1] och respektive axels vattenplaning/fjädring/punktering
       const frontRelScale = frontExtraScale / Math.max(0.05, overallGripScale);
       const rearRelScale = rearExtraScale / Math.max(0.05, overallGripScale);
       const shareFL = nFront > 1e-6 ? clamp(wl0.fl.left_kg / nFront, 0, 1) : 0.5;
-      const capF = (muLeft * shareFL + muRight * (1 - shareFL)) * frontRelScale * nFront * gFront * G;
+      const capF = (muLeft * shareFL + muRight * (1 - shareFL)) * frontRelScale * blowoutEff.frontGripScale * nFront * gFront * G;
       // Under RSP-ingrepp bromsas ytterframhjulet hårt → mättar framaxelns friktionscirkel och begränsar sidokraften (kontrollerad understyrning)
       const fxFrontEff = rspActive ? Math.min(capF * 0.96, Math.max(fxFront, capF * (0.65 + 0.3 * rspIntensity) * airCap)) : fxFront;
       const fyFMax = Math.sqrt(Math.max(0, capF * capF - Math.min(capF, Math.abs(fxFrontEff)) ** 2));
       const shareDL = nDrive > 1e-6 ? clamp(wl0.dr.left_kg / nDrive, 0, 1) : 0.5;
-      const capD = (muLeft * shareDL + muRight * (1 - shareDL)) * rearRelScale * nDrive * gDrive * G;
+      const capD = (muLeft * shareDL + muRight * (1 - shareDL)) * rearRelScale * blowoutEff.rearGripScale * nDrive * gDrive * G;
       const fyDMax = Math.sqrt(Math.max(0, capD * capD - Math.min(capD, Math.abs(fxDrive)) ** 2));
       const shareTL = wl0.tg && nTag > 1e-6 ? clamp(wl0.tg.left_kg / nTag, 0, 1) : 0.5;
       const capT = (muLeft * shareTL + muRight * (1 - shareTL)) * rearRelScale * nTag * gTag * G;
       const fyTMax = Math.sqrt(Math.max(0, capT * capT - Math.min(capT, Math.abs(fxTag)) ** 2));
       const fyRMax = fyDMax + fyTMax;
 
-      const caFront = axleCorneringStiffness(nFront, ch.frontTwin) * gFront * frontWaterGrip;
+      const caFront = axleCorneringStiffness(nFront, ch.frontTwin) * gFront * frontWaterGrip * blowoutEff.frontCorneringScale;
       const caRear =
-        (axleCorneringStiffness(nDrive, ch.driveTwin) * gDrive + (nTag > 1 ? axleCorneringStiffness(nTag, ch.tagTwin) * gTag : 0)) *
+        (axleCorneringStiffness(nDrive, ch.driveTwin) * gDrive * blowoutEff.rearCorneringScale +
+          (nTag > 1 ? axleCorneringStiffness(nTag, ch.tagTwin) * gTag : 0)) *
         rearWaterGrip;
 
       // Medstyrande stödaxel hjälper i låg fart (< 40 km/h) och låser mjukt i rakt läge vid landsvägsfart
@@ -859,7 +897,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
 
       for (let k = 0; k < subSteps; k++) {
         const vx = Math.max(1.5, nv);
-        const alphaF = steer - Math.atan2(vy + aEff * r, vx);
+        const effSteer = steer + blowoutEff.steerDeflection_rad;
+        const alphaF = effSteer - Math.atan2(vy + aEff * r, vx);
         const alphaR = rearSteerEff - Math.atan2(vy - bEff * r, vx);
 
         const fyF = fyFMax > 1 ? fyFMax * Math.tanh((caFront * alphaF) / fyFMax) : 0;
@@ -885,11 +924,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
           }
         }
 
-        const cosD = Math.cos(steer);
+        const cosD = Math.cos(effSteer);
         const ayStep = (fyF * cosD + fyR + extLatF) / m;
         const vyDot = ayStep - vx * r;
         const rDot =
-          (aEff * fyF * cosD - bEff * fyR + mScrub + mDiffLock + mSplitBrake + mSplitDrive + mEsc + extYawM) /
+          (aEff * fyF * cosD - bEff * fyR + mScrub + mDiffLock + mSplitBrake + mSplitDrive + blowoutEff.yawTorque_Nm + mEsc + extYawM) /
           Math.max(2000, ch.izz_kgm2);
 
         vy = clamp(vy + vyDot * h, -12, 12);
@@ -899,7 +938,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         lastSatF = fyFMax > 1 ? Math.abs(fyF) / fyFMax : 0;
         lastSatR = fyRMax > 1 ? Math.abs(fyR) / fyRMax : 0;
         const satAngle = caFront > 1 ? fyFMax / caFront : 0.09;
-        steeringFeel_Nm = computeSteeringFeelTorque(fyF, alphaF, satAngle).handwheelTorque_Nm * frontTrailScale;
+        steeringFeel_Nm =
+          computeSteeringFeelTorque(fyF, alphaF, satAngle).handwheelTorque_Nm * frontTrailScale +
+          blowoutEff.steeringPull_Nm;
       }
 
       if (lastSatF > 0.88 || lastSatR > 0.88 || hydroplaning) {
@@ -920,11 +961,12 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       rearLatLimit_mps2 = lim;
     }
 
-    // 1-DOF Krängningsoscillator (P-delta + asymmetrisk last + yttre skvalpmoment + sidoacceleration)
+    // 1-DOF Krängningsoscillator (P-delta + asymmetrisk last + yttre skvalpmoment + punkteringslutning + sidoacceleration)
     const mAsym = -m * G * cogYEff; // y > 0 (vänster) → negativt moment → lutar åt vänster (−)
     const mRoll =
       m * ch.rollArm_m * (ay * Math.cos(roll) + G * Math.sin(roll)) +
       mAsym +
+      blowoutEff.rollTorque_Nm +
       (inp.rollTorque_Nm ?? 0) -
       ch.rollStiffness_NmPerRad * roll -
       ch.rollDamping_NmsPerRad * rollRate;
@@ -974,7 +1016,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     const lz = Math.cos(hMid);
     const vxMid = (v + nv) / 2;
     const slipIntensity =
-      (skidding ? 0.6 : 0) + (wheelspin ? 0.85 : 0) + (absActive ? 0.45 : 0) + Math.min(0.6, Math.abs(vy) / Math.max(3, speed));
+      (skidding ? 0.6 : 0) +
+      (wheelspin ? 0.85 : 0) +
+      (absActive ? 0.45 : 0) +
+      (blowoutWheel !== 'none' ? 0.55 : 0) +
+      Math.min(0.6, Math.abs(vy) / Math.max(3, speed));
     const nextTyreTemp_C = stepTyreTemperature(
       prevTyreTemp,
       nv,
@@ -1090,6 +1136,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         hydroplaningSpeed_kmh,
         engineTorque_Nm,
         enginePower_kW,
+        blowout: blowoutWheel,
+        blowoutYawTorque_Nm: blowoutEff.yawTorque_Nm,
       },
     };
   }
@@ -1262,6 +1310,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       hydroplaningSpeed_kmh: null,
       engineTorque_Nm,
       enginePower_kW,
+      blowout: blowoutWheel,
+      blowoutYawTorque_Nm: 0,
     },
   };
 }

@@ -13,7 +13,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
-import { HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
+import { BLOWOUT_ZONE, HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
 import type { TrailerLoadPreset, TrailerSpec } from '../../physics/trailer';
 import { parseTyreSize } from '../../physics/tyres';
 import type { MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
@@ -1434,6 +1434,14 @@ export interface YardBump {
   side: 'full' | 'left' | 'right';
 }
 
+export interface YardForklift {
+  rig: THREE.Group;
+  beaconMat: THREE.MeshStandardMaterial;
+  wheels: THREE.Object3D[];
+  /** Uppdatera terminaltruckens patrullering längs gårdsslingan [s] */
+  update: (time_s: number) => void;
+}
+
 export interface YardModel {
   group: THREE.Group;
   /** Vågens mitt (x) */
@@ -1448,10 +1456,12 @@ export interface YardModel {
   obstacles: { x0: number; x1: number; z0: number; z1: number }[];
   /** Provbanans kurvcirkel: mitt och radie [m] */
   course: { x: number; z: number; r: number };
-  /** Fällbara koner på provbanan (älgtest, slalom och kurvcirkel) */
+  /** Fällbara koner på provbanan (älgtest, slalom, rondell, backe och punkteringsprov) */
   cones: YardCone[];
   /** Fysiska vägbulor / farthinder som ger nignings- och krängningsimpulser */
   bumps: YardBump[];
+  /** Animerad 3D-motviktstruck som skapar liv på terminalgården (utanför alla provbanor) */
+  forklift: YardForklift;
 }
 
 export function buildYard(
@@ -1865,7 +1875,43 @@ export function buildYard(
     addCone(gx, hcz.centerZ + 3.3);
   }
 
-  // 10. Svensk lastgårdsmiljö (helt utanför alla 9 provbanor för djup och fartsensation!)
+  // 10. Punkteringsprov 70 km/h (BLOWOUT_ZONE: 80 m konkorridor längs z = +96 m, norr om rondellen)
+  const blz = BLOWOUT_ZONE;
+  const blLen = blz.startX - blz.finishX;
+  const blMidX = (blz.startX + blz.finishX) / 2;
+  const redGate = cache.std(0xd63638, { roughness: 0.55 });
+  for (const lz of [blz.centerZ - 2.5, blz.centerZ + 2.5]) {
+    const ln = mesh(cache.plane(blLen + 14, 0.14), white, blMidX + 4, 0.006, lz, false);
+    ln.rotation.x = -Math.PI / 2;
+    g.add(ln);
+  }
+  const blStartGate = mesh(cache.plane(0.45, 5.2), redGate, blz.startX, 0.009, blz.centerZ, false);
+  blStartGate.rotation.x = -Math.PI / 2;
+  const blFinishGate = mesh(cache.plane(0.4, 5.2), yellow, blz.finishX, 0.009, blz.centerZ, false);
+  blFinishGate.rotation.x = -Math.PI / 2;
+  g.add(blStartGate, blFinishGate);
+  for (const [label, mx] of [
+    ['PUNKA FR!', blz.startX + 3.4],
+    ['MÅL 80m', blz.finishX + 3.4],
+  ] as [string, number][]) {
+    const dm = mesh(
+      cache.plane(3.2, 1.15),
+      cache.m(`dmark|${label}`, () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture(label), transparent: true, depthWrite: false })),
+      mx,
+      0.01,
+      blz.centerZ,
+      false,
+    );
+    dm.rotation.x = -Math.PI / 2;
+    dm.rotation.z = -Math.PI / 2;
+    g.add(dm);
+  }
+  for (let kx = blz.startX; kx >= blz.finishX; kx -= 16) {
+    addCone(kx, blz.centerZ - 2.85);
+    addCone(kx, blz.centerZ + 2.85);
+  }
+
+  // 11. Svensk lastgårdsmiljö (helt utanför alla 10 provbanor för djup och fartsensation!)
   const poleSteel = cache.std(0x88929c, { metalness: 0.72, roughness: 0.35 });
   const signYellow = cache.std(0xf2c94c, { roughness: 0.35, metalness: 0.1 });
   const signRed = cache.std(0xc92a2a, { roughness: 0.35, metalness: 0.1 });
@@ -1901,10 +1947,91 @@ export function buildYard(
     }
   }
 
-  // Industristaket längs södra (z = −72 m) och norra (z = +94 m) gårdsgränsen
+  // Animerad 3D-motviktstruck som patrullerar på sydöstra gårdsplanen (x ∈ [22, 34], z ∈ [−24, −12], fri från alla provbanor)
+  const flRig = new THREE.Group();
+  const flYellow = cache.std(0xe8a81a, { metalness: 0.25, roughness: 0.4 });
+  const flDark = cache.std(0x1e2228, { metalness: 0.35, roughness: 0.72 });
+  const flSteel = cache.std(0x5c6670, { metalness: 0.7, roughness: 0.4 });
+  const flBeaconMat = cache.m(
+    'flBeacon',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xffaa00,
+        emissive: 0xff9800,
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+        toneMapped: false,
+      }),
+  );
+  // Chassi + motvikt bak (+x bakåt, −x framåt för trucken precis som lastbilen)
+  flRig.add(mesh(cache.box(2.15, 0.68, 1.14), flYellow, 0.15, 0.56, 0));
+  flRig.add(mesh(cache.box(0.55, 0.86, 1.12), flDark, 1.05, 0.65, 0));
+  flRig.add(mesh(cache.box(0.52, 0.55, 0.48), flDark, 0.3, 1.12, 0, false)); // förarsäte
+  // Skyddsbur (4 stolpar + tak + gult rotorljus)
+  for (const px of [-0.55, 0.82]) {
+    for (const pz of [-0.48, 0.48]) {
+      flRig.add(mesh(cache.box(0.06, 1.25, 0.06), flDark, px, 1.52, pz, false));
+    }
+  }
+  flRig.add(mesh(cache.box(1.48, 0.07, 1.08), flDark, 0.14, 2.16, 0, false));
+  flRig.add(mesh(cache.cyl(0.08, 0.16, 12), flBeaconMat, 0.45, 2.28, 0, false));
+  // Lyftmast + gafflar + lastad EUR-pall framtill (−x)
+  for (const pz of [-0.34, 0.34]) {
+    flRig.add(mesh(cache.box(0.1, 2.45, 0.09), flSteel, -0.98, 1.38, pz));
+    flRig.add(mesh(cache.box(1.15, 0.045, 0.11), flSteel, -1.58, 0.32, pz, false));
+  }
+  flRig.add(mesh(cache.box(0.08, 0.55, 0.96), flDark, -1.04, 0.56, 0, false));
+  // Lastad EUR-pall med kartong på gafflarna
+  flRig.add(mesh(cache.box(1.15, 0.14, 0.8), stackWood, -1.62, 0.42, 0, false));
+  const flCarton = cache.m('flCarton', () => new THREE.MeshStandardMaterial({ map: cartonTexture(1.1, 0.9, '#b88c5a'), roughness: 0.72 }));
+  flRig.add(mesh(cache.box(1.08, 0.88, 0.76), flCarton, -1.62, 0.93, 0, false));
+  // 4 roterande truckhjul
+  const flWheels: THREE.Object3D[] = [];
+  const flWheelGeo = cache.cyl(0.28, 0.2, 16).clone().rotateX(Math.PI / 2);
+  for (const [wx, wy, wr] of [
+    [-0.65, 0.28, 1.0],
+    [0.82, 0.24, 0.86],
+  ] as [number, number, number][]) {
+    for (const wz of [-0.56, 0.56]) {
+      const wMesh = mesh(flWheelGeo, flDark, wx, wy, wz, false);
+      wMesh.scale.set(wr, wr, 1);
+      flRig.add(wMesh);
+      flWheels.push(wMesh);
+    }
+  }
+  flRig.position.set(28, 0, -18);
+  g.add(flRig);
+  const forklift: YardForklift = {
+    rig: flRig,
+    beaconMat: flBeaconMat,
+    wheels: flWheels,
+    update: (time_s: number) => {
+      // Mjuk elliptisk patrullslinga kring (28, −18) med radie 6,0 × 5,0 m (~2,6 m/s)
+      const omega = 0.45;
+      const th = time_s * omega;
+      const rx = 6.0;
+      const rz = 5.0;
+      const px = 28 + Math.cos(th) * rx;
+      const pz = -18 + Math.sin(th) * rz;
+      const vx = -Math.sin(th) * rx * omega;
+      const vz = Math.cos(th) * rz * omega;
+      // Framåtriktning på riggen är (−cos h, sin h) precis som lastbilen
+      const heading = Math.atan2(vz, -vx);
+      flRig.position.set(px, 0, pz);
+      flRig.rotation.y = heading;
+      const spin = time_s * 7.5;
+      for (const w of flWheels) w.rotation.z = spin;
+      // Blinkande gult varningsrotorljus (2 Hz)
+      const pulse = 0.5 + 0.5 * Math.sin(time_s * Math.PI * 4.2);
+      flBeaconMat.emissiveIntensity = 0.6 + pulse * 2.4;
+    },
+  };
+  forklift.update(0);
+
+  // Industristaket längs södra (z = −72 m) och norra (z = +106 m, norr om Punkteringsprov på z = +96 m) gårdsgränsen
   const fencePostMat = cache.std(0x525b65, { metalness: 0.6, roughness: 0.45 });
   const fenceMeshMat = cache.std(0x6d7782, { metalness: 0.4, roughness: 0.6, transparent: true, opacity: 0.45 });
-  for (const fz of [-72, 94]) {
+  for (const fz of [-72, 106]) {
     g.add(mesh(cache.box(170, 2.0, 0.04), fenceMeshMat, -45, 1.0, fz, false));
     g.add(mesh(cache.box(170, 0.06, 0.06), fencePostMat, -45, 2.02, fz, false));
     for (let fx = -128; fx <= 38; fx += 8) {
@@ -1924,13 +2051,13 @@ export function buildYard(
   for (let i = 0; i < 14; i++) {
     const tx = -124 + i * 11.5;
     addSpruce(tx, -77 - (i % 3) * 2.5, 0.95 + (i % 4) * 0.14);
-    addSpruce(tx + 3, 99 + (i % 3) * 2.5, 0.92 + ((i + 1) % 4) * 0.15);
+    addSpruce(tx + 3, 111 + (i % 3) * 2.5, 0.92 + ((i + 1) % 4) * 0.15);
   }
   for (let i = 0; i < 12; i++) {
-    const tz = -66 + i * 14;
+    const tz = -66 + i * 15;
     addSpruce(-136 - (i % 3) * 3, tz, 1.0 + (i % 3) * 0.16);
   }
 
   noPick(g);
-  return { group: g, scaleX, display, groundMat, windowMat, obstacles, course, cones, bumps };
+  return { group: g, scaleX, display, groundMat, windowMat, obstacles, course, cones, bumps, forklift };
 }

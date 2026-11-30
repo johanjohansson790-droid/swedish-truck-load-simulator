@@ -559,6 +559,32 @@ export const MISSIONS: Mission[] = [
     parSeconds: 260,
     parMoves: 15,
   },
+  {
+    id: 'm20',
+    title: 'Punktering på E4',
+    difficulty: 'Svår',
+    road: 'dry',
+    defaultTrack: 'blowout_test',
+    briefing:
+      'Högfartskörning på E4 med tungt maskin- och reservdelsgods: 6 maskinblock à 1 050 kg och 6 reservdelspallar à 450 kg blandat (9 000 kg nyttolast). ' +
+      'Förutsättning: träpall på räfflat aluminium med intyg (μ = 0,4), EN 12642 kod L-skåp, STF 500 daN och högst 4 spännband. ' +
+      'Lasta med minst 12 % marginal på varje axel (låg framaxellast ger lindrigare sidodrag vid framdäckspunktering!), rak sidobalans (≤ 15 mm) och förstäng godset så 4 band räcker – testa sedan 70 km/h-punkteringsprovet (P)!',
+    summary: '6 × 1 050 kg + 6 × 450 kg med kod L, μ 0,4 och ≤ 4 band – håll ≥ 12 % axelmarginal och ≤ 15 mm sidobalans inför 70 km/h framdäckspunktering.',
+    tip: 'Ställer du de 6 tunga 1 050 kg-maskinblocken fram (eller ens i mitten) hamnar för mycket vikt på framaxeln A1 (3–11,7 % marginal) och vid en framdäckspunktering blir sidodraget desto våldsammare! Lasta 2 täta rader lätta 450 kg-reservdelar mot framstammen och 2 täta rader tunga 1 050 kg-maskinblock bakom, helt symmetriskt i bredd (4 band totalt, 13,4 % marginal), och provkör (P) direkt på Punkteringsprov 70 km/h!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 1050, count: 6, name: 'Maskinblock' },
+      { kind: 'EUR', mass: 450, count: 6, name: 'Reservdel' },
+    ],
+    securing: { frictionId: 'sawn-alu', body: 'L', stf_daN: 500, maxStraps: 4 },
+    goals: { allLoaded: true, minMargin: 0.12, maxLateralCog_mm: 15 },
+    mixed: true,
+    parSeconds: 220,
+    parMoves: 12,
+  },
 ];
 
 export interface Objective {

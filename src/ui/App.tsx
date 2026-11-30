@@ -64,7 +64,7 @@ import { analyzeBrakeCompatibility } from '../physics/pneumatics';
 import { analyzeSlosh } from '../physics/slosh';
 import { analyzeSuspension } from '../physics/suspension';
 import { analyzeTrailerCombination, TRAILER_PRESETS } from '../physics/trailer';
-import { analyzeHydroplaning, analyzeSplitMu, computeTyreDeflection, parseTyreSize } from '../physics/tyres';
+import { analyzeBlowout, analyzeHydroplaning, analyzeSplitMu, computeTyreDeflection, parseTyreSize } from '../physics/tyres';
 import { analyzeCrosswind } from '../physics/wind';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll, torsionalRolloverThreshold } from '../physics/stability';
 import { G } from '../physics/units';
@@ -73,7 +73,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.37.0';
+const VERSION = '0.38.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -500,6 +500,18 @@ export function App() {
         return s + (r && !r.lifted ? r.load : 0);
       }, 0);
     const splitMu = analyzeSplitMu(gross, frontStaticKg, driveStaticKg, splitTrackM, wbM, 0.8, 0.1);
+    const frontTrackRaw = vehicle.axles[0]?.trackWidth_mm;
+    const driveAxleObj = vehicle.axles.find((a) => a.driven);
+    const driveTrackRaw = driveAxleObj?.trackWidth_mm;
+    const blowout = analyzeBlowout(
+      frontStaticKg,
+      driveStaticKg,
+      frontTrackRaw != null && frontTrackRaw > 500 ? frontTrackRaw / 1000 : null,
+      driveTrackRaw != null && driveTrackRaw > 500 ? driveTrackRaw / 1000 : null,
+      wbM,
+      vehicle.axles[0]?.twinTyres === true,
+      driveAxleObj?.twinTyres === true,
+    );
     const hydroplaning = analyzeHydroplaning(tyres, 6);
     const suspension = analyzeSuspension(
       vehicle.axles.map((ax) => {
@@ -548,6 +560,7 @@ export function App() {
       crosswind,
       tyres,
       splitMu,
+      blowout,
       hydroplaning,
       suspension,
       brakeCompat,

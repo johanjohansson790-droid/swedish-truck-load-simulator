@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.37.0, 2026-11-30)
+# Överlämning – Lastsimulator (v0.38.0, 2026-11-30)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -22,7 +22,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 942 tester (38 testfiler), alla gröna i v0.37.0 |
+| Tester | Vitest: `npm test`, 956 tester (39 testfiler), alla gröna i v0.38.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -105,16 +105,17 @@ Alla är märkta i koden:
 * **Provkörningen** (`src/physics/drive.ts`, `src/physics/inertia.ts`, `src/physics/cargoDynamics.ts`, `src/physics/slosh.ts`, `src/physics/trailer.ts`, `src/physics/pneumatics.ts`, `src/physics/wind.ts`, `src/physics/tyres.ts`, `src/physics/suspension.ts`):
   * 4-DOF realtidsmodell + 2-DOF vertikal fjädring per axel (2-DOF däck/gir + 2:a ordningens krängnings- och
     nigningspendel, ISO 8608 vägprofiler A/B/C & kontinuerliga vägbulor med Eisenmann/OECD DIVINE vägslitage,
-    radialdäcksfjädring, pneumatiskt eftersprång, NASA TN D-2056 vattenplaning & 1-nods däcktermik, Split-μ
+    radialdäcksfjädring, pneumatiskt eftersprång, NASA TN D-2056 vattenplaning & 1-nods däcktermik, **realtidsfysik för
+    däckpunktering** enkelhjul fram vs. dubbelmontage bak med spindelbultsdrag och panikbromsförstärkning, Split-μ
     vänster/höger med EBS GMA och mekanisk diffspärr ≤ 30 km/h, 12-stegs automat/manuell växellåda med varvtalsberoende
     motorvridmomentskurva ur registrerad `power_kW`, 2-krets pneumatiskt tryckluftsbromssystem + 2-lednings DUOMATIC-släpbroms
     med svälltid, UNECE R13 bilaga 10 kompatibilitet och katastrof-/fjäderbroms `< 4,5 bar`, termisk bromsfading med
-    oberoende glödande 3D-bromsskivor på bil och släp, ESC/RSP/ASR/ABS, körbar väglutning, aerodynamisk sidvind &
+    oberoende glödande 3D-bromsskivor och 3D-rökpartiklar på bil och släp, ESC/RSP/ASR/ABS, körbar väglutning, aerodynamisk sidvind &
     stormbyar, kopplingsbar 2-axlig centralaxelkärra samt 4-axligt 24 m (`full32`) och 5-axligt 25,25 m BK4 (`full38`)
     vändskivesläp med live lastfördelning (`Mitt / Fram / Bak / Hög TP`), axelgruppslaster, RWA och 2-leds inskärning,
     tvåvägs lastfysik med framåttippning/klämkraft/diagonalsurrning/fall i skåpet och Housner-vätskeskvalp
-    för IBC-tankar). Använder uppskattade chassi-, däck-, fjädrings-, pneumatik-, ramvridnings- och aerodynamikparametrar
-    (UMTRI/Gillespie/ETRTO/NASA TN D-2056/ISO 8608/UNECE R13/SAE J1252), helt separerade från laglighetskontrollen. Utan
+    för IBC-tankar). Använder uppskattade chassi-, däck-, punkterings-, fjädrings-, pneumatik-, ramvridnings- och aerodynamikparametrar
+    (UMTRI/NHTSA/Gillespie/ETRTO/NASA TN D-2056/ISO 8608/UNECE R13/SAE J1252), helt separerade från laglighetskontrollen. Utan
     `chassis` faller `stepDrive` tillbaka på enkel kinematisk cykelmodell.
   * Drivaxelns grepp räknas med lastöverföring k·a_x från fysikmotorn och friktionscirkeln.
   * Största hjulvinkeln är antagen till 32° i 4-DOF/provkörning och luftmotståndet till C_d 0,6.

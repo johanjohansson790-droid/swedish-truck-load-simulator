@@ -117,7 +117,7 @@ Spelet är ett eget koncept med egen grafik. Det bygger inte på något befintli
 * högsta fart i kurva, begränsad av sladd, tippning eller osäkrat gods
 * tippgräns (stel kropp samt 2-sektions torsionsmodell)
 * axeltryck vid inbromsning
-* **vattenplaningshastighet `v_p`** per axel (12 mm nytt vs. 2 mm slitet däck vid 6 mm vatten, NASA TN D-2056), **2-DOF vertikal fjädring & ISO 8608 dynamiskt vägslitage** (`f_s`, `f_u`, `DLC`, Eisenmann `D_dyn`) samt **UNECE R13 bilaga 10 bromskompatibilitet** för kopplat släp (v0.35)
+* **vattenplaningshastighet `v_p`** per axel (12 mm nytt vs. 2 mm slitet däck vid 6 mm vatten, NASA TN D-2056), **2-DOF vertikal fjädring & ISO 8608 dynamiskt vägslitage** (`f_s`, `f_u`, `DLC`, Eisenmann `D_dyn`), **UNECE R13 bilaga 10 bromskompatibilitet** för kopplat släp (v0.35) samt **däckpunkteringsanalys** (enkelhjul fram A1 vs. dubbelmontage bak A2: sidodrag `kNm`, motstyrning och hjulsänkning, eller *"Kan inte fastställas"* om spårvidd saknas, v0.38)
 
 Väglagets grepp används också när bilen kör till vågen. Friktionstalen för vägbanan är uppskattade.
 
@@ -127,7 +127,7 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * Packad snö ger snötäckt gård och snöfall.
 * Is är blank.
 
-### Provkörning, 4-DOF-chassi, 2-DOF fjädring, 1-/2-leds 3D-släp med live lastfördelning, vattenplaning & körprovsbana (v0.19–v0.37)
+### Provkörning, 4-DOF-chassi, 2-DOF fjädring, 1-/2-leds 3D-släp, däckpunktering, 3D-rökpartiklar & körprovsbana (v0.19–v0.38)
 
 * **P** (eller knappen **Provkör**) startar en provkörning på den utökade trafikövningsplatsen (300 × 300 m).
   * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, **Q/Z/M** manuell I-Shift-växling
@@ -143,44 +143,55 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
     och släp-HUD:en visar axelgruppslaster (`Dolly / Trippel` eller `Boggi / Krok S`) samt överlastvarningar, röd/gul
     DUOMATIC-slang, egen släpbromstemperatur med glödande 3D-bromsskivor, 3D-däckbuktning, tryck-/dragkraft i dragstången
     (`kN`), 2-leds `ψ₁/ψ₂`-SVG, RWA, inskärning och backningsknäckning.
-  * **2-DOF fjädring, ISO 8608 vägklass & vattenplaning (v0.35):** i provkörningens topprad kan man växla **Väg A / B / C**
-    (ISO 8608-ojämnhet som rör axlar, chassi och 4-punkts hyttfjädring fysiskt) samt **Däck 10 mm / 2 mm** (mönsterdjup).
-    På `z = +15,5 m` ligger en 76 m lång **6 mm vattenbassäng** med gummerade kanter, gult vattenstänk från alla hjul
-    och varning/rattlättnad när en axel börjar vattenplana.
+  * **2-DOF fjädring, ISO 8608 vägklass, vattenplaning & live däckpunktering (v0.35–v0.38):** i provkörningens topprad
+    kan man växla **Väg A / B / C** (ISO 8608-ojämnhet som rör axlar, chassi och 4-punkts hyttfjädring fysiskt),
+    **Däck 10 mm / 2 mm** (mönsterdjup) samt **Däck OK / Punka VF / Punka HF / Punka VB** för att utlösa realtidspunktering
+    (8,5 bar smäll + gummidunk i ljudmotorn, nedsjunket vobblande 3D-hjul, asymmetriskt girmoment, röd `PUNK`-lampa på
+    hyttens 3D-instrumentkluster och rött streckat hjul i 6-hjuls-SVG:n). På `z = +15,5 m` ligger en 76 m lång **6 mm
+    vattenbassäng** med gummerade kanter, vattenstänk från alla hjul och varning/rattlättnad vid vattenplaning.
+  * **Fysikdrivet 3D-partikelsystem & levande logistikterminal (v0.38):** ett poolat 1-draw-call-partikelsystem ritar
+    vitgrå **däckrök** vid sladd/hjulspinn/ABS, mörkgrå **gummirök** från punkterat däck, blågrå **bromsrök** när
+    bromsskivorna på dragbil eller släp passerar `240 °C`, samt last- och kallvädersberoende **avgasplym** från
+    avgasröret. På terminalgården kör dessutom en **animerad 3D-motviktstruck** (lastad EUR-pall, snurrande hjul och
+    blinkande orange varningsljus) en slinga helt fri från kaj, backficka och samtliga 10 provbanor.
   * **Pekskärm på iPad / surfplatta (v0.27–v0.28):** på pekskärmsenheter visas en steglös analog touch-ratt med
     återfjädring samt multitouch-pedaler för styrning (`◀` / `▶`), gas, broms, `VEB+`, växel (`D / R` eller
     `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra mjukt samtidigt. Toppraden har även direktknappar för
     väglag och dygnstid.
-  * **Komplett provbana med 9 automatiska körprov & sparade personbästa (v0.29–v0.37):** toppraden ger rullande
+  * **Komplett provbana med 10 automatiska körprov & sparade personbästa (v0.29–v0.38):** toppraden ger rullande
     snabbstart, sparade lokala personbästa (`stls.trackRecords.v1`) och automatisk mätning/bedömning
     (`src/game/drivingTests.ts`) för **ISO 3888-2 Älgtest**, **0–80 m Bromsprov** (stoppsträcka + bromsvärme `ΔT °C`),
     **Kurvcirkel R 16 m** (270° varv), **5-portars Slalom**, **Backficka B2**, **Isbroms Split-μ**,
     **Vattenplaning 6 mm** (`hydroplane`, högsta godkända genomfartsfart i `km/h`), **24 m Rondell & Svepprov**
     (`swept_turn` vid `(-64, +68)`, inre radie `11,5 m`, yttre `19,5 m`, 32 rondellkoner och mittö med blå
-    rondellskyltar — kortast godkända 270°-varvtid utan fällda koner vinner) samt **Backprov +8 % (80 m)** (`hill_climb`
+    rondellskyltar — kortast godkända 270°-varvtid utan fällda koner vinner), **Backprov +8 % (80 m)** (`hill_climb`
     vid `z = −60 m`, aktiverar `+8 %` motlut automatiskt, mäter 80 m backtagning från stillastående och underkänner
-    bakåtrullning eller sänkt lutning `< 6 %`), plus tre **fysiska vägbulor**, **fällbara trafikkoner** (fälls även av
-    släp) och valbar **körbar backlutning** (`0 %`, `+8 %`, `+10 %`, `−8 %`).
-  * **Fyra körkameror & live 3D-instrumentkluster (v0.25–v0.37):** Följekamera (anpassar avstånd även för 24 m och
+    bakåtrullning eller sänkt lutning `< 6 %`) samt **Punkteringsprov 70 km/h** (`blowout_test` vid `z = +96 m`, 80 m
+    konkorridor där höger framdäck `FR` automatiskt smäller vid 0 m-porten och högsta godkända ingångsfart i `km/h` utan
+    konfällning eller avvikelse `> 2,35 m` sparas som rekord), plus tre **fysiska vägbulor**, **fällbara trafikkoner**
+    (fälls även av släp) och valbar **körbar backlutning** (`0 %`, `+8 %`, `+10 %`, `−8 %`).
+  * **Fyra körkameror & live 3D-instrumentkluster (v0.25–v0.38):** Följekamera (anpassar avstånd även för 24 m och
     25,25 m BK4 fullsläp, fartberoende synfält), Hyttvy (följer hyttens 4-punkts fjädring och krängning med 3D-interiör,
     animerad ratt, **live 3D-digitalinstrumentkluster** i ~12 Hz med hastighet, varvtal med grönt vridmomentsfält och
-    blått VEB+-fält, växel, `Nm`, bromstemp, lufttryck och varningslampor, animerade vindrutetorkare i regn/snö samt
-    live-backspegel), Hjulvy och Ovanifrån.
-  * **6-hjuls + släp-telemetri, krängningshorisont, elektroniska lampor och G-kraftscirkel (v0.25–v0.37):** HUD:en
-    visar 6-hjuls SVG-chassidiagram med dynamiska hjullaster per sida i ton och 3D-hjullyft, 1- eller 2-leds släp-SVG
-    (`ψ₁/ψ₂` inkl. trippelboggi-markering för BK4 38 t), axelgruppslaster (`Dolly / Trippel` resp. `Boggi / Krok S`),
-    RWA, släpbromstemperatur och kopplingskraft, aktiva lampor för **ABS**, **ASR**, **ESC**, **RSP**,
-    **DIFF**, **VATTENPLANING** och **SKVALP %**, lufttryck (`bar`), däcktemperatur (`°C`), lutande krängningshorisont
-    (`°`) och sladdvinkel `β`, aktuell växel (`D1–D12 / M1–M12 / R`) med RPM-/vridmomentsstapel (`rpm · Nm`, grönt fält
-    `950–1 450 rpm`), färdbromstemperatur (`°C`) med fading-varning, SVG-friktionscirkel, live-status för
-    förskjutet/tippat gods, fällda koner och uppmätt stoppsträcka.
-  * **Realtidsljud (v0.25–v0.32):** syntetiserat motorljud styrt av växellådans verkliga varvtal, turboljud under last,
+    blått VEB+-fält, växel, `Nm`, bromstemp, lufttryck och varningslampor inkl. röd `PUNK`-lampa, animerade vindrutetorkare
+    i regn/snö samt live-backspegel), Hjulvy och Ovanifrån.
+  * **6-hjuls + släp-telemetri, krängningshorisont, elektroniska lampor och G-kraftscirkel (v0.25–v0.38):** HUD:en
+    visar 6-hjuls SVG-chassidiagram med dynamiska hjullaster per sida i ton, 3D-hjullyft och rödmarkering av punkterat hjul,
+    1- eller 2-leds släp-SVG (`ψ₁/ψ₂` inkl. trippelboggi-markering för BK4 38 t), axelgruppslaster (`Dolly / Trippel` resp.
+    `Boggi / Krok S`), RWA, släpbromstemperatur och kopplingskraft, aktiva lampor för **ABS**, **ASR**, **ESC**, **RSP**,
+    **DIFF**, **PUNKA**, **VATTENPLANING** och **SKVALP %**, lufttryck (`bar`), däcktemperatur (`°C`), lutande
+    krängningshorisont (`°`) och sladdvinkel `β`, aktuell växel (`D1–D12 / M1–M12 / R`) med RPM-/vridmomentsstapel
+    (`rpm · Nm`, grönt fält `950–1 450 rpm`), färdbromstemperatur (`°C`) med fading-varning, SVG-friktionscirkel,
+    live-status för förskjutet/tippat gods, fällda koner och uppmätt stoppsträcka.
+  * **Realtidsljud (v0.25–v0.38):** syntetiserat motorljud styrt av växellådans verkliga varvtal, turboljud under last,
     VEB+-motorbroms, mekaniskt ABS/ESC-ventilpulsljud, ytberoende sladd-/hjulspinnsljud, vindbrus i storm, lågtryckssummer,
-    tunga väggslag från glidande gods, fjädringsduns vid gupp, kon-knuff, backpip och tryckluftspys vid stopp.
-  * **4-DOF-fysik, 2-DOF fjädring, 1-/2-leds släp, vätskeskvalp & elektroniska stödsystem i realtid (v0.29–v0.37):**
-    slipvinklar, lastkänsliga däck, radialbuktning, vattenplaning & däcktermik, fungerande motstyrning vid bakvagnssladd,
-    krängningsresonans vid älgtest, varvtalsberoende motorvridmomentskurva, termisk bromsfading på både bil och släp,
-    2-krets luftsystem + DUOMATIC, ESC/RSP/ASR/ABS, Split-μ + diffspärr, axelspecifika gummispår, Housner-skvalp i
+    **8,5 bar däckpunkteringssmäll + gummidunk**, tunga väggslag från glidande gods, fjädringsduns vid gupp, kon-knuff,
+    backpip och tryckluftspys vid stopp.
+  * **4-DOF-fysik, 2-DOF fjädring, 1-/2-leds släp, däckpunktering, vätskeskvalp & elektroniska stödsystem i realtid (v0.29–v0.38):**
+    slipvinklar, lastkänsliga däck, radialbuktning, vattenplaning & däcktermik, realtidspunktering (enkelhjul fram vs.
+    dubbelmontage bak med dynamisk bromsförstärkning), fungerande motstyrning vid bakvagnssladd, krängningsresonans vid
+    älgtest, varvtalsberoende motorvridmomentskurva, termisk bromsfading på både bil och släp, 2-krets luftsystem +
+    DUOMATIC, ESC/RSP/ASR/ABS, Split-μ + diffspärr, axelspecifika gummispår, 3D-rök- & avgaspartiklar, Housner-skvalp i
     halvfulla IBC-tankar (synlig lutande vätska i 3D), tvåvägskopplade centralaxelkärror och 2-leds 24–25,25 m fullsläp
     med live lastfördelning samt osäkrat gods som fysiskt glider, tippar, slår i skåpväggarna och flyttar bilens tyngdpunkt.
     Se [FYSIK.md](FYSIK.md).
@@ -192,9 +203,9 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
   **infällda EN 12640-golvöglor, sparklister i aluminium och LED-takbelysning** inne i skåpet, **animerad underhängd
   parallellogram-bakgavellyft** (tangent `T` vid kajen) samt bakre dragkoppling när profilen har kopplingsdata.
   Terminalområdet runt kajen har vädertätning och skyddspollare vid porten, svensk **30 km/h + BK4 MAX 64T**-skyltning,
-  blå 40-fotscontainer, EUR-pallstaplar, industristaket och nordisk granskog längs horisonten.
+  blå 40-fotscontainer, EUR-pallstaplar, **animerad motviktstruck med varningsljus**, industristaket och nordisk granskog längs horisonten.
 
-### Grafiknivå & PBR-renderingslager (v0.33.0–v0.37.0)
+### Grafiknivå & PBR-renderingslager (v0.33.0–v0.38.0)
 
 Renderingslagret är isolerat i `src/rendering/` (`GraphicsConfig`, `LightingRig`, `MaterialLibrary`, `AsphaltMaterial`, `PostProcessingPipeline`, `SceneController`) utan beroenden mot fysikmotorn. Välj kvalitetsnivå under Hjälp → Inställningar:
 
@@ -207,7 +218,7 @@ Himlen är fysisk nordisk dagshimmel (`turbidity: 2,5`, `rayleigh: 1,2`, solhöj
 **Kamera:** Översikt, Från kajen (in i skåpet genom bakdörrarna), Sida och Ovanifrån (1–4). Q/E roterar och +/−
 zoomar. Med musen kan du rotera, panorera och zooma.
 
-**Ljud:** syntetiserade effekter för pallyft, nedsättning, luftfjädring, vågens pip, motor och utfall. Ljudet kan
+**Ljud:** syntetiserade effekter för pallyft, nedsättning, luftfjädring, vågens pip, motor, punktering och utfall. Ljudet kan
 stängas av.
 
 **Windows-app:** se [WINDOWS.md](WINDOWS.md).
@@ -239,6 +250,7 @@ optimerarens kandidater.
 | 17 | Skyfall på motorvägen | Svår | 6 × 1 050 kg komponent + 3 × 400 kg kretspall, blandat på kajen; förutsättning: våt asfalt, 6 mm vattenbassäng, plastpall på räfflat aluminium (μ 0,15), EN 12642 kod L, diagonalsurrning LC 2 000 daN | Allt lastat, ingen överlast, minst 8 % axelmarginal, centrerat `|y_G| ≤ 25 mm` mot vattenplaning och säkrat med högst 12 band (3 täta diagonalkryss; provkörning startar på Vattenplaning 6 mm) |
 | 18 | 24 m-ekipaget med fullsläp | Svår | 6 × 1 150 kg pappersrulle + 6 × 600 kg förpackning, blandat på kajen; förutsättning: 32 t 4-axligt fullsläp (0 kg stödlast, ~56 t tågvikt) | Allt lastat, ingen överlast, minst 8 % axelmarginal och knivskarp sidbalans `|y_G| ≤ 20 mm`; provkörning startar med 32 t fullsläp i **24 m Rondell & Svepprov** |
 | 19 | BK4 64 t fjärrtåg | Svår | 6 × 1 100 kg stålrulle + 9 × 600 kg emballage (12 000 kg), blandat på kajen; BK4 + 38 t 5-axligt 25,25 m fullsläp (0 kg stödlast, ~63,6 t tågvikt) | Allt lastat inom BK4, minst 5 % axelmarginal (kräver centrerade tunga rullar i mitten) och sidbalans `|y_G| ≤ 20 mm`; provkörning startar med 38 t BK4-fullsläp i **Backprov +8 %** |
+| 20 | Punktering på E4 | Svår | 6 × 1 050 kg maskinblock + 6 × 450 kg reservdel, blandat på kajen; förutsättning: sågat trä på aluminium (μ 0,4), EN 12642 kod L, STF 500 daN, ≤ 4 band | Allt lastat, ingen överlast, minst 12 % axelmarginal (avlasta framaxeln A1 för mindre sidodrag vid punktering), knivskarp sidbalans `|y_G| ≤ 15 mm` och ≤ 4 spännband; provkörning startar i **Punkteringsprov 70 km/h** |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

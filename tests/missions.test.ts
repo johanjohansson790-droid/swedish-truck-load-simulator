@@ -643,4 +643,64 @@ describe('Uppdrag – BK4 64 t fjärrtåg (m19)', () => {
   });
 });
 
+describe('Uppdrag – Punktering på E4 (m20)', () => {
+  const m = mission('m20');
+  const all = missionItems(m);
+  const heavy = all.filter((i) => i.mass === 1050);
+  const light = all.filter((i) => i.mass === 450);
+
+  it('spelpremisser: Punkteringsprov 70 km/h, sågat trä på aluminium (μ 0,4), kod L, ≤ 4 band, ≥ 12 % marginal och ≤ 15 mm i sidled', () => {
+    expect(m.defaultTrack).toBe('blowout_test');
+    expect(m.securing).toEqual({ frictionId: 'sawn-alu', body: 'L', stf_daN: 500, maxStraps: 4 });
+    expect(m.goals.minMargin).toBe(0.12);
+    expect(m.goals.maxLateralCog_mm).toBe(15);
+    expect(heavy).toHaveLength(6);
+    expect(light).toHaveLength(6);
+  });
+
+  it('tunga maskinblock längst fram (A1 < 12 %), i mitten (< 12 %), snedlast (> 15 mm) eller glesa rader (> 4 band) underkänns', () => {
+    const frontHeavy = rows([...heavy, ...light], 0);
+    const stFront = stateOf(m, frontHeavy);
+    expect(stFront.objectives.find((o) => o.id === 'margin')!.done).toBe(false);
+    expect(stFront.passed).toBe(false);
+
+    const centerHeavy = rows([...light.slice(0, 3), ...heavy, ...light.slice(3)], 0);
+    const stCenter = stateOf(m, centerHeavy);
+    expect(stCenter.objectives.find((o) => o.id === 'margin')!.done).toBe(false);
+    expect(stCenter.passed).toBe(false);
+
+    // 6 tunga längs vänster sida + 6 lätta längs höger sida → kraftig sidoförskjutning > 15 mm
+    const skewed = [
+      ...heavy.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v: 0.025 })),
+      ...light.map((it, k) => ({ ...it, loaded: true, u: k * 1.2, v: 1.625 })),
+    ];
+    const stSkew = stateOf(m, skewed);
+    expect(stSkew.objectives.find((o) => o.id === 'lateral')!.done).toBe(false);
+    expect(stSkew.passed).toBe(false);
+
+    // 6 glesa rader (2 i bredd): varje rad kräver band → > 4 överfallssurringar
+    const sixRows = [...light, ...heavy].map((it, k) => ({
+      ...it,
+      loaded: true,
+      u: Math.floor(k / 2) * 1.2,
+      v: 0.425 + (k % 2) * 0.8,
+    }));
+    const stSix = stateOf(m, sixRows);
+    expect(stSix.objectives.find((o) => o.id === 'straps')!.done).toBe(false);
+    expect(stSix.passed).toBe(false);
+  });
+
+  it('6 lätta reservdelspallar främst + 6 tunga maskinblock tätt bakom i 4 symmetriska rader ger 4 band, ≥ 12 % marginal och 0 mm i sidled → klarat', () => {
+    const solved = rows([...light, ...heavy], 0);
+    const ms = missionSecuring(m, CMO123, solved)!;
+    expect(ms.plan.total).toBe(4);
+    expect(ms.result.walls.forward.ok).toBe(true);
+    const st = stateOf(m, solved);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+    expect(st.margin!).toBeGreaterThanOrEqual(0.12);
+  });
+});
+
+
 

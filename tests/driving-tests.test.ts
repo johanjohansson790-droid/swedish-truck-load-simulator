@@ -3,6 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  BLOWOUT_ZONE,
   formatTrackRecord,
   HILL_CLIMB_ZONE,
   initDrivingTests,
@@ -33,7 +34,7 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 10 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+  it('alla 11 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
     expect(TRACK_PRESETS.map((p) => p.id)).toEqual([
       'dock',
       'moose',
@@ -45,6 +46,7 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
       'hydroplane',
       'swept_turn',
       'hill_climb',
+      'blowout_test',
     ]);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);
@@ -56,6 +58,9 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(hill.frontZ).toBe(HILL_CLIMB_ZONE.centerZ);
     expect(hill.startV).toBe(0);
     expect(hill.defaultGradePct).toBe(8);
+    const blow = TRACK_PRESETS.find((p) => p.id === 'blowout_test')!;
+    expect(blow.frontZ).toBe(BLOWOUT_ZONE.centerZ);
+    expect(blow.startV).toBeGreaterThan(18);
   });
 
   it('ISO Älgtest: korrekt dubbel undanmanöver utan koner eller lastförskjutning ger GODKÄND', () => {
@@ -414,4 +419,94 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(flatDone.completed!.passed).toBe(false);
     expect(flatDone.completed!.detail).toContain('under +6 %');
   });
+
+  it('Punkteringsprov 70 km/h (blowout_test): utlöser FR-punktering vid 0 m-porten, godkänner korridor + kontrollerat stopp, rekord i km/h och underkänner sidavvikelse/avåkning', () => {
+    let st = initDrivingTests();
+    // Passera startporten vid x = −22,5, z = 96 i 19,5 m/s (70 km/h) → utlöser höger framdäck (FR)
+    const enter = stepDrivingTests(
+      st,
+      S({ frontX: BLOWOUT_ZONE.startX - 0.5, frontZ: BLOWOUT_ZONE.centerZ, v: 19.5 }),
+      0.1,
+    );
+    st = enter.state;
+    expect(st.active?.kind).toBe('blowout_test');
+    expect(enter.triggerBlowout).toBe('FR');
+
+    // Håll korridoren (|z − 96| = 1,4 m ≤ 2,35 m) fram till målporten x = −102
+    ({ state: st } = stepDrivingTests(
+      st,
+      S({ frontX: -62, frontZ: BLOWOUT_ZONE.centerZ - 1.4, v: 15.0, headingRad: -0.08 }),
+      2.5,
+    ));
+    const ok = stepDrivingTests(
+      st,
+      S({ frontX: BLOWOUT_ZONE.finishX - 0.5, frontZ: BLOWOUT_ZONE.centerZ - 0.8, v: 12.0, headingRad: -0.02 }),
+      3.0,
+    );
+    expect(ok.completed).not.toBeNull();
+    expect(ok.completed!.kind).toBe('blowout_test');
+    expect(ok.completed!.passed).toBe(true);
+    expect(ok.completed!.headline).toContain('GODKÄND');
+    expect(ok.completed!.metricValue).toBe(Math.round(19.5 * 3.6));
+
+    // Personbästa: högre ingångsfart i km/h vinner
+    const rec1 = updateTrackRecord({}, ok.completed!);
+    expect(rec1.isNewRecord).toBe(true);
+    expect(formatTrackRecord('blowout_test', rec1.records.blowout_test!.value)).toContain('km/h');
+    expect(updateTrackRecord(rec1.records, { ...ok.completed!, metricValue: 64 }).isNewRecord).toBe(false);
+    expect(updateTrackRecord(rec1.records, { ...ok.completed!, metricValue: 76 }).isNewRecord).toBe(true);
+
+    // Kontrollerat stopp i korridoren efter ≥ 25 m (x ≤ −47) ger också GODKÄND
+    let stStop = initDrivingTests();
+    ({ state: stStop } = stepDrivingTests(
+      stStop,
+      S({ frontX: BLOWOUT_ZONE.startX - 0.5, frontZ: BLOWOUT_ZONE.centerZ, v: 18.0 }),
+      0.1,
+    ));
+    const stopOk = stepDrivingTests(
+      stStop,
+      S({ frontX: BLOWOUT_ZONE.startX - 30, frontZ: BLOWOUT_ZONE.centerZ - 1.0, v: 0.1 }),
+      3.0,
+    );
+    expect(stopOk.completed!.passed).toBe(true);
+    expect(stopOk.completed!.detail).toContain('kontrollerat stopp');
+
+    // Utanför korridoren (|z − 96| = 3,2 m > 2,35 m) eller fälld kon → underkänt
+    let stWide = initDrivingTests();
+    ({ state: stWide } = stepDrivingTests(
+      stWide,
+      S({ frontX: BLOWOUT_ZONE.startX - 0.5, frontZ: BLOWOUT_ZONE.centerZ, v: 19.0 }),
+      0.1,
+    ));
+    ({ state: stWide } = stepDrivingTests(
+      stWide,
+      S({ frontX: -65, frontZ: BLOWOUT_ZONE.centerZ - 3.2, v: 14.0, conesKnocked: 1 }),
+      2.5,
+    ));
+    const wideRes = stepDrivingTests(
+      stWide,
+      S({ frontX: BLOWOUT_ZONE.finishX - 0.5, frontZ: BLOWOUT_ZONE.centerZ - 1.5, v: 11.0, conesKnocked: 1 }),
+      3.0,
+    );
+    expect(wideRes.completed!.passed).toBe(false);
+    expect(wideRes.completed!.detail).toContain('spåravvikelse');
+    expect(wideRes.completed!.detail).toContain('1 kon');
+
+    // Avåkning (|z − 96| > 9,5 m) avbryter omedelbart med underkänt
+    let stOff = initDrivingTests();
+    ({ state: stOff } = stepDrivingTests(
+      stOff,
+      S({ frontX: BLOWOUT_ZONE.startX - 0.5, frontZ: BLOWOUT_ZONE.centerZ, v: 19.5 }),
+      0.1,
+    ));
+    const offRes = stepDrivingTests(
+      stOff,
+      S({ frontX: -50, frontZ: BLOWOUT_ZONE.centerZ - 10.2, v: 14.0 }),
+      2.0,
+    );
+    expect(offRes.completed).not.toBeNull();
+    expect(offRes.completed!.passed).toBe(false);
+    expect(offRes.completed!.headline).toContain('Körde av banan');
+  });
 });
+
