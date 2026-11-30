@@ -24,7 +24,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
 | Tester | Vitest: `npm test`, 956 tester (39 testfiler), alla gröna i v0.38.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
-| iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
+| iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (Pages aktiverat med källa *GitHub Actions* 2026-11-30; live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
 
 **Kommandon:**

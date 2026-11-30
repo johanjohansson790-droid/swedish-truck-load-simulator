@@ -1,5 +1,14 @@
 # Versionshistorik
 
+## Ej versionerat – underhåll 2026-11-30
+
+* **GitHub Pages aktiverat.** Pages-workflowen hade fallerat på de senaste commitarna i `actions/configure-pages` eftersom Pages inte
+  var påslaget i repot. Aktiverat med källa *GitHub Actions*; PWA:n är nu live på
+  <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>. Ingen kodändring.
+* **Röktest i webbläsare** (headless Chrome, mjukvaru-WebGL) av `dist/`, `dist-single/lastsimulator.html` och livesidan:
+  startmeny → uppdrag 1 → provkörning → Punkteringsprov 70 km/h → punktering VF → Esc, utan konsolfel, nätverksfel
+  eller lyssnarläckor.
+
 ## 0.38.0 – 2026-11-30
 
 Tre samordnade lyft för fysik, 3D-inlevelse och provbana: **realtidsfysik för däckpunktering (enkelhjul fram vs. dubbelmontage bak)** i 4-DOF-motorn med spindelbultsavböjning, panikbromsförstärkning, ljud, 3D-hjulskollaps och Dynamikflikens jämförelsetabell, ett **poolat 1-draw-call 3D-partikelsystem** (däckrök, punkteringsrök, het bromsrök `> 240 °C` på dragbil/släp och last-/kallvädersberoende avgasplym) + en **animerad 3D-motviktstruck med blinkande varningsljus** på logistikterminalen, samt det tionde automatiska körprovet (**Punkteringsprov 70 km/h**) och tjugonde uppdraget (*Punktering på E4*).
