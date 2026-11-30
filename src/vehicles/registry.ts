@@ -49,8 +49,20 @@ function fieldRef(p: VehicleProfile, key: string): { obj: AnyObj; field: string 
     const g = p.groups.find((x) => x.id === parts[1]);
     return g ? { obj: g as unknown as AnyObj, field: parts[2]! } : null;
   }
-  if ((parts[0] === 'weights' || parts[0] === 'cargoSpace') && parts.length === 2)
-    return { obj: (p as unknown as AnyObj)[parts[0]] as AnyObj, field: parts[1]! };
+  if (
+    (parts[0] === 'weights' ||
+      parts[0] === 'cargoSpace' ||
+      parts[0] === 'coupling' ||
+      parts[0] === 'dimensions' ||
+      parts[0] === 'powertrain' ||
+      parts[0] === 'dynamics' ||
+      parts[0] === 'bodyAccess') &&
+    parts.length === 2
+  ) {
+    const sub = (p as unknown as AnyObj)[parts[0]];
+    if (sub && typeof sub === 'object') return { obj: sub as AnyObj, field: parts[1]! };
+    return null;
+  }
   if (parts.length === 1 && parts[0] === 'rearOverhang_mm') return { obj: p as unknown as AnyObj, field: parts[0] };
   return null;
 }

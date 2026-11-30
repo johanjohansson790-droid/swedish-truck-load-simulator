@@ -335,6 +335,10 @@ export interface TrailerOutput {
   hitchHoldForce_N: number;
   hitchLatForce_N: number;
   hitchYawTorque_Nm: number;
+  /** Skenbar lateral dragkroksmassa [kg] samt icke-tröghetsandel av sidokraft/girmoment för stabil 2×2-koppling mot drive.ts */
+  hitchLatMass_kg: number;
+  hitchLatForceNonInertial_N: number;
+  hitchYawTorqueNonInertial_Nm: number;
   /** Släpets färdbromstemperatur [°C] och kvarvarande bromsverkan (1,0 = kall, ned till 0,55 vid fading) */
   brakeTemp_C: number;
   brakeFade: number;
@@ -650,6 +654,8 @@ export interface TrailerStepTruckInput {
   hitchBehindCog_m: number;
   /** Färdbromskommando 0–1 (släpet bromsar via EBS proportionellt med dragbilen!) */
   brakeInput: number;
+  /** Separat släpsträckbroms ("släpbromsventil" / trolley valve, 0–1) – sträcker ut ekipaget i kurva/nedförsbacke */
+  stretchBrakeInput?: number;
   /** Väglagets friktionstall μ och väglutning [%] */
   mu: number;
   gradePct: number;
@@ -693,6 +699,51 @@ export function stepTrailer(
   const rearAxles = spec.rearBogieAxles ?? 2;
   const totalAxles = isFull ? 2 + rearAxles : rearAxles;
 
+  if (dt <= 1e-6) {
+    const prevDollyHeading0 = isFull ? (prev.dollyHeading ?? prev.heading) : prev.heading;
+    const psi10 = wrapAngle(prevDollyHeading0 - trk.heading);
+    const psi20 = isFull ? wrapAngle(prev.heading - prevDollyHeading0) : 0;
+    const prevTemp0 = prev.brakeTemp_C ?? 40;
+    const air0 = prev.airPressure_bar ?? TRAILER_PNEUMATIC_MODEL.nominalTank_bar;
+    return {
+      state: { ...prev, hitchX, hitchZ },
+      out: {
+        articulationRad: psi10,
+        articulationDeg: (psi10 * 180) / Math.PI,
+        dollyArticulationRad: psi10,
+        dollyArticulationDeg: (psi10 * 180) / Math.PI,
+        turntableArticulationRad: psi20,
+        turntableArticulationDeg: (psi20 * 180) / Math.PI,
+        turntableX: prev.turntableX ?? hitchX,
+        turntableZ: prev.turntableZ ?? hitchZ,
+        ay: 0,
+        rollRad: prev.roll,
+        rollDeg: (prev.roll * 180) / Math.PI,
+        rollRatio: 0,
+        wheelLoads: { left_kg: axleLoad_kg / 2, right_kg: axleLoad_kg / 2 },
+        wheelLift: false,
+        tipped: false,
+        skidding: false,
+        jackknifeWarn: Math.abs(psi10) >= TRAILER_MODEL.jackknifeWarn_rad || Math.abs(psi20) >= TRAILER_MODEL.jackknifeWarn_rad,
+        jackknife: false,
+        rwaRatio: null,
+        hitchLongForce_N: 0,
+        hitchHoldForce_N: 0,
+        hitchLatForce_N: 0,
+        hitchYawTorque_Nm: 0,
+        hitchLatMass_kg: 0,
+        hitchLatForceNonInertial_N: 0,
+        hitchYawTorqueNonInertial_Nm: 0,
+        brakeTemp_C: prevTemp0,
+        brakeFade: brakeFadeFactor(prevTemp0),
+        airPressure_bar: air0,
+        emergencyBrakeActive: false,
+        hydroplaning: false,
+        couplingCompressive_kN: 0,
+      },
+    };
+  }
+
   // Dragkrokens hastighet och acceleration i dragbilens lokala ram
   const vHf = trk.v;
   const vHl = trk.vy - trk.hitchBehindCog_m * trk.yawRate;
@@ -713,7 +764,9 @@ export function stepTrailer(
   let airPressure_bar: number = prev.airPressure_bar ?? TRAILER_PNEUMATIC_MODEL.nominalTank_bar;
   let brakeChamber = prev.brakeChamber ?? 0;
   let emergencyBrakeActive = false;
-  let effBrakeCmd = clamp(trk.brakeInput, 0, 1);
+  // Släpsträckbroms (H): moduleras som verklig Volvo Stretch Brake (~38 % bromstryck) så dragstången sträcks med >92 % bibehållet sidogrepp
+  const stretchCmd = 0.38 * clamp(trk.stretchBrakeInput ?? 0, 0, 1);
+  let effBrakeCmd = clamp(Math.max(trk.brakeInput, stretchCmd), 0, 1);
   if (trk.usePneumatics) {
     const pneu = stepTrailerPneumatics(
       { tankPressure_bar: airPressure_bar, chamberDemand: brakeChamber },
@@ -745,8 +798,8 @@ export function stepTrailer(
     hydroplaning = hg.hydroplaning;
   }
 
-  // Släpets bromskraft (inkl. termisk fading & vattenplaning) och rull-/luftmotstånd
-  const brakeF = effBrakeCmd * brakeFade * muEff * G * cosG * axleLoad_kg;
+  // Släpets bromskraft (inkl. termisk fading & vattenplaning; axleLoad_kg innehåller redan cosG!) och rull-/luftmotstånd
+  const brakeF = effBrakeCmd * brakeFade * muEff * G * axleLoad_kg;
   const resistF =
     TRAILER_MODEL.crr * spec.mass_kg * G * cosG +
     0.5 * TRAILER_MODEL.rho * TRAILER_MODEL.cd * spec.extraAeroArea_m2 * vDLong * vDLong;
@@ -798,6 +851,7 @@ export function stepTrailer(
   let turntableZ = hitchZ;
   let vTLong = vDLong;
   let aTLong = aDLong;
+  let mHitchLatLocal = 0;
 
   if (isFull) {
     // =========================================================================
@@ -900,6 +954,10 @@ export function stepTrailer(
         if (fyMaxR > 1 && Math.abs(fyR) / fyMaxR > 0.88) skidding = true;
       }
       ayT = aTLatTt - cRear * rTDot;
+      const iHDForMass = Math.max(14_000, mDollyEff * ld * ld + 12_000);
+      const kDolly = vDLong >= 1.5 ? clamp(1 - (mDollyEff * ld * ld) / iHDForMass, 0, 1) : 1;
+      const kRear = clamp(1 - (mRearEff * cRear * cRear) / Math.max(5000, iTT), 0, 1);
+      mHitchLatLocal = spec.mass_kg * kDolly * Math.max(0, cosP2) * kRear;
     } else {
       rT = Math.abs(vTLong) > 1e-4 || Math.abs(vTLatTt) > 1e-4 ? clamp(vTLatTt / lw, -2.5, 2.5) : 0;
       ayT = vTLong * rT;
@@ -952,6 +1010,7 @@ export function stepTrailer(
         if (fyMax > 1 && Math.abs(fy) / fyMax > 0.88) skidding = true;
       }
       ayT = aDLatHitch - spec.hitchToCog_m * rTDot;
+      mHitchLatLocal = spec.mass_kg * clamp(1 - (spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m) / Math.max(2000, iH), 0, 1);
     } else {
       rT = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vDLatHitch / spec.hitchToAxle_m, -2.5, 2.5) : 0;
       ayT = vDLong * rT;
@@ -985,18 +1044,27 @@ export function stepTrailer(
   const wl = calcLoads(roll, rollRate, ayT);
   const tipped = wl.rollRatio >= 1.0 || Math.abs(roll) >= 0.24;
 
-  // Krafter som släpet skickar tillbaka på dragbilens dragkrok (roterade via främre ledvinkeln ψ_1)
+  // Krafter som släpet skickar tillbaka på dragbilens dragkrok (roterade via främre ledvinkeln ψ_1).
+  // fTLongOnTruck saknar −m_t·a_t,long eftersom drive.ts adderar externalMass_kg till mLong i längsled;
+  // i sidled ger dock den faktiska dragstångskraften fDrawbarLong_N = −m_t·a_t,long + fTLongOnTruck
+  // påskjutande knäckkraft (+F_push·sin ψ_1) vid fördröjd/överhettad släpbroms och sträckande stabilisering vid släpsträckbroms!
   const dirSign = Math.abs(vTLong) > 0.05 ? Math.sign(vTLong) : 0;
   const fTLongOnTruck = -gradeF + (trk.windLongForce_N ?? 0) - dirSign * (resistF + brakeF);
-  const couplingCompressive_kN = (-spec.mass_kg * aTLong + fTLongOnTruck) / 1000;
+  const fDrawbarLong_N = -spec.mass_kg * aTLong + fTLongOnTruck;
+  const couplingCompressive_kN = fDrawbarLong_N / 1000;
   const windLatAll = trk.windLatForce_N ?? 0;
-  const totalFyTrailer = isFull ? fyDolly + fyT : fyT;
+  const totalFyTrailer = isFull ? fyDolly + fyT * Math.cos(psi2) : fyT;
   const fTLatOnTruck = clamp(-(spec.mass_kg * ayT - totalFyTrailer - windLatAll), -spec.mass_kg * G * 0.6, spec.mass_kg * G * 0.6);
   const cosOut = Math.cos(psi1);
   const sinOut = Math.sin(psi1);
   const hitchLongForce_N = fTLongOnTruck * cosOut - fTLatOnTruck * sinOut;
-  const hitchLatForce_N = fTLongOnTruck * sinOut + fTLatOnTruck * cosOut;
+  const hitchLatLim = spec.mass_kg * G * 0.65;
+  const rawHitchLat = fDrawbarLong_N * sinOut + fTLatOnTruck * cosOut;
+  const hitchLatForce_N = clamp(rawHitchLat, -hitchLatLim, hitchLatLim);
   const hitchYawTorque_Nm = -trk.hitchBehindCog_m * hitchLatForce_N;
+  const hitchLatMass_kg = Math.max(0, mHitchLatLocal * cosP1 * cosOut + (isFull ? 0 : spec.mass_kg * sinP1 * sinOut));
+  const hitchLatForceNonInertial_N = clamp(rawHitchLat + hitchLatMass_kg * aHl, -hitchLatLim, hitchLatLim);
+  const hitchYawTorqueNonInertial_Nm = -trk.hitchBehindCog_m * hitchLatForceNonInertial_N;
 
   // Glidande toppvärden (avklingar långsamt över ~2,2 s) för att visa aktuell RWA-kvot under älgtest/slalom
   const decay = Math.exp(-dt / 2.2);
@@ -1047,6 +1115,9 @@ export function stepTrailer(
       hitchHoldForce_N: resistF + brakeF,
       hitchLatForce_N,
       hitchYawTorque_Nm,
+      hitchLatMass_kg,
+      hitchLatForceNonInertial_N,
+      hitchYawTorqueNonInertial_Nm,
       brakeTemp_C,
       brakeFade,
       airPressure_bar,

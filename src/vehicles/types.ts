@@ -89,6 +89,8 @@ export interface CouplingProfile {
   maxVertical_kg: number | null;
   /** Max släpvagnsvikt [kg] */
   maxTrailer_kg: number | null;
+  /** Max vikt för släpkärra / centralaxelsläp [kg] (om separat angiven i registret) */
+  maxCenterAxleTrailer_kg?: number | null;
   /** Max tågvikt (bruttovikt för fordonståg) [kg] */
   maxTrain_kg?: number | null;
 }

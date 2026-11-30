@@ -143,7 +143,17 @@ export function AxleGauges({ analysis, vehicle }: { analysis: Analysis; vehicle:
             high={a.range.high}
             legal={legal?.limit ?? null}
             tech={p.technicalMax_kg}
-            status={legal && tech ? (legal.status === 'over' || tech.status === 'over' ? 'over' : legal.status) : 'ok'}
+            status={
+              legal && tech
+                ? legal.status === 'over' || tech.status === 'over'
+                  ? 'over'
+                  : legal.status === 'indeterminate' || tech.status === 'indeterminate'
+                    ? 'indeterminate'
+                    : legal.status === 'near' || tech.status === 'near'
+                      ? 'near'
+                      : 'ok'
+                : legal?.status ?? tech?.status ?? 'ok'
+            }
             sub={
               <>
                 <span>
@@ -167,24 +177,37 @@ export function AxleGauges({ analysis, vehicle }: { analysis: Analysis; vehicle:
       })}
       {analysis.evaluation?.checks
         .filter((c) => c.id.startsWith('legal.group.'))
-        .map((c) => (
-          <Gauge
-            key={c.id}
-            label={c.label.split(' (')[0]!}
-            value={c.value.nominal}
-            low={c.value.low}
-            high={c.value.high}
-            legal={c.limit}
-            tech={null}
-            status={c.status}
-            sub={
-              <>
-                <span>gräns {c.limit ? kgs(c.limit) : '–'}</span>
-                <span>marginal {c.margin !== null ? kgs(c.margin) : '–'}</span>
-              </>
-            }
-          />
-        ))}
+        .map((c) => {
+          const gid = c.id.replace('legal.group.', '');
+          const techG = ck(`tech.group.${gid}`);
+          const grp = vehicle.groups.find((g) => g.id === gid);
+          const grpStatus =
+            c.status === 'over' || techG?.status === 'over'
+              ? 'over'
+              : c.status === 'indeterminate' || techG?.status === 'indeterminate'
+                ? 'indeterminate'
+                : c.status === 'near' || techG?.status === 'near'
+                  ? 'near'
+                  : 'ok';
+          return (
+            <Gauge
+              key={c.id}
+              label={c.label.split(' (')[0]!}
+              value={c.value.nominal}
+              low={c.value.low}
+              high={c.value.high}
+              legal={c.limit}
+              tech={grp?.technicalMax_kg ?? null}
+              status={grpStatus}
+              sub={
+                <>
+                  <span>gräns {c.limit ? kgs(c.limit) : '–'}</span>
+                  <span>marginal {c.margin !== null ? kgs(c.margin) : '–'}</span>
+                </>
+              }
+            />
+          );
+        })}
       <div className="small muted">
         Vit linje = juridisk gräns · blå streckad = teknisk gräns · ljust band = osäkerhetsintervall (boggimodell, tomvikter, mått)
       </div>

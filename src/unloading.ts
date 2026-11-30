@@ -8,6 +8,7 @@
 import { analyze, type Analysis } from './analysis';
 import type { RoadClass } from './cargo/scenario';
 import type { CargoItem } from './cargo/types';
+import type { PointLoad } from './physics/types';
 import { worst, type CheckStatus } from './regulations/evaluate';
 import type { VehicleProfile } from './vehicles/types';
 
@@ -34,17 +35,23 @@ export interface UnloadPlan {
   problems: { label: string; status: CheckStatus; category: 'legal' | 'technical'; checks: string[] }[];
 }
 
-export function unloadingPlan(v: VehicleProfile, items: CargoItem[], o: { roadClass: RoadClass; lifted: string[] }): UnloadPlan | null {
+export function unloadingPlan(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: { roadClass: RoadClass; lifted: string[]; extraLoads?: PointLoad[] },
+): UnloadPlan | null {
   const loaded = items.filter((i) => i.loaded);
   const stops = [...new Set(loaded.map((i) => i.stop).filter((s): s is number => s !== null))].sort((a, b) => a - b);
   if (stops.length === 0) return null;
   const liftable = v.axles.filter((a) => a.liftable && !o.lifted.includes(a.id)).map((a) => a.id);
+  const extraOpt = o.extraLoads?.length ? { extraLoads: o.extraLoads } : {};
 
   const step = (stop: number | null, label: string, remainingItems: CargoItem[], unloaded: string[]): UnloadStep => {
-    const analysis = analyze(v, remainingItems, { roadClass: o.roadClass, lifted: o.lifted, samples: 0 });
+    const analysis = analyze(v, remainingItems, { roadClass: o.roadClass, lifted: o.lifted, samples: 0, ...extraOpt });
     const canLift = liftable.filter((id) => {
-      const a = analyze(v, remainingItems, { roadClass: o.roadClass, lifted: [...o.lifted, id], samples: 0 });
-      return a.ok && (a.evaluation?.legal === 'ok' || a.evaluation?.legal === 'near');
+      const a = analyze(v, remainingItems, { roadClass: o.roadClass, lifted: [...o.lifted, id], samples: 0, ...extraOpt });
+      const techOver = (a.evaluation?.checks ?? []).some((c) => c.category === 'technical' && c.limit !== null && c.status === 'over');
+      return a.ok && !techOver && (a.evaluation?.legal === 'ok' || a.evaluation?.legal === 'near');
     });
     return { stop, label, unloaded, remaining: remainingItems.length, analysis, canLift };
   };

@@ -128,7 +128,8 @@ export class SceneController {
       this.vehicleRig.rig.rotation.y = chassisHeadingRad;
       if (this.vehicleRig.body) {
         this.vehicleRig.body.position.y = snapshot.bodyHeaveM ?? 0;
-        this.vehicleRig.body.rotation.z = -(snapshot.bodyPitchRad ?? 0);
+        // Positiv bodyPitchRad (bromsning/nigning) roterar +Z så nosen (−x) sänks, precis som i Scene3D
+        this.vehicleRig.body.rotation.z = +(snapshot.bodyPitchRad ?? 0);
         this.vehicleRig.body.rotation.x = -(snapshot.bodyRollRad ?? 0);
       }
       if (snapshot.wheels && this.vehicleRig.wheels) {
@@ -136,8 +137,11 @@ export class SceneController {
           const entry = this.vehicleRig.wheels.get(w.id);
           if (!entry) continue;
           for (const sp of entry.spinners) {
+            if (w.steerRad !== undefined) {
+              sp.rotation.order = 'YZX';
+              sp.rotation.y = w.steerRad;
+            }
             sp.rotation.z = w.spinRad;
-            if (w.steerRad !== undefined) sp.rotation.y = w.steerRad;
             if (w.liftM !== undefined) sp.position.y = (entry.baseY ?? 0) + w.liftM;
           }
         }

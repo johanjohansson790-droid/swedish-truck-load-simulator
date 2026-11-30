@@ -116,8 +116,8 @@ export function initCargoDyn(p: {
       const f = footprint(it);
       const lu = f.u1 - f.u0;
       const lv = f.v1 - f.v0;
-      const cogU = lu / 2 + (it.rotated ? -it.cogOffsetV : it.cogOffsetU);
-      const cogV = lv / 2 + (it.rotated ? it.cogOffsetU : it.cogOffsetV);
+      const cogU = lu / 2 + it.cogOffsetU;
+      const cogV = lv / 2 + it.cogOffsetV;
       const tipArmU = Math.max(0.05, Math.min(cogU, lu - cogU));
       const tipArmV = Math.max(0.05, Math.min(cogV, lv - cogV));
       const armAboveRollAxis = Math.max(0.2, p.floorHeight_m + it.w + it.cogHeight - p.rollAxisHeight_m);
@@ -276,7 +276,8 @@ export function stepCargoDyn(
       if (maxAngle > 0.04) {
         const tiltAbs = Math.abs(it.tiltRad);
         const effArm = it.tipArmV * Math.cos(tiltAbs) - it.cogHeight * Math.sin(tiltAbs);
-        const tipMomentPerMass = sign * avDrive * it.cogHeight * Math.cos(tiltAbs) - gnEff * effArm;
+        const clampResist = (it.clampForce_N / Math.max(1, it.mass)) * it.tipArmV * Math.cos(tiltAbs);
+        const tipMomentPerMass = sign * avDrive * it.cogHeight * Math.cos(tiltAbs) - gn * effArm - clampResist;
         const iPivot = (it.lv * it.lv + it.height * it.height) / 12 + it.tipArmV * it.tipArmV + it.cogHeight * it.cogHeight;
         const alphaTip = (sign * tipMomentPerMass) / Math.max(0.1, iPivot);
         it.tiltRate += alphaTip * dt;
@@ -321,7 +322,8 @@ export function stepCargoDyn(
       if (maxAngle > 0.04) {
         const tiltAbs = Math.abs(it.pitchTiltRad);
         const effArm = it.tipArmU * Math.cos(tiltAbs) - it.cogHeight * Math.sin(tiltAbs);
-        const tipMomentPerMass = sign * fwdDrive * it.cogHeight * Math.cos(tiltAbs) - gnEff * effArm;
+        const clampResist = (it.clampForce_N / Math.max(1, it.mass)) * it.tipArmU * Math.cos(tiltAbs);
+        const tipMomentPerMass = sign * fwdDrive * it.cogHeight * Math.cos(tiltAbs) - gn * effArm - clampResist;
         const iPivot = (it.lu * it.lu + it.height * it.height) / 12 + it.tipArmU * it.tipArmU + it.cogHeight * it.cogHeight;
         const alphaTip = (sign * tipMomentPerMass) / Math.max(0.1, iPivot);
         it.pitchTiltRate += alphaTip * dt;
@@ -471,7 +473,6 @@ export function stepCargoDyn(
       const prevW = it.w;
       it.vw -= gn * dt;
       it.w += it.vw * dt;
-      it.armAboveRollAxis = Math.max(0.2, it.armAboveRollAxis + (it.w - prevW));
       if (it.w <= supportW) {
         const hitSpeed = Math.abs(it.vw);
         it.w = supportW;
@@ -485,6 +486,7 @@ export function stepCargoDyn(
           if (it.w0 - supportW >= 0.25) it.tipped = true;
         }
       }
+      it.armAboveRollAxis = Math.max(0.2, it.armAboveRollAxis + (it.w - prevW));
     }
   }
 

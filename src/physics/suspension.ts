@@ -208,11 +208,10 @@ export function analyzeSuspension(
     const fStat = ax.load_kg * G;
 
     // Sluten varians för vit-hastighets-exciterat 2-DOF kvartsbils-däckkraftsspektrum (Cebon, eq. 5.14):
-    // σ_Fz² = S_v · [ k_t²·m_u / (2·c_s) · (1/(1 + m_u/m_s)) + (k_s·m_s / (2·c_s)) · (k_t/(k_s+k_t))² + c_s·k_t / 2 ]
-    // Förenklad klassisk formel där S_v = 2π · G_d(n_0) · n_0² · v [m²/s]:
+    // Dubbelsidigt vinkelhastighetsspektrum ur ensidigt ISO 8608 G_d(n): S_v = 2π² · G_d(n_0) · n_0² · v [m²/s]:
     const dlcFor = (cls: IsoRoadClass): number => {
       const gd = ISO_ROAD_CLASSES[cls].gdN0_e6_m3 * 1e-6;
-      const sv = 2 * Math.PI * gd * n0 * n0 * v;
+      const sv = 2 * Math.PI * Math.PI * gd * n0 * n0 * v;
       const bodyTerm = ((ks * ks * ms) / (2 * cs)) * Math.pow(kt / (ks + kt), 2);
       const hopTerm = (kt * kt * mu) / (2 * (cs + SUSPENSION_MODEL.tyreDamping_NsPerM)) * 0.22;
       const damperTerm = 0.5 * cs * kt * 0.14;
@@ -349,6 +348,24 @@ export function stepSuspension(
   inp: SuspensionStepInput,
   dt: number,
 ): SuspensionStepOutput {
+  if (dt <= 1e-6) {
+    const hasTag0 = inp.tagLoad_kg > 50;
+    return {
+      state: prev,
+      heave_m: prev.heave_m,
+      axleCompression_m: {
+        front: clamp(prev.front.z - prev.heave_m, -0.11, 0.11),
+        drive: clamp(prev.drive.z - prev.heave_m, -0.11, 0.11),
+        tag: hasTag0 ? clamp(prev.tag.z - prev.heave_m, -0.11, 0.11) : 0,
+      },
+      pitchTorque_Nm: 0,
+      rollTorque_Nm: 0,
+      cabAccelZ_mps2: 0,
+      frontGripScale: 1,
+      rearGripScale: 1,
+      dynamicLoadCoeff: prev.dlcRms,
+    };
+  }
   const m = SUSPENSION_MODEL;
   const sub = Math.max(1, Math.ceil(dt / 0.0025));
   const h = dt / sub;

@@ -21,14 +21,17 @@ export function DockBar({ vehicle, items, onSetItems, accept }: {
   const spawn = () => {
     const n = Math.max(1, Math.min(40, Math.floor(count)));
     const base = items.length;
+    const labelSing = kind === 'colli' ? 'kolli' : kind === 'IBC' ? 'IBC-tank' : 'pall';
+    const labelPlur = kind === 'colli' ? 'kollin' : kind === 'IBC' ? 'IBC-tankar' : 'pallar';
+    const namePrefix = kind === 'colli' ? 'Kolli' : kind === 'IBC' ? 'IBC-tank' : 'Pall';
     const added = Array.from({ length: n }, (_, k) => {
       const p =
         kind === 'colli'
           ? { ...makePallet('EUR', mass, 0, 0), kind: 'colli' as const, length: 1.0, width: 1.0, height: 1.0, cogHeight: 0.5 }
           : makePallet(kind, mass);
-      return { ...p, id: newId(), name: `${kind === 'colli' ? 'Kolli' : 'Pall'} ${base + k + 1}`, loaded: false };
+      return { ...p, id: newId(), name: `${namePrefix} ${base + k + 1}`, loaded: false };
     });
-    onSetItems([...items, ...added], `${n} ${kind === 'colli' ? 'kollin' : 'pallar'} à ${mass} kg står på kajen. Dra upp dem på flaket.`);
+    onSetItems([...items, ...added], `${n} ${n === 1 ? labelSing : labelPlur} à ${mass} kg står på kajen. Dra upp ${n === 1 ? 'den' : 'dem'} på flaket.`);
   };
 
   const loadAll = () => {
@@ -45,7 +48,15 @@ export function DockBar({ vehicle, items, onSetItems, accept }: {
 
   return (
     <div className="dockbar">
-      <select value={kind} onChange={(e) => setKind(e.target.value as CargoKind)} aria-label="Typ">
+      <select
+        value={kind}
+        onChange={(e) => {
+          const next = e.target.value as CargoKind;
+          setKind(next);
+          if (next === 'IBC') setMass(660);
+        }}
+        aria-label="Typ"
+      >
         {PALLET_TYPES.map((p) => (
           <option key={p.kind} value={p.kind}>
             {p.name.replace(' (EPAL 1)', '')}

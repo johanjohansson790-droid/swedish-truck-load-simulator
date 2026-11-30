@@ -84,7 +84,8 @@ export class PostProcessingPipeline {
     this.aoPass.configuration.intensity = profile.ao.intensity;
     this.aoPass.configuration.halfRes = profile.ao.halfRes;
     this.aoPass.configuration.denoiseSamples = profile.ao.denoiseSamples;
-    // Transparensmedveten pass avstängd för att inte rendera om glaset i extra pass (se prestandanotis i spec)
+    // Stäng av både transparencyAware och N8AO:s autodetektering (annars slår N8AO självt på 2 dyra transparens-pass vid hyttglaset!)
+    (this.aoPass as unknown as { autoDetectTransparency?: boolean }).autoDetectTransparency = false;
     this.aoPass.configuration.transparencyAware = false;
     this.composer.addPass(this.aoPass);
 
@@ -135,16 +136,11 @@ export class PostProcessingPipeline {
     internal.transparencyRenderTargetDWTrue?.dispose?.();
     internal.depthMipAtlas?.dispose?.();
     internal.bluenoise?.dispose?.();
+    // Frigör enbart material på N8AO:s FullScreenQuad (anropa INTE quad.dispose() eftersom N8AO delar en modulglobal triangelgeometri)
     internal.copyQuad?.material?.dispose?.();
-    internal.copyQuad?.dispose?.();
     internal.accumulationQuad?.material?.dispose?.();
-    internal.accumulationQuad?.dispose?.();
     internal.effectShaderQuad?.material?.dispose?.();
-    internal.effectShaderQuad?.dispose?.();
     internal.depthDownsampleQuad?.material?.dispose?.();
-    internal.depthDownsampleQuad?.dispose?.();
-    internal.poissonBlurQuad?.dispose?.();
-    internal.effectCompositerQuad?.dispose?.();
     internal.standardDenoiseMaterial?.dispose?.();
     internal.neuralDenoiseMaterial?.dispose?.();
     internal.standardCompositerMaterial?.dispose?.();

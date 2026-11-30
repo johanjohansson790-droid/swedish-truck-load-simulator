@@ -208,6 +208,13 @@ export class MaterialLibrary {
     return mat;
   }
 
+  /** Frigör och avregistrera ett tillfälligt material (t.ex. släplyktor vid släpbyte) utan att läcka referenser. */
+  releaseMaterial(mat: THREE.Material): void {
+    this.ownedMaterials.delete(mat);
+    this.disposedSet.delete(mat);
+    mat.dispose();
+  }
+
   /**
    * Skapa en HDR-lykta (toneMapped: false) – t.ex. separat broms-/backljus för tillkopplat släp – som registreras
    * i biblioteket och frigörs automatiskt vid dispose().

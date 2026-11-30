@@ -11,7 +11,7 @@ const WEIGH = 'Härlett ur vägningar 2026-11-26 (stödaxel nere: A1 5 280 / bog
 
 export const CMO123: VehicleProfile = {
   schemaVersion: 1,
-  revision: 3,
+  revision: 4,
   id: 'CMO123',
   registration: 'CMO123',
   category: 'rigid_truck',
@@ -152,6 +152,7 @@ export const CMO123: VehicleProfile = {
     vValue_kN: 75,
     maxVertical_kg: 1000,
     maxTrailer_kg: 60000,
+    maxCenterAxleTrailer_kg: 24000,
     maxTrain_kg: 65000,
   },
   uncertainty: {
@@ -179,6 +180,9 @@ export const CMO123: VehicleProfile = {
     'axles.A1.technicalMax_kg': { status: 'verified', source: `${TS}: teknisk gräns fram 9 000 kg` },
     'axles.A2.technicalMax_kg': { status: 'unknown', note: 'Registret anger bara bakboggin gemensamt (19 000 kg).' },
     'axles.A3.technicalMax_kg': { status: 'unknown', note: 'Registret anger bara bakboggin gemensamt (19 000 kg).' },
+    'axles.A1.trackWidth_mm': { status: 'estimated', note: 'Typisk spårvidd för 22,5"-styraxel (385/55 R22,5), inte uppmätt.' },
+    'axles.A2.trackWidth_mm': { status: 'estimated', note: 'Typisk spårvidd för dubbelmonterad 22,5"-drivaxel (315/70 R22,5), inte uppmätt.' },
+    'axles.A3.trackWidth_mm': { status: 'estimated', note: 'Typisk spårvidd för 22,5"-stödaxel (385/55 R22,5), inte uppmätt.' },
     'groups.bogie.technicalMax_kg': { status: 'verified', source: `${TS}: teknisk gräns bakboggi 19 000 kg` },
     'axles.A1.tare_kg': {
       status: 'measured',

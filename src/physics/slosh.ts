@@ -254,10 +254,16 @@ export function stepSloshSystem(
       if (vqx < 0) vqx *= -0.15;
     }
 
-    // Dynamisk skvalpkraft som överförs till tankväggen (utöver den stela massans tröghetskraft)
-    // Återförande kraft i oscillatorn = m_1 · (ω² q + 2ζω q̇); överskottet mot statisk a_drive blir extra dynamiskt slag!
-    const fWallY = p.m1y_kg * (p.omegaY_rad * p.omegaY_rad * qy + 2 * zeta * p.omegaY_rad * vqy - avDrive);
-    const fWallX = p.m1x_kg * (p.omegaX_rad * p.omegaX_rad * qx + 2 * zeta * p.omegaX_rad * vqx - auDrive);
+    // Dynamisk skvalpkraft som överförs till tankväggen (utöver den stela massans tröghetskraft).
+    // När vätskan trycks stumt mot tankväggen (q = ±maxDisp i samma riktning som a_drive) återgår den till stel kraft (överskott = 0).
+    const pinnedY =
+      (qy >= p.maxDispY_m - 1e-6 && avDrive > 0 && Math.abs(vqy) < 0.05) ||
+      (qy <= -p.maxDispY_m + 1e-6 && avDrive < 0 && Math.abs(vqy) < 0.05);
+    const pinnedX =
+      (qx >= p.maxDispX_m - 1e-6 && auDrive > 0 && Math.abs(vqx) < 0.05) ||
+      (qx <= -p.maxDispX_m + 1e-6 && auDrive < 0 && Math.abs(vqx) < 0.05);
+    const fWallY = pinnedY ? 0 : p.m1y_kg * (p.omegaY_rad * p.omegaY_rad * qy + 2 * zeta * p.omegaY_rad * vqy - avDrive);
+    const fWallX = pinnedX ? 0 : p.m1x_kg * (p.omegaX_rad * p.omegaX_rad * qx + 2 * zeta * p.omegaX_rad * vqx - auDrive);
 
     rollTorque_Nm += fWallY * p.armAboveRollAxis_m;
     pitchTorque_Nm -= fWallX * p.armAboveRollAxis_m;

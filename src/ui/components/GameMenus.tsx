@@ -217,14 +217,19 @@ export function ResultDialog({ mission, score, record, seconds, moves, margin, w
         stjärnor från {SCORE.twoStars} p, tre från {SCORE.threeStars} p.
       </div>
       <div className="row result-actions">
-        {hasNext && (
+        {!failed && hasNext && (
           <button className="btn primary" onClick={onNext} autoFocus>
             Nästa uppdrag ▶
           </button>
         )}
-        <button className="btn" onClick={onRetry}>
+        <button className={`btn ${failed || !hasNext ? 'primary' : ''}`} onClick={onRetry} autoFocus={failed || !hasNext}>
           ↺ Försök igen
         </button>
+        {failed && hasNext && (
+          <button className="btn" onClick={onNext}>
+            Nästa uppdrag ▶
+          </button>
+        )}
         <button className="btn" onClick={onMenu}>
           Uppdragslista
         </button>
@@ -344,7 +349,8 @@ const KEYS: [string, string][] = [
   ['L', 'Visa lastsäkring i 3D (grön ✔ = förstängd, gul = friktion, röd ! = kräver säkring, blå = surrad; blå = överfall, orange = grimma, grön = diagonalsurrning)'],
   ['K', 'Provsväng 0,5 g – osäkrat gods glider i sidled'],
   ['N', 'Tid på dygnet: dag, kväll, natt'],
-  ['P', 'Provkör på gården: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, Q/Z/M manuell I-Shift, E ESC/RSP, G diffspärr (≤ 30 km/h), X skåpgenomsikt, L stödaxel, C körkamera, R backväxel/omstart, Esc avsluta'],
+  ['T', 'Bakgavellyft (vid kaj): infälld → kajhöjd → marknivå'],
+  ['P', 'Provkör på gården: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), H släpsträckbroms, A/D styr, Q/Z/M manuell I-Shift, E ESC/RSP, G diffspärr (≤ 30 km/h), X skåpgenomsikt, L stödaxel, C körkamera, R backväxel/omstart, Esc avsluta'],
   ['V', 'Byt väglag: torrt, vått, snö, is (påverkar grepp, stoppsträcka, kurvgräns och vädret)'],
   ['F11', 'Helskärm'],
   ['Esc', 'Avmarkera / meny'],

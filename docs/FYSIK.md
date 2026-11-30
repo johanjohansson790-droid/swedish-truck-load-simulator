@@ -529,4 +529,18 @@ hjulspinn mättad drivaxel (särskilt med upplyft stödaxel på snö/is) ger **b
   * Det punkterade hjulet skapar dessutom ett ihållande chassilutningsmoment (`rollTorque_Nm`), höjer däcktemperaturen (`stepTyreTemperature`) och avger mörkgrå gummirök + pulserande 3D-vobbel och sänkt hjulradie i 3D-scenen.
 * **Analytisk jämförelse (`analyzeBlowout`):** Jämför framaxel A1 mot drivaxel A2 i Dynamikfliken (`ΔF_x`, `|M_z|`, nödvändig motstyrningsvinkel `δ_mot` och hjulsänkning i `mm`). Returnerar `null` (*"kan inte fastställas"*) om spårvidder eller axellaster saknas.
 
+## Släpsträckbroms, tröghetsknäckning & fysikgranskning (v0.39)
+
+* **Interaktiv Volvo-modulerad släpsträckbroms (`stretchBrakeInput` i `src/physics/trailer.ts`):**
+  * När föraren håller `H` (eller `Sträck [H]`) med tillkopplat släp pulseras/moduleras släpets manöverledning till `0,38 × stretchBrakeInput` (och aktiv RSP bromsar även släpet) i stället för full nödbroms. Det sträcker dragstången i långa nedförsbackar (`−8 %`) samtidigt som släpdäcken behåller `> 92 %` av sitt sidogrepp i friktionsellipsen (`√(1 − 0,38²) ≈ 0,925`).
+  * Dragstångens längsgående tröghets- och lutningskraft `fDrawbarLong_N` (utöver broms- och rullmotstånd) ingår nu i den laterala krokkomponenten `hitchLatForce_N`, vilket reproducerar äkta bromsknäckningstendens när släpet skjuter på i kurva – samt hur släpsträckbromsen aktivt rätar ut och dämpar krokens sidokraft. För 2-leds `full_trailer` projiceras släpets sidokraft korrekt med `cos(ψ₂)`, och den dubbla `cos(grade)`-skalningen har tagits bort.
+  * **Exakt 2×2-massmatris (Schur-komplement) för lateral dragkrokskoppling (`drive.ts` + `trailer.ts`):** Släpets skenbara laterala dragkrokströghet `hitchLatMass_kg` flyttas från högerledet till dragbilens 2×2 sid-/girmassmatris (`(m + m_h)·a_y − m_h·d·ṙ = F_tot`, `−m_h·d·a_y + (I_zz + m_h·d²)·ṙ = M_tot`) medan den icke-tröghetsbundna delen `hitchLatForceNonInertial_N` stannar på högerledet. Tillsammans med `dt ≥ 0`-skydd i `Scene3D.tsx`, `suspension.ts` och `trailer.ts` elimineras därmed helt den explicita 1-stegs co-simuleringsinstabilitet som annars kan uppstå när en olastad dragbil drar ett tyngre 18–38 t släp.
+* **Förbättrad noggrannhet i helhetsgranskningen:**
+  * **Motvindskorsprodukt (`src/physics/wind.ts`):** Den relativa vindvektorn inkluderar nu fullt korsbidrag från fordonets egen hastighet, och `analyzeCrosswind` använder konsekvent teckenkonvention (`+` = weathercock-stabil) och exakt `rollPenalty22_g`.
+  * **ISO 8608 hastighets-PSD (`src/physics/suspension.ts`):** Rättad faktor `π` i den spektrala effektintegralen för dynamisk lastkoefficient `DLC`.
+  * **Konkav boggi-bracketing (`src/capacity.ts`):** När en lastberoende tabellboggi (CMO123) gör lastkapaciteten konkav i `m` utvidgas sökintervallet nu exponentiellt uppåt före intervallhalvering, vilket eliminerar ~2 000 kg underskattning i mittzonen.
+  * **Tabellkalibrering (`src/calibration/calibration.ts`):** Stöder nu kalibrering av övre punkt i tabellbaserad boggi (`groups.*.share.tableHigh.*`, t.ex. CMO123:s 19 t-andel) utöver `fixed`, med mängdlikhet på `lifted` och skydd mot nollosäkerhet.
+  * **Övriga fysikjusteringar:** `dt ≤ 1e-6`-skydd, longitudinell viktöverföring (`mLong`) och ofjädrad markreaktion (`mUnsprung`) i `drive.ts`; borttagen dubbelrotation av `cogOffsetU/V` och klämkraft riktad mot tippning i `cargoDynamics.ts`; mättad skvalpvägg ger `0` överskottskraft i `slosh.ts`; summerade flerkolli-tippband i `lashing.ts`; och `extraLoads` (stödlast `S`) konsekvent inkluderad i kapacitet, åtgärder, lossning, optimering, stabilitet, väglag och vägning.
+
+
 

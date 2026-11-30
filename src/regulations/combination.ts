@@ -154,12 +154,18 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
   const activeRearCount = rearGroup ? rearGroup.axleIds.filter((id) => !lifted.includes(id)).length : 1;
   const truckRearKind: AxleGroupKind = activeRearCount >= 3 ? 'triple' : activeRearCount === 2 ? 'bogie' : 'single';
 
-  const tPos = [...trailer.axlePositions_m].sort((a, b) => a - b);
-  const nTrailer = Math.max(1, tPos.length);
-  const tLoads =
-    trailer.axleLoads_kg && trailer.axleLoads_kg.length === tPos.length
-      ? trailer.axleLoads_kg
-      : Array.from({ length: nTrailer }, () => trailer.gross_kg / nTrailer);
+  const sLoad_kg = trailer.kind === 'center_axle_trailer' && trailer.verticalLoad_kg != null ? Math.max(0, trailer.verticalLoad_kg) : 0;
+  const effTruck_kg = truckGross_kg + sLoad_kg;
+  const effTrailerAxleSum_kg = Math.max(0, trailer.gross_kg - sLoad_kg);
+
+  // Sortera släpets axelpositioner och ev. medskickade axellaster som par; stödlasten S bärs av dragbilen, inte av kärrans axlar.
+  const hasCustomLoads = Boolean(trailer.axleLoads_kg && trailer.axleLoads_kg.length === trailer.axlePositions_m.length);
+  const nTrailer = Math.max(1, trailer.axlePositions_m.length);
+  const paired = trailer.axlePositions_m
+    .map((pos, i) => ({ pos, load: hasCustomLoads ? trailer.axleLoads_kg![i]! : effTrailerAxleSum_kg / nTrailer }))
+    .sort((a, b) => a.pos - b.pos);
+  const tPos = paired.map((p) => p.pos);
+  const tLoads = paired.map((p) => p.load);
 
   const trailerOrigin = lastTruckX + trailer.couplingAxleSpacing_m;
   const allAxles = [
@@ -282,24 +288,36 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
     source: 'Fordonsprofil (coupling.maxTrain_kg)',
   });
 
-  // 5. Teknisk släpvagnsvikt
-  const maxTrailer = v.coupling?.maxTrailer_kg ?? null;
-  checks.push({
-    id: 'comb.tech.trailer',
-    category: 'technical',
-    label: 'Max släpvagnsvikt',
-    value: trailer.gross_kg,
-    limit: maxTrailer,
-    unit: 'kg',
-    status: maxStatus(trailer.gross_kg, maxTrailer),
-    message: maxTrailer === null ? 'Max släpvagnsvikt saknas i fordonsprofilen – kan inte fastställas.' : '',
-    source: 'Fordonsprofil (coupling.maxTrailer_kg)',
-  });
+  // 5. Teknisk släpvagns- / släpkärrevikt
+  if (trailer.kind === 'center_axle_trailer') {
+    const maxCart = v.coupling?.maxCenterAxleTrailer_kg ?? null;
+    checks.push({
+      id: 'comb.tech.trailer',
+      category: 'technical',
+      label: 'Max släpkärrevikt',
+      value: trailer.gross_kg,
+      limit: maxCart,
+      unit: 'kg',
+      status: maxStatus(trailer.gross_kg, maxCart),
+      message: maxCart === null ? 'Max släpkärrevikt saknas i fordonsprofilen – kan inte fastställas.' : '',
+      source: 'Fordonsprofil (coupling.maxCenterAxleTrailer_kg)',
+    });
+  } else {
+    const maxTrailer = v.coupling?.maxTrailer_kg ?? null;
+    checks.push({
+      id: 'comb.tech.trailer',
+      category: 'technical',
+      label: 'Max släpvagnsvikt',
+      value: trailer.gross_kg,
+      limit: maxTrailer,
+      unit: 'kg',
+      status: maxStatus(trailer.gross_kg, maxTrailer),
+      message: maxTrailer === null ? 'Max släpvagnsvikt saknas i fordonsprofilen – kan inte fastställas.' : '',
+      source: 'Fordonsprofil (coupling.maxTrailer_kg)',
+    });
+  }
 
   // 6. Kopplingskraft D eller Dc (UNECE R55)
-  const sLoad_kg = trailer.kind === 'center_axle_trailer' && trailer.verticalLoad_kg != null ? Math.max(0, trailer.verticalLoad_kg) : 0;
-  const effTruck_kg = truckGross_kg + sLoad_kg;
-  const effTrailerAxleSum_kg = Math.max(0, trailer.gross_kg - sLoad_kg);
   const couplingMetric: 'D' | 'Dc' = trailer.kind === 'center_axle_trailer' ? 'Dc' : 'D';
   const requiredCoupling_kN =
     couplingMetric === 'Dc' ? requiredDcValue_kN(effTruck_kg, effTrailerAxleSum_kg) : requiredDValue_kN(truckGross_kg, trailer.gross_kg);

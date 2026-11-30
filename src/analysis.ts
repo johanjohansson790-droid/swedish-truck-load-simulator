@@ -112,13 +112,14 @@ export function perturbedSolve(v: VehicleProfile, loads: PointLoad[], o: Analyze
       if (m) shareOverride[g.id] = m;
     }
   }
-  // Systematisk osäkerhet: lastutrymmets läge (framaxel → framstam) flyttar ALLA kollin lika mycket.
+  // Systematisk osäkerhet: lastutrymmets läge (framaxel → framstam) flyttar ALLA kollin lika mycket (inte externa kopplingslaster).
   const sysOffset = (sym(rng) * (v.provenance['cargoSpace.front_mm']?.uncertainty ?? 0)) / 1000;
-  const pl = loads.map((l) => ({
-    ...l,
-    forceN: l.forceN * (1 + sym(rng) * u.cargoMassFraction),
-    x: l.x + sysOffset + (sym(rng) * u.cargoPosition_mm) / 1000,
-  }));
+  const pl = loads.map((l) => {
+    const isExternal = l.id.startsWith('__');
+    const dm = sym(rng) * u.cargoMassFraction;
+    const dx = (sym(rng) * u.cargoPosition_mm) / 1000;
+    return isExternal ? l : { ...l, forceN: l.forceN * (1 + dm), x: l.x + sysOffset + dx };
+  });
   const r = solveSafe(v, pl, o, { ...o.overrides, tareDelta_kg: tareDelta, axleOffset_mm: axleOffset, shareOverride });
   return r instanceof PhysicsInputError ? null : r;
 }

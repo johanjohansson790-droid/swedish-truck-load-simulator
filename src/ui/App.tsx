@@ -73,7 +73,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.38.0';
+const VERSION = '0.39.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -334,7 +334,7 @@ export function App() {
     const base = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 });
     return liftable.map((a) => {
       const toggled = heavyOpts.lifted.includes(a.id) ? heavyOpts.lifted.filter((x) => x !== a.id) : [...heavyOpts.lifted, a.id];
-      const other = analyze(vehicle, deferredItems, { roadClass: heavyOpts.roadClass, lifted: toggled, samples: 0 });
+      const other = analyze(vehicle, deferredItems, { ...heavyOpts, lifted: toggled, samples: 0 });
       return {
         id: a.id,
         lifting: !heavyOpts.lifted.includes(a.id),
@@ -461,18 +461,23 @@ export function App() {
       analyzeTrailerCombination(gross, wbM, hitchM, sp),
     );
     const rollTorsion = torsionalRolloverThreshold(vehicle, deferredItems, heavyOpts);
-    const lengthM = (vehicle.dimensions?.length_mm ?? 9900) / 1000;
-    const heightM = (vehicle.dimensions?.height_mm ?? 4000) / 1000;
-    const trackM = ((vehicle.axles.find((x) => x.driven)?.trackWidth_mm ?? 1830) + (vehicle.axles[0]!.trackWidth_mm ?? 2050)) / 2000;
-    const crosswind = analyzeCrosswind(
-      lengthM,
-      heightM,
-      lengthM * 0.42,
-      handling.mass.a_m,
-      handling.mass.cog.z - handling.mass.rollArm_m,
-      gross,
-      trackM,
-    );
+    const frontTrackMm = vehicle.axles[0]?.trackWidth_mm ?? null;
+    const driveTrackMm = vehicle.axles.find((x) => x.driven)?.trackWidth_mm ?? null;
+    const crosswind =
+      vehicle.dimensions?.length_mm != null &&
+      vehicle.dimensions?.height_mm != null &&
+      frontTrackMm != null &&
+      driveTrackMm != null
+        ? analyzeCrosswind(
+            vehicle.dimensions.length_mm / 1000,
+            vehicle.dimensions.height_mm / 1000,
+            (vehicle.dimensions.length_mm / 1000) * 0.42,
+            handling.mass.a_m,
+            handling.mass.cog.z - handling.mass.rollArm_m,
+            gross,
+            (frontTrackMm + driveTrackMm) / 2000,
+          )
+        : null;
     const tyres = vehicle.axles.map((ax) => {
       const res = baseAn.axles.find((a) => a.id === ax.id);
       const lifted = Boolean(res?.lifted);
@@ -731,6 +736,7 @@ export function App() {
       defaultTrailer: mission?.defaultTrailer,
       defaultWind: mission?.defaultWind,
       defaultTrack: mission?.defaultTrack,
+      couplingIncludedInTruckMass_kg: mission?.couplingLoad_kg ?? 0,
     });
     setSideOpen(false);
     setNotice(
@@ -777,6 +783,9 @@ export function App() {
     const m = MISSIONS.find((x) => x.id === id)!;
     setPreview(null);
     setDepart(null);
+    setTestDrive(null);
+    setPreviewUnloadStop(null);
+    setSideTab((t) => (t === 'gods' ? 'status' : t));
     dispatch({ type: 'reset', scenario: missionScenario(m) });
     setGame({ kind: 'mission', id, elapsed: 0, runningSince: null, moves: 0, hints: 0, ended: false, score: null, weighing: null });
     setMenu(null);
@@ -785,6 +794,8 @@ export function App() {
   const toFree = () => {
     setPreview(null);
     setDepart(null);
+    setTestDrive(null);
+    setPreviewUnloadStop(null);
     setFreeWeighing(null);
     if (game.kind !== 'free') dispatch({ type: 'reset', scenario: freeScenario() });
     setGame({ kind: 'free' });
@@ -908,29 +919,68 @@ export function App() {
   };
 
   // ---------- Tangentbord ----------
-  const keyState = useRef({ hist, scenario, vehicle, menu, mission });
-  keyState.current = { hist, scenario, vehicle, menu, mission };
+  const keyState = useRef({
+    hist,
+    scenario,
+    vehicle,
+    menu,
+    mission,
+    testDrive,
+    depart,
+    timeOfDay,
+    road,
+    saveName,
+    startTestDrive,
+    finishMission,
+    curveTestRun,
+    unloadItem,
+    rotateItem,
+    bestFor,
+    frontFor,
+    setNotice,
+  });
+  keyState.current = {
+    hist,
+    scenario,
+    vehicle,
+    menu,
+    mission,
+    testDrive,
+    depart,
+    timeOfDay,
+    road,
+    saveName,
+    startTestDrive,
+    finishMission,
+    curveTestRun,
+    unloadItem,
+    rotateItem,
+    bestFor,
+    frontFor,
+    setNotice,
+  };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const ks = keyState.current;
       // Under provkörningen styr 3D-scenen tangentbordet
-      if (testDrive) return;
-      if ((e.key === 'n' || e.key === 'N') && !menu && !isField(e.target) && !e.ctrlKey && !e.metaKey) {
-        const order: TimeOfDay[] = ['day', 'evening', 'night'];
-        const next = order[(order.indexOf(timeOfDay) + 1) % order.length]!;
-        setTimeOfDay(next);
-        setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
-        return;
-      }
-      if ((e.key === 'p' || e.key === 'P') && !menu && !depart && !isField(e.target)) {
-        e.preventDefault();
-        startTestDrive();
-        return;
-      }
-      const { hist: h, scenario: s, vehicle: v, menu: mn, mission: ms } = keyState.current;
-      const field = isField(e.target);
+      if (ks.testDrive) return;
       const ctrl = e.ctrlKey || e.metaKey;
+      const field = isField(e.target);
+      if ((e.key === 'n' || e.key === 'N') && !ks.menu && !field && !ctrl && !e.altKey) {
+        const order: TimeOfDay[] = ['day', 'evening', 'night'];
+        const next = order[(order.indexOf(ks.timeOfDay) + 1) % order.length]!;
+        setTimeOfDay(next);
+        ks.setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
+        return;
+      }
+      if ((e.key === 'p' || e.key === 'P') && !ks.menu && !ks.depart && !field && !ctrl && !e.altKey) {
+        e.preventDefault();
+        ks.startTestDrive();
+        return;
+      }
+      const { hist: h, scenario: s, vehicle: v, menu: mn, mission: ms } = ks;
       if (e.key === 'Escape') {
-        if (saveName !== null) setSaveName(null);
+        if (ks.saveName !== null) setSaveName(null);
         else if (mn === 'result') return;
         else if (mn === 'weigh') {
           setMenu(null);
@@ -941,7 +991,7 @@ export function App() {
         else setMenu('start');
         return;
       }
-      if (mn || field || depart) return;
+      if (mn || field || ks.depart) return;
       if (ctrl && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
@@ -963,13 +1013,13 @@ export function App() {
         if (p) dispatch({ type: 'updateItem', id: it.id, patch: p });
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && it?.loaded) {
         e.preventDefault();
-        unloadItem(it.id);
+        ks.unloadItem(it.id);
       } else if (e.key.toLowerCase() === 'r' && it) {
-        rotateItem(it.id);
+        ks.rotateItem(it.id);
       } else if (e.key.toLowerCase() === 'b' && it && !it.loaded) {
-        bestFor(it);
+        ks.bestFor(it);
       } else if (e.key.toLowerCase() === 'f' && it && !it.loaded) {
-        frontFor(it);
+        ks.frontFor(it);
       } else if (e.key === 'Tab') {
         const dock = s.items.filter((i) => !i.loaded);
         if (!dock.length) return;
@@ -978,22 +1028,22 @@ export function App() {
         dispatch({ type: 'select', id: dock[(k + (e.shiftKey ? dock.length - 1 : 1)) % dock.length]!.id });
       } else if (e.key === 'Enter' && ms) {
         e.preventDefault();
-        finishMission();
+        ks.finishMission();
       } else if (e.key.toLowerCase() === 'd') {
         setSideOpen((o) => !o);
       } else if (e.key.toLowerCase() === 'l') {
-        setShowSecuring((v) => !v);
-      } else if (e.key.toLowerCase() === 'k' && !depart) {
-        curveTestRun();
+        setShowSecuring((val) => !val);
+      } else if (e.key.toLowerCase() === 'k' && !ks.depart) {
+        ks.curveTestRun();
       } else if (e.key.toLowerCase() === 'v') {
         const order: RoadSurface[] = ['dry', 'wet', 'snow', 'ice'];
-        if (mission?.road) {
-          setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[mission.road].label.toLowerCase()}.`);
+        if (ms?.road) {
+          ks.setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[ms.road].label.toLowerCase()}.`);
           return;
         }
-        const next = order[(order.indexOf(road) + 1) % order.length]!;
+        const next = order[(order.indexOf(ks.road) + 1) % order.length]!;
         setRoad(next);
-        setNotice(`Väglag: ${ROAD[next].label} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}, uppskattat).`);
+        ks.setNotice(`Väglag: ${ROAD[next].label} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}, uppskattat).`);
       } else if (e.key === 'F1' || e.key.toLowerCase() === 'h') {
         e.preventDefault();
         setMenu('info');
@@ -1001,7 +1051,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const inMission = !!mission;
   const ended = game.kind === 'mission' && game.ended;
@@ -1023,7 +1073,8 @@ export function App() {
           access={accessSides}
           depart={depart}
           securing={showSecuring ? securing : null}
-          lashing={showSecuring && effSec.lashOn ? lashing : null}
+          lashing={effSec.lashOn ? lashing : null}
+          showLashing3d={showSecuring}
           bar={securing.bar ? { u: securing.bar.u, count: effSec.barCount } : null}
           lashed={lashed}
           brakeTest={brakeTest}
@@ -1061,18 +1112,20 @@ export function App() {
 
       <div className={`hud ${mission ? 'has-left' : ''}`}>
         <div className="hud-top">
-          <header className="topbar">
+          <header className={testDrive ? 'topbar topbar-drive' : 'topbar'}>
             <button className="brand" onClick={() => setMenu('start')} title="Meny (Esc)">
               <Icon name="truck" size={20} />
               Lastsimulator<small>v{VERSION}</small>
             </button>
             {mission ? (
-              <span className="chip mode">
-                Uppdrag {missionIndex + 1}: {mission.title}
+              <span className="chip mode" title={`Uppdrag ${missionIndex + 1}: ${mission.title}`}>
+                {testDrive ? `Provkör · #${missionIndex + 1} ${mission.title}` : `Uppdrag ${missionIndex + 1}: ${mission.title}`}
               </span>
             ) : (
-              <span className="chip mode free">Fritt läge</span>
+              <span className="chip mode free">{testDrive ? 'Provkör · Fritt läge' : 'Fritt läge'}</span>
             )}
+            {!testDrive && (
+              <>
             <div className="tb-group">
               {inMission ? (
                 <span className="small muted tb-info">
@@ -1181,6 +1234,7 @@ export function App() {
                             securing,
                             lashing,
                             stf_daN: effSec.stf,
+                            directLc_daN: effSec.direct ? (effSec.directLc ?? 2000) : null,
                             needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
                             unload,
                           });
@@ -1205,6 +1259,7 @@ export function App() {
                             securing,
                             lashing,
                             stf_daN: effSec.stf,
+                            directLc_daN: effSec.direct ? (effSec.directLc ?? 2000) : null,
                             needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
                             unload,
                           });
@@ -1236,6 +1291,26 @@ export function App() {
                 </>
               )}
             </div>
+              </>
+            )}
+            {testDrive && (
+              <>
+                <span className="small muted tb-info tb-drive-veh">
+                  {vehicle.registration} · {scenario.roadClass}
+                </span>
+                <div className="spacer" />
+                <button
+                  className="btn danger"
+                  onClick={() => {
+                    setTestDrive(null);
+                    setNotice('Provkörningen avslutad – bilen står vid kajen igen.');
+                  }}
+                  title="Avsluta provkörning och återgå till lastkajen (Esc)"
+                >
+                  ✕ Avsluta provkörning <kbd>Esc</kbd>
+                </button>
+              </>
+            )}
             <div className="tb-group">
               <button
                 className="btn"
@@ -1305,8 +1380,8 @@ export function App() {
               }}
             />
           </header>
-          <LiveStrip analysis={analysis} risk={risk} />
-          {previewUnloadStop !== null && (
+          {!testDrive && <LiveStrip analysis={analysis} risk={risk} />}
+          {previewUnloadStop !== null && !testDrive && (
             <div className="toast info" style={{ marginTop: 4 }}>
               <span>
                 👁 Förhandsgranskar i 3D: <strong>Efter stopp {previewUnloadStop}</strong>
@@ -1339,7 +1414,7 @@ export function App() {
           <Toasts toasts={toasts} onClose={(id) => setToasts((ts) => ts.filter((x) => x.id !== id))} />
         </div>
 
-        {mission && mState && game.kind === 'mission' && (
+        {mission && mState && game.kind === 'mission' && !testDrive && (
           <aside className="hud-left">
             <MissionHud
               mission={mission}
@@ -1357,7 +1432,7 @@ export function App() {
           </aside>
         )}
 
-        <aside className={`hud-right ${sideOpen && !depart ? 'open' : 'closed'}`} hidden={!!depart}>
+        <aside className={`hud-right ${sideOpen && !depart && !testDrive ? 'open' : 'closed'}`} hidden={!!depart || !!testDrive}>
           <button className="btn side-toggle" onClick={() => setSideOpen(!sideOpen)} title="Detaljpanel (D)" aria-expanded={sideOpen}>
             {sideOpen ? 'Dölj ▸' : '◂ Detaljer'}
           </button>
@@ -1440,7 +1515,11 @@ export function App() {
                       plan={lashing}
                       settings={effSec}
                       lashed={lashed}
-                      locked={premise ? `Uppdragets förutsättningar: EN 12642 kod ${premise.body}, STF ${premise.stf_daN} daN, μ ${frictionOption(premise.frictionId).mu.toLocaleString('sv-SE')}, högst ${premise.maxStraps} band. Banden räknas som monterade enligt planen.` : null}
+                      locked={
+                        premise
+                          ? `Uppdragets förutsättningar: EN 12642 kod ${premise.body}, STF ${premise.stf_daN} daN${premise.directLc_daN ? `, diagonalsurrning LC ${premise.directLc_daN} daN` : ''}, μ ${frictionOption(premise.frictionId).mu.toLocaleString('sv-SE')}, högst ${premise.maxStraps} band. Banden räknas som monterade enligt planen.`
+                          : null
+                      }
                       onSettings={(p) => setSecSettings((s) => ({ ...s, ...p }))}
                       show3d={showSecuring}
                       onShow3d={setShowSecuring}
@@ -1516,7 +1595,7 @@ export function App() {
         </aside>
 
         <div className="hud-cams" ref={setCamSlot} hidden={!!testDrive} />
-        <div className="hud-bottom" hidden={!!testDrive}>
+        <div className="hud-bottom" hidden={!!testDrive || !!depart}>
           {ended ? null : selected && selected.loaded ? (
             <SelectionBar
               key={selected.id}
@@ -1536,7 +1615,16 @@ export function App() {
               locked={inMission}
               onBest={() => bestFor(selected)}
               onFront={() => frontFor(selected)}
-              onMass={(kg) => dispatch({ type: 'updateItem', id: selected.id, patch: { mass: Math.max(0, Math.round(kg)) } })}
+              onMass={(kg) => {
+                const m = Math.max(0, Math.round(kg));
+                const patch: Partial<CargoItem> = { mass: m };
+                if (selected.kind === 'IBC') {
+                  const fill = Math.max(0, Math.min(1, (m - 60) / 1000));
+                  patch.liquidFill = fill;
+                  patch.cogHeight = Math.round((0.15 + 0.5 * fill) * 100) / 100;
+                }
+                dispatch({ type: 'updateItem', id: selected.id, patch });
+              }}
               onRemove={() => dispatch({ type: 'removeItem', id: selected.id })}
               onClose={() => dispatch({ type: 'select', id: null })}
             />
@@ -1572,7 +1660,7 @@ export function App() {
         </Overlay>
       )}
       {menu === 'result' && mission && game.kind === 'mission' && game.score && (
-        <Overlay title={`Uppdrag klart: ${mission.title}`}>
+        <Overlay title={game.weighing && game.weighing.over.length > 0 ? `Underkänd vid vägning: ${mission.title}` : `Uppdrag klart: ${mission.title}`}>
           <ResultDialog
             mission={mission}
             score={game.score}
@@ -1664,10 +1752,10 @@ export function App() {
               <label className="field" style={{ maxWidth: 360 }}>
                 <span>Grafiknivå</span>
                 <select value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
-                  <option value="ultra">Ultra – speldator / iPad Pro (M-chip): 8× kantutjämning, skuggkarta 8192, speglingar</option>
-                  <option value="high">Hög – skarpa skuggor, ambient occlusion, glöd, kantutjämning</option>
-                  <option value="medium">Medel – skuggor, utan efterbehandling</option>
-                  <option value="low">Låg – utan skuggor (äldre datorer)</option>
+                  <option value="ultra">Ultra – speldator / iPad Pro: 4× MSAA, skuggkarta 2048, n8ao full upplösning, speglingar i vått/is</option>
+                  <option value="high">Hög – skuggkarta 2048, n8ao full upplösning, HDR-bloom, 4× MSAA</option>
+                  <option value="medium">Medel – skuggkarta 2048, n8ao halv upplösning, HDR-bloom</option>
+                  <option value="low">Låg – skuggkarta 1024, utan efterbehandling (äldre datorer)</option>
                 </select>
               </label>
               <label className="field" style={{ maxWidth: 360, marginTop: 8 }}>

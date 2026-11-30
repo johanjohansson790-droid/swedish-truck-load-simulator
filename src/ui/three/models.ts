@@ -13,7 +13,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
-import { BLOWOUT_ZONE, HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
+import { BLOWOUT_ZONE, DOWNHILL_FADE_ZONE, HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
 import type { TrailerLoadPreset, TrailerSpec } from '../../physics/trailer';
 import { parseTyreSize } from '../../physics/tyres';
 import type { MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
@@ -87,10 +87,24 @@ export class Cache {
     if (!t) this.tex.set(key, (t = make()));
     return t;
   }
+  hasGeo(g: THREE.BufferGeometry): boolean {
+    for (const v of this.geo.values()) if (v === g) return true;
+    return false;
+  }
   dispose() {
     this.geo.forEach((g) => g.dispose());
-    this.mat.forEach((m) => m.dispose());
-    this.tex.forEach((t) => t.dispose());
+    const ownedTex = new Set<THREE.Texture>(this.tex.values());
+    const matTex = new Set<THREE.Texture>();
+    this.mat.forEach((m) => {
+      const mm = m as unknown as Record<string, unknown>;
+      for (const k of ['map', 'emissiveMap', 'roughnessMap', 'bumpMap', 'normalMap', 'alphaMap']) {
+        const tx = mm[k];
+        if (tx instanceof THREE.Texture && !ownedTex.has(tx)) matTex.add(tx);
+      }
+      m.dispose();
+    });
+    ownedTex.forEach((t) => t.dispose());
+    matTex.forEach((t) => t.dispose());
     this.geo.clear();
     this.mat.clear();
     this.tex.clear();
@@ -761,7 +775,8 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, 
   const liftWarnMat = cache.m('tailLiftWarn', () => new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.5 }));
   const liftArmLen = 0.96;
   const liftMountY = Math.max(0.55, floorY - 0.36);
-  const liftStowedX = xb1 - 1.32;
+  // Infällt läge helt innanför bakstammen (xb1 − 1,76 + 0,96 + 0,76 = xb1 − 0,04) så bakgavellyften inte skär in i kajväggen
+  const liftStowedX = xb1 - 1.76;
   const liftSlider = new THREE.Group();
   liftSlider.position.set(liftStowedX, liftMountY, 0);
   // Lyftslädens tvärbalk + dubbla hydraulcylindrar
@@ -839,8 +854,8 @@ export function setTailLift(t: TruckModel, deploy: number, drop: number) {
   const sinDown = Math.max(-0.95, Math.min(0.95, (mountY - 0.07) / tl.armLen));
   const armDown = -Math.asin(sinDown);
 
-  // Skjut ut från infällt läge under chassit (+0,58 m bakåt)
-  tl.slider.position.x = tl.stowedX + dep * 0.58;
+  // Skjut ut från infällt läge under chassit (+0,92 m bakåt) så plattformen hamnar kloss an bakstammen
+  tl.slider.position.x = tl.stowedX + dep * 0.92;
   // Armvinkel: 0 när infälld, armUp i flakhöjd, armDown vid marknivå
   const deployedAngle = armUp + (armDown - armUp) * drp;
   const armAngle = deployedAngle * dep;
@@ -1464,6 +1479,14 @@ export interface YardModel {
   forklift: YardForklift;
 }
 
+/** Bakgrundsbyggnader i gårdens ytterkant [x, z, bredd, höjd, djup] – garanterat fria från alla 11 provbanor och 25,25 m ekipage. */
+export const YARD_BUILDINGS: readonly [number, number, number, number, number][] = [
+  [-64, -110, 44, 9, 18],
+  [68, -50, 32, 12, 14],
+  [68, 38, 36, 10, 20],
+  [-136, 72, 38, 9, 16],
+];
+
 export function buildYard(
   geo: TruckGeometry,
   cache: Cache,
@@ -1512,14 +1535,9 @@ export function buildYard(
   const obstacles: YardModel['obstacles'] = [];
   for (const x of [-30, -6, geo.rearEnd + 2]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -7.65, z1: -7.35 });
   for (const dx of [-1.1, 1.1]) obstacles.push({ x0: bx + dx - 0.1, x1: bx + dx + 0.1, z0: 3.3, z1: 3.5 });
-  // Bakgrund: byggnader i gårdens ytterkant med fönster som tänds på kväll och natt
+  // Bakgrund: byggnader i gårdens ytterkant med fönster som tänds på kväll och natt (fria från alla 11 provbanor)
   const windowMat = new THREE.MeshStandardMaterial({ color: 0x263442, emissive: 0xffd28a, emissiveIntensity: 0, roughness: 0.25, metalness: 0.5 });
-  for (const [x, z, w, h, d] of [
-    [-58, -68, 44, 9, 18],
-    [16, -64, 32, 12, 14],
-    [46, 36, 36, 10, 20],
-    [-64, 58, 38, 9, 16],
-  ] as [number, number, number, number, number][]) {
+  for (const [x, z, w, h, d] of YARD_BUILDINGS) {
     g.add(mesh(cache.box(w, h, d), cache.std(0x58606a, { roughness: 0.9 }), x, h / 2, z, false));
     const sideZ = z < 0 ? z + d / 2 + 0.04 : z - d / 2 - 0.04;
     for (let wx = x - w / 2 + 3.5; wx <= x + w / 2 - 3.5; wx += 5.2) {
@@ -1833,9 +1851,9 @@ export function buildYard(
   // 16 innerkoner (r = 11,8 m) + 16 ytterkoner (r = 19,8 m) – avslöjar direkt om 32/38 t-fullsläpet skär in!
   for (let k = 0; k < 16; k++) {
     const a = (k / 16) * Math.PI * 2;
-    // Lämna en liten fri infartslucka på södra yttre kanten runt (−48..−64, +52,5)
+    // Lämna en fri infartslucka på södra yttre kanten runt (−48..−64, +52,5) (inkl. k=14 vid 1,75π)
     addCone(stz.cx + Math.cos(a) * (stz.rInner + 0.3), stz.cz + Math.sin(a) * (stz.rInner + 0.3));
-    if (!(a > Math.PI * 1.48 && a < Math.PI * 1.72)) {
+    if (!(a > Math.PI * 1.45 && a < Math.PI * 1.80)) {
       addCone(stz.cx + Math.cos(a) * (stz.rOuter + 0.3), stz.cz + Math.sin(a) * (stz.rOuter + 0.3));
     }
   }
@@ -1911,7 +1929,53 @@ export function buildYard(
     addCone(kx, blz.centerZ + 2.85);
   }
 
-  // 11. Svensk lastgårdsmiljö (helt utanför alla 10 provbanor för djup och fartsensation!)
+  // 11. Hallandsåsen −8 % (DOWNHILL_FADE_ZONE: 200 m utförsbacke längs z = −78 m + 37 m stoppzon)
+  const dhz = DOWNHILL_FADE_ZONE;
+  const dhLen = dhz.startX - dhz.finishX;
+  const dhMidX = (dhz.startX + dhz.finishX) / 2;
+  const dhTotalLen = dhz.startX - dhz.stopMaxX;
+  const dhTotalMidX = (dhz.startX + dhz.stopMaxX) / 2;
+  for (const lz of [dhz.centerZ - dhz.corridorHalfWidth_m, dhz.centerZ + dhz.corridorHalfWidth_m]) {
+    const ln = mesh(cache.plane(dhTotalLen + 14, 0.14), white, dhTotalMidX + 4, 0.006, lz, false);
+    ln.rotation.x = -Math.PI / 2;
+    g.add(ln);
+  }
+  const dhStartGate = mesh(cache.plane(0.45, dhz.corridorHalfWidth_m * 2 + 0.4), redGate, dhz.startX, 0.009, dhz.centerZ, false);
+  dhStartGate.rotation.x = -Math.PI / 2;
+  const dhFinishGate = mesh(cache.plane(0.42, dhz.corridorHalfWidth_m * 2 + 0.4), yellow, dhz.finishX, 0.009, dhz.centerZ, false);
+  dhFinishGate.rotation.x = -Math.PI / 2;
+  const dhStopGate = mesh(cache.plane(0.45, dhz.corridorHalfWidth_m * 2 + 0.4), redGate, dhz.stopMaxX, 0.009, dhz.centerZ, false);
+  dhStopGate.rotation.x = -Math.PI / 2;
+  g.add(dhStartGate, dhFinishGate, dhStopGate);
+  for (const [label, mx] of [
+    ['−8% START', dhz.startX + 3.6],
+    ['100m VEB+', dhMidX],
+    ['STOPP 200m', dhz.finishX - 4.0],
+  ] as [string, number][]) {
+    const dm = mesh(
+      cache.plane(3.4, 1.15),
+      cache.m(`dmark|${label}`, () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture(label), transparent: true, depthWrite: false })),
+      mx,
+      0.01,
+      dhz.centerZ,
+      false,
+    );
+    dm.rotation.x = -Math.PI / 2;
+    dm.rotation.z = -Math.PI / 2;
+    g.add(dm);
+  }
+  for (let kx = dhz.startX; kx >= dhz.finishX; kx -= 25) {
+    addCone(kx, dhz.centerZ - (dhz.corridorHalfWidth_m + 0.45));
+    addCone(kx, dhz.centerZ + (dhz.corridorHalfWidth_m + 0.45));
+  }
+  // Stoppzonens hörnmärkningar efter 200 m-linjen
+  for (const sx of [dhz.finishX - 18, dhz.stopMaxX]) {
+    addCone(sx, dhz.centerZ - (dhz.corridorHalfWidth_m + 0.45));
+    addCone(sx, dhz.centerZ + (dhz.corridorHalfWidth_m + 0.45));
+  }
+  void dhLen;
+
+  // 12. Svensk lastgårdsmiljö (helt utanför alla 11 provbanor och 25,25 m ekipage för djup och fartsensation!)
   const poleSteel = cache.std(0x88929c, { metalness: 0.72, roughness: 0.35 });
   const signYellow = cache.std(0xf2c94c, { roughness: 0.35, metalness: 0.1 });
   const signRed = cache.std(0xc92a2a, { roughness: 0.35, metalness: 0.1 });
@@ -1927,20 +1991,20 @@ export function buildYard(
   bk4Board.rotation.y = Math.PI / 2;
   g.add(bk4Board);
 
-  // Blå 40-fots lastcontainer + staplade tomma EUR-pallar bakom terminalen (x = +28, z = +18)
+  // Blå 40-fots lastcontainer + staplade tomma EUR-pallar öster om terminalen (x = +50, z = +18,5 – fritt från vattenplaning & älgtest med 25,25 m släp!)
   const contMat = cache.std(0x1f4e79, { metalness: 0.45, roughness: 0.52 });
   const contRib = cache.std(0x183f63, { metalness: 0.5, roughness: 0.55 });
-  g.add(mesh(cache.box(12.2, 2.59, 2.44), contMat, 28, 1.295, 18.5));
-  for (let cx = 22.4; cx <= 33.6; cx += 0.9) {
+  g.add(mesh(cache.box(12.2, 2.59, 2.44), contMat, 50, 1.295, 18.5));
+  for (let cx = 44.4; cx <= 55.6; cx += 0.9) {
     for (const s of [-1, 1]) {
       g.add(mesh(cache.box(0.12, 2.38, 0.05), contRib, cx, 1.3, 18.5 + s * 1.23, false));
     }
   }
   const stackWood = cache.m('yardStackWood', () => new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.88 }));
   for (const [sx, sz, hCount] of [
-    [24.5, 14.2, 6],
-    [26.0, 14.2, 4],
-    [24.5, 15.6, 5],
+    [46.5, 14.2, 6],
+    [48.0, 14.2, 4],
+    [46.5, 15.6, 5],
   ] as [number, number, number][]) {
     for (let k = 0; k < hCount; k++) {
       g.add(mesh(cache.box(1.2, 0.13, 0.8), stackWood, sx, 0.065 + k * 0.145, sz, false));
@@ -2028,18 +2092,18 @@ export function buildYard(
   };
   forklift.update(0);
 
-  // Industristaket längs södra (z = −72 m) och norra (z = +106 m, norr om Punkteringsprov på z = +96 m) gårdsgränsen
+  // Industristaket längs södra (z = −92 m, söder om Hallandsåsen −8 % på z = −78 m) och norra (z = +106 m, norr om Punkteringsprov på z = +96 m) gårdsgränsen
   const fencePostMat = cache.std(0x525b65, { metalness: 0.6, roughness: 0.45 });
   const fenceMeshMat = cache.std(0x6d7782, { metalness: 0.4, roughness: 0.6, transparent: true, opacity: 0.45 });
-  for (const fz of [-72, 106]) {
-    g.add(mesh(cache.box(170, 2.0, 0.04), fenceMeshMat, -45, 1.0, fz, false));
-    g.add(mesh(cache.box(170, 0.06, 0.06), fencePostMat, -45, 2.02, fz, false));
-    for (let fx = -128; fx <= 38; fx += 8) {
+  for (const fz of [-92, 106]) {
+    g.add(mesh(cache.box(286, 2.0, 0.04), fenceMeshMat, -32, 1.0, fz, false));
+    g.add(mesh(cache.box(286, 0.06, 0.06), fencePostMat, -32, 2.02, fz, false));
+    for (let fx = -172; fx <= 108; fx += 10) {
       g.add(mesh(cache.cyl(0.04, 2.1, 6), fencePostMat, fx, 1.05, fz, false));
     }
   }
 
-  // Nordiska granar längs horisontlinjen (låga polygoner, placerade väl utanför staket och provbanor)
+  // Nordiska granar längs horisontlinjen (låga polygoner, placerade väl utanför staket och alla 11 provbanor)
   const foliageA = cache.std(0x23422b, { roughness: 0.92 });
   const foliageB = cache.std(0x2c4f33, { roughness: 0.9 });
   const addSpruce = (tx: number, tz: number, scale: number) => {
@@ -2048,14 +2112,14 @@ export function buildYard(
     g.add(mesh(cache.cone(1.45 * scale, 3.3 * scale, 7), foliageB, tx, 5.4 * scale, tz, false));
     g.add(mesh(cache.cone(0.92 * scale, 2.6 * scale, 7), foliageA, tx, 7.2 * scale, tz, false));
   };
-  for (let i = 0; i < 14; i++) {
-    const tx = -124 + i * 11.5;
-    addSpruce(tx, -77 - (i % 3) * 2.5, 0.95 + (i % 4) * 0.14);
+  for (let i = 0; i < 16; i++) {
+    const tx = -164 + i * 17.5;
+    addSpruce(tx, -97 - (i % 3) * 2.5, 0.95 + (i % 4) * 0.14);
     addSpruce(tx + 3, 111 + (i % 3) * 2.5, 0.92 + ((i + 1) % 4) * 0.15);
   }
-  for (let i = 0; i < 12; i++) {
-    const tz = -66 + i * 15;
-    addSpruce(-136 - (i % 3) * 3, tz, 1.0 + (i % 3) * 0.16);
+  for (let i = 0; i < 13; i++) {
+    const tz = -88 + i * 16;
+    addSpruce(-184 - (i % 3) * 3, tz, 1.0 + (i % 3) * 0.16);
   }
 
   noPick(g);

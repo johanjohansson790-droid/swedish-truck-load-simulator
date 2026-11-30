@@ -42,6 +42,8 @@ export interface LoadReportInput {
   securing: SecuringResult;
   lashing: LashingPlan;
   stf_daN: number;
+  /** Eventuell diagonalsurrnings-LC [daN] när direktsurrning valts */
+  directLc_daN?: number | null;
   needsFrictionCertificate: boolean;
   unload: UnloadPlan | null;
 }
@@ -109,31 +111,45 @@ export function formatLoadReport(inp: LoadReportInput): string {
   );
   for (const d of DIRS) {
     const w = sec.walls[d];
+    const barNote = d === 'backward' && sec.bar ? ' (spärrbalk)' : '';
     const capTxt =
       w.load_N <= 0
         ? '0 daN'
         : w.capacity_N === null
           ? `${daN(w.load_N)} mot okänd hållfasthet (kan inte fastställas)`
           : `${daN(w.load_N)} av ${daN(w.capacity_N)} (${w.ok ? 'klarar' : 'ÖVERSKRIDS'})`;
-    lines.push(`  - ${DIR_SV[d]}: kräver säkring på ${sec.needs[d]} kollin · vägglast ${capTxt}`);
+    lines.push(`  - ${DIR_SV[d]}${barNote}: kräver säkring på ${sec.needs[d]} kollin · vägglast ${capTxt}`);
   }
   if (!plan.feasible) {
     lines.push('  Surrningsplan: Ej genomförbar med överfallssurrning (μ = 0).');
   } else if (plan.total === 0) {
     lines.push('  Surrningsplan: 0 spännband behövs (allt förstängt eller hålls av friktionen).');
   } else {
-    lines.push(`  Surrningsplan: Totalt ${Number.isFinite(plan.total) ? plan.total : '∞'} spännband (STF ${inp.stf_daN} daN):`);
+    const isDirect = plan.rows.some((r) => r.directSets > 0);
+    const modeNote = isDirect
+      ? `diagonalsurrning EN 12195-1${inp.directLc_daN ? `, LC ${inp.directLc_daN} daN` : ''}`
+      : `STF ${inp.stf_daN} daN`;
+    lines.push(`  Surrningsplan: Totalt ${Number.isFinite(plan.total) ? plan.total : '∞'} spännband (${modeNote}):`);
     for (const r of plan.rows.filter((x) => x.total > 0)) {
-      lines.push(
-        `    Rad ${r.index} (${kg(r.mass)}, α ${Math.round((r.alpha * 180) / Math.PI)}°): ${r.total - r.loops} överfall + ${r.loops} grimma`,
-      );
+      if (r.directSets > 0) {
+        const aDeg = Math.round(((r.directAlpha ?? r.alpha) * 180) / Math.PI);
+        const bDeg = Math.round(((r.directBeta ?? 0) * 180) / Math.PI);
+        lines.push(`    Rad ${r.index} (${kg(r.mass)}, α ${aDeg}°, β ${bDeg}°): ${r.directSets} diagonalsurrningskryss (${r.total} band)`);
+      } else {
+        lines.push(
+          `    Rad ${r.index} (${kg(r.mass)}, α ${Math.round((r.alpha * 180) / Math.PI)}°): ${r.total - r.loops} överfall + ${r.loops} grimma`,
+        );
+      }
     }
     const ac = plan.anchorCheck;
+    const capReason = ac.loopCappedByAnchor
+      ? ', grimma begränsad av fästpunkt'
+      : ac.directCappedByAnchor
+        ? ', diagonalsurrning begränsad av fästpunkt'
+        : '';
     lines.push(
       `  Surrningspunkter (15 §): kraft per punkt ${daN(ac.demand_N)} · märkt kapacitet ${
-        ac.capacity_N === null
-          ? 'okänd – kan inte fastställas'
-          : `${daN(ac.capacity_N)} (${ac.ok ? 'klarar' : 'ÖVERSKRIDS'}${ac.loopCappedByAnchor ? ', grimma begränsad av fästpunkt' : ''})`
+        ac.capacity_N === null ? 'okänd – kan inte fastställas' : `${daN(ac.capacity_N)} (${ac.ok ? 'klarar' : 'ÖVERSKRIDS'}${capReason})`
       }`,
     );
   }

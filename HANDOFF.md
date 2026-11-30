@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.38.0, 2026-11-30)
+# Överlämning – Lastsimulator (v0.39.0, 2026-11-30)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -22,7 +22,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 956 tester (39 testfiler), alla gröna i v0.38.0 |
+| Tester | Vitest: `npm test`, 975 tester (40 testfiler), alla gröna i v0.39.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (Pages aktiverat med källa *GitHub Actions* 2026-11-30; live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -106,10 +106,10 @@ Alla är märkta i koden:
   * 4-DOF realtidsmodell + 2-DOF vertikal fjädring per axel (2-DOF däck/gir + 2:a ordningens krängnings- och
     nigningspendel, ISO 8608 vägprofiler A/B/C & kontinuerliga vägbulor med Eisenmann/OECD DIVINE vägslitage,
     radialdäcksfjädring, pneumatiskt eftersprång, NASA TN D-2056 vattenplaning & 1-nods däcktermik, **realtidsfysik för
-    däckpunktering** enkelhjul fram vs. dubbelmontage bak med spindelbultsdrag och panikbromsförstärkning, Split-μ
+    däckpunktering** enkelhjul fram vs. dubbelmontage bak (`VF/HF/VB/HB`) med spindelbultsdrag och panikbromsförstärkning, Split-μ
     vänster/höger med EBS GMA och mekanisk diffspärr ≤ 30 km/h, 12-stegs automat/manuell växellåda med varvtalsberoende
     motorvridmomentskurva ur registrerad `power_kW`, 2-krets pneumatiskt tryckluftsbromssystem + 2-lednings DUOMATIC-släpbroms
-    med svälltid, UNECE R13 bilaga 10 kompatibilitet och katastrof-/fjäderbroms `< 4,5 bar`, termisk bromsfading med
+    med svälltid, **Volvo-modulerad släpsträckbroms (`H`)**, UNECE R13 bilaga 10 kompatibilitet och katastrof-/fjäderbroms `< 4,5 bar`, termisk bromsfading med
     oberoende glödande 3D-bromsskivor och 3D-rökpartiklar på bil och släp, ESC/RSP/ASR/ABS, körbar väglutning, aerodynamisk sidvind &
     stormbyar, kopplingsbar 2-axlig centralaxelkärra samt 4-axligt 24 m (`full32`) och 5-axligt 25,25 m BK4 (`full38`)
     vändskivesläp med live lastfördelning (`Mitt / Fram / Bak / Hög TP`), axelgruppslaster, RWA och 2-leds inskärning,

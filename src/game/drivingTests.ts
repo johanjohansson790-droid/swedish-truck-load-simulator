@@ -23,7 +23,8 @@ export type TrackId =
   | 'hydroplane'
   | 'swept_turn'
   | 'hill_climb'
-  | 'blowout_test';
+  | 'blowout_test'
+  | 'downhill_fade';
 
 /** Geometri för den spegelblanka Split-μ-isfläcken längs höger hjulspår på z ≈ +36 m. */
 export const SPLIT_MU_ZONE = {
@@ -69,6 +70,19 @@ export const BLOWOUT_ZONE = {
   centerZ: 96,
   corridorHalfWidth_m: 2.35,
   triggerWheel: 'FR' as const,
+} as const;
+
+/** Geometri för 200 m utförsbacke −8 % (Hallandsåsen, bromsvärme, VEB+ & lufttryck) längs z = −78 m. */
+export const DOWNHILL_FADE_ZONE = {
+  startX: 65,
+  finishX: -135,
+  stopMaxX: -172,
+  centerZ: -78,
+  corridorHalfWidth_m: 3.0,
+  defaultGradePct: -8,
+  maxBrakeTemp_C: 450,
+  minAirPressure_bar: 5.0,
+  maxSpeed_kmh: 85,
 } as const;
 
 export interface TrackStartPreset {
@@ -189,6 +203,17 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     startV: 19.44, // 70 km/h rullande ansats mot 0 m-porten där höger framdäck (FR) smäller!
     hint: 'Vid 0 m-porten smäller höger framdäck (FR) i 70 km/h! Styr bestämt emot åt vänster (A), undvik panikbroms och håll konkorridoren till mål eller kontrollerat stopp!',
   },
+  {
+    id: 'downhill_fade',
+    label: 'Hallandsåsen −8 % (200 m)',
+    short: 'Utför −8 %',
+    frontX: 82,
+    frontZ: DOWNHILL_FADE_ZONE.centerZ,
+    heading: 0,
+    startV: 16.67, // 60 km/h rullande ingång i −8 % nedförslutning
+    defaultGradePct: DOWNHILL_FADE_ZONE.defaultGradePct,
+    hint: '200 m nedför −8 %! Växla ned (Q) och håll VEB+ motorbroms (B) + ev. släpsträckbroms (H) i stället för att nöta fotbromsen – stanna kontrollerat i stoppzonen efter mål utan bromsfading (< 450 °C) eller tryckfall (< 5 bar)!',
+  },
 ];
 
 export interface DrivingTestResult {
@@ -226,11 +251,20 @@ export interface TrackTelemetrySample {
   /** Bakändans läge (bilens eller tillkopplat släps bakkant) och kurs [rad] för Backficka B2 */
   rearX?: number;
   rearZ?: number;
+  /** Dragbilens kurs [rad] för rakbanesprov (Split-μ, vattenplaning, punktering, utförsbacke) */
   headingRad?: number;
+  /** Bakändans (eller släpets) kurs [rad] för Backficka B2 (faller tillbaka på headingRad vid solobil) */
+  rearHeadingRad?: number;
   /** Om bilen just nu vattenplanar i 6 mm vattenbassängen */
   hydroplaning?: boolean;
-  /** Aktiv backlutning [%] (för Backprov +8 %) */
+  /** Aktiv backlutning [%] (för Backprov +8 % och Hallandsåsen −8 %) */
   gradePct?: number;
+  /** Aktuellt tryckluftstryck i matarkretsen [bar] (för Hallandsåsen −8 %) */
+  airPressure_bar?: number;
+  /** Om fjäderbroms har löst ut p.g.a. lågt lufttryck (< 4,5 bar) */
+  springBrakeActive?: boolean;
+  /** Släpets bromstemperatur [°C] (räknas in i högsta bromstemperatur i Hallandsåsen −8 %) */
+  trailerBrakeTemp_C?: number;
 }
 
 interface ActiveRun {
@@ -259,7 +293,7 @@ interface ActiveRun {
   /** Slalom: antal sidbyten runt z = −46 */
   slalomLastSide: number;
   slalomSwitches: number;
-  /** Split-μ / Vattenplaning: största sidoförskjutning från spårmitten [m] och största kursavvikelse [°] */
+  /** Split-μ / Vattenplaning / Punktering / Utförsbacke: största sidoförskjutning från spårmitten [m] och största kursavvikelse [°] */
   splitMaxLatErr_m: number;
   splitMaxYawErr_deg: number;
   /** Vattenplaning: om någon axel vattenplanade under passagen */
@@ -267,6 +301,12 @@ interface ActiveRun {
   /** Backprov: toppfart under klättringen [km/h] och minsta aktiva backlutning [%] */
   hillMaxSpeed_kmh: number;
   hillMinGradePct: number;
+  /** Hallandsåsen −8 %: högsta bromstemperatur [°C], lägsta lufttryck [bar], toppfart [km/h], högsta (minst negativa) lutning [%] och ev. utlöst fjäderbroms */
+  peakBrakeTemp_C: number;
+  minAirPressure_bar: number;
+  downhillMaxSpeed_kmh: number;
+  downhillMaxGradePct: number;
+  springBrakeTripped: boolean;
 }
 
 export interface DrivingTestState {
@@ -288,13 +328,14 @@ export function formatTrackRecord(kind: TrackTestKind, value: number): string {
   if (kind === 'moose' || kind === 'hydroplane' || kind === 'blowout_test') return `${Math.round(value)} km/h`;
   if (kind === 'brake' || kind === 'split_mu') return `${fmt1(value)} m`;
   if (kind === 'circle') return `${value.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} g`;
+  if (kind === 'downhill_fade') return `${Math.round(value)} °C`;
   return `${fmt1(value)} s`;
 }
 
 /**
  * Uppdatera personbästa för ett avklarat körprov (ren funktion utan sidoproblem):
  * - Älgtest (km/h), Vattenplaning (km/h), Punkteringsprov (km/h) och Kurvcirkel (g): högre värde är bättre.
- * - Bromsprov (m), Split-μ (m), Backprov (s), Slalom (s), Rondell (s) och Backe +8 % (s): lägre värde (> 0) är bättre.
+ * - Bromsprov (m), Split-μ (m), Backprov (s), Slalom (s), Rondell (s), Backe +8 % (s) och Hallandsåsen −8 % (°C): lägre värde (> 0) är bättre.
  */
 export function updateTrackRecord(
   records: TrackRecords,
@@ -308,7 +349,8 @@ export function updateTrackRecord(
     res.kind === 'slalom' ||
     res.kind === 'reverse_dock' ||
     res.kind === 'swept_turn' ||
-    res.kind === 'hill_climb';
+    res.kind === 'hill_climb' ||
+    res.kind === 'downhill_fade';
   const better = !prev || (lowerBetter ? res.metricValue < prev.value - 1e-6 : res.metricValue > prev.value + 1e-6);
   if (!better) return { records, isNewRecord: false };
   return {
@@ -379,11 +421,18 @@ export function stepDrivingTests(
           ? Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ)
           : kind === 'blowout_test'
             ? Math.abs(s.frontZ - BLOWOUT_ZONE.centerZ)
-            : Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
+            : kind === 'downhill_fade'
+              ? Math.abs(s.frontZ - DOWNHILL_FADE_ZONE.centerZ)
+              : Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
       splitMaxYawErr_deg: 0,
       didHydroplane: Boolean(s.hydroplaning),
       hillMaxSpeed_kmh: Math.abs(s.v) * 3.6,
-      hillMinGradePct: s.gradePct ?? HILL_CLIMB_ZONE.defaultGradePct,
+      hillMinGradePct: s.gradePct ?? 0,
+      peakBrakeTemp_C: Math.max(s.brakeTemp_C, s.trailerBrakeTemp_C ?? 0),
+      minAirPressure_bar: s.airPressure_bar ?? 10.0,
+      downhillMaxSpeed_kmh: Math.abs(s.v) * 3.6,
+      downhillMaxGradePct: s.gradePct ?? 0,
+      springBrakeTripped: Boolean(s.springBrakeActive),
     });
 
     if (s.v >= 2.8) {
@@ -412,6 +461,15 @@ export function stepDrivingTests(
       ) {
         active = baseRun('blowout_test');
         triggerBlowout = BLOWOUT_ZONE.triggerWheel;
+      }
+      // 11. Hallandsåsen −8 % utförsbacke (x = +65 → −135 längs z = −78 m, fart ≥ 30 km/h)
+      else if (
+        s.frontX <= DOWNHILL_FADE_ZONE.startX &&
+        s.frontX >= DOWNHILL_FADE_ZONE.startX - 10 &&
+        Math.abs(s.frontZ - DOWNHILL_FADE_ZONE.centerZ) <= 4.0 &&
+        s.v >= 8.3
+      ) {
+        active = baseRun('downhill_fade');
       }
       // 3. Slalom ingångsport (x = −26, z ≈ −46)
       else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
@@ -461,17 +519,19 @@ export function stepDrivingTests(
   const conesHit = Math.max(0, s.conesKnocked - active.startCones);
   const cargoMoved = s.shiftedCount > active.startShifted || s.tippedCargoCount > active.startTippedCargo;
 
-  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ, backprov, backtagning och punktering)
+  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ, backprov, backtagning, punktering och utförsbacke)
   const maxRunT =
     active.kind === 'reverse_dock'
       ? 95
       : active.kind === 'hill_climb'
         ? 65
-        : active.kind === 'swept_turn'
-          ? 50
-          : active.kind === 'blowout_test'
-            ? 35
-            : 25;
+        : active.kind === 'downhill_fade'
+          ? 60
+          : active.kind === 'swept_turn'
+            ? 50
+            : active.kind === 'blowout_test'
+              ? 35
+              : 25;
   if (
     active.t > maxRunT ||
     (active.kind !== 'brake' &&
@@ -479,6 +539,7 @@ export function stepDrivingTests(
       active.kind !== 'reverse_dock' &&
       active.kind !== 'hill_climb' &&
       active.kind !== 'blowout_test' &&
+      active.kind !== 'downhill_fade' &&
       s.v < 0.8 &&
       active.t > 1.5)
   ) {
@@ -529,14 +590,22 @@ export function stepDrivingTests(
       const dist = Math.hypot(s.frontX - active.brakeStartX, s.frontZ - (active.brakeStartZ ?? 0));
       const kmh = Math.round(active.brakeStartV * 3.6);
       const dT = Math.max(0, Math.round(s.brakeTemp_C - active.startTemp_C));
-      const passed = dist > 1 && !cargoMoved;
+      const speedOk = active.brakeStartV >= 6.9;
+      const startZoneOk = active.brakeStartX >= -57;
+      const passed = dist > 1 && speedOk && startZoneOk && !cargoMoved;
+      const fails: string[] = [];
+      if (!speedOk) fails.push(`bromsade först vid ${kmh} km/h (krav ≥ 25 km/h)`);
+      if (!startZoneOk) fails.push('bromsade mer än 35 m efter 0 m-linjen');
+      if (cargoMoved) fails.push('GODS GLED FRAMÅT!');
       const r: DrivingTestResult = {
         kind: 'brake',
         title: '0–80 m Bromsprov',
         passed,
-        headline: `${fmt1(dist)} m från ${kmh} km/h`,
-        detail: `Bromsvärme +${dT} °C (${Math.round(s.brakeTemp_C)} °C)${cargoMoved ? ' · GODS GLED FRAMÅT!' : ' · lasten låg stilla'}.`,
-        metricValue: dist,
+        headline: passed ? `${fmt1(dist)} m från ${kmh} km/h` : `Underkänd (${fmt1(dist)} m från ${kmh} km/h)`,
+        detail: passed
+          ? `Bromsvärme +${dT} °C (${Math.round(s.brakeTemp_C)} °C) · lasten låg stilla.`
+          : `Bromsvärme +${dT} °C (${Math.round(s.brakeTemp_C)} °C) · ${fails.join(', ')}.`,
+        metricValue: passed ? dist : 0,
         maxRoll_deg: active.maxRoll_deg,
         maxAy_g: active.maxAy_g,
         maxBeta_deg: active.maxBeta_deg,
@@ -622,7 +691,7 @@ export function stepDrivingTests(
     const hitStopBeam = rearX > 13.85;
     if ((rearX >= 10.4 && Math.abs(s.v) <= 0.06 && active.t > 1.2) || hitStopBeam) {
       const latErr = Math.abs(rearZ + 16);
-      let hRad = s.headingRad ?? 0;
+      let hRad = s.rearHeadingRad ?? s.headingRad ?? 0;
       while (hRad > Math.PI) hRad -= 2 * Math.PI;
       while (hRad < -Math.PI) hRad += 2 * Math.PI;
       const angErrDeg = Math.abs((hRad * 180) / Math.PI);
@@ -671,8 +740,12 @@ export function stepDrivingTests(
       const kmh = Math.round(active.brakeStartV * 3.6);
       const latOk = active.splitMaxLatErr_m <= 1.25;
       const yawOk = active.splitMaxYawErr_deg <= 12.0;
-      const passed = dist > 1 && latOk && yawOk && conesHit === 0 && !cargoMoved;
+      const speedOk = active.brakeStartV >= 6.9;
+      const startZoneOk = active.brakeStartX >= -57;
+      const passed = dist > 1 && speedOk && startZoneOk && latOk && yawOk && conesHit === 0 && !cargoMoved;
       const fails: string[] = [];
+      if (!speedOk) fails.push(`bromsade först vid ${kmh} km/h (krav ≥ 25 km/h)`);
+      if (!startZoneOk) fails.push('bromsade mer än 35 m efter 0 m-linjen');
       if (!latOk) fails.push(`spåravvikelse ${fmt1(active.splitMaxLatErr_m)} m (krav ≤ 1,25 m)`);
       if (!yawOk) fails.push(`giravvikelse ${fmt1(active.splitMaxYawErr_deg)}° (krav ≤ 12°)`);
       if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
@@ -884,6 +957,78 @@ export function stepDrivingTests(
           ? `Höll korridoren trots FR-punktering (max ${fmt1(active.splitMaxLatErr_m)} m sidfel · ${fmt1(active.splitMaxYawErr_deg)}° gir · 0 koner${safeStop ? ' · kontrollerat stopp' : ''}).`
           : `${fails.join(', ')} · max ${fmt1(active.splitMaxYawErr_deg)}° giravvikelse.`,
         metricValue: passed ? kmh : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.5 }, completed: r };
+    }
+  }
+
+  // ---- 11. HALLANDSÅSEN −8 % (200 m UTFÖRSBACKE, BROMSVÄRME, VEB+ & LUFTTRYCK) ----
+  if (active.kind === 'downhill_fade') {
+    const latErr = Math.abs(s.frontZ - DOWNHILL_FADE_ZONE.centerZ);
+    active.splitMaxLatErr_m = Math.max(active.splitMaxLatErr_m, latErr);
+    let yawRad = s.headingRad ?? 0;
+    while (yawRad > Math.PI) yawRad -= 2 * Math.PI;
+    while (yawRad < -Math.PI) yawRad += 2 * Math.PI;
+    active.splitMaxYawErr_deg = Math.max(active.splitMaxYawErr_deg, (Math.abs(yawRad) * 180) / Math.PI);
+    active.peakBrakeTemp_C = Math.max(active.peakBrakeTemp_C, s.brakeTemp_C, s.trailerBrakeTemp_C ?? 0);
+    if (s.airPressure_bar !== undefined) active.minAirPressure_bar = Math.min(active.minAirPressure_bar, s.airPressure_bar);
+    if (s.springBrakeActive) active.springBrakeTripped = true;
+    active.downhillMaxSpeed_kmh = Math.max(active.downhillMaxSpeed_kmh, Math.max(0, s.v) * 3.6);
+    if (s.gradePct !== undefined) active.downhillMaxGradePct = Math.max(active.downhillMaxGradePct, s.gradePct);
+
+    if (latErr > 9.5 || s.frontX < DOWNHILL_FADE_ZONE.stopMaxX) {
+      const overshoot = s.frontX < DOWNHILL_FADE_ZONE.stopMaxX;
+      const r: DrivingTestResult = {
+        kind: 'downhill_fade',
+        title: 'Hallandsåsen −8 % (200 m)',
+        passed: false,
+        headline: overshoot ? 'Missade stoppzonen i botten av backen' : 'Körde av banan i utförsbacken',
+        detail: overshoot
+          ? `Farten räckte förbi stoppzonen (toppfart ${Math.round(active.downhillMaxSpeed_kmh)} km/h · max ${Math.round(active.peakBrakeTemp_C)} °C) – växla ned i god tid och håll VEB+ motorbroms (B)!`
+          : `Spåravvikelse ${fmt1(active.splitMaxLatErr_m)} m (max ${Math.round(active.peakBrakeTemp_C)} °C).`,
+        metricValue: 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+
+    if (s.frontX <= DOWNHILL_FADE_ZONE.finishX && Math.abs(s.v) <= 0.25) {
+      const gradeOk = active.downhillMaxGradePct <= -6;
+      const tempOk = active.peakBrakeTemp_C < DOWNHILL_FADE_ZONE.maxBrakeTemp_C;
+      const airOk = !active.springBrakeTripped && active.minAirPressure_bar >= DOWNHILL_FADE_ZONE.minAirPressure_bar;
+      const speedOk = active.downhillMaxSpeed_kmh <= DOWNHILL_FADE_ZONE.maxSpeed_kmh;
+      const laneOk = active.splitMaxLatErr_m <= DOWNHILL_FADE_ZONE.corridorHalfWidth_m;
+      const passed = gradeOk && tempOk && airOk && speedOk && laneOk && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (!gradeOk) fails.push(`nedförslutning svagare än −6 % (högst ${Math.round(active.downhillMaxGradePct)} %)`);
+      if (!tempOk) fails.push(`bromsfading ${Math.round(active.peakBrakeTemp_C)} °C (krav < ${DOWNHILL_FADE_ZONE.maxBrakeTemp_C} °C)`);
+      if (!airOk) fails.push(active.springBrakeTripped ? 'fjäderbroms löste ut (lufttrycksfall)' : `lågt lufttryck ${fmt1(active.minAirPressure_bar)} bar (krav ≥ 5,0 bar)`);
+      if (!speedOk) fails.push(`skenade till ${Math.round(active.downhillMaxSpeed_kmh)} km/h (krav ≤ ${DOWNHILL_FADE_ZONE.maxSpeed_kmh} km/h)`);
+      if (!laneOk) fails.push(`spåravvikelse ${fmt1(active.splitMaxLatErr_m)} m (krav ≤ ${fmt1(DOWNHILL_FADE_ZONE.corridorHalfWidth_m)} m)`);
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'downhill_fade',
+        title: 'Hallandsåsen −8 % (200 m)',
+        passed,
+        headline: passed
+          ? `GODKÄND · max ${Math.round(active.peakBrakeTemp_C)} °C (${fmt1(active.t)} s)`
+          : `Underkänd (max ${Math.round(active.peakBrakeTemp_C)} °C)`,
+        detail: passed
+          ? `Kontrollerad utförskörning i ${Math.round(active.downhillMaxGradePct)} % · min lufttryck ${fmt1(active.minAirPressure_bar)} bar · toppfart ${Math.round(active.downhillMaxSpeed_kmh)} km/h · 0 koner.`
+          : `${fails.join(', ')}.`,
+        metricValue: passed ? active.peakBrakeTemp_C : 0,
         maxRoll_deg: active.maxRoll_deg,
         maxAy_g: active.maxAy_g,
         maxBeta_deg: active.maxBeta_deg,

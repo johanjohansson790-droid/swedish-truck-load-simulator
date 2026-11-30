@@ -118,9 +118,10 @@ export function computeWindForces(
   const cs = WIND_MODEL.cs90 * sinBeta * (0.75 + 0.25 * Math.abs(sinBeta));
   const latForce_N = 0.5 * WIND_MODEL.rho * geom.sideArea_m2 * vRelSq * cs;
 
-  // Extrakraft längs färdriktningen enbart från verklig med-/motvind (inte bilens egen fartvind i vindstilla)
+  // Extrakraft längs färdriktningen från verklig med-/motvind: Δ(v_rel|v_rel|) = v_rel|v_rel| + v_f|v_f| (0 vid ren sidvind)
   const frontShare = 0.28; // frontyta ≈ 28 % av skåpets sidoyta
-  const longForce_N = 0.5 * WIND_MODEL.rho * (geom.sideArea_m2 * frontShare) * 0.6 * vAirLongOnly * Math.abs(vAirLongOnly);
+  const deltaV2 = vAirRelLong * Math.abs(vAirRelLong) + vForward * Math.abs(vForward);
+  const longForce_N = 0.5 * WIND_MODEL.rho * (geom.sideArea_m2 * frontShare) * 0.6 * deltaV2;
 
   // +latForce_N (åt vänster +y) lutar överdelen åt vänster → negativt rollTorque_Nm i drive.ts (+roll = lutning åt höger)
   const armZ = Math.max(0.1, geom.cpZ_m - rollAxisZ_m);
@@ -153,6 +154,7 @@ export function analyzeCrosswind(
   rollAxisZ_m: number,
   totalMass_kg: number,
   track_m: number,
+  cogZ_m?: number,
 ): CrosswindSummary {
   const geom: BodyAeroGeom = {
     sideArea_m2: Math.max(8, length_m * height_m * 0.88),
@@ -162,16 +164,18 @@ export function analyzeCrosswind(
   const v80 = 80 / 3.6;
   const f15 = computeWindForces(15, Math.PI / 2, 0, v80, geom, cogX_m, rollAxisZ_m);
   const f22 = computeWindForces(22, Math.PI / 2, 0, v80, geom, cogX_m, rollAxisZ_m);
-  // Vältande moment M_vind = F_y · z_cp minskar vältmarginalen Δ(a_y/g) ≈ |F_y · z_cp| / (M · g · h_eff) → mot hjulbas T/2:
-  // Δa_y = |F_y · z_cp| / (M · z_cp_ref) — direkt mot marklinjen kring ytterhjulet är vältmomentet F_y · cpZ_m
-  // jämfört med återställande M·g·(T/2): andel av g ≈ (F_y · cpZ_m) / (M · g · (T/2)) · a_tip_g → i g-ekvivalent vid cpZ:
-  const mRestore = Math.max(1, totalMass_kg * G * (track_m / 2));
-  const rollShare22 = (Math.abs(f22.latForce_N) * geom.cpZ_m) / mRestore;
+  // Vältande moment M_vind = |F_y| · z_cp motsvarar direkt en ekvivalent sidoacceleration Δa_y = M_vind / (M · h_G),
+  // dvs. Δ(a_y/g) = |F_y · z_cp| / (M · g · h_G) [g].
+  const hCog = Math.max(0.5, cogZ_m ?? Math.max(rollAxisZ_m + 0.8, height_m * 0.38));
+  const rollPenalty22_g = (Math.abs(f22.latForce_N) * geom.cpZ_m) / Math.max(1, totalMass_kg * G * hCog);
+  void track_m;
   return {
     sideArea_m2: geom.sideArea_m2,
     force15_kN: Math.abs(f15.latForce_N) / 1000,
     force22_kN: Math.abs(f22.latForce_N) / 1000,
-    rollPenalty22_g: rollShare22 * 0.48,
-    yawMomentPer15_kNm: f15.yawTorque_Nm / 1000,
+    rollPenalty22_g,
+    // Med vind från höger (+latForce) ger cpX > cogX ett negativt yawTorque_Nm (nosen vrids höger = lovar mot vinden).
+    // Konvention i CrosswindSummary: positivt = nosen lovar stabilt mot vinden.
+    yawMomentPer15_kNm: -f15.yawTorque_Nm / 1000,
   };
 }

@@ -292,7 +292,7 @@ export function lashingPlan(
       const per = topOverSliding({ n: 1, mu, alphaRad: alpha, ft_N, c: req(d), fs: LASHING.fs[d] });
       sliding[d] = lashingsFor(massNeeding[d], per);
     }
-    let tipping = 0;
+    let tippingDemand = 0;
     for (const it of list) {
       const r = byId.get(it.id);
       if (!r || !(r.tips.left || r.tips.right)) continue;
@@ -304,8 +304,9 @@ export function lashingPlan(
         topLc_N !== null
           ? topOverTippingDual({ n: 1, stf_N: ft_N, lc_N: topLc_N, alphaRad: alpha, hOverW, fs: LASHING.fs.left }).maxMass_kg
           : topOverTipping({ n: 1, ft_N, alphaRad: alpha, cy: SECURING_REQ.sidewaysTipping, hOverW, fs: LASHING.fs.left });
-      tipping = Math.max(tipping, lashingsFor(it.mass, per));
+      tippingDemand = per <= 0 ? Infinity : tippingDemand + it.mass / per;
     }
+    const tipping = tippingDemand <= 0 ? 0 : Number.isFinite(tippingDemand) ? Math.ceil(tippingDemand - 1e-9) : Infinity;
 
     // Diagonalsurrning (direktsurrning EN 12195-1): ersätter överfallssurrning + grimma med 4-bands kryss (1 kryss = 4 band)
     let directSets = 0;
@@ -339,7 +340,8 @@ export function lashingPlan(
           governing = d;
         }
       }
-      // Kontrollera även sidotippning med diagonala banden (2 band på motstående sida med kraft F_R·cos α·sin β + vertikal komponent)
+      // Kontrollera även sidotippning med diagonala banden (summera bandkravet över alla tippkänsliga kollin i raden)
+      let directTipDemand = 0;
       for (const it of list) {
         const r = byId.get(it.id);
         if (!r || !(r.tips.left || r.tips.right)) continue;
@@ -355,11 +357,12 @@ export function lashingPlan(
           hOverW,
           fs: LASHING.fs.left,
         });
-        const need = lashingsFor(it.mass, perTip);
-        if (need > directSets) {
-          directSets = need;
-          governing = 'tipping';
-        }
+        directTipDemand = perTip <= 0 ? Infinity : directTipDemand + it.mass / perTip;
+      }
+      const needTip = directTipDemand <= 0 ? 0 : Number.isFinite(directTipDemand) ? Math.ceil(directTipDemand - 1e-9) : Infinity;
+      if (needTip > directSets) {
+        directSets = needTip;
+        governing = 'tipping';
       }
     } else {
       top = tipping;

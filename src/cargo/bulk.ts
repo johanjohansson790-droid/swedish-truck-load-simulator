@@ -34,10 +34,20 @@ export function fillPallets(v: VehicleProfile, kind: CargoKind, count: number, m
   };
 }
 
+/** Uppdatera vikt på ett kolli och synka vätskenivå + tyngdpunktshöjd om det är en IBC-tank. */
+function withMass(i: CargoItem, mass: number): CargoItem {
+  if (i.kind === 'IBC') {
+    const fill = Math.max(0.1, Math.min(1, (mass - 60) / 1000));
+    const tankH = Math.max(0.25, i.height - 0.16);
+    return { ...i, mass, liquidFill: fill, cogHeight: 0.16 + 0.5 * fill * tankH };
+  }
+  return { ...i, mass };
+}
+
 /** Sätt samma vikt på alla lastade kollin. */
 export function setAllMass(items: CargoItem[], mass: number): CargoItem[] {
   const m = Math.max(0, mass);
-  return items.map((i) => (i.loaded ? { ...i, mass: m } : i));
+  return items.map((i) => (i.loaded ? withMass(i, m) : i));
 }
 
 /** Fördela en totalvikt jämnt över alla lastade kollin (avrundat till hela kg, resten på de första). */
@@ -51,7 +61,7 @@ export function distributeTotal(items: CargoItem[], total: number): CargoItem[] 
     if (!i.loaded) return i;
     const extra = rest > 0 ? 1 : 0;
     rest -= extra;
-    return { ...i, mass: each + extra };
+    return withMass(i, each + extra);
   });
 }
 

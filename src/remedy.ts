@@ -48,14 +48,19 @@ export interface Remedy {
   removeFromRear: { kg: number; rowMass: number; items: string[] } | null;
 }
 
-export function shiftRemedy(v: VehicleProfile, items: CargoItem[], o: { roadClass: RoadClass; lifted: string[]; includeTechnical?: boolean }): Remedy | null {
+export function shiftRemedy(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: { roadClass: RoadClass; lifted: string[]; includeTechnical?: boolean; extraLoads?: PointLoad[] },
+): Remedy | null {
   const includeTechnical = o.includeTechnical ?? true;
   const space = cargoSpaceOf(v);
   const movable = items.filter((i) => i.loaded && !i.fixed);
   const fixed = items.filter((i) => i.loaded && i.fixed);
   if (!movable.length) return null;
   const unit = profileToRigidUnit(v);
-  const loads = itemsToLoads(v, items);
+  const cargoLoads = itemsToLoads(v, items);
+  const extraLoads = o.extraLoads ?? [];
   const movableIds = new Set(movable.map((i) => i.id));
   const frontUnc = (v.provenance['cargoSpace.front_mm']?.uncertainty ?? 0) / 1000;
 
@@ -63,8 +68,8 @@ export function shiftRemedy(v: VehicleProfile, items: CargoItem[], o: { roadClas
   const freeBack = snapCm(Math.max(0, space.length - Math.max(...movable.map((i) => footprint(i).u1))));
 
   const evalShift = (s: number, extra = 0): FastEval => {
-    const shifted: PointLoad[] = loads.map((l) => (movableIds.has(l.id) ? { ...l, x: l.x + s + extra } : { ...l, x: l.x + extra }));
-    return fastEvaluate(v, unit, shifted, o);
+    const shifted: PointLoad[] = cargoLoads.map((l) => (movableIds.has(l.id) ? { ...l, x: l.x + s + extra } : { ...l, x: l.x + extra }));
+    return fastEvaluate(v, unit, extraLoads.length ? [...shifted, ...extraLoads] : shifted, o);
   };
   const collides = (s: number) =>
     fixed.length > 0 && movable.some((m) => fixed.some((f) => boxesOverlap({ ...m, u: m.u + s }, f)));
@@ -109,7 +114,8 @@ export function shiftRemedy(v: VehicleProfile, items: CargoItem[], o: { roadClas
       const ids = new Set(row.map((i) => i.id));
       const evalRemove = (kg: number) => {
         const f = rowMass > 0 ? Math.max(0, 1 - kg / rowMass) : 1;
-        return fastEvaluate(v, unit, loads.map((l) => (ids.has(l.id) ? { ...l, forceN: l.forceN * f } : l)), o);
+        const scaled = cargoLoads.map((l) => (ids.has(l.id) ? { ...l, forceN: l.forceN * f } : l));
+        return fastEvaluate(v, unit, extraLoads.length ? [...scaled, ...extraLoads] : scaled, o);
       };
       if (rowMass > 0 && isAllowed(evalRemove(rowMass), includeTechnical)) {
         let lo = 0;

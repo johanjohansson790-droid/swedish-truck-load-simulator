@@ -32,7 +32,7 @@ export interface Rollover {
   cogHeight: number | null;
 }
 
-type Opts = Pick<AnalyzeOptions, 'roadClass' | 'lifted'>;
+type Opts = Pick<AnalyzeOptions, 'roadClass' | 'lifted' | 'extraLoads'>;
 
 /** Sidoacceleration där sidan med lasten `atZero` och lutningen `slope` (per m/s²) blir noll; null om den aldrig blir det. */
 const zeroAt = (atZero: number, slope: number): number | null => (slope < -1e-9 ? -atZero / slope : null);
@@ -158,14 +158,15 @@ export function torsionalRolloverThreshold(
     return { leftTurn: null, rightTurn: null, leftAxle: null, rightAxle: null, twistAtLift_deg: null, reductionPct: null };
   }
 
-  const perAxle = active0.map((x, idx) => {
+  const frontIds = new Set(v.groups[0].axleIds);
+  const perAxle = active0.map((x) => {
     const y = a1.axles.find((q) => q.id === x.id);
     const def = v.axles.find((q) => q.id === x.id);
     const track_m = def?.trackWidth_mm != null ? def.trackWidth_mm / 1000 : null;
     if (!y || x.left === null || y.left === null || track_m === null || track_m <= 0) return null;
     const m0 = (x.load / 2 - x.left) * G * track_m;
     const s = (x.left - y.left) * G * track_m;
-    const isFront = idx === 0;
+    const isFront = frontIds.has(x.id);
     const kSusp = isFront
       ? CHASSIS_MODEL.rollStiffness_NmPerRad.front
       : def?.driven
@@ -237,8 +238,13 @@ export function torsionalRolloverThreshold(
 
   const minRigid = Math.min(rigid.leftTurn, rigid.rightTurn);
   const minTors = leftTurn !== null && rightTurn !== null ? Math.min(leftTurn, rightTurn) : null;
+  // Tecken på sidoaccelerationen vid gränsen: vänsterkurva = +leftTurn, högerkurva = −rightTurn
+  const signedAyAtLift =
+    leftTurn !== null && rightTurn !== null ? (leftTurn <= rightTurn ? leftTurn : -rightTurn) : null;
   const twistAtLift_deg =
-    minTors !== null ? (Math.abs(phi0.phiR - phi0.phiF + (phiS.phiR - phiS.phiF) * minTors) * 180) / Math.PI : null;
+    signedAyAtLift !== null
+      ? (Math.abs(phi0.phiR - phi0.phiF + (phiS.phiR - phiS.phiF) * signedAyAtLift) * 180) / Math.PI
+      : null;
   const reductionPct = minTors !== null && minRigid > 1e-6 ? Math.max(0, ((minRigid - minTors) / minRigid) * 100) : null;
 
   return { leftTurn, rightTurn, leftAxle, rightAxle, twistAtLift_deg, reductionPct };

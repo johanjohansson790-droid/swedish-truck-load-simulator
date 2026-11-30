@@ -9,28 +9,33 @@ export function InfoPanel() {
         </div>
         <ul className="small">
           <li>
-            <strong>Fordonsuppgifter för EAO533:</strong> vikter, tekniska gränser (framaxel 8 000 kg, bakboggi 19 000 kg),
-            axelavstånd och mått är kontrollerade mot Transportstyrelsen (2026-11-27). Gränserna per bakaxel (11 500 / 7 500
-            kg) är Scanias modellvärden. Tomvikterna per axel och avståndet framaxel → framstam är <em>inte</em> uppmätta.
+            <strong>Fordonsuppgifter (CMO123 &amp; EAO533):</strong> vikter, tekniska gränser, kopplingsdata, axelavstånd och
+            mått är hämtade från Transportstyrelsen (2026-11-27/28). För CMO123 (Volvo FH 460 LNG 6×2) finns även vågmätta
+            axellaster och lastberoende boggikurva; för EAO533 (Scania G 370 B6x2*4NA) saknas uppmätta tomvikter per axel.
+            Uppgifter som inte verifierats märks med tydlig status och visas som osäkerhetsband eller "kan inte fastställas".
           </li>
           <li>
             <strong>Boggins fördelning</strong> mellan drivaxel och stödaxel kan inte bestämmas med statisk jämvikt. Simulatorn
-            använder en kalibrerbar modell (startvärde 60/40 av lasttillskottet, ±8 procentenheter) och visar resultatet som ett
-            osäkerhetsband. Kalibrera med axelvåg.
+            använder kalibrerbara boggimodeller (fast fördelning eller lastberoende kurva) och redovisar osäkerhetsband.
+            Kalibrera mot axelvåg under <em>Verktyg → Fordon, vägning och kalibrering</em>.
           </li>
           <li>
-            <strong>Regeldata</strong> (axel-, boggi-, trippelaxeltryck och bruttoviktstabeller bilaga 1–4) är verifierade mot
-            Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052, hämtad 2026-11-27. Där uppgift om fordonet saknas
-            (t.ex. dubbelmontage/luftfjädring) visas "kan inte fastställas".
+            <strong>Regeldata</strong> (axel-, boggi-, trippelaxeltryck, bruttoviktstabeller bilaga 1–4 och fordonståg enligt
+            4 kap. 13 §) är verifierade mot Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052. Kopplingsberäkningar
+            (D/Dc/V) följer UNECE R55. Där villkor saknas visas "kan inte fastställas".
+          </li>
+          <li>
+            <strong>Lastsäkring</strong> beräknas enligt TSFS 2017:25 (0,8 g framåt, 0,5 g bakåt och i sidled, friktionstabell
+            bilaga 1), EN 12642 (kod L/XL) och EN 12195-1 (överfallssurrning, grimma, diagonalsurrning och spärrbalkar).
           </li>
           <li>
             <strong>Kontrollvägningen i spelet</strong> är ett stickprov inom fordonsdatans osäkerhet (samma modell som
-            osäkerhetsbanden). Överlastavgiften räknas enligt lag (1972:435) om överlastavgift, lydelse t.o.m. SFS 2024:1090:
-            1 000 kg avdrag per axel (2 000 kg för boggi), grundbelopp 2 000 kr och 400–1 000 kr per 100 kg. Böter ingår inte.
+            osäkerhetsbanden). Överlastavgiften räknas enligt lag (1972:435) om överlastavgift, lydelse t.o.m. SFS 2024:1090
+            (inklusive 4 § för fordonståg): 1 000 kg avdrag per axel (2 000 kg boggi; 500 kg per axel vid bruttovikt),
+            grundbelopp 2 000 kr och 400–1 000 kr per 100 kg. Böter ingår inte.
           </li>
           <li>
-            Lokala begränsningar (vägskyltar, broar, tjälskador, dispenser) ingår inte. Lastsäkring (minst 0,8 g framåt,
-            0,5 g bakåt och åt sidorna enligt TSFS 2017:25) beräknas inte ännu.
+            Lokala begränsningar (vägskyltar, broar, tjälskador, dispenser) ingår inte.
           </li>
         </ul>
       </div>
@@ -77,7 +82,7 @@ export function InfoPanel() {
               PDF
             </a>
           </li>
-          <li>Fullständig dokumentation: docs/ i projektets repository (FYSIK.md, REGLER.md, FORDON_EAO533.md).</li>
+          <li>Fullständig dokumentation: docs/ i projektets repository (FYSIK.md, REGLER.md, FORDON_CMO123.md, FORDON_EAO533.md, SPEL_3D.md).</li>
         </ul>
       </div>
     </div>

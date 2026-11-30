@@ -63,6 +63,8 @@ export interface CapacityOptions {
   includeTechnical?: boolean;
   /** Övre sökgräns [kg] (standard 40 000) */
   maxKg?: number;
+  /** Ytterligare punktlaster (t.ex. vertikal stödlast S på dragkopplingen) */
+  extraLoads?: PointLoad[];
 }
 
 export function limitRef(c: Check): LimitRef {
@@ -90,7 +92,7 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
 
   let baseLoads: PointLoad[];
   try {
-    baseLoads = itemsToLoads(v, items);
+    baseLoads = o.extraLoads?.length ? [...itemsToLoads(v, items), ...o.extraLoads] : itemsToLoads(v, items);
   } catch {
     return { ...empty, baseProblems: ['Ogiltiga kollin.'] };
   }
@@ -177,7 +179,9 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
       }
     }
     mLin = Math.max(0, Math.floor(mLin + 1e-6));
-    // 2. Verifiera mot fullständig utvärdering (fysik + regelverk) vid m_lin/2 och m_lin
+    // 2. Verifiera mot fullständig utvärdering (fysik + regelverk) vid m_lin/2 och m_lin.
+    // På lastberoende boggi (t.ex. CMO123 med konkav A2-kurva) kan lokal linjär lutning underskatta kapaciteten;
+    // sök i så fall exponentiellt uppåt innan bisektion till 1 kg.
     let lo = 0;
     let hi: number | null = null;
     for (const k of [2, 4]) {
@@ -189,7 +193,25 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
         break;
       }
     }
-    if (hi === null) return { u, kg: lo, limitedBy: mLin >= maxKg ? null : arg };
+    if (hi === null && lo < maxKg) {
+      if (!ok(ev(u, lo + 1))) {
+        hi = lo + 1;
+      } else {
+        lo = lo + 1;
+        let stepUp = Math.max(500, Math.floor(lo * 0.25));
+        while (lo < maxKg) {
+          const probe = Math.min(maxKg, lo + stepUp);
+          if (ok(ev(u, probe))) {
+            lo = probe;
+            stepUp *= 2;
+          } else {
+            hi = probe;
+            break;
+          }
+        }
+      }
+    }
+    if (hi === null) return { u, kg: lo, limitedBy: lo >= maxKg ? null : arg };
     // 3. Intervallhalvering till 1 kg
     while (hi - lo > 1) {
       const mid = Math.floor((lo + hi) / 2);

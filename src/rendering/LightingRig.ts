@@ -206,6 +206,7 @@ export class LightingRig {
   private readonly scene: THREE.Scene;
   private readonly renderer: THREE.WebGLRenderer | null;
   private profile: GraphicsProfile;
+  private pmrem: THREE.PMREMGenerator | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private sunDir: THREE.Vector3;
   private lightDir: THREE.Vector3;
@@ -220,7 +221,8 @@ export class LightingRig {
     this.profile = getGraphicsProfile(quality);
 
     this.sky = new Sky();
-    this.sky.scale.setScalar(400);
+    // Större himmelsskala (900 m) så följekameran aldrig klipper ut ur himmelskuben ens längst ut på 300 m-gården
+    this.sky.scale.setScalar(900);
     this.scene.add(this.sky);
 
     this.hemiLight = new THREE.HemisphereLight(0xdce8f8, 0x3a3d42, 0.35);
@@ -285,7 +287,7 @@ export class LightingRig {
 
   /** Uppdatera himmel, sol, fyllnadsljus och PMREM-miljökarta efter dygnstid. */
   setTimeOfDay(tod: LightingTimeOfDay): void {
-    if (this.isDisposed) return;
+    if (this.isDisposed || this.currentTod === tod) return;
     this.currentTod = tod;
     this.applyAtmosphere();
   }
@@ -334,8 +336,10 @@ export class LightingRig {
   /** Baka en temporär Sky-scen till scene.environment via PMREMGenerator.fromScene(skyScene, 0.04). */
   bakeSkyEnvironment(): void {
     if (!this.renderer || this.isDisposed) return;
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    pmrem.compileCubemapShader();
+    if (!this.pmrem) {
+      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.pmrem.compileCubemapShader();
+    }
     const skyScene = new THREE.Scene();
     const envSky = new Sky();
     envSky.scale.setScalar(100);
@@ -348,12 +352,11 @@ export class LightingRig {
     dstU.sunPosition!.value.copy(srcU.sunPosition!.value);
     skyScene.add(envSky);
 
-    const nextRT = pmrem.fromScene(skyScene, 0.04);
+    const nextRT = this.pmrem.fromScene(skyScene, 0.04);
     this.envRenderTarget?.dispose();
     this.envRenderTarget = nextRT;
     this.scene.environment = nextRT.texture;
 
-    pmrem.dispose();
     envSky.geometry.dispose();
     envSky.material.dispose();
   }
@@ -378,6 +381,8 @@ export class LightingRig {
     }
     this.envRenderTarget?.dispose();
     this.envRenderTarget = null;
+    this.pmrem?.dispose();
+    this.pmrem = null;
     this.sunLight.shadow.map?.dispose();
     this.sunLight.shadow.map = null;
     this.sky.geometry.dispose();

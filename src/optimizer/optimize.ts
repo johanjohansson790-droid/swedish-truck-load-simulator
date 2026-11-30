@@ -10,6 +10,7 @@ import { cargoSpaceOf } from '../cargo/scenario';
 import type { RoadClass } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
 import { BLOCKING_MAX_FREE } from '../physics/securing';
+import type { PointLoad } from '../physics/types';
 import { unloadingPlan } from '../unloading';
 import type { VehicleProfile } from '../vehicles/types';
 import { dims, layoutRows, packRows, round, type Orientation } from '../cargo/packing';
@@ -24,6 +25,10 @@ export interface PlanMetrics {
   /** Minsta relativa marginal (andel av gränsen) */
   minRelMargin: number;
   overloadKg: number;
+  /** Eventuell bruttoviktsöverlast [kg] (juridisk eller känd teknisk) */
+  grossOverloadKg: number;
+  /** true om någon juridisk gräns inte kan fastställas */
+  hasIndeterminateLegal: boolean;
   steerShare: number;
   driveShare: number;
   lateralOffsetMm: number;
@@ -55,6 +60,8 @@ export interface OptimizeInput {
   items: CargoItem[];
   roadClass: RoadClass;
   lifted: string[];
+  /** Ytterligare punktlaster (t.ex. vertikal stödlast S på dragkopplingen) */
+  extraLoads?: PointLoad[];
   /** Steg för förskjutningssökning [m] */
   offsetStep?: number;
   minSteerShare?: number;
@@ -83,15 +90,22 @@ export function planMetrics(
   a: Analysis,
   items: CargoItem[],
   spaceLength: number,
-  opts?: { roadClass: RoadClass; lifted: string[]; spaceWidth?: number },
+  opts?: { roadClass: RoadClass; lifted: string[]; spaceWidth?: number; extraLoads?: PointLoad[] },
 ): PlanMetrics {
   let minAbs = Infinity;
   let minRel = Infinity;
   let over = 0;
+  let grossOver = 0;
+  let hasIndeterminateLegal = a.evaluation?.legal === 'indeterminate';
   for (const c of a.evaluation?.checks ?? []) {
-    if (c.category === 'advisory' || c.isMinimum || c.limit === null) continue;
-    if (c.id.includes('gross')) continue; // bruttovikt oberoende av placering
+    if (c.category === 'advisory' || c.isMinimum) continue;
+    if (c.category === 'legal' && c.status === 'indeterminate') hasIndeterminateLegal = true;
+    if (c.limit === null || c.status === 'indeterminate') continue;
     const m = c.limit - c.value.nominal;
+    if (c.id.includes('gross')) {
+      if (m < 0) grossOver = Math.max(grossOver, -m);
+      continue; // bruttovikt oberoende av placering
+    }
     minAbs = Math.min(minAbs, m);
     minRel = Math.min(minRel, m / c.limit);
     if (m < 0) over += -m;
@@ -102,15 +116,15 @@ export function planMetrics(
   const sd = steerAndDrive(v, a);
 
   let allUnloadStepsLegal = true;
-  let worstUnloadOverloadKg = over;
+  let worstUnloadOverloadKg = over + grossOver;
   if (opts && loaded.some((i) => i.stop !== null)) {
-    const up = unloadingPlan(v, loaded, { roadClass: opts.roadClass, lifted: opts.lifted });
+    const up = unloadingPlan(v, loaded, { roadClass: opts.roadClass, lifted: opts.lifted, extraLoads: opts.extraLoads });
     if (up) {
       allUnloadStepsLegal = up.problems.length === 0;
       for (const st of up.steps) {
         let stepOver = 0;
         for (const c of st.analysis.evaluation?.checks ?? []) {
-          if (c.category === 'advisory' || c.isMinimum || c.limit === null) continue;
+          if (c.category === 'advisory' || c.isMinimum || c.limit === null || c.status === 'indeterminate') continue;
           if (c.value.nominal > c.limit) stepOver += c.value.nominal - c.limit;
         }
         worstUnloadOverloadKg = Math.max(worstUnloadOverloadKg, stepOver);
@@ -122,9 +136,10 @@ export function planMetrics(
   let sideBlockedMass = 0;
   const totalMass = loaded.reduce((s, i) => s + i.mass, 0);
   if (loaded.length && spaceW > 0) {
-    // Gruppera kollin med samma u-start i rader och kontrollera om totala sidogapet ≤ 15 cm
+    // Gruppera golvkollin (w ≈ 0) med samma u-start i rader och kontrollera om totala sidogapet ≤ 15 cm
     const byRow = new Map<number, CargoItem[]>();
     for (const it of loaded) {
+      if (it.w > 0.01) continue;
       const key = Math.round(it.u * 100);
       const arr = byRow.get(key) ?? [];
       arr.push(it);
@@ -142,6 +157,8 @@ export function planMetrics(
     minAxleMarginKg: minAbs,
     minRelMargin: minRel,
     overloadKg: over,
+    grossOverloadKg: grossOver,
+    hasIndeterminateLegal,
     steerShare: sd.steer,
     driveShare: sd.drive,
     lateralOffsetMm: Math.abs(a.cog?.y ?? 0),
@@ -215,9 +232,20 @@ export function generateCandidates(inp: OptimizeInput): Plan[] {
           const placed = layoutRows(rows, offset, space.width);
           if (placed.some((p) => fixed.some((f) => boxesOverlap(p, f)))) continue;
           const items = [...fixed, ...placed, ...unloaded];
-          const a = analyze(v, items, { roadClass: inp.roadClass, lifted: inp.lifted, samples: 0, shareBands: false });
+          const a = analyze(v, items, {
+            roadClass: inp.roadClass,
+            lifted: inp.lifted,
+            samples: 0,
+            shareBands: false,
+            ...(inp.extraLoads?.length ? { extraLoads: inp.extraLoads } : {}),
+          });
           if (!a.ok) continue;
-          const m = planMetrics(v, a, items, space.length, { roadClass: inp.roadClass, lifted: inp.lifted, spaceWidth: space.width });
+          const m = planMetrics(v, a, items, space.length, {
+            roadClass: inp.roadClass,
+            lifted: inp.lifted,
+            spaceWidth: space.width,
+            extraLoads: inp.extraLoads,
+          });
           plans.push({
             id: `${orientation}-${sort}-${partialRowFirst ? 'pf' : 'pl'}-${offset}`,
             title: '',
@@ -240,6 +268,8 @@ function describe(p: Plan, minSteer: number, minDrive: number): Plan {
   const cons: string[] = [];
   if (m.overloadKg > 0) cons.push(`Överlast på axel/grupp: ${Math.round(m.overloadKg)} kg.`);
   else pros.push(`Minsta marginal till axel-/boggigräns: ${Math.round(m.minAxleMarginKg)} kg (${(m.minRelMargin * 100).toFixed(1).replace('.', ',')} %).`);
+  if (m.grossOverloadKg > 0) cons.push(`Bruttoviktsöverlast: ${Math.round(m.grossOverloadKg)} kg – måste lastas av.`);
+  if (m.hasIndeterminateLegal) cons.push('Lagligheten kan inte fastställas för minst en juridisk gräns.');
   if (m.frontGapMm < 1) pros.push('Lasten står mot framstammen – blockering framåt ger enklare lastsäkring.');
   else cons.push(`Lucka mot framstammen ${Math.round(m.frontGapMm)} mm – kräver kompletterande lastsäkring framåt (t.ex. blockering/spärrbalk).`);
   if (m.steerShare < minSteer) cons.push(`Låg styraxellast (${(m.steerShare * 100).toFixed(1)} %).`);
@@ -270,9 +300,10 @@ export function optimize(inp: OptimizeInput): { plans: Plan[]; evaluated: number
     const best = pool.reduce((a, b) => (score(b) > score(a) ? b : a));
     return { ...describe(best, minSteer, minDrive), title };
   };
-  // Finns planer som klarar både avgång och alla lossningsstopp visas bara sådana; annars avgångslagliga.
-  const fullLegal = (p: Plan) => p.metrics.overloadKg === 0 && p.metrics.allUnloadStepsLegal;
-  const departLegal = (p: Plan) => p.metrics.overloadKg === 0;
+  // Finns planer som klarar både avgång (inkl. bruttovikt & fastställd laglighet) och alla lossningsstopp visas bara sådana; annars avgångslagliga.
+  const departLegal = (p: Plan) =>
+    p.metrics.overloadKg === 0 && p.metrics.grossOverloadKg === 0 && !p.metrics.hasIndeterminateLegal;
+  const fullLegal = (p: Plan) => departLegal(p) && p.metrics.allUnloadStepsLegal;
   const nFull = cands.filter(fullLegal).length;
   const nLegal = cands.filter(departLegal).length;
   const base = nFull > 0 ? fullLegal : nLegal > 0 ? departLegal : () => true;

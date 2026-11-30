@@ -143,7 +143,10 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
             <span>Krängvinkel (°/g)</span>
             {numIn(vehicle.dynamics?.rollRate_degPerG ?? null, (v) =>
               patch((p) => {
-                p.dynamics = { rollRate_degPerG: v, rollAxisHeight_mm: p.dynamics?.rollAxisHeight_mm ?? null, brakeShares: p.dynamics?.brakeShares ?? null };
+                p.dynamics = {
+                  ...(p.dynamics ?? { rollRate_degPerG: null, rollAxisHeight_mm: null, brakeShares: null }),
+                  rollRate_degPerG: v,
+                };
               }, 'dynamics.rollRate_degPerG'),
             true)}
           </label>
@@ -151,7 +154,10 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
             <span>Krängaxelns höjd (mm)</span>
             {numIn(vehicle.dynamics?.rollAxisHeight_mm ?? null, (v) =>
               patch((p) => {
-                p.dynamics = { rollRate_degPerG: p.dynamics?.rollRate_degPerG ?? null, rollAxisHeight_mm: v, brakeShares: p.dynamics?.brakeShares ?? null };
+                p.dynamics = {
+                  ...(p.dynamics ?? { rollRate_degPerG: null, rollAxisHeight_mm: null, brakeShares: null }),
+                  rollAxisHeight_mm: v,
+                };
               }, 'dynamics.rollAxisHeight_mm'),
             true)}
           </label>
@@ -174,7 +180,10 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
                 }
                 const shares = t ? Object.fromEntries(vehicle.axles.map((a, k) => [a.id, parts[k]! / 100])) : null;
                 patch((p) => {
-                  p.dynamics = { rollRate_degPerG: p.dynamics?.rollRate_degPerG ?? null, rollAxisHeight_mm: p.dynamics?.rollAxisHeight_mm ?? null, brakeShares: shares };
+                  p.dynamics = {
+                    ...(p.dynamics ?? { rollRate_degPerG: null, rollAxisHeight_mm: null, brakeShares: null }),
+                    brakeShares: shares,
+                  };
                 }, 'dynamics.brakeShares');
               }}
             />
@@ -226,19 +235,33 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
         </div>
         <h3>Boggifördelning ({bogie.label})</h3>
         <div className="grid3">
-          <label className="field">
-            <span>Andel {ga} av lasttillskott</span>
-            {numIn(bogie.share.shares?.[ga!] ?? 0.5, (v) =>
-              v !== null &&
-              patch(
-                (p) => {
-                  const s = Math.min(1, Math.max(0, v));
-                  p.groups[1].share = { kind: 'fixed', shares: { [ga!]: s, [gb!]: Math.round((1 - s) * 1e6) / 1e6 } };
-                },
-                'groups.bogie.share',
-              ),
-            )}
-          </label>
+          {bogie.share.kind === 'table' && bogie.share.points?.length ? (
+            <label className="field">
+              <span>Lastberoende boggikurva ({ga} andel)</span>
+              <input
+                type="text"
+                readOnly
+                value={bogie.share.points
+                  .map((pt) => `${Math.round(pt.groupLoad_kg / 1000)} t → ${Math.round((pt.shares[ga!] ?? 0) * 100)} %`)
+                  .join(' · ')}
+                title="Lastberoende styrtabell (kalibreras via Kalibrering nedan)"
+              />
+            </label>
+          ) : (
+            <label className="field">
+              <span>Andel {ga} av lasttillskott</span>
+              {numIn(bogie.share.shares?.[ga!] ?? 0.5, (v) =>
+                v !== null &&
+                patch(
+                  (p) => {
+                    const s = Math.min(1, Math.max(0, v));
+                    p.groups[1].share = { kind: 'fixed', shares: { [ga!]: s, [gb!]: Math.round((1 - s) * 1e6) / 1e6 } };
+                  },
+                  'groups.bogie.share',
+                ),
+              )}
+            </label>
+          )}
           <label className="field">
             <span>Osäkerhet ± (andel)</span>
             {numIn(bogie.shareUncertainty, (v) => v !== null && patch((p) => (p.groups[1].shareUncertainty = Math.min(0.5, Math.max(0, v)))))}

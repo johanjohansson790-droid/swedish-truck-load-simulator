@@ -42,7 +42,7 @@ export const ROAD_DEFAULTS = {
   speedLimiter_kmh: 90,
 } as const;
 
-type Opts = Pick<AnalyzeOptions, 'roadClass' | 'lifted'>;
+type Opts = Pick<AnalyzeOptions, 'roadClass' | 'lifted' | 'extraLoads'>;
 
 export interface StoppingDistance {
   speed_kmh: number;
@@ -434,29 +434,39 @@ export function brakeLimit(v: VehicleProfile, items: CargoItem[], o: Opts, mu: n
   const base = analyze(v, items, { ...o, samples: 0, shareBands: false });
   if (!base.ok) return null;
   const m = base.gross.nominal;
+  // Normalisera bromsandelarna över de axlar som faktiskt ligger i marken (om t.ex. stödaxeln är lyft)
+  const activeShareSum = base.axles.filter((x) => !x.lifted).reduce((s, x) => s + Math.max(0, shares[x.id] ?? 0), 0);
+  if (!(activeShareSum > 1e-9)) return null;
   // Marginal per axel vid retardationen a: μ·g·N_i(a) − s_i·m·a (N_i ur fysikmotorn, inte linjär för boggin)
   const margins = (a: number): { id: string; r: number }[] | null => {
     const an = analyze(v, items, { ...o, samples: 0, shareBands: false, quasiStatic: { gradeRad: 0, ax: -a, ay: 0 } });
     if (!an.ok) return null;
-    return an.axles.filter((x) => !x.lifted && (shares[x.id] ?? 0) > 0).map((x) => ({ id: x.id, r: mu * G * x.load - (shares[x.id] ?? 0) * m * a }));
+    return an.axles
+      .filter((x) => !x.lifted && (shares[x.id] ?? 0) > 0)
+      .map((x) => ({ id: x.id, r: mu * G * x.load - ((shares[x.id] ?? 0) / activeShareSum) * m * a }));
   };
   const worst = (a: number) => {
     const ms = margins(a);
     return ms && ms.length ? ms.reduce((p, q) => (q.r < p.r ? q : p)) : null;
   };
   // Summan av andelarna är 1, så någon axel låser senast vid a = μ·g
+  const at0 = worst(0);
+  if (!at0) return null;
   let lo = 0;
   let hi = mu * G * 1.0001;
   const top = worst(hi);
-  if (!top) return null;
-  if (top.r >= 0) return { decel: hi, axle: top.id };
+  if (top && top.r >= 0) return { decel: hi, axle: top.id };
+  let lastFailAxle = top?.id ?? at0.id;
   for (let k = 0; k < 40; k++) {
     const mid = (lo + hi) / 2;
     const w = worst(mid);
     if (w && w.r >= 0) lo = mid;
-    else hi = mid;
+    else {
+      hi = mid;
+      if (w) lastFailAxle = w.id;
+    }
   }
-  return { decel: lo, axle: worst(hi)?.id ?? top.id };
+  return { decel: lo, axle: worst(hi)?.id ?? lastFailAxle };
 }
 
 export interface CruiseEnergyBudget {

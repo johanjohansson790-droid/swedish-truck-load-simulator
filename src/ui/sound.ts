@@ -6,12 +6,21 @@ import { readJson, writeJson } from '../state/store';
 
 const KEY = 'stls.mute.v1';
 let ctx: AudioContext | null = null;
+let noiseBuf: AudioBuffer | null = null;
 let muted = readJson<boolean>(KEY, false);
 
 export const isMuted = () => muted;
 export function setMuted(m: boolean) {
   muted = m;
   writeJson(KEY, m);
+  if (ctx) {
+    try {
+      if (m && ctx.state === 'running') void ctx.suspend();
+      else if (!m && ctx.state === 'suspended') void ctx.resume();
+    } catch {
+      /* ignoreras */
+    }
+  }
 }
 
 function ac(): AudioContext | null {
@@ -29,19 +38,30 @@ function ac(): AudioContext | null {
   }
 }
 
-// iOS / iPadOS Safari kräver att AudioContext väcks under en direkt användargest (touch/pekare/tangent).
+// iOS / iPadOS Safari kräver att AudioContext väcks under en direkt användargest, och ljudet ska tystna när fliken döljs.
 if (typeof window !== 'undefined') {
+  const removeUnlock = () => {
+    window.removeEventListener('pointerdown', unlock, true);
+    window.removeEventListener('touchstart', unlock, true);
+    window.removeEventListener('keydown', unlock, true);
+  };
   const unlock = () => {
+    if (muted) return;
     const a = ac();
-    if (a && a.state === 'running') {
-      window.removeEventListener('pointerdown', unlock, true);
-      window.removeEventListener('touchstart', unlock, true);
-      window.removeEventListener('keydown', unlock, true);
-    }
+    if (a && a.state === 'running') removeUnlock();
   };
   window.addEventListener('pointerdown', unlock, true);
   window.addEventListener('touchstart', unlock, true);
   window.addEventListener('keydown', unlock, true);
+  document.addEventListener('visibilitychange', () => {
+    if (!ctx) return;
+    try {
+      if (document.hidden && ctx.state === 'running') void ctx.suspend();
+      else if (!document.hidden && !muted && ctx.state === 'suspended') void ctx.resume();
+    } catch {
+      /* ignoreras */
+    }
+  });
 }
 
 function tone(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0.12, when = 0, slideTo?: number) {
@@ -65,17 +85,20 @@ function tone(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0
   }
 }
 
-/** Brusstöt (tryckluft) – filtrerat vitt brus med kort attack och avklingning. */
+/** Brusstöt (tryckluft) – filtrerat vitt brus med kort attack och avklingning (återanvänder en cachad brusbuffert). */
 function hiss(dur: number, gain: number, freq: number) {
   const a = ac();
   if (!a) return;
   try {
-    const n = Math.floor(a.sampleRate * dur);
-    const buf = a.createBuffer(1, n, a.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    if (!noiseBuf || noiseBuf.sampleRate !== a.sampleRate) {
+      const n = Math.floor(a.sampleRate * 1.5);
+      noiseBuf = a.createBuffer(1, n, a.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    }
     const src = a.createBufferSource();
-    src.buffer = buf;
+    src.buffer = noiseBuf;
+    src.loop = dur > 1.4;
     const f = a.createBiquadFilter();
     f.type = 'bandpass';
     f.frequency.value = freq;
@@ -87,6 +110,7 @@ function hiss(dur: number, gain: number, freq: number) {
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     src.connect(f).connect(g).connect(a.destination);
     src.start(t0);
+    src.stop(t0 + dur + 0.03);
   } catch {
     /* ljud stöds inte */
   }

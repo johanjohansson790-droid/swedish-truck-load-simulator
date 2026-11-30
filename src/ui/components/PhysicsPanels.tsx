@@ -40,6 +40,7 @@ import { BLOWOUT_MODEL, HYDROPLANING_MODEL, type BlowoutAnalysisSummary, type Hy
 import { WIND_MODEL, type CrosswindSummary } from '../../physics/wind';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
+import { trainOverloadFee } from '../../game/weighing';
 import type { VehicleProfile } from '../../vehicles/types';
 import { kgs } from './format';
 import { Icon } from './Icon';
@@ -213,6 +214,7 @@ export function SecuringPanel({
         <div className="small muted">Inget lastat.</div>
       ) : (
         <>
+          <div className="table-scroll">
           <table className="checks phys-table">
             <thead>
               <tr>
@@ -258,6 +260,7 @@ export function SecuringPanel({
               })}
             </tbody>
           </table>
+          </div>
           {worst.length > 0 ? (
             <div className="notice small">
               <strong>
@@ -572,7 +575,7 @@ export function DynamicsPanel({
     handlingLifted: HandlingMetrics | null;
     slosh: SloshSummary;
     trailers: TrailerAnalytics[];
-    crosswind: CrosswindSummary;
+    crosswind: CrosswindSummary | null;
     tyres: {
       id: string;
       twin: boolean;
@@ -1090,18 +1093,27 @@ export function DynamicsPanel({
                     </td>
                   </tr>
                 )}
-                <tr className={vehicleDyn.crosswind.rollPenalty22_g >= 0.08 ? 'over' : ''}>
-                  <td>Sidvindskänslighet (80 km/h · {nf(vehicleDyn.crosswind.sideArea_m2, 0)} m² skåp)</td>
+                <tr className={(vehicleDyn.crosswind?.rollPenalty22_g ?? 0) >= 0.08 ? 'over' : ''}>
+                  <td>
+                    Sidvindskänslighet
+                    {vehicleDyn.crosswind ? ` (80 km/h · ${nf(vehicleDyn.crosswind.sideArea_m2, 0)} m² skåp)` : ''}
+                  </td>
                   <td className="r num">
-                    <strong>
-                      {nf(vehicleDyn.crosswind.force15_kN, 1)} / {nf(vehicleDyn.crosswind.force22_kN, 1)} kN
-                    </strong>{' '}
-                    <span className="small muted">(15 / 22 m/s)</span>
-                    <div className="small muted">
-                      minskar tippmarginal i läkurva med ≈ {nf(vehicleDyn.crosswind.rollPenalty22_g, 2)} g · gir{' '}
-                      {vehicleDyn.crosswind.yawMomentPer15_kNm >= 0 ? '+' : '−'}
-                      {nf(Math.abs(vehicleDyn.crosswind.yawMomentPer15_kNm), 1)} kNm
-                    </div>
+                    {vehicleDyn.crosswind === null ? (
+                      'kan inte fastställas (yttermått eller spårvidd saknas)'
+                    ) : (
+                      <>
+                        <strong>
+                          {nf(vehicleDyn.crosswind.force15_kN, 1)} / {nf(vehicleDyn.crosswind.force22_kN, 1)} kN
+                        </strong>{' '}
+                        <span className="small muted">(15 / 22 m/s)</span>
+                        <div className="small muted">
+                          minskar tippmarginal i läkurva med ≈ {nf(vehicleDyn.crosswind.rollPenalty22_g, 2)} g · gir{' '}
+                          {vehicleDyn.crosswind.yawMomentPer15_kNm >= 0 ? '+' : '−'}
+                          {nf(Math.abs(vehicleDyn.crosswind.yawMomentPer15_kNm), 1)} kNm
+                        </div>
+                      </>
+                    )}
                   </td>
                 </tr>
                 {vehicleDyn.slosh.tankCount > 0 && (
@@ -1212,6 +1224,7 @@ export function DynamicsPanel({
               <div className="small muted">Kan inte fastställas (spårvidd eller axellast saknas i fordonsprofilen).</div>
             ) : (
               <>
+                <div className="table-scroll">
                 <table className="checks phys-table">
                   <thead>
                     <tr>
@@ -1241,6 +1254,7 @@ export function DynamicsPanel({
                     ))}
                   </tbody>
                 </table>
+                </div>
                 <div className="small muted">
                   {BLOWOUT_MODEL.source}. Enkelhjul fram ger kraftigt sidodrag mot diket (undvik panikbromsning som ökar framaxellasten!) – testa <em>Punkteringsprov 70 km/h</em> eller <em>Däck: Punka</em> live i provkörningen (P)!
                 </div>
@@ -1248,6 +1262,7 @@ export function DynamicsPanel({
             )}
 
             <h3>Vertikal fjädring &amp; ISO 8608 dynamiskt vägslitage (80 km/h)</h3>
+            <div className="table-scroll">
             <table className="checks phys-table">
               <thead>
                 <tr>
@@ -1277,6 +1292,7 @@ export function DynamicsPanel({
                 ))}
               </tbody>
             </table>
+            </div>
             <div className="small muted">
               {SUSPENSION_MODEL.source}. Eisenmann / OECD DIVINE dynamisk slitageförstärkning D_dyn = 1 + 6·DLC² + 3·DLC⁴ (viktat snitt klass B ×{nf(vehicleDyn.suspension.meanWearFactorB, 2)}, tjälskadad klass C ×{nf(vehicleDyn.suspension.meanWearFactorC, 2)}). Byt mellan Väg A / B / C live i provkörningen (P)!
             </div>
@@ -1325,10 +1341,14 @@ export function DynamicsPanel({
                         <tr key={bc.spec.id} className={bc.delayed?.status === 'push' ? 'over' : ''}>
                           <td>{bc.spec.short}</td>
                           <td className="r num">
-                            {bc.ebs ? `+${nf(bc.ebs.drawbarTension_kN, 1)} kN` : 'kan inte fastställas'}
+                            {bc.ebs
+                              ? `${bc.ebs.drawbarTension_kN >= 0 ? '+' : '−'}${nf(Math.abs(bc.ebs.drawbarTension_kN), 1)} kN`
+                              : 'kan inte fastställas'}
                           </td>
                           <td className="r num">
-                            {bc.delayed ? `${nf(bc.delayed.drawbarTension_kN, 1)} kN (skjuter)` : 'kan inte fastställas'}
+                            {bc.delayed
+                              ? `${bc.delayed.drawbarTension_kN >= 0 ? '+' : '−'}${nf(Math.abs(bc.delayed.drawbarTension_kN), 1)} kN${bc.delayed.status === 'push' ? ' (skjuter)' : ''}`
+                              : 'kan inte fastställas'}
                           </td>
                         </tr>
                       ))}
@@ -1636,6 +1656,7 @@ export function CombinationPanel({
                   {res.couplingMetric} = {nf(res.requiredCoupling_kN, 1)} kN
                 </strong>
               </div>
+              <div className="table-scroll">
               <table className="checks phys-table">
                 <thead>
                   <tr>
@@ -1659,6 +1680,52 @@ export function CombinationPanel({
                   ))}
                 </tbody>
               </table>
+              </div>
+              {(() => {
+                const trainGrossCheck = res.checks.find((c) => c.id === 'comb.legal.gross');
+                const trainTechCheck = res.checks.find((c) => c.id === 'comb.tech.train');
+                const trainLim =
+                  trainGrossCheck?.limit != null && trainTechCheck?.limit != null
+                    ? Math.min(trainGrossCheck.limit, trainTechCheck.limit)
+                    : (trainGrossCheck?.limit ?? trainTechCheck?.limit ?? null);
+                const trainOverKg = trainLim != null ? Math.max(0, res.trainGross_kg - trainLim) : 0;
+                const truckGrossChecks = effectiveAnalysis.evaluation?.checks.filter((c) => c.category !== 'advisory' && c.id.includes('gross') && c.limit !== null) ?? [];
+                const truckLim = truckGrossChecks.length ? Math.min(...truckGrossChecks.map((c) => c.limit!)) : null;
+                const truckOverKg = truckLim != null ? Math.max(0, effectiveAnalysis.gross.nominal - truckLim) : 0;
+                const trLegalCheck = res.checks.find((c) => c.id === 'comb.legal.trailerGross');
+                const trTechCheck = res.checks.find((c) => c.id === 'comb.tech.trailer');
+                const trLim =
+                  trLegalCheck?.limit != null && trTechCheck?.limit != null
+                    ? Math.min(trLegalCheck.limit, trTechCheck.limit)
+                    : (trLegalCheck?.limit ?? trTechCheck?.limit ?? null);
+                const trailerOverKg = trLim != null ? Math.max(0, Math.max(0, grossKg) - trLim) : 0;
+                if (trainOverKg <= 0 && truckOverKg <= 0 && trailerOverKg <= 0) return null;
+                const trAxles = preset.positions.length;
+                const fee4 = trainOverloadFee({
+                  trainOverKg,
+                  totalTrainAxles: vehicle.axles.length + trAxles,
+                  truckOverKg,
+                  truckAxles: vehicle.axles.length,
+                  trailerOverKg,
+                  trailerAxles: trAxles,
+                });
+                return (
+                  <div className="weigh-fee">
+                    <div className="fee-total">
+                      Överlastavgift fordonståg (4 §):{' '}
+                      <strong>{fee4.total.toLocaleString('sv-SE')} kr</strong>
+                    </div>
+                    <div className="small muted">
+                      {fee4.total === 0
+                        ? 'Överlasten ligger inom lagens avdrag (500 kg per axel i bruttoviktsberäkningen), men fortsatt färd är ändå otillåten.'
+                        : fee4.basis === 'train'
+                          ? `Tågberäkning (${vehicle.axles.length + trAxles} axlar, +${kgs(trainOverKg)}): ${fee4.trainBased.toLocaleString('sv-SE')} kr (summa per fordon: ${fee4.perVehicleSum.toLocaleString('sv-SE')} kr).`
+                          : `Summa per fordon högre (4 § 2 st.): dragbil ${fee4.truckFee.toLocaleString('sv-SE')} kr + släp ${fee4.trailerFee.toLocaleString('sv-SE')} kr = ${fee4.perVehicleSum.toLocaleString('sv-SE')} kr (tågberäkning: ${fee4.trainBased.toLocaleString('sv-SE')} kr).`}
+                    </div>
+                    <div className="small muted">Källa: {fee4.source}. Böter kan tillkomma.</div>
+                  </div>
+                );
+              })()}
               <div className="small muted">
                 Släpets axlar antas bära lika vikt om inget annat mäts. Juridisk kontroll enligt TrF 4 kap. 13 § (första och andra stycket) samt
                 bilaga 1–4; D/Dc enligt UNECE R55.

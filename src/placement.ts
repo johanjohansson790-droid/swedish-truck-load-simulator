@@ -7,6 +7,7 @@ import { canPlace, snapCm } from './cargo/collision';
 import { cargoSpaceOf, itemsToLoads, type RoadClass } from './cargo/scenario';
 import { footprint, type CargoItem } from './cargo/types';
 import { fastEvaluate, isAllowed, minAxleMargin } from './fastEval';
+import type { PointLoad } from './physics/types';
 import { profileToRigidUnit } from './vehicles/adapter';
 import type { VehicleProfile } from './vehicles/types';
 
@@ -26,7 +27,7 @@ export function bestPlacement(
   v: VehicleProfile,
   items: CargoItem[],
   itemId: string,
-  o: { roadClass: RoadClass; lifted: string[] },
+  o: { roadClass: RoadClass; lifted: string[]; extraLoads?: PointLoad[] },
   /** Extra villkor för ett läge, t.ex. att kollit kan föras in genom en öppning (spelets åtkomstregel) */
   accept?: (u: number, v: number, rotated: boolean) => boolean,
 ): Placement | null {
@@ -59,7 +60,8 @@ export function bestPlacement(
         if (!canPlace(probe, u, w, others, space, rotated)) continue;
         if (accept && !accept(u, w, rotated)) continue;
         const placed = { ...probe, u, v: w };
-        const e = fastEvaluate(v, unit, itemsToLoads(v, [...others, placed]), o);
+        const baseL = itemsToLoads(v, [...others, placed]);
+        const e = fastEvaluate(v, unit, o.extraLoads?.length ? [...baseL, ...o.extraLoads] : baseL, o);
         const allowed = isAllowed(e, true);
         const margin = minAxleMargin(e, true);
         // Kontaktytor: väggar och grannar kant i kant (kompakt, lättare att lastsäkra)

@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BLOWOUT_ZONE,
+  DOWNHILL_FADE_ZONE,
   formatTrackRecord,
   HILL_CLIMB_ZONE,
   initDrivingTests,
@@ -34,7 +35,7 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 11 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+  it('alla 12 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
     expect(TRACK_PRESETS.map((p) => p.id)).toEqual([
       'dock',
       'moose',
@@ -47,6 +48,7 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
       'swept_turn',
       'hill_climb',
       'blowout_test',
+      'downhill_fade',
     ]);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);
@@ -61,6 +63,10 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     const blow = TRACK_PRESETS.find((p) => p.id === 'blowout_test')!;
     expect(blow.frontZ).toBe(BLOWOUT_ZONE.centerZ);
     expect(blow.startV).toBeGreaterThan(18);
+    const down = TRACK_PRESETS.find((p) => p.id === 'downhill_fade')!;
+    expect(down.frontZ).toBe(DOWNHILL_FADE_ZONE.centerZ);
+    expect(down.frontX).toBeGreaterThan(DOWNHILL_FADE_ZONE.startX);
+    expect(down.defaultGradePct).toBe(-8);
   });
 
   it('ISO Älgtest: korrekt dubbel undanmanöver utan koner eller lastförskjutning ger GODKÄND', () => {

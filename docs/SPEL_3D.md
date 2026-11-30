@@ -127,48 +127,48 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
 * Packad snö ger snötäckt gård och snöfall.
 * Is är blank.
 
-### Provkörning, 4-DOF-chassi, 2-DOF fjädring, 1-/2-leds 3D-släp, däckpunktering, 3D-rökpartiklar & körprovsbana (v0.19–v0.38)
+### Provkörning, 4-DOF-chassi, 2-DOF fjädring, 1-/2-leds 3D-släp, däckpunktering, släpsträckbroms & körprovsbana (v0.19–v0.39)
 
-* **P** (eller knappen **Provkör**) startar en provkörning på den utökade trafikövningsplatsen (300 × 300 m).
-  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, **Q/Z/M** manuell I-Shift-växling
+* **P** (eller knappen **Provkör**) startar en provkörning på den utökade trafikövningsplatsen (300 × 300 m) med smal enrads-topprad, staplad banväljare/målbanner utan överlappning och live-backspegel i nedre vänstra hörnet (v0.39).
+  * Styrning: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), **H släpsträckbroms** (Volvo-modulerad sträckbroms på tillkopplat släp med `STRÄCK`-lampa och pekknapp), A/D styr, **Q/Z/M** manuell I-Shift-växling
     (upp / ned / Auto–Manuell), **E** slå av/på ESC/RSP/ASR, **G** mekanisk diffspärr (`≤ 30 km/h`), R backväxel,
     **C** byt körkamera, **X** genomskinligt skåp **och släpskåp** (för att se gods, blå IBC-vätska och släpets 3D-pallar
     röra sig live), **L** lyft/sänk stödaxeln live (fritt läge) och Esc avslutar. Vid kajen styr **T** (eller knappen
-    *Lyft*) bilens **underhängda bakgavellyft** (`Inne → Kaj → Mark`, fälls in automatiskt vid körning/avfärd).
-  * **Kopplingsbara 3D-släp med 2-lednings DUOMATIC & live lastfördelning (v0.31–v0.37):** toppraden låter spelaren koppla
+    *Lyft*) bilens **underhängda bakgavellyft** (`Inne → Kaj → Mark`, infälld innanför bakändan och fälls in automatiskt vid körning/avfärd).
+  * **Kopplingsbara 3D-släp med 2-lednings DUOMATIC & live lastfördelning (v0.31–v0.39):** toppraden låter spelaren koppla
     till 2-axliga centralaxelkärror (**Solo** / **Släp 12 t** / **Släp 18 t**), svenskt **32 t 4-axligt 24 m fullsläp
     (`full32`, ~56 t)** eller **38 t 5-axligt 25,25 m BK4-fullsläp (`full38`, 2-axlig dolly + 3-axlig trippelboggi, 13,6 m
-    skåp, ~64 t tågvikt)** samt växla **släpets lastfördelning** (**Mitt / Fram / Bak / Hög TP**) och bromssystem
+    skåp, ~64 t tågvikt)** samt växla **släpets lastfördelning** (**Mitt / Fram / Bak / Hög TP**), **släpsträckbroms (`Sträck [H]`)** och bromssystem
     (**Släp EBS / fördröjd ventil**). Synliga 3D-pallar inuti släpskåpet (syns med genomsikt `X`) flyttas/staplas i realtid
     och släp-HUD:en visar axelgruppslaster (`Dolly / Trippel` eller `Boggi / Krok S`) samt överlastvarningar, röd/gul
     DUOMATIC-slang, egen släpbromstemperatur med glödande 3D-bromsskivor, 3D-däckbuktning, tryck-/dragkraft i dragstången
     (`kN`), 2-leds `ψ₁/ψ₂`-SVG, RWA, inskärning och backningsknäckning.
-  * **2-DOF fjädring, ISO 8608 vägklass, vattenplaning & live däckpunktering (v0.35–v0.38):** i provkörningens topprad
+  * **2-DOF fjädring, ISO 8608 vägklass, vattenplaning & live däckpunktering (v0.35–v0.39):** i provkörningens topprad
     kan man växla **Väg A / B / C** (ISO 8608-ojämnhet som rör axlar, chassi och 4-punkts hyttfjädring fysiskt),
-    **Däck 10 mm / 2 mm** (mönsterdjup) samt **Däck OK / Punka VF / Punka HF / Punka VB** för att utlösa realtidspunktering
+    **Däck 10 mm / 2 mm** (mönsterdjup) samt **Däck OK / Punka VF / Punka HF / Punka VB / Punka HB** för att utlösa realtidspunktering
     (8,5 bar smäll + gummidunk i ljudmotorn, nedsjunket vobblande 3D-hjul, asymmetriskt girmoment, röd `PUNK`-lampa på
     hyttens 3D-instrumentkluster och rött streckat hjul i 6-hjuls-SVG:n). På `z = +15,5 m` ligger en 76 m lång **6 mm
     vattenbassäng** med gummerade kanter, vattenstänk från alla hjul och varning/rattlättnad vid vattenplaning.
-  * **Fysikdrivet 3D-partikelsystem & levande logistikterminal (v0.38):** ett poolat 1-draw-call-partikelsystem ritar
+  * **Fysikdrivet 3D-partikelsystem & kollisionsfri logistikterminal (v0.38–v0.39):** ett poolat 1-draw-call-partikelsystem ritar
     vitgrå **däckrök** vid sladd/hjulspinn/ABS, mörkgrå **gummirök** från punkterat däck, blågrå **bromsrök** när
     bromsskivorna på dragbil eller släp passerar `240 °C`, samt last- och kallvädersberoende **avgasplym** från
     avgasröret. På terminalgården kör dessutom en **animerad 3D-motviktstruck** (lastad EUR-pall, snurrande hjul och
-    blinkande orange varningsljus) en slinga helt fri från kaj, backficka och samtliga 10 provbanor.
-  * **Pekskärm på iPad / surfplatta (v0.27–v0.28):** på pekskärmsenheter visas en steglös analog touch-ratt med
-    återfjädring samt multitouch-pedaler för styrning (`◀` / `▶`), gas, broms, `VEB+`, växel (`D / R` eller
+    blinkande orange varningsljus), och samtliga terminalbyggnader (`YARD_BUILDINGS`), containrar, staket och skogsridåer
+    är placerade verifierat kollisionsfritt från alla 11 provbanor och 25,25 m-ekipage.
+  * **Pekskärm på iPad / surfplatta (v0.27–v0.39):** på pekskärmsenheter visas en steglös analog touch-ratt med
+    återfjädring samt multitouch-pedaler för styrning (`◀` / `▶`), gas, broms, `VEB+`, `Sträck` (med släp), växel (`D / R` eller
     `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra mjukt samtidigt. Toppraden har även direktknappar för
     väglag och dygnstid.
-  * **Komplett provbana med 10 automatiska körprov & sparade personbästa (v0.29–v0.38):** toppraden ger rullande
+  * **Komplett provbana med 11 automatiska körprov & sparade personbästa (v0.29–v0.39):** toppraden ger rullande
     snabbstart, sparade lokala personbästa (`stls.trackRecords.v1`) och automatisk mätning/bedömning
     (`src/game/drivingTests.ts`) för **ISO 3888-2 Älgtest**, **0–80 m Bromsprov** (stoppsträcka + bromsvärme `ΔT °C`),
     **Kurvcirkel R 16 m** (270° varv), **5-portars Slalom**, **Backficka B2**, **Isbroms Split-μ**,
     **Vattenplaning 6 mm** (`hydroplane`, högsta godkända genomfartsfart i `km/h`), **24 m Rondell & Svepprov**
-    (`swept_turn` vid `(-64, +68)`, inre radie `11,5 m`, yttre `19,5 m`, 32 rondellkoner och mittö med blå
-    rondellskyltar — kortast godkända 270°-varvtid utan fällda koner vinner), **Backprov +8 % (80 m)** (`hill_climb`
+    (`swept_turn` vid `(-64, +68)`, inre radie `11,5 m`, yttre `19,5 m`, 32 rondellkoner och breddad infart — kortast godkända 270°-varvtid utan fällda koner vinner), **Backprov +8 % (80 m)** (`hill_climb`
     vid `z = −60 m`, aktiverar `+8 %` motlut automatiskt, mäter 80 m backtagning från stillastående och underkänner
-    bakåtrullning eller sänkt lutning `< 6 %`) samt **Punkteringsprov 70 km/h** (`blowout_test` vid `z = +96 m`, 80 m
+    bakåtrullning eller sänkt lutning `< 6 %`), **Punkteringsprov 70 km/h** (`blowout_test` vid `z = +96 m`, 80 m
     konkorridor där höger framdäck `FR` automatiskt smäller vid 0 m-porten och högsta godkända ingångsfart i `km/h` utan
-    konfällning eller avvikelse `> 2,35 m` sparas som rekord), plus tre **fysiska vägbulor**, **fällbara trafikkoner**
+    konfällning eller avvikelse `> 2,35 m` sparas som rekord) samt **Hallandsåsen −8 % (200 m)** (`downhill_fade` vid `z = −78 m`, aktiverar `−8 %` nedförsbacke automatiskt, kräver `40–70 km/h`, bromstemp `< 420 °C`, lufttryck `≥ 5,5 bar` och stopp i målfickan med **lägst max-bromstemperatur i `°C`** som rekord), plus tre **fysiska vägbulor**, **fällbara trafikkoner**
     (fälls även av släp) och valbar **körbar backlutning** (`0 %`, `+8 %`, `+10 %`, `−8 %`).
   * **Fyra körkameror & live 3D-instrumentkluster (v0.25–v0.38):** Följekamera (anpassar avstånd även för 24 m och
     25,25 m BK4 fullsläp, fartberoende synfält), Hyttvy (följer hyttens 4-punkts fjädring och krängning med 3D-interiör,
@@ -251,6 +251,7 @@ optimerarens kandidater.
 | 18 | 24 m-ekipaget med fullsläp | Svår | 6 × 1 150 kg pappersrulle + 6 × 600 kg förpackning, blandat på kajen; förutsättning: 32 t 4-axligt fullsläp (0 kg stödlast, ~56 t tågvikt) | Allt lastat, ingen överlast, minst 8 % axelmarginal och knivskarp sidbalans `|y_G| ≤ 20 mm`; provkörning startar med 32 t fullsläp i **24 m Rondell & Svepprov** |
 | 19 | BK4 64 t fjärrtåg | Svår | 6 × 1 100 kg stålrulle + 9 × 600 kg emballage (12 000 kg), blandat på kajen; BK4 + 38 t 5-axligt 25,25 m fullsläp (0 kg stödlast, ~63,6 t tågvikt) | Allt lastat inom BK4, minst 5 % axelmarginal (kräver centrerade tunga rullar i mitten) och sidbalans `|y_G| ≤ 20 mm`; provkörning startar med 38 t BK4-fullsläp i **Backprov +8 %** |
 | 20 | Punktering på E4 | Svår | 6 × 1 050 kg maskinblock + 6 × 450 kg reservdel, blandat på kajen; förutsättning: sågat trä på aluminium (μ 0,4), EN 12642 kod L, STF 500 daN, ≤ 4 band | Allt lastat, ingen överlast, minst 12 % axelmarginal (avlasta framaxeln A1 för mindre sidodrag vid punktering), knivskarp sidbalans `|y_G| ≤ 15 mm` och ≤ 4 spännband; provkörning startar i **Punkteringsprov 70 km/h** |
+| 21 | Hallandsåsen med 41 t ekipage | Svår | 6 × 1 000 kg maskinmodul + 6 × 600 kg kabeltrumma, blandat på kajen; förutsättning: 18 t centralaxelkärra (1 000 kg stödlast 8,6 m bakom A1, ~41 t tågvikt), sågat trä på aluminium (μ 0,4), EN 12642 kod L, STF 500 daN, ≤ 4 band | Allt lastat, ingen överlast, minst 4 % axelmarginal trots stödlastens hävstång, sidbalans `|y_G| ≤ 20 mm` och ≤ 4 spännband; provkörning startar med 18 t kärra i **Hallandsåsen −8 % (200 m)** (använd VEB+ och släpsträckbroms `H`) |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

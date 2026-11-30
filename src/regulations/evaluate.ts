@@ -274,8 +274,9 @@ export function evaluate(inp: EvalInput): Evaluation {
     });
   }
   for (const g of v.groups) {
-    if (g.technicalMax_kg === null || g.axleIds.length < 2) continue;
-    const val = add(g.axleIds.filter((id) => !lifted.includes(id)).map((id) => inp.axleLoads[id]!));
+    const activeIds = g.axleIds.filter((id) => !lifted.includes(id));
+    if (g.technicalMax_kg === null || activeIds.length < 2) continue;
+    const val = add(activeIds.map((id) => inp.axleLoads[id]!));
     checks.push({
       id: `tech.group.${g.id}`,
       category: 'technical',
@@ -313,7 +314,7 @@ export function evaluate(inp: EvalInput): Evaluation {
       limit,
       isMinimum: true,
       ...statusFor(val, limit, wf, true),
-      message: `Andel: ${((val.nominal / inp.gross.nominal) * 100).toFixed(1).replace('.', ',')} %. Vägledande – kontrollera tillverkarens påbyggnadsanvisning.`,
+      message: `Andel: ${(inp.gross.nominal > 0 ? (val.nominal / inp.gross.nominal) * 100 : 0).toFixed(1).replace('.', ',')} %. Vägledande – kontrollera tillverkarens påbyggnadsanvisning.`,
       source: 'Vägledande (ADVISORY_DEFAULTS.minSteerShare)',
     });
   }
@@ -329,7 +330,7 @@ export function evaluate(inp: EvalInput): Evaluation {
       limit,
       isMinimum: true,
       ...statusFor(val, limit, wf, true),
-      message: `Andel: ${((val.nominal / inp.gross.nominal) * 100).toFixed(1).replace('.', ',')} %. Vägledande för dragförmåga (jfr EU-direktiv 96/53/EG).`,
+      message: `Andel: ${(inp.gross.nominal > 0 ? (val.nominal / inp.gross.nominal) * 100 : 0).toFixed(1).replace('.', ',')} %. Vägledande för dragförmåga (jfr EU-direktiv 96/53/EG).`,
       source: 'Vägledande',
     });
   }

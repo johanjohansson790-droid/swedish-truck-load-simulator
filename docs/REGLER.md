@@ -123,6 +123,7 @@ Implementerad i `src/game/weighing.ts` och testad mot handräkning i `tests/weig
   en trippelaxel. Se [utdragen ur förarbetena](sources/overlastavgift_forarbeten_utdrag_2026-11-28.txt).
 * **Bruttovikt (3 §):** överlasten fördelas lika på fordonets axlar. Andelen per axel avrundas nedåt till hela
   100 kg och minskas med 500 kg. Därefter tas grundbelopp och avgift enligt samma tabell ut.
+* **Fordonståg (4 §, v0.39):** `trainOverloadFee` (`src/game/weighing.ts`) beräknar dels en bruttoviktsavgift enligt 3 § för hela fordonstågets bruttoviktsöverlast fördelad över samtliga aktiva axlar i tåget (`4 § 1 st.`), dels summan av dragbilens och släpets respektive enskilda 2–3 §-avgifter, och tar ut det högsta beloppet (`4 § 2 st.`). Visas direkt i `Regler → Fordonståg` när tillkopplat släp överskrider tillåten tågvikt eller släpvikt.
 * **Både axel och bruttovikt överskridna (5 §):** det högsta av beloppen tas ut.
 * **Förenklingar i spelet:**
   * Överskrids både en axel i en boggi och boggin räknas båda som egna enheter, enligt ordalydelsen "för varje
@@ -247,14 +248,17 @@ precis enligt 4 kap. 13 § andra stycket andra meningen.
   "kan inte fastställas" om fjädringstypen är okänd och kravet hamnar mellan 1,8- och 2,4-värdet).
 * **Vertikal stödlast S och hävstångsverkan på dragbilen:** prövas mot `coupling.maxVertical_kg`, och
   `analyzeWithCouplingLoad` (`src/analysis.ts`) räknar om dragbilens axeltryck med punktlasten S vid dragkrokens läge
-  (saknas kopplingsläget returneras "kan inte fastställas").
+  (saknas kopplingsläget returneras "kan inte fastställas"). I `evaluateCombination` undviks dubbelräkning av stödlasten
+  `S` i `allAxles`, släpaxlar sorteras parvis med sina laster och **teknisk maxvikt för släpkärra**
+  (`coupling.maxCenterAxleTrailer_kg`, t.ex. verifierade **24 000 kg** för CMO123 i profilrevision 4) prövas separat när
+  släptypen är släpkärra (v0.39).
 * Saknas en teknisk uppgift i dragbilens profil (t.ex. D-värde på EAO533) blir kontrollen **"kan inte fastställas"**,
   aldrig ett falskt godkännande.
 
 ## Inte implementerat
 
-* Verifierade släpvagnsprofiler och släpvagn i 3D-provkörningen (kombinationskontrollen enligt 4 kap. 13 § och D/Dc
-  finns för användarangivna släpdata sedan v0.25).
+* Verifierade släpvagnsprofiler för specifika registrerade släpfordon (kombinationskontrollen enligt 4 kap. 13 §, D/Dc/V,
+  `maxCenterAxleTrailer_kg` och 4 § överlastavgift finns för användarangivna släpdata, och antagna 3D-typsläp finns i provkörningen).
 * 4 kap. 14 §: undantag för internationell trafik (bland annat 26 t för treaxligt motorfordon).
 * Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga

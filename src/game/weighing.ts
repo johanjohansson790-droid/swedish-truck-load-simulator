@@ -140,9 +140,10 @@ export function overloadFee(v: VehicleProfile, ev: Evaluation, lifted: string[])
   const byId = new Map(ev.checks.map((c) => [c.id, c]));
   const unknown: string[] = [];
   const minLimit = (...cs: (Check | undefined)[]) => {
-    const ls = cs.filter((c): c is Check => !!c && c.limit !== null).map((c) => c.limit!);
+    const ls = cs.filter((c): c is Check => !!c && c.limit !== null && c.status !== 'indeterminate').map((c) => c.limit!);
     return ls.length ? Math.min(...ls) : null;
   };
+  const anyIndet = (...cs: (Check | undefined)[]) => cs.some((c) => c?.status === 'indeterminate');
   const units: OverloadUnit[] = [];
   for (const a of v.axles) {
     if (lifted.includes(a.id)) continue;
@@ -155,6 +156,7 @@ export function overloadFee(v: VehicleProfile, ev: Evaluation, lifted: string[])
       unknown.push(`Axeltryck ${a.id}`);
       continue;
     }
+    if (anyIndet(legal)) unknown.push(`Axeltryck ${a.id}`);
     units.push({ label: `Axeltryck ${a.id}`, overKg: value - limit, axles: 1 });
   }
   for (const g of v.groups) {
@@ -162,21 +164,90 @@ export function overloadFee(v: VehicleProfile, ev: Evaluation, lifted: string[])
     const tech = byId.get(`tech.group.${g.id}`);
     if (!legal && !tech) continue;
     const active = g.axleIds.filter((id) => !lifted.includes(id)).length;
+    if (active < 2) continue;
     const limit = minLimit(legal, tech);
     const value = (legal ?? tech)!.value.nominal;
-    const label = `${active >= 3 ? 'Trippelaxeltryck' : active === 2 ? 'Boggitryck' : 'Grupptryck'} ${g.axleIds.filter((id) => !lifted.includes(id)).join('+')}`;
+    const label = `${active >= 3 ? 'Trippelaxeltryck' : 'Boggitryck'} ${g.axleIds.filter((id) => !lifted.includes(id)).join('+')}`;
     if (limit === null) {
       unknown.push(label);
       continue;
     }
-    units.push({ label, overKg: value - limit, axles: Math.max(1, active) });
+    if (anyIndet(legal)) unknown.push(label);
+    units.push({ label, overKg: value - limit, axles: active });
   }
   const grossChecks = ev.checks.filter((c) => c.category !== 'advisory' && c.id.includes('gross'));
   const grossLimit = minLimit(...grossChecks);
   const grossValue = grossChecks[0]?.value.nominal ?? 0;
-  if (grossChecks.length && grossLimit === null) unknown.push('Bruttovikt');
+  if (grossChecks.length && (grossLimit === null || grossChecks.some((c) => c.category === 'legal' && c.status === 'indeterminate'))) {
+    unknown.push('Bruttovikt');
+  }
   const fee = feeFromOverloads(units, grossLimit === null ? null : { overKg: grossValue - grossLimit, nAxles: v.axles.length });
   return { ...fee, unknown };
+}
+
+export interface TrainOverloadFeeInput {
+  /** Överlast på fordonstågets samlade bruttovikt [kg] (≤ 0 om inom tågvikt) */
+  trainOverKg: number;
+  /** Totalt antal axlar i fordonståget */
+  totalTrainAxles: number;
+  /** Dragbilens eventuella egna bruttoviktsöverlast [kg] */
+  truckOverKg: number;
+  /** Antal axlar på dragbilen */
+  truckAxles: number;
+  /** Släpets eventuella egna bruttoviktsöverlast [kg] */
+  trailerOverKg: number;
+  /** Antal axlar på släpet */
+  trailerAxles: number;
+}
+
+export interface TrainOverloadFee {
+  /** Avgift att betala [kr] enligt 4 § (det högsta av tågberäkningen och summan per fordon) */
+  total: number;
+  trainBased: number;
+  perVehicleSum: number;
+  truckFee: number;
+  trailerFee: number;
+  basis: 'train' | 'vehicles' | null;
+  trainLines: FeeLine[];
+  source: string;
+}
+
+/**
+ * Överlastavgift för fordonståg enligt lag (1972:435) om överlastavgift 4 § (lydelse t.o.m. SFS 2024:1090):
+ *  - Första stycket: har tågets högsta tillåtna bruttovikt överskridits, fördelas överlasten lika på tågets axlar
+ *    och beräknas enligt 3 § (avrundat nedåt till hela 100 kg, −500 kg per axel, grundbelopp 2 000 kr + tabellen).
+ *  - Andra stycket: har högsta tillåtna bruttovikt överskridits även för ett eller flera i tåget ingående fordon,
+ *    beräknas i stället avgift för varje fordon för sig om det sammanlagda beloppet därvid blir högre.
+ */
+export function trainOverloadFee(inp: TrainOverloadFeeInput): TrainOverloadFee {
+  const trainCalc =
+    inp.trainOverKg > 0 && inp.totalTrainAxles > 0
+      ? feeFromOverloads([], { overKg: inp.trainOverKg, nAxles: inp.totalTrainAxles })
+      : null;
+  const truckCalc =
+    inp.truckOverKg > 0 && inp.truckAxles > 0
+      ? feeFromOverloads([], { overKg: inp.truckOverKg, nAxles: inp.truckAxles })
+      : null;
+  const trailerCalc =
+    inp.trailerOverKg > 0 && inp.trailerAxles > 0
+      ? feeFromOverloads([], { overKg: inp.trailerOverKg, nAxles: inp.trailerAxles })
+      : null;
+
+  const trainBased = trainCalc?.grossBased ?? 0;
+  const truckFee = truckCalc?.grossBased ?? 0;
+  const trailerFee = trailerCalc?.grossBased ?? 0;
+  const perVehicleSum = truckFee + trailerFee;
+  const total = Math.max(trainBased, perVehicleSum);
+  return {
+    total,
+    trainBased,
+    perVehicleSum,
+    truckFee,
+    trailerFee,
+    basis: total === 0 ? null : perVehicleSum > trainBased ? 'vehicles' : 'train',
+    trainLines: trainCalc?.grossLines ?? [],
+    source: 'Lag (1972:435) om överlastavgift 3–4 §§, lydelse t.o.m. SFS 2024:1090',
+  };
 }
 
 export interface AxleReading {
@@ -256,9 +327,15 @@ export function weigh(
 }
 
 /** Sannolikhet för överlast vid vägning, skattad med n stickprov (samma modell som weigh()). */
-export function overloadProbability(v: VehicleProfile, items: CargoItem[], o: { roadClass: RoadClass; lifted: string[] }, n = 400, seed = 7): number {
+export function overloadProbability(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: { roadClass: RoadClass; lifted: string[]; extraLoads?: PointLoad[] },
+  n = 400,
+  seed = 7,
+): number {
   const rng = mulberry32(seed);
-  const loads = itemsToLoads(v, items);
+  const loads = o.extraLoads?.length ? [...itemsToLoads(v, items), ...o.extraLoads] : itemsToLoads(v, items);
   let over = 0;
   let valid = 0;
   for (let k = 0; k < n; k++) {

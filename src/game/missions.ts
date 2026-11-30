@@ -585,6 +585,36 @@ export const MISSIONS: Mission[] = [
     parSeconds: 220,
     parMoves: 12,
   },
+  {
+    id: 'm21',
+    title: 'Hallandsåsen med 41 t ekipage',
+    difficulty: 'Svår',
+    road: 'dry',
+    couplingLoad_kg: 1000,
+    couplingPos_m: 8.6,
+    defaultTrailer: 'box18',
+    defaultTrack: 'downhill_fade',
+    briefing:
+      'Långutförslöpa nedför Hallandsåsen (−8 %) med ett tungt 18 t centralaxelsläp på kroken (1 000 kg stödlast vid 8,6 m bakom A1 → ~41 t total tågvikt). ' +
+      'På kajen står 6 maskindelar à 1 000 kg och 6 emballagepallar à 600 kg blandat (9 600 kg nyttolast + 1 000 kg stödlast). ' +
+      'Förutsättning: träpall på räfflat aluminium med intyg (μ = 0,4), kod L-skåp, STF 500 daN och högst 4 spännband. ' +
+      'Balansera bort stödlasten på dragkroken (≥ 5 % marginal på alla axlar och ≤ 20 mm sidbalans), säkra lasten och kör sedan Hallandsåsen −8 % (P) med VEB+ motorbroms (B) och släpsträckbroms (H) utan att överhetta bromsarna!',
+    summary: '6 × 1 000 kg + 6 × 600 kg + 1 000 kg stödlast från 18 t centralaxelsläp (~41 t tågvikt) – balansera, säkra (≤ 4 band) och bemästra Hallandsåsen −8 %.',
+    tip: 'Stödlasten på 1 000 kg bakom boggin avlastar framaxeln A1 och tynger boggin – till skillnad från solobil bör du ställa de 6 tunga 1 000 kg-pallen mot framstammen (rad 1–2) och de 6 lättare 600 kg-pallarna bakom (rad 3–4), helt symmetriskt i bredd (4 band totalt). I provkörningen (P): växla ned (Q) och håll VEB+ motorbroms (B) + ev. släpsträckbroms (H) så bromstemperaturen håller sig under 450 °C!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 1000, count: 6, name: 'Maskindel' },
+      { kind: 'EUR', mass: 600, count: 6, name: 'Emballage' },
+    ],
+    securing: { frictionId: 'sawn-alu', body: 'L', stf_daN: 500, maxStraps: 4 },
+    goals: { allLoaded: true, minMargin: 0.05, maxLateralCog_mm: 20 },
+    mixed: true,
+    parSeconds: 230,
+    parMoves: 12,
+  },
 ];
 
 export interface Objective {
@@ -713,7 +743,8 @@ export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], 
   if (m.goals.unloadOrder) {
     const seq = unloadSequence(items, cargoSpaceOf(v), (stop) => unloadSides(m, v, stop));
     const stops = [...new Set(items.map((i) => i.stop).filter((x): x is number => x !== null))].sort((x, y) => x - y);
-    for (const s of stops.slice(0, -1)) {
+    const hasThruCargo = items.some((i) => i.stop === null);
+    for (const s of hasThruCargo ? stops : stops.slice(0, -1)) {
       const st = seq.stops.find((x) => x.stop === s);
       const sides = unloadSides(m, v, s);
       const blocked = st?.blocked ?? [];
@@ -739,7 +770,9 @@ export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], 
   }
   if (m.goals.startGrade) {
     const sg = m.goals.startGrade;
-    const st = loaded.length ? startability(v, items, { roadClass: m.roadClass, lifted }, ROAD[sg.surface].mu) : null;
+    const st = loaded.length
+      ? startability(v, items, { roadClass: m.roadClass, lifted, extraLoads: missionExtraLoads(m, v) }, ROAD[sg.surface].mu)
+      : null;
     const g = st?.maxGradePct ?? null;
     obj.push({
       id: 'start',

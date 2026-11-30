@@ -201,6 +201,9 @@ export interface DriveInput {
   /** Yttre sidokraft [N] (+vänster) och girmoment [Nm] (+vänster) från släpvagnens dragkrok eller sidvind */
   externalLatForce_N?: number;
   externalYawTorque_Nm?: number;
+  /** Skenbar lateral släpmassa vid dragkroken [kg] och krokens avstånd bakom tyngdpunkten [m] (för exakt 2×2-massmatris utan fördröjningsoscillation) */
+  externalLatMass_kg?: number;
+  externalHitchArm_m?: number;
   /** Aktivera realistiskt 2-krets tryckluftsbromssystem (svälltid, luftförbrukning, kompressor och fjäderbroms < 4,5 bar) */
   usePneumatics?: boolean;
   /** Om släp är tillkopplat (ökar luftförbrukningen vid bromsansättning med 35 %) */
@@ -677,11 +680,12 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         return lo; // Öppen differential: det spinnande hjulet på is begränsar båda sidor till 2 · min(F_L, F_R)!
       })()
     : muMean * latScale;
+  const mLong = m + Math.max(0, inp.externalMass_kg ?? 0);
   const kDrive = p.driveLoadPerAx ?? 0;
   const tractionLong = muEffDrive * baseDrive * G;
-  const cAcc = (muEffDrive * kDrive * G) / m;
+  const cAcc = (muEffDrive * kDrive * G) / mLong;
   const tractionDrive = dir === 1 ? (cAcc < 0.9 ? Math.max(0, (tractionLong - cAcc * (resist + Math.max(0, gradeF))) / (1 - cAcc)) : tractionLong) : tractionLong;
-  const cBrk = (muEffDrive * kDrive * G) / m;
+  const cBrk = (muEffDrive * kDrive * G) / mLong;
   const tractionRetarder = Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (tractionLong - cBrk * (resist + brakeF)) / (1 + cBrk)) : tractionLong;
 
   // Motorns dragkraft ur varvtalsberoende momentkurva (härledd ur p.power_kW) + ASR
@@ -723,7 +727,6 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   }
 
   // Integrera längsfart (inklusive gravitationskomponent i backe samt ev. påkopplad släpvagns massa och dragkrokskraft!)
-  const mLong = m + Math.max(0, inp.externalMass_kg ?? 0);
   const extLongF = inp.externalLongForce_N ?? 0;
   const extHoldF = Math.max(0, inp.externalHoldForce_N ?? 0);
   let nv: number;
@@ -747,7 +750,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     }
   }
   nv = clamp(nv, -q.vReverse, q.vMax);
-  const ax = (nv - v) / dt;
+  const ax = dt > 1e-6 ? (nv - v) / dt : 0;
 
   // Dynamiska axellaster ur längsaccelerationen
   const dynFront_kg = baseFront !== undefined ? Math.max(0, baseFront + (p.frontLoadPerAx ?? 0) * ax) : null;
@@ -783,9 +786,16 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     if (inp.rollImpulse_Nms) rollRate += inp.rollImpulse_Nms / Math.max(500, ch.ixx_kgm2);
     if (inp.pitchImpulse_Nms) pitchRate += inp.pitchImpulse_Nms / Math.max(1000, ch.iyy_kgm2);
 
-    const computeWheelLoads = (phi: number, phiDot: number, ayCur: number) => {
+    const extLatF = inp.externalLatForce_N ?? 0;
+    const extYawM = inp.externalYawTorque_Nm ?? 0;
+    const extLatMass = Math.max(0, inp.externalLatMass_kg ?? 0);
+    const extHitchArm = Math.max(0, inp.externalHitchArm_m ?? 0);
+
+    const computeWheelLoads = (phi: number, phiDot: number, ayCur: number, yawAccCur = 0) => {
       const mSusp = ch.rollStiffness_NmPerRad * phi + ch.rollDamping_NmsPerRad * phiDot;
-      const mUnsprung = m * ayCur * Math.max(0, ch.cogHeight_m - ch.rollArm_m);
+      // Markreaktionsmoment under krängaxeln = däckens sidokraft (m·a_y − F_y,yttre,tot) · z_r
+      const totalExtLat = extLatF - extLatMass * (ayCur - extHitchArm * yawAccCur);
+      const mUnsprung = (m * ayCur - totalExtLat) * Math.max(0, ch.cogHeight_m - ch.rollArm_m);
       const mFront = mSusp * ch.frontRollStiffnessShare + mUnsprung * (nFront / nDynTot);
       const mRearTot = mSusp * (1 - ch.frontRollStiffnessShare) + mUnsprung * ((nDrive + nTag) / nDynTot);
       const rearTagShare = nTag > 1 ? CHASSIS_MODEL.rollStiffness_NmPerRad.tag / (CHASSIS_MODEL.rollStiffness_NmPerRad.drive + CHASSIS_MODEL.rollStiffness_NmPerRad.tag) : 0;
@@ -813,8 +823,6 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     let rearLatLimit_mps2 = lim;
     let skidMode: DriveOutput['skidMode'] = 'none';
     let escActive = false;
-    const extLatF = inp.externalLatForce_N ?? 0;
-    const extYawM = inp.externalYawTorque_Nm ?? 0;
 
     const wl0 = computeWheelLoads(roll, rollRate, ay0);
     let steeringFeel_Nm = 0;
@@ -925,11 +933,22 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         }
 
         const cosD = Math.cos(effSteer);
-        const ayStep = (fyF * cosD + fyR + extLatF) / m;
+        const fLatTot = fyF * cosD + fyR + extLatF;
+        const mYawTot = aEff * fyF * cosD - bEff * fyR + mScrub + mDiffLock + mSplitBrake + mSplitDrive + blowoutEff.yawTorque_Nm + mEsc + extYawM;
+        const izz = Math.max(2000, ch.izz_kgm2);
+        let ayStep: number;
+        let rDot: number;
+        if (extLatMass > 0) {
+          // Exakt 2×2-massmatris (Schur-komplement) med släpets laterala dragkrokströghet på vänsterledet:
+          // (m + m_h)·a_y − m_h·d·ṙ = F_tot,  −m_h·d·a_y + (I_zz + m_h·d²)·ṙ = M_tot
+          const det = m * izz + extLatMass * (izz + m * extHitchArm * extHitchArm);
+          ayStep = ((izz + extLatMass * extHitchArm * extHitchArm) * fLatTot + extLatMass * extHitchArm * mYawTot) / det;
+          rDot = (extLatMass * extHitchArm * fLatTot + (m + extLatMass) * mYawTot) / det;
+        } else {
+          ayStep = fLatTot / m;
+          rDot = mYawTot / izz;
+        }
         const vyDot = ayStep - vx * r;
-        const rDot =
-          (aEff * fyF * cosD - bEff * fyR + mScrub + mDiffLock + mSplitBrake + mSplitDrive + blowoutEff.yawTorque_Nm + mEsc + extYawM) /
-          Math.max(2000, ch.izz_kgm2);
 
         vy = clamp(vy + vyDot * h, -12, 12);
         r = clamp(r + rDot * h, -2.5, 2.5);
@@ -985,7 +1004,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     pitch = clamp(pitch + pitchRate * dt, -0.2, 0.2);
 
     // Slutliga dynamiska hjullaster och dynamisk tippkontroll
-    const wl = computeWheelLoads(roll, rollRate, ay);
+    const wl = computeWheelLoads(roll, rollRate, ay, yawAcc);
     const dynRollRatio = wl.mRestore > 1 ? wl.mOverturn / wl.mRestore : 0;
 
     // Jämför även mot eventuell konservativ extern/statisk tippgräns (så vi aldrig är mildare)
