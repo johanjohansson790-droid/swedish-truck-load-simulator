@@ -18,8 +18,9 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { configureRendererForProfile, getGraphicsProfile } from '../../rendering/GraphicsConfig';
+import { LightingRig } from '../../rendering/LightingRig';
 import { analyze, type Analysis } from '../../analysis';
 import { initCargoDyn, stepCargoDyn } from '../../physics/cargoDynamics';
 import { PNEUMATIC_MODEL } from '../../physics/pneumatics';
@@ -571,53 +572,19 @@ export default function Scene3D(props: Scene3DProps) {
       setWebglError('Spelet kräver WebGL (3D-grafik), som inte är tillgängligt i den här webbläsaren. Uppdatera grafikdrivrutinen eller prova Edge/Chrome.');
       return;
     }
+    const gfxProfile = getGraphicsProfile(quality);
     renderer.setPixelRatio(quality === 'low' ? 1 : Math.min(window.devicePixelRatio, hq ? 2 : 1.5));
-    renderer.shadowMap.enabled = quality !== 'low';
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.95;
+    configureRendererForProfile(renderer, gfxProfile, false);
     mount.appendChild(renderer.domElement);
     Object.assign(renderer.domElement.style, { touchAction: 'none', display: 'block', width: '100%', height: '100%' });
 
     const cache = new Cache();
     const scene = new THREE.Scene();
-    // Atmosfärisk himmel (Rayleigh/Mie-spridning) med solen i samma riktning som solljuset.
-    const sunDir = new THREE.Vector3(-18, 34, 22).normalize();
-    const sky = new Sky();
-    sky.scale.setScalar(350);
-    const su = sky.material.uniforms;
-    su.turbidity!.value = 3.5;
-    su.rayleigh!.value = 1.4;
-    su.mieCoefficient!.value = 0.004;
-    su.mieDirectionalG!.value = 0.82;
-    su.sunPosition!.value.copy(sunDir);
-    scene.add(sky);
-    scene.fog = new THREE.Fog(0xc4d2de, 80, 300);
-    // Miljöreflektioner från samma himmel (lack, glas, metall). Byggs om när tiden på dygnet ändras.
-    let envRT: THREE.WebGLRenderTarget | null = null;
-    const buildEnv = (groundColor: number) => {
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const envScene = new THREE.Scene();
-      const envSky = new Sky();
-      envSky.scale.setScalar(100);
-      envSky.material.uniforms.sunPosition!.value.copy(su.sunPosition!.value);
-      for (const k of ['turbidity', 'rayleigh', 'mieCoefficient', 'mieDirectionalG'] as const) envSky.material.uniforms[k]!.value = su[k]!.value;
-      envScene.add(envSky);
-      const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 32), new THREE.MeshBasicMaterial({ color: groundColor }));
-      ground.rotation.x = -Math.PI / 2;
-      ground.position.y = -1;
-      envScene.add(ground);
-      envRT?.dispose();
-      envRT = pmrem.fromScene(envScene, 0.02);
-      scene.environment = envRT.texture;
-      pmrem.dispose();
-      envSky.material.dispose();
-      envSky.geometry.dispose();
-      ground.geometry.dispose();
-      (ground.material as THREE.Material).dispose();
-    };
-    buildEnv(0x3a3e44);
-    scene.environmentIntensity = 0.55;
+    scene.fog = new THREE.Fog(0xc8d6e5, 80, 300);
+
+    // Fysisk nordisk himmel, PMREM-miljökarta och texelsnappade solskuggor (LightingRig)
+    const lightingRig = new LightingRig(scene, renderer, quality);
+    lightingRig.updateShadowTarget(rearEnd - 2, 0);
 
     const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
     camera.layers.enable(OVERLAY);
@@ -627,20 +594,6 @@ export default function Scene3D(props: Scene3DProps) {
     controls.minDistance = 3;
     controls.maxDistance = 55;
     controls.screenSpacePanning = false;
-
-    // Ljus: dagsljus + kajens belysning + skåpets innerbelysning
-    const hemi = new THREE.HemisphereLight(0xdbe8f5, 0x3a3f45, 0.65);
-    scene.add(hemi);
-    const sun = new THREE.DirectionalLight(0xfff1dc, 2.4);
-    sun.position.copy(new THREE.Vector3(rearEnd - 2, 0, 0).add(sunDir.clone().multiplyScalar(45)));
-    sun.castShadow = quality !== 'low';
-    const sm = ultra ? 8192 : hq ? 4096 : 2048;
-    sun.shadow.mapSize.set(sm, sm);
-    sun.shadow.bias = -0.0003;
-    sun.shadow.normalBias = 0.02;
-    Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 22, bottom: -22, near: 1, far: 90 });
-    sun.target.position.set(rearEnd - 2, 0, 0);
-    scene.add(sun, sun.target);
 
     const truck = buildTruck(vehicle, geo, cache);
     scene.add(truck.rig);
@@ -736,11 +689,9 @@ export default function Scene3D(props: Scene3DProps) {
       truck.body.add(brakeLight);
     }
     let todNow: TimeOfDay = props.timeOfDay ?? 'day';
-    // Tid på dygnet: himmel, sol/måne, omgivningsljus, dimma, miljöreflektioner och belysning
-    let lightDir = sunDir.clone();
+    // Tid på dygnet: fysisk himmel, PMREM-miljökarta, texelsnappad sol och lokal belysning via LightingRig
     const follow = (x: number, z: number) => {
-      sun.position.set(x, 0, z).add(lightDir.clone().multiplyScalar(45));
-      sun.target.position.set(x, 0, z);
+      lightingRig.updateShadowTarget(x, z);
     };
     const updateHeadBeam = (tod: TimeOfDay, road: RoadSurface) => {
       const misty = road === 'wet' || road === 'snow';
@@ -751,26 +702,15 @@ export default function Scene3D(props: Scene3DProps) {
     const setTimeOfDay = (tod: TimeOfDay) => {
       todNow = tod;
       const c = TOD[tod];
-      su.sunPosition!.value.copy(new THREE.Vector3(...c.skyDir).normalize());
-      su.turbidity!.value = c.turbidity;
-      su.rayleigh!.value = c.rayleigh;
-      lightDir = new THREE.Vector3(...c.lightDir).normalize();
-      sun.color.setHex(c.lightColor);
-      sun.intensity = c.lightI;
-      hemi.color.setHex(c.hemiSky);
-      hemi.groundColor.setHex(c.hemiGround);
-      hemi.intensity = c.hemiI;
-      scene.environmentIntensity = c.env;
-      renderer.toneMappingExposure = c.exposure;
-      if (scene.fog instanceof THREE.Fog) scene.fog.color.setHex(c.fog);
+      lightingRig.setTimeOfDay(tod);
+      renderer.toneMappingExposure = tod === 'day' ? gfxProfile.toneMappingExposure : c.exposure;
       for (const l of lampLights) l.intensity = c.lamps;
       for (const l of headLights) l.intensity = c.head;
-      const lampGlow = tod === 'night' ? { head: 2.6, marker: 1.5 } : tod === 'evening' ? { head: 1.4, marker: 0.9 } : { head: 0.25, marker: 0.25 };
+      const lampGlow = tod === 'night' ? { head: 2.5, marker: 2.2 } : tod === 'evening' ? { head: 1.8, marker: 1.4 } : { head: 0.0, marker: 0.25 };
       truck.headLamp.emissiveIntensity = lampGlow.head;
       truck.markerLamp.emissiveIntensity = lampGlow.marker;
       yard.windowMat.emissiveIntensity = tod === 'night' ? 1.4 : tod === 'evening' ? 0.65 : 0;
       updateHeadBeam(tod, propsRef.current.road ?? 'dry');
-      buildEnv(c.envGround);
       follow(truck.rig.position.x + rearEnd - 2, truck.rig.position.z);
     };
     const setDisplay = (lines: { text: string; color?: string; size?: number }[]) => {
@@ -1444,6 +1384,7 @@ export default function Scene3D(props: Scene3DProps) {
       el.removeEventListener('pointercancel', onUp);
       el.removeEventListener('pointerleave', onLeave);
       controls.dispose();
+      lightingRig.dispose();
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
         m.geometry?.dispose?.();
@@ -1451,7 +1392,6 @@ export default function Scene3D(props: Scene3DProps) {
         if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
         else mat?.dispose?.();
       });
-      (envRT as THREE.WebGLRenderTarget | null)?.dispose();
       mirrorRT.dispose();
       mirrorQuad.geometry.dispose();
       (mirrorQuad.material as THREE.Material).dispose();
