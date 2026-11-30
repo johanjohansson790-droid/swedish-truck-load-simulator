@@ -32,9 +32,11 @@ import {
 } from '../../physics/road';
 import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../../physics/turning';
 import { CHASSIS_MODEL, type HandlingMetrics } from '../../physics/inertia';
+import { TRAILER_PNEUMATIC_MODEL, type BrakeCompatibilityResult } from '../../physics/pneumatics';
 import { SLOSH_MODEL, type SloshSummary } from '../../physics/slosh';
-import { TRAILER_MODEL, type TrailerAnalytics } from '../../physics/trailer';
-import { type SplitMuSummary } from '../../physics/tyres';
+import { SUSPENSION_MODEL, type SuspensionSummary } from '../../physics/suspension';
+import { TRAILER_MODEL, type TrailerAnalytics, type TrailerSpec } from '../../physics/trailer';
+import { HYDROPLANING_MODEL, type HydroplaningSummary, type SplitMuSummary } from '../../physics/tyres';
 import { WIND_MODEL, type CrosswindSummary } from '../../physics/wind';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
@@ -68,6 +70,10 @@ export interface SecuringSettings {
   loop: boolean;
   /** Grimmans LC [daN] enligt etiketten */
   loopLc: number;
+  /** Diagonalsurrning (direktsurrning EN 12195-1: 4 symmetriska diagonalband per kryss, fungerar även vid μ = 0) */
+  direct?: boolean;
+  /** Diagonalsurrningens LC [daN] enligt etiketten */
+  directLc?: number;
   /** Märkt LC [daN] på skåpets surrningspunkter i golvet (TSFS 2017:25 15 § / EN 12640), null/utelämnad = okänd */
   anchorLc?: number | null;
 }
@@ -333,13 +339,45 @@ export function SecuringPanel({
               <sub>T</sub> × 0,5)
             </label>
             <label className="check">
-              <input type="checkbox" checked={settings.loop} disabled={dis} onChange={(e) => onSettings({ loop: e.target.checked })} /> Grimma framåt
+              <input
+                type="checkbox"
+                checked={settings.loop}
+                disabled={dis || !!settings.direct}
+                onChange={(e) => onSettings({ loop: e.target.checked })}
+              />{' '}
+              Grimma framåt
             </label>
-            {settings.loop && (
+            {settings.loop && !settings.direct && (
               <label className="field">
                 <span>Grimmans LC (etiketten)</span>
                 <select value={settings.loopLc} disabled={dis} onChange={(e) => onSettings({ loopLc: Number(e.target.value) })} aria-label="Grimmans LC">
                   {[1600, 2000, 2500].map((v) => (
+                    <option key={v} value={v}>
+                      {v.toLocaleString('sv-SE')} daN
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!settings.direct}
+                disabled={dis}
+                onChange={(e) => onSettings({ direct: e.target.checked, ...(e.target.checked ? { loop: false } : {}) })}
+              />{' '}
+              Diagonalsurrning (direkt EN 12195-1)
+            </label>
+            {settings.direct && (
+              <label className="field">
+                <span>Diagonalbandets LC (etiketten)</span>
+                <select
+                  value={settings.directLc ?? 2000}
+                  disabled={dis}
+                  onChange={(e) => onSettings({ directLc: Number(e.target.value) })}
+                  aria-label="Diagonalbandets LC"
+                >
+                  {[1600, 2000, 2500, 4000].map((v) => (
                     <option key={v} value={v}>
                       {v.toLocaleString('sv-SE')} daN
                     </option>
@@ -386,15 +424,24 @@ export function SecuringPanel({
                   {plan.rows
                     .filter((r) => r.total > 0)
                     .map((r) => (
-                      <tr key={r.index} className={r.governing === 'forward' && r.total >= 3 ? 'over' : ''}>
+                      <tr key={r.index} className={r.governing === 'forward' && r.total >= 3 && !(r.directSets > 0) ? 'over' : ''}>
                         <td>{r.index}</td>
                         <td className="r num">{kgs(r.mass)}</td>
-                        <td className="r num">{int((r.alpha * 180) / Math.PI)}°</td>
-                        <td className="r num" title={r.loopAlpha !== null ? `Grimma: α ${int((r.loopAlpha * 180) / Math.PI)}°, β ${int(((r.loopBeta ?? 0) * 180) / Math.PI)}°` : undefined}>
-                          {settings.loop ? (r.loops ? `${r.loops} grimma` : '–') : r.sliding.forward || '–'}
+                        <td className="r num">
+                          {int(((r.directAlpha ?? r.alpha) * 180) / Math.PI)}°
+                          {r.directBeta !== null && <div className="small muted">β {int((r.directBeta * 180) / Math.PI)}°</div>}
                         </td>
-                        <td className="r num">{Math.max(r.sliding.left, r.sliding.right, r.tipping) || '–'}</td>
-                        <td className="r num">{r.sliding.backward || '–'}</td>
+                        <td className="r num" title={r.loopAlpha !== null ? `Grimma: α ${int((r.loopAlpha * 180) / Math.PI)}°, β ${int(((r.loopBeta ?? 0) * 180) / Math.PI)}°` : undefined}>
+                          {r.directSets > 0
+                            ? `${r.directSets} kryss`
+                            : settings.loop
+                              ? r.loops
+                                ? `${r.loops} grimma`
+                                : '–'
+                              : r.sliding.forward || '–'}
+                        </td>
+                        <td className="r num">{r.directSets > 0 ? 'direkt' : Math.max(r.sliding.left, r.sliding.right, r.tipping) || '–'}</td>
+                        <td className="r num">{r.directSets > 0 ? 'direkt' : r.sliding.backward || '–'}</td>
                         <td className="r num">
                           <strong>{Number.isFinite(r.total) ? r.total : '∞'}</strong>
                           {r.governing && <div className="small muted">{DIR_SHORT[r.governing]}</div>}
@@ -404,15 +451,24 @@ export function SecuringPanel({
                 </tbody>
               </table>
               <div className="small">
-                Totalt <strong>{Number.isFinite(plan.total) ? plan.total : '∞'} band</strong> med STF {settings.stf} daN
-                {settings.deformable ? ' (halverad förspänning)' : ''} och μ {nf(plan.mu)}.
+                Totalt <strong>{Number.isFinite(plan.total) ? plan.total : '∞'} band</strong>
+                {settings.direct
+                  ? ` (${plan.rows.reduce((s, r) => s + r.directSets, 0)} diagonalsurrningskryss à 4 band, LC ${settings.directLc ?? 2000} daN)`
+                  : ` med STF ${settings.stf} daN${settings.deformable ? ' (halverad förspänning)' : ''}`}{' '}
+                och μ {nf(plan.mu)}.
               </div>
               <div className={`small ${plan.anchorCheck.ok === false ? 'over' : 'muted'}`}>
                 <strong>Surrningspunkter (15 §):</strong> kraft {daN(plan.anchorCheck.demand_N)} per punkt ·{' '}
                 {plan.anchorCheck.capacity_N === null
                   ? 'hållfasthet okänd (kan inte fastställas – se märkning enligt EN 12640)'
                   : plan.anchorCheck.ok
-                    ? `✓ av ${daN(plan.anchorCheck.capacity_N)}${plan.anchorCheck.loopCappedByAnchor ? ' (grimman takad av fästpunktens LC)' : ''}`
+                    ? `✓ av ${daN(plan.anchorCheck.capacity_N)}${
+                        plan.anchorCheck.loopCappedByAnchor
+                          ? ' (grimman takad av fästpunktens LC)'
+                          : plan.anchorCheck.directCappedByAnchor
+                            ? ' (diagonalsurrningen takad av fästpunktens LC)'
+                            : ''
+                      }`
                     : `✗ överskrider märkt ${daN(plan.anchorCheck.capacity_N)}`}
                 .
               </div>
@@ -526,6 +582,13 @@ export function DynamicsPanel({
       meanPressure_kPa: number;
     }[];
     splitMu: SplitMuSummary | null;
+    hydroplaning: HydroplaningSummary;
+    suspension: SuspensionSummary;
+    brakeCompat: {
+      spec: TrailerSpec;
+      ebs: BrakeCompatibilityResult | null;
+      delayed: BrakeCompatibilityResult | null;
+    }[];
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
   cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
@@ -1069,27 +1132,39 @@ export function DynamicsPanel({
               {CHASSIS_MODEL.source}; {WIND_MODEL.source.toLowerCase()}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, backficka B2, Split-μ-isbroms, gupp, tryckluftsbroms, stormbyar, vätskeskvalp och tvåvägs lastförskjutning.
             </div>
 
-            <h3>Däckfjädring, kontaktyta &amp; Split-μ / Diffspärr (uppsk.)</h3>
+            <h3>Däckfjädring, vattenplaning (6 mm) &amp; Split-μ (uppsk.)</h3>
             <table className="checks phys-table">
               <thead>
                 <tr>
                   <td>Axel</td>
-                  <td className="r">Radialfjädring δ_z</td>
-                  <td className="r">Kontaktyta L_c</td>
+                  <td className="r">δ_z / L_c</td>
                   <td className="r">Kontakttryck</td>
+                  <td className="r">Vattenplan. 12 / 2 mm</td>
                 </tr>
               </thead>
               <tbody>
-                {vehicleDyn.tyres.map((ty) => (
-                  <tr key={ty.id}>
-                    <td>
-                      {ty.id} <span className="small muted">({ty.twin ? 'tvilling' : 'enkel'})</span>
-                    </td>
-                    <td className="r num">{ty.lifted ? 'lyft' : `${nf(ty.deflection_mm, 0)} mm`}</td>
-                    <td className="r num">{ty.lifted ? '–' : `${nf(ty.contactLength_mm, 0)} mm`}</td>
-                    <td className="r num">{ty.lifted ? '–' : `${int(ty.meanPressure_kPa)} kPa`}</td>
-                  </tr>
-                ))}
+                {vehicleDyn.tyres.map((ty) => {
+                  const hy = vehicleDyn.hydroplaning.axles.find((hRow) => hRow.id === ty.id);
+                  const wornLow = hy?.criticalWorn_kmh != null && hy.criticalWorn_kmh < 85;
+                  return (
+                    <tr key={ty.id} className={wornLow ? 'over' : ''}>
+                      <td>
+                        {ty.id} <span className="small muted">({ty.twin ? 'tvilling' : 'enkel'})</span>
+                      </td>
+                      <td className="r num">
+                        {ty.lifted ? 'lyft' : `${nf(ty.deflection_mm, 0)} / ${nf(ty.contactLength_mm, 0)} mm`}
+                      </td>
+                      <td className="r num">{ty.lifted ? '–' : `${int(ty.meanPressure_kPa)} kPa`}</td>
+                      <td className="r num">
+                        {ty.lifted
+                          ? '–'
+                          : hy?.criticalNew_kmh == null || hy?.criticalWorn_kmh == null
+                            ? 'kan inte fastställas'
+                            : `${int(hy.criticalNew_kmh)} / ${int(hy.criticalWorn_kmh)} km/h`}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             <table className="checks phys-table">
@@ -1128,11 +1203,46 @@ export function DynamicsPanel({
               </tbody>
             </table>
             <div className="small muted">
-              Uppskattade radialdäcksstyvheter (980 kN/m enkel, 1 720 kN/m tvilling; Gillespie / ETRTO). Däckbuktningen syns live i 3D vid lastning och kurvkörning.
+              Uppskattade radialdäcksstyvheter (980 / 1 720 kN/m; Gillespie / ETRTO) och {HYDROPLANING_MODEL.source}. Lätt belastade axlar eller slitna 2 mm däck vattenplanar långt tidigare – testa 6 mm vattenbassängen i provkörningen (P)!
             </div>
+
+            <h3>Vertikal fjädring &amp; ISO 8608 dynamiskt vägslitage (80 km/h)</h3>
+            <table className="checks phys-table">
+              <thead>
+                <tr>
+                  <td>Axel</td>
+                  <td className="r">f_s / f_u</td>
+                  <td className="r">DLC väg B / C</td>
+                  <td className="r">Vägslitage B / C</td>
+                </tr>
+              </thead>
+              <tbody>
+                {vehicleDyn.suspension.axles.map((ax) => (
+                  <tr key={ax.id} className={!ax.lifted && ax.wearFactorC >= 1.25 ? 'over' : ''}>
+                    <td>
+                      {ax.id}{' '}
+                      <span className="small muted">({ax.role === 'front' ? 'parabelblad' : 'luftfjäder'})</span>
+                    </td>
+                    <td className="r num">
+                      {ax.lifted ? 'lyft' : `${nf(ax.bodyFreq_Hz, 2)} / ${nf(ax.wheelHopFreq_Hz, 1)} Hz`}
+                    </td>
+                    <td className="r num">
+                      {ax.lifted ? '–' : `${nf(ax.dlcB, 2)} / ${nf(ax.dlcC, 2)}`}
+                    </td>
+                    <td className="r num">
+                      {ax.lifted ? '–' : `×${nf(ax.wearFactorB, 2)} / ×${nf(ax.wearFactorC, 2)}`}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="small muted">
+              {SUSPENSION_MODEL.source}. Eisenmann / OECD DIVINE dynamisk slitageförstärkning D_dyn = 1 + 6·DLC² + 3·DLC⁴ (viktat snitt klass B ×{nf(vehicleDyn.suspension.meanWearFactorB, 2)}, tjälskadad klass C ×{nf(vehicleDyn.suspension.meanWearFactorC, 2)}). Byt mellan Väg A / B / C live i provkörningen (P)!
+            </div>
+
             {vehicleDyn.trailers.length > 0 && (
               <>
-                <h3>Ledat ekipage – typsläp (inskärning &amp; RWA)</h3>
+                <h3>Ledat ekipage – typsläp (inskärning, RWA &amp; bromssynk R13)</h3>
                 <table className="checks phys-table">
                   <thead>
                     <tr>
@@ -1160,8 +1270,32 @@ export function DynamicsPanel({
                     ))}
                   </tbody>
                 </table>
+                {vehicleDyn.brakeCompat.length > 0 && (
+                  <table className="checks phys-table">
+                    <thead>
+                      <tr>
+                        <td>Bromssynk (p_m 4,5 bar)</td>
+                        <td className="r">EBS (sträck)</td>
+                        <td className="r">Fördröjd ventil</td>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vehicleDyn.brakeCompat.map((bc) => (
+                        <tr key={bc.spec.id} className={bc.delayed?.status === 'push' ? 'over' : ''}>
+                          <td>{bc.spec.short}</td>
+                          <td className="r num">
+                            {bc.ebs ? `+${nf(bc.ebs.drawbarTension_kN, 1)} kN` : 'kan inte fastställas'}
+                          </td>
+                          <td className="r num">
+                            {bc.delayed ? `${nf(bc.delayed.drawbarTension_kN, 1)} kN (skjuter)` : 'kan inte fastställas'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
                 <div className="small muted">
-                  {TRAILER_MODEL.source}. RWA (Rearward Amplification) visar hur mycket kraftigare släpet slänger vid snabb 0,5 Hz undanmanöver jämfört med dragbilen. Prova i provkörningen (P) med knappen <em>Släp 12 t / 18 t</em>!
+                  {TRAILER_MODEL.source}. {TRAILER_PNEUMATIC_MODEL.source}. Prova både <em>Släp EBS</em> och <em>Släp fördröjd</em> i provkörningen (P)!
                 </div>
               </>
             )}

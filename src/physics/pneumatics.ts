@@ -120,3 +120,152 @@ export function stepPneumatics(
     springBrakeActive,
   };
 }
+
+// ============================================================================================================
+// Släpvagnens 2-lednings tryckluftsbroms (DUOMATIC röd matningsledning + gul styrledning, UNECE R13 bilaga 10)
+// ============================================================================================================
+
+export type TrailerBrakeMode = 'ebs' | 'delayed';
+
+export const TRAILER_PNEUMATIC_MODEL = {
+  /** Nominellt förrådstryck i släpets lufttank (matas via röd ledning + backventil) [bar] */
+  nominalTank_bar: 9.8,
+  /** Gul styrledning – EBS-synkroniserad svälltid [s] resp. äldre/fördröjd pneumatisk släpbroms [s] */
+  ebsApplyTau_s: 0.21,
+  ebsReleaseTau_s: 0.16,
+  delayedApplyTau_s: 0.46,
+  delayedReleaseTau_s: 0.26,
+  /** Lätt EBS-förinställning (predominance): släpet bromsar något tidigt/hårdare så ekipaget sträcks */
+  ebsPredominanceGain: 1.04,
+  /** Luftförbrukning i släpets tank per full ansättning [bar] och återfyllnadshastighet från röd ledning [bar/s] */
+  airDropPerFullApply_bar: 0.42,
+  supplyFillRate_barPerS: 0.55,
+  /** Röd matningsledning under 4,5 bar → släpets relänödventil ansätter automatiskt full nödbroms! */
+  breakawaySupply_bar: 4.5,
+  /** Termisk kapacitet för 2-axlig centralaxelkärra [J/K] (~115 kg skivor/trummor × 460 J/(kg·K), UPPSKATTAD) */
+  trailerBrakeThermalCap_JPerK: 52_900,
+  source: 'Typvärden för 2-lednings släpvagnsbroms enligt UNECE R13 (bilaga 10 kompatibilitetskorridor, ej fordonsdata)',
+} as const;
+
+export interface TrailerPneumaticState {
+  /** Tryck i släpets egna förrådstank [bar] */
+  tankPressure_bar: number;
+  /** Faktiskt bromstryck i släpets bromscylindrar (0–1) */
+  chamberDemand: number;
+}
+
+export interface TrailerPneumaticStepOut {
+  state: TrailerPneumaticState;
+  /** Effektiv bromsandel (0–1) inklusive tryckbegränsning, predominance och eventuell nödbroms vid tryckbortfall */
+  effectiveBrake: number;
+  /** Automatisk nödbroms (brott/tryckfall på röda matningsledningen < 4,5 bar) */
+  emergencyBrakeActive: boolean;
+}
+
+export const initTrailerPneumatics = (
+  tankPressure_bar: number = TRAILER_PNEUMATIC_MODEL.nominalTank_bar,
+): TrailerPneumaticState => ({
+  tankPressure_bar: clamp(tankPressure_bar, 0, PNEUMATIC_MODEL.cutOut_bar),
+  chamberDemand: 0,
+});
+
+/**
+ * Stega släpets egen 2-lednings bromskrets (röd matningsledning + gul styrledning).
+ * - I `'ebs'`-läge ger elektronisk styrning kort svälltid (0,21 s) och lätt förinställning (+4 %) som sträcker dragstången.
+ * - I `'delayed'`-läge simuleras försenad pneumatisk släpventil (0,46 s), vilket ger tydlig påskjutning i början av en inbromsning!
+ * - Om dragbilens röda matningsledning sjunker under 4,5 bar går släpets relänödventil in och bromsar med släpets egen tank.
+ */
+export function stepTrailerPneumatics(
+  prev: TrailerPneumaticState,
+  controlCmd: number,
+  supplyPressure_bar: number,
+  mode: TrailerBrakeMode,
+  dt: number,
+): TrailerPneumaticStepOut {
+  const m = TRAILER_PNEUMATIC_MODEL;
+  const cmd = clamp(controlCmd, 0, 1);
+  const emergencyBrakeActive = supplyPressure_bar < m.breakawaySupply_bar;
+
+  const tauApply = mode === 'delayed' ? m.delayedApplyTau_s : m.ebsApplyTau_s;
+  const tauRel = mode === 'delayed' ? m.delayedReleaseTau_s : m.ebsReleaseTau_s;
+  const targetCmd = emergencyBrakeActive ? 0.65 : cmd;
+  const tau = targetCmd >= prev.chamberDemand ? tauApply : tauRel;
+  const alpha = dt > 0 ? 1 - Math.exp(-dt / Math.max(0.01, tau)) : 0;
+  const nextChamber = clamp(prev.chamberDemand + (targetCmd - prev.chamberDemand) * alpha, 0, 1);
+
+  // Förbrukning ur släpets tank + backventilsmatning från dragbilens röda ledning
+  const dPos = Math.max(0, nextChamber - prev.chamberDemand);
+  let tank = Math.max(0, prev.tankPressure_bar - dPos * m.airDropPerFullApply_bar);
+  if (!emergencyBrakeActive && supplyPressure_bar > tank && dt > 0) {
+    tank = Math.min(supplyPressure_bar, tank + m.supplyFillRate_barPerS * dt);
+  }
+
+  const tankCap = clamp(tank / 6.5, 0.15, 1);
+  const gain = !emergencyBrakeActive && mode === 'ebs' ? m.ebsPredominanceGain : 1.0;
+  const effectiveBrake = clamp(nextChamber * tankCap * gain, 0, 1);
+
+  return {
+    state: { tankPressure_bar: tank, chamberDemand: nextChamber },
+    effectiveBrake,
+    emergencyBrakeActive,
+  };
+}
+
+export interface BrakeCompatibilityResult {
+  /** Styrtryck i gula ledningen p_m [bar] (t.ex. 4,5 bar vid kraftig inbromsning) */
+  controlPressure_bar: number;
+  /** Dragbilens bromskvot z_bil = F_broms,bil / (m_bil·g) */
+  truckZ: number;
+  /** Släpets bromskvot z_släp = F_broms,släp / (m_släp·g) */
+  trailerZ: number;
+  /** Ekipagets gemensamma retardation z_tåg */
+  combinationZ: number;
+  /** Resulterande längskraft i dragstången [kN]: > 0 = släpet sträcker (stabilt), < 0 = släpet skjuter på! */
+  drawbarTension_kN: number;
+  /** Kompatibilitetsbedömning enligt UNECE R13 bilaga 10 */
+  status: 'ok' | 'push' | 'overbrake';
+  note: string;
+}
+
+/**
+ * Analytisk bromskompatibilitet dragbil–släp enligt UNECE R13 bilaga 10 vid styrtryck `controlPressure_bar` (0,5–6,5 bar).
+ * Vid p_m = 6,5 bar motsvarar normalfullbromsning z ≈ 0,55 (bil) resp. z ≈ 0,55 + predominance (släp).
+ * Retunerar null om massor saknas eller ≤ 0.
+ */
+export function analyzeBrakeCompatibility(
+  truckMass_kg: number,
+  trailerMass_kg: number,
+  controlPressure_bar = 4.5,
+  mode: TrailerBrakeMode = 'ebs',
+): BrakeCompatibilityResult | null {
+  if (!(truckMass_kg > 0) || !(trailerMass_kg > 0)) return null;
+  const pm = clamp(controlPressure_bar, 0.5, 6.5);
+  // UNECE R13 bilaga 10: tröskeltryck ~0,4–0,6 bar, nominell linjär lutning mot z = 0,55 vid 6,5 bar
+  const norm = clamp((pm - 0.5) / 6.0, 0, 1);
+  const truckZ = 0.55 * norm;
+  // EBS ger lätt förinställning (+0,03 i z → sträcker ekipaget); fördröjd/underbromsad släpkrets ger −0,12 i z → påskjutning!
+  const trailerZ = clamp(mode === 'ebs' ? 0.58 * norm : 0.43 * norm, 0, 0.65);
+  const totMass = truckMass_kg + trailerMass_kg;
+  const combinationZ = (truckMass_kg * truckZ + trailerMass_kg * trailerZ) / totMass;
+  // Kraft i dragstången: F_drag = m_släp · g · (z_släp − z_tåg)  (> 0 = släpet håller tillbaka och sträcker ekipaget!)
+  const drawbarTension_kN = (trailerMass_kg * 9.80665 * (trailerZ - combinationZ)) / 1000;
+  const diffZ = trailerZ - truckZ;
+  const status: BrakeCompatibilityResult['status'] =
+    diffZ < -0.05 ? 'push' : diffZ > 0.1 ? 'overbrake' : 'ok';
+  const note =
+    status === 'push'
+      ? 'Släpet skjuter på dragkroken under inbromsning – ökad knäckningsrisk i kurva/halka!'
+      : status === 'overbrake'
+        ? 'Släpet över-bromsar kraftigt – risk för tidig släphjulslåsning och ökad bromsvärme på kärran.'
+        : 'Inom UNECE R13 bilaga 10 kompatibilitetskorridor – lätt sträckande kraft i dragstången.';
+  return {
+    controlPressure_bar: pm,
+    truckZ,
+    trailerZ,
+    combinationZ,
+    drawbarTension_kN,
+    status,
+    note,
+  };
+}
+

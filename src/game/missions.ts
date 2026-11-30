@@ -47,7 +47,9 @@ export interface SecuringPremise {
   body: BodyStrength;
   /** Bandens förspänning STF [daN] */
   stf_daN: number;
-  /** Högsta antal överfallssurrningar */
+  /** Valfri direktsurrning (diagonalsurrning EN 12195-1) med märkt LC [daN] */
+  directLc_daN?: number;
+  /** Högsta antal surrningsband totalt */
   maxStraps: number;
 }
 
@@ -478,6 +480,33 @@ export const MISSIONS: Mission[] = [
     parSeconds: 210,
     parMoves: 12,
   },
+  {
+    id: 'm17',
+    title: 'Skyfall på motorvägen',
+    difficulty: 'Svår',
+    road: 'wet',
+    defaultTrack: 'hydroplane',
+    briefing:
+      'Kraftigt skyfall och 6 mm stående vatten i spåren längs motorvägen! På kajen står 6 tunga industrikomponenter à 1 050 kg ' +
+      'och 3 lätta kretspallar à 400 kg blandat, på plastpallar över räfflat aluminiumgolv (μ = 0,15) i ett skåp med EN 12642 kod L. ' +
+      'Du har diagonalsurrning (direktsurrning EN 12195-1, LC 2 000 daN, 4 band per kryss) tillgänglig. ' +
+      'Lasta allt med minst 8 % axelmarginal och centrerad tyngdpunkt (≤ 25 mm) mot vattenplaning, och klara säkringen med högst 12 band!',
+    summary: '6 × 1 050 kg + 3 × 400 kg på hala plastpallar i skyfall – balansera axeltrycken (≥ 8 %) och säkra med 3 diagonalsurrade kryss (≤ 12 band).',
+    tip: 'Ställer du alla 6 tunga pallarna längst fram tappar A1 sin 8 %-marginal, och ställer du pallarna i 4–5 glesa rader krävs fler än 12 band! Ställ 3 täta, symmetriska rader om tre kloss mot framstammen (t.ex. de 3 lätta i första raden eller i mitten av varje rad) – då räcker 3 diagonalsurrade kryss (12 band mot över 20 med överfallssurrning). Provkör (P) på Vattenplaning 6 mm!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 1050, count: 6, name: 'Komponent' },
+      { kind: 'EUR', mass: 400, count: 3, name: 'Kretspall' },
+    ],
+    securing: { frictionId: 'plastic-alu', body: 'L', stf_daN: 500, directLc_daN: 2000, maxStraps: 12 },
+    goals: { allLoaded: true, minMargin: 0.08, maxLateralCog_mm: 25 },
+    mixed: true,
+    parSeconds: 200,
+    parMoves: 9,
+  },
 ];
 
 export interface Objective {
@@ -518,7 +547,10 @@ export function missionSecuring(m: Mission, v: VehicleProfile, items: CargoItem[
   if (!p) return null;
   const space = cargoSpaceOf(v);
   const result = securingAnalysis(items, space, { mu: frictionOption(p.frictionId).mu, body: p.body, payload_kg: v.weights.payloadMax_kg });
-  const plan = lashingPlan(items, space, result, { stf_daN: p.stf_daN });
+  const plan = lashingPlan(items, space, result, {
+    stf_daN: p.stf_daN,
+    direct: p.directLc_daN ? { lc_daN: p.directLc_daN } : null,
+  });
   return { result, plan, lashed: lashedIds(plan) };
 }
 

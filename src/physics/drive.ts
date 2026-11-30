@@ -23,7 +23,14 @@
  */
 import { axleCorneringStiffness, CHASSIS_MODEL } from './inertia';
 import { PNEUMATIC_MODEL, stepPneumatics } from './pneumatics';
-import { computeSteeringFeelTorque, TYRE_COMPLIANCE_MODEL } from './tyres';
+import {
+  computeHydroplaningSpeed,
+  computeSteeringFeelTorque,
+  computeTyreDeflection,
+  hydroplaningGripFactor,
+  stepTyreTemperature,
+  TYRE_COMPLIANCE_MODEL,
+} from './tyres';
 import { G } from './units';
 
 export const DRIVE_TEST = {
@@ -149,6 +156,8 @@ export interface DriveState {
   shiftTimer?: number;
   /** Färdbromstemperatur [°C] */
   brakeTemp_C?: number;
+  /** Slitbane-/stomtemperatur i däcken [°C] (standard 45 °C i optimalt fönster om utelämnad) */
+  tyreTemp_C?: number;
   /** Tryckluftstankens tryck [bar], bromscylindertryck (0–1) och kompressortillstånd (används när `usePneumatics` är aktivt) */
   airPressure_bar?: number;
   brakeChamber?: number;
@@ -199,6 +208,17 @@ export interface DriveInput {
   muRight?: number;
   /** Mekanisk differentialspärr på drivaxeln (kopplas automatiskt ur över 30 km/h för att skydda drivlinan) */
   diffLock?: boolean;
+  /** Stående vattendjup på vägbanan [mm] (gemensamt, eller separat under fram- och bakaxel för 3D-vattenpöl) */
+  waterDepth_mm?: number;
+  frontWaterDepth_mm?: number;
+  rearWaterDepth_mm?: number;
+  /** Däckens mönsterdjup [mm] (standard 10 mm; slitna däck 2 mm vattenplanar avsevärt tidigare) */
+  treadDepth_mm?: number;
+  /** Omgivningstemperatur för däcktermik [°C] (standard 20 °C) */
+  ambientTemp_C?: number;
+  /** Dynamisk vertikal kontaktkraftsfaktor från 2-DOF-fjädringsmodellen (suspension.ts) ∈ (0, 1] */
+  frontGripScale?: number;
+  rearGripScale?: number;
 }
 
 export interface LiveAxleWheels {
@@ -275,11 +295,18 @@ export interface DriveOutput {
   compressorOn: boolean;
   /** Mekanisk diffspärr aktiv i steget (kräver diffLock = true och |v| ≤ 30 km/h) */
   diffLockActive: boolean;
-  /** Självcentrerande styrmoment i ratten [Nm] (avtar när framaxeln tappar greppet) */
+  /** Självcentrerande styrmoment i ratten [Nm] (avtar när framaxeln tappar greppet eller vattenplanar) */
   steeringFeel_Nm: number;
   /** Faktiskt friktionstal under vänster resp. höger hjulspår */
   muLeft: number;
   muRight: number;
+  /** Däckens slitbane-/stomtemperatur [°C] och termisk greppfaktor */
+  tyreTemp_C: number;
+  /** Vattenplaningsstatus (hydrodynamisk vattenkil på fram- och/eller bakaxel) samt kritisk vattenplaningsfart [km/h] */
+  hydroplaning: boolean;
+  frontHydroplaning: boolean;
+  rearHydroplaning: boolean;
+  hydroplaningSpeed_kmh: number | null;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -410,14 +437,6 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const gradeF = m * G * sinG; // > 0 uppför (bromsar framåtrörelse), < 0 nedför (driver på framåt)
   let throttleIn = clamp(inp.throttle, 0, 1);
   let brakeIn = clamp(inp.brake, 0, 1);
-  const muLeft = Math.max(0.02, inp.muLeft ?? p.mu);
-  const muRight = Math.max(0.02, inp.muRight ?? p.mu);
-  const muMean = 0.5 * (muLeft + muRight);
-  const muHigh = Math.max(muLeft, muRight);
-  const isSplitMu = Math.abs(muLeft - muRight) > 1e-4;
-  const diffLockActive = Boolean(inp.diffLock) && speed <= TYRE_COMPLIANCE_MODEL.diffLockMaxSpeed_ms;
-  const resist = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v;
-  const lim = muMean * G * cosG;
 
   // Växellåda + termisk broms (aktiv i 4-DOF-läget; utan `chassis` behålls exakt enkel modell)
   const prevTemp = s.brakeTemp_C ?? 40;
@@ -442,6 +461,63 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     p.rearNonDrivenLoad_kg !== undefined
       ? Math.max(0, p.rearNonDrivenLoad_kg * cosG - shiftDeltaFront * (1 - driveShareOfRear) + (p.rearNonDrivenLoadPerAx ?? 0) * gradeAxEquiv)
       : undefined;
+
+  // Vattenplaning (Horne / NASA TN D-2056) per axelgrupp + däcktermik + vertikal fjädringsgreppfaktor (ISO 8608 / vägbulor)
+  const frontWater_mm = Math.max(0, inp.frontWaterDepth_mm ?? inp.waterDepth_mm ?? 0);
+  const rearWater_mm = Math.max(0, inp.rearWaterDepth_mm ?? inp.waterDepth_mm ?? 0);
+  const meanWater_mm = 0.5 * (frontWater_mm + rearWater_mm);
+  const tread_mm = inp.treadDepth_mm ?? 10;
+  let frontWaterGrip = 1;
+  let rearWaterGrip = 1;
+  let frontTrailScale = 1;
+  let frontHydroplaning = false;
+  let rearHydroplaning = false;
+  let hydroplaningSpeed_kmh: number | null = null;
+  if (ch && (frontWater_mm > 0 || rearWater_mm > 0)) {
+    const fLoadEst = baseFront ?? m * (ch.b_m / Math.max(1, p.wheelbase));
+    const fDefl = computeTyreDeflection(fLoadEst / 2, 0.5, ch.frontTwin);
+    const fVp = computeHydroplaningSpeed(fDefl.meanPressure_kPa, tread_mm, frontWater_mm);
+    const fHydro = hydroplaningGripFactor(v, fVp?.criticalSpeed_kmh ?? null, frontWater_mm);
+    frontWaterGrip = fHydro.gripScale;
+    frontTrailScale = fHydro.trailScale;
+    frontHydroplaning = fHydro.hydroplaning;
+
+    const dDefl = computeTyreDeflection(baseDrive / 2, q.wheelRadius_m, ch.driveTwin);
+    const dVp = computeHydroplaningSpeed(dDefl.meanPressure_kPa, tread_mm, rearWater_mm);
+    let rVpKmh = dVp?.criticalSpeed_kmh ?? null;
+    if (baseTag !== undefined && baseTag > 50) {
+      const tDefl = computeTyreDeflection(baseTag / 2, 0.5, ch.tagTwin);
+      const tVp = computeHydroplaningSpeed(tDefl.meanPressure_kPa, tread_mm, rearWater_mm);
+      if (tVp && (rVpKmh === null || tVp.criticalSpeed_kmh < rVpKmh)) rVpKmh = tVp.criticalSpeed_kmh;
+    }
+    const rHydro = hydroplaningGripFactor(v, rVpKmh, rearWater_mm);
+    rearWaterGrip = rHydro.gripScale;
+    rearHydroplaning = rHydro.hydroplaning;
+    const cands = [fVp?.criticalSpeed_kmh, rVpKmh].filter((x): x is number => x != null);
+    hydroplaningSpeed_kmh = cands.length > 0 ? Math.min(...cands) : null;
+  }
+  const hydroplaning = frontHydroplaning || rearHydroplaning;
+
+  // Däcktermik: standard 45 °C (mitt i optimala arbetsfönstret → faktor 1,00) så tester utan explicit temp är oförändrade
+  const prevTyreTemp = s.tyreTemp_C ?? 45;
+  const tyreTherm0 =
+    ch && s.tyreTemp_C !== undefined
+      ? stepTyreTemperature(prevTyreTemp, 0, m, 0, meanWater_mm, inp.ambientTemp_C ?? q.ambientTemp_C, 0)
+      : { temp_C: prevTyreTemp, thermalGripFactor: 1 };
+  const frontSuspScale = clamp(inp.frontGripScale ?? 1, 0.55, 1);
+  const rearSuspScale = clamp(inp.rearGripScale ?? 1, 0.55, 1);
+  const frontExtraScale = frontWaterGrip * frontSuspScale * tyreTherm0.thermalGripFactor;
+  const rearExtraScale = rearWaterGrip * rearSuspScale * tyreTherm0.thermalGripFactor;
+  const overallGripScale = 0.35 * frontExtraScale + 0.65 * rearExtraScale;
+
+  const muLeft = Math.max(0.02, (inp.muLeft ?? p.mu) * overallGripScale);
+  const muRight = Math.max(0.02, (inp.muRight ?? p.mu) * overallGripScale);
+  const muMean = 0.5 * (muLeft + muRight);
+  const muHigh = Math.max(muLeft, muRight);
+  const isSplitMu = Math.abs(muLeft - muRight) > 1e-4;
+  const diffLockActive = Boolean(inp.diffLock) && speed <= TYRE_COMPLIANCE_MODEL.diffLockMaxSpeed_ms;
+  const resist = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v;
+  const lim = muMean * G * cosG;
 
   // Ingående sidoacceleration för driv- och bromsfriktionscirkeln
   const yawKin = (vel: number) => (Math.abs(steer) > 1e-6 ? (vel * Math.tan(steer)) / p.wheelbase : 0);
@@ -698,22 +774,26 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       const gDrive = loadTransferGripFactor(wl0.dr.left_kg, wl0.dr.right_kg);
       const gTag = wl0.tg ? loadTransferGripFactor(wl0.tg.left_kg, wl0.tg.right_kg) : 1;
 
-      // Sidokapacitet per axel viktas med vänster/höger normalkraftandel ∈ [0, 1] och respektive hjulspårs friktion
+      // Sidokapacitet per axel viktas med vänster/höger normalkraftandel ∈ [0, 1] och respektive axels vattenplaning/fjädringsgrepp
+      const frontRelScale = frontExtraScale / Math.max(0.05, overallGripScale);
+      const rearRelScale = rearExtraScale / Math.max(0.05, overallGripScale);
       const shareFL = nFront > 1e-6 ? clamp(wl0.fl.left_kg / nFront, 0, 1) : 0.5;
-      const capF = (muLeft * shareFL + muRight * (1 - shareFL)) * nFront * gFront * G;
+      const capF = (muLeft * shareFL + muRight * (1 - shareFL)) * frontRelScale * nFront * gFront * G;
       // Under RSP-ingrepp bromsas ytterframhjulet hårt → mättar framaxelns friktionscirkel och begränsar sidokraften (kontrollerad understyrning)
       const fxFrontEff = rspActive ? Math.min(capF * 0.96, Math.max(fxFront, capF * (0.65 + 0.3 * rspIntensity) * airCap)) : fxFront;
       const fyFMax = Math.sqrt(Math.max(0, capF * capF - Math.min(capF, Math.abs(fxFrontEff)) ** 2));
       const shareDL = nDrive > 1e-6 ? clamp(wl0.dr.left_kg / nDrive, 0, 1) : 0.5;
-      const capD = (muLeft * shareDL + muRight * (1 - shareDL)) * nDrive * gDrive * G;
+      const capD = (muLeft * shareDL + muRight * (1 - shareDL)) * rearRelScale * nDrive * gDrive * G;
       const fyDMax = Math.sqrt(Math.max(0, capD * capD - Math.min(capD, Math.abs(fxDrive)) ** 2));
       const shareTL = wl0.tg && nTag > 1e-6 ? clamp(wl0.tg.left_kg / nTag, 0, 1) : 0.5;
-      const capT = (muLeft * shareTL + muRight * (1 - shareTL)) * nTag * gTag * G;
+      const capT = (muLeft * shareTL + muRight * (1 - shareTL)) * rearRelScale * nTag * gTag * G;
       const fyTMax = Math.sqrt(Math.max(0, capT * capT - Math.min(capT, Math.abs(fxTag)) ** 2));
       const fyRMax = fyDMax + fyTMax;
 
-      const caFront = axleCorneringStiffness(nFront, ch.frontTwin) * gFront;
-      const caRear = axleCorneringStiffness(nDrive, ch.driveTwin) * gDrive + (nTag > 1 ? axleCorneringStiffness(nTag, ch.tagTwin) * gTag : 0);
+      const caFront = axleCorneringStiffness(nFront, ch.frontTwin) * gFront * frontWaterGrip;
+      const caRear =
+        (axleCorneringStiffness(nDrive, ch.driveTwin) * gDrive + (nTag > 1 ? axleCorneringStiffness(nTag, ch.tagTwin) * gTag : 0)) *
+        rearWaterGrip;
 
       // Medstyrande stödaxel hjälper i låg fart (< 40 km/h) och låser mjukt i rakt läge vid landsvägsfart
       const tagSteerFade = ch.tagSteered && nTag > 1 ? clamp(1 - (nv - 5) / 7, 0, 1) : 0;
@@ -770,10 +850,10 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         lastSatF = fyFMax > 1 ? Math.abs(fyF) / fyFMax : 0;
         lastSatR = fyRMax > 1 ? Math.abs(fyR) / fyRMax : 0;
         const satAngle = caFront > 1 ? fyFMax / caFront : 0.09;
-        steeringFeel_Nm = computeSteeringFeelTorque(fyF, alphaF, satAngle).handwheelTorque_Nm;
+        steeringFeel_Nm = computeSteeringFeelTorque(fyF, alphaF, satAngle).handwheelTorque_Nm * frontTrailScale;
       }
 
-      if (lastSatF > 0.88 || lastSatR > 0.88) {
+      if (lastSatF > 0.88 || lastSatR > 0.88 || hydroplaning) {
         skidding = true;
         skidMode = lastSatR > lastSatF + 0.03 ? 'oversteer' : 'understeer';
       } else if (skidding) {
@@ -844,6 +924,18 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     const lx = Math.sin(hMid);
     const lz = Math.cos(hMid);
     const vxMid = (v + nv) / 2;
+    const slipIntensity =
+      (skidding ? 0.6 : 0) + (wheelspin ? 0.85 : 0) + (absActive ? 0.45 : 0) + Math.min(0.6, Math.abs(vy) / Math.max(3, speed));
+    const nextTyreTemp_C = stepTyreTemperature(
+      prevTyreTemp,
+      nv,
+      m,
+      slipIntensity,
+      meanWater_mm,
+      inp.ambientTemp_C ?? q.ambientTemp_C,
+      dt,
+    ).temp_C;
+
     const state: DriveState = {
       x: s.x + (fx * vxMid + lx * vy) * dt,
       z: s.z + (fz * vxMid + lz * vy) * dt,
@@ -860,6 +952,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       rpm: gb.rpm,
       shiftTimer: gb.shiftTimer,
       brakeTemp_C,
+      tyreTemp_C: nextTyreTemp_C,
       airPressure_bar,
       brakeChamber,
       compressorOn,
@@ -941,6 +1034,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         steeringFeel_Nm,
         muLeft,
         muRight,
+        tyreTemp_C: nextTyreTemp_C,
+        hydroplaning,
+        frontHydroplaning,
+        rearHydroplaning,
+        hydroplaningSpeed_kmh,
       },
     };
   }
@@ -1106,6 +1204,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       steeringFeel_Nm: 0,
       muLeft,
       muRight,
+      tyreTemp_C: prevTyreTemp,
+      hydroplaning: false,
+      frontHydroplaning: false,
+      rearHydroplaning: false,
+      hydroplaningSpeed_kmh: null,
     },
   };
 }

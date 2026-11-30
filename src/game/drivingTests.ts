@@ -12,7 +12,7 @@
  */
 import { G } from '../physics/units';
 
-export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock' | 'split_mu';
+export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock' | 'split_mu' | 'hydroplane';
 
 /** Geometri för den spegelblanka Split-μ-isfläcken längs höger hjulspår på z ≈ +36 m. */
 export const SPLIT_MU_ZONE = {
@@ -22,6 +22,16 @@ export const SPLIT_MU_ZONE = {
   iceZ1: 35.95,
   centerZ: 36,
   iceMu: 0.1,
+} as const;
+
+/** Geometri för 6 mm stående vattenbassäng (vattenplaningsprov) på z = +15,5 m mellan vägbulor och älgtest. */
+export const WATER_POOL_ZONE = {
+  x0: -98,
+  x1: -22,
+  z0: 13.2,
+  z1: 17.8,
+  centerZ: 15.5,
+  depth_mm: 6.0,
 } as const;
 
 export interface TrackStartPreset {
@@ -99,6 +109,16 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     startV: 15.3, // 55 km/h rullande start mot isfläcken (höger hjul på blankis μ 0,1, vänster på asfalt μ 0,8)
     hint: 'Höger hjulpar går på blankis (μ 0,1) och vänster på asfalt (μ 0,8) – bromsa vid 0 m och håll kursen med ratten (testa även G diffspärr vid start)!',
   },
+  {
+    id: 'hydroplane',
+    label: 'Vattenplaning 6 mm',
+    short: 'Vatten',
+    frontX: 14,
+    frontZ: WATER_POOL_ZONE.centerZ,
+    heading: 0,
+    startV: 20.8, // 75 km/h rullande ansats mot 6 mm vattenbassängen
+    hint: 'Passera 6 mm vattenbassängen i hög fart utan att sladda ur spåret – testa 10 mm mot slitna 2 mm däck!',
+  },
 ];
 
 export interface DrivingTestResult {
@@ -137,6 +157,8 @@ export interface TrackTelemetrySample {
   rearX?: number;
   rearZ?: number;
   headingRad?: number;
+  /** Om bilen just nu vattenplanar i 6 mm vattenbassängen */
+  hydroplaning?: boolean;
 }
 
 interface ActiveRun {
@@ -165,9 +187,11 @@ interface ActiveRun {
   /** Slalom: antal sidbyten runt z = −46 */
   slalomLastSide: number;
   slalomSwitches: number;
-  /** Split-μ: största sidoförskjutning från spårmitten z = +36 [m] och största kursavvikelse [°] */
+  /** Split-μ / Vattenplaning: största sidoförskjutning från spårmitten [m] och största kursavvikelse [°] */
   splitMaxLatErr_m: number;
   splitMaxYawErr_deg: number;
+  /** Vattenplaning: om någon axel vattenplanade under passagen */
+  didHydroplane: boolean;
 }
 
 export interface DrivingTestState {
@@ -186,7 +210,7 @@ const fmt1 = (x: number) => x.toLocaleString('sv-SE', { minimumFractionDigits: 1
 
 /** Formatera ett sparat banrekord kort för provkörningens topprad. */
 export function formatTrackRecord(kind: TrackTestKind, value: number): string {
-  if (kind === 'moose') return `${Math.round(value)} km/h`;
+  if (kind === 'moose' || kind === 'hydroplane') return `${Math.round(value)} km/h`;
   if (kind === 'brake' || kind === 'split_mu') return `${fmt1(value)} m`;
   if (kind === 'circle') return `${value.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} g`;
   return `${fmt1(value)} s`;
@@ -194,7 +218,7 @@ export function formatTrackRecord(kind: TrackTestKind, value: number): string {
 
 /**
  * Uppdatera personbästa för ett avklarat körprov (ren funktion utan sidoproblem):
- * - Älgtest (km/h) och Kurvcirkel (g): högre värde är bättre.
+ * - Älgtest (km/h), Vattenplaning (km/h) och Kurvcirkel (g): högre värde är bättre.
  * - Bromsprov (m), Split-μ (m), Backprov (s) och Slalom (s): lägre värde (> 0) är bättre.
  */
 export function updateTrackRecord(
@@ -266,8 +290,12 @@ export function stepDrivingTests(
       circleSteps: 0,
       slalomLastSide: s.frontZ >= -46 ? 1 : -1,
       slalomSwitches: 0,
-      splitMaxLatErr_m: Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
+      splitMaxLatErr_m:
+        kind === 'hydroplane'
+          ? Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ)
+          : Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
       splitMaxYawErr_deg: 0,
+      didHydroplane: Boolean(s.hydroplaning),
     });
 
     if (s.v >= 2.8) {
@@ -282,6 +310,10 @@ export function stepDrivingTests(
       // 6. Split-μ isbromsbana (x = −22, z ≈ +36, fart ≥ 25 km/h)
       else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ) <= 3.6 && s.v >= 6.9) {
         active = baseRun('split_mu');
+      }
+      // 7. Vattenplaningsbassäng 6 mm (x = −22, z ≈ +15,5, fart ≥ 35 km/h)
+      else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ) <= 2.6 && s.v >= 9.5) {
+        active = baseRun('hydroplane');
       }
       // 3. Slalom ingångsport (x = −26, z ≈ −46)
       else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
@@ -532,6 +564,48 @@ export function stepDrivingTests(
       return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
     }
     if (s.frontX < -130 || Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ) > 8.5) {
+      return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+    }
+  }
+
+  // ---- 7. VATTENPLANING 6 mm (STÅENDE VATTENBASSÄNG z = +15,5 m) ----
+  if (active.kind === 'hydroplane') {
+    active.splitMaxLatErr_m = Math.max(active.splitMaxLatErr_m, Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ));
+    let hRad = s.headingRad ?? 0;
+    while (hRad > Math.PI) hRad -= 2 * Math.PI;
+    while (hRad < -Math.PI) hRad += 2 * Math.PI;
+    active.splitMaxYawErr_deg = Math.max(active.splitMaxYawErr_deg, Math.abs((hRad * 180) / Math.PI));
+    if (s.hydroplaning) active.didHydroplane = true;
+
+    if (s.frontX <= WATER_POOL_ZONE.x0) {
+      const kmh = Math.round(active.entryV * 3.6);
+      const latOk = active.splitMaxLatErr_m <= 1.35;
+      const yawOk = active.splitMaxYawErr_deg <= 14.0;
+      const passed = latOk && yawOk && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (!latOk) fails.push(`spåravvikelse ${fmt1(active.splitMaxLatErr_m)} m (krav ≤ 1,35 m)`);
+      if (!yawOk) fails.push(`giravvikelse ${fmt1(active.splitMaxYawErr_deg)}° (krav ≤ 14°)`);
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'hydroplane',
+        title: 'Vattenplaning 6 mm',
+        passed,
+        headline: passed ? `GODKÄND i ${kmh} km/h` : `Underkänd (${kmh} km/h)`,
+        detail: passed
+          ? `Spår ±${Math.round(active.splitMaxLatErr_m * 100)} cm · max gir ${fmt1(active.splitMaxYawErr_deg)}°${active.didHydroplane ? ' · vattenplanade men höll kursen!' : ' · bibehållet väggrepp'}.`
+          : `${fails.join(', ')}${active.didHydroplane ? ' · tappade greppet i vattenplaning' : ''}.`,
+        metricValue: passed ? kmh : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+    if (Math.abs(s.frontZ - WATER_POOL_ZONE.centerZ) > 7.5) {
       return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
     }
   }

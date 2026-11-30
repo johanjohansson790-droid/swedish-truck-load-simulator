@@ -341,7 +341,7 @@ const KEYS: [string, string][] = [
   ['Enter', 'Kör iväg till vågen (lämna in uppdraget). Under vägningen: hoppa till resultatet'],
   ['Ctrl+Z / Ctrl+Y', 'Ångra / gör om'],
   ['D', 'Visa/dölj detaljpanelen (flikar: Status, Axlar, Säkring, Dynamik, Lossning, Gods, Regler)'],
-  ['L', 'Visa lastsäkring i 3D (grön ✔ = förstängd, gul = friktion, röd ! = kräver säkring, blå = surrad, blå band = spännband)'],
+  ['L', 'Visa lastsäkring i 3D (grön ✔ = förstängd, gul = friktion, röd ! = kräver säkring, blå = surrad; blå = överfall, orange = grimma, grön = diagonalsurrning)'],
   ['K', 'Provsväng 0,5 g – osäkrat gods glider i sidled'],
   ['N', 'Tid på dygnet: dag, kväll, natt'],
   ['P', 'Provkör på gården: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, Q/Z/M manuell I-Shift, E ESC/RSP, G diffspärr (≤ 30 km/h), X skåpgenomsikt, L stödaxel, C körkamera, R backväxel/omstart, Esc avsluta'],

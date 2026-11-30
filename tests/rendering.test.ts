@@ -189,11 +189,23 @@ describe('MaterialLibrary – PBR-parametrar, HDR-lyktor (toneMapped: false) & s
     lib.setBrakeDiscTemperature(700);
     expect(lib.brakeDisc.emissiveIntensity).toBeGreaterThan(BLOOM_CONFIG.luminanceThreshold);
 
+    // Släpets bromsskivor styrs oberoende av dragbilens temperatur och har också toneMapped: false
+    expect(lib.trailerBrakeDisc.toneMapped).toBe(false);
+    lib.setTrailerBrakeDiscTemperature(150);
+    expect(lib.trailerBrakeDisc.emissiveIntensity).toBe(0);
+    lib.setTrailerBrakeDiscTemperature(680);
+    expect(lib.trailerBrakeDisc.emissiveIntensity).toBeGreaterThan(BLOOM_CONFIG.luminanceThreshold);
+    expect(lib.brakeDisc.emissiveIntensity).toBeGreaterThan(BLOOM_CONFIG.luminanceThreshold);
+
+    // 6 mm vattenbassäng: blank vattenyta med clearcoat 1,0 och strikt transmission === 0 (inga n8ao-artefakter)
+    expect(lib.waterPool.transmission).toBe(0);
+    expect(lib.waterPool.clearcoat).toBeCloseTo(1.0, 5);
+
     // Extra släplykta ska också spåras och frigöras i dispose()
     const trailerBrake = lib.createLampMaterial('brake');
     expect(trailerBrake.toneMapped).toBe(false);
     const totalTracked = lib.materialCount;
-    expect(totalTracked).toBeGreaterThanOrEqual(12);
+    expect(totalTracked).toBeGreaterThanOrEqual(14);
 
     lib.dispose();
     expect(lib.disposed).toBe(true);

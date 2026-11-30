@@ -509,3 +509,48 @@ describe('Uppdrag – Stormbron & höga skåp (m15)', () => {
     expect(st.passed).toBe(true);
   });
 });
+
+describe('Uppdrag – Skyfall på motorvägen (m17)', () => {
+  const m = mission('m17');
+  const all = missionItems(m);
+  const heavy = all.filter((i) => i.mass === 1050);
+  const light = all.filter((i) => i.mass === 400);
+
+  it('spelpremisser: våt asfalt, vattenplaningsbana, plastpallar på räfflat aluminium (μ 0,15), kod L, diagonalsurrning LC 2 000 daN, ≤ 12 band', () => {
+    expect(m.road).toBe('wet');
+    expect(m.defaultTrack).toBe('hydroplane');
+    expect(m.securing).toEqual({ frictionId: 'plastic-alu', body: 'L', stf_daN: 500, directLc_daN: 2000, maxStraps: 12 });
+    expect(heavy).toHaveLength(6);
+    expect(light).toHaveLength(3);
+  });
+
+  it('tunga 1 050 kg-pallar längst fram ger < 8 % axelmarginal på A1, och glesa 2-i-bredd-rader kräver > 12 band → inte klarat', () => {
+    const frontHeavy = rows([...heavy, ...light], 0);
+    const stFront = stateOf(m, frontHeavy);
+    expect(stFront.objectives.find((o) => o.id === 'margin')!.done).toBe(false);
+    expect(stFront.passed).toBe(false);
+
+    // 5 glesa rader (2 i bredd): varje rad kräver 1 kryss (4 band) → 20 band > 12!
+    const fiveRows = [...light, ...heavy].map((it, k) => ({
+      ...it,
+      loaded: true,
+      u: Math.floor(k / 2) * 1.2,
+      v: 0.425 + (k % 2) * 0.8,
+    }));
+    const stFive = stateOf(m, fiveRows);
+    expect(stFive.objectives.find((o) => o.id === 'straps')!.done).toBe(false);
+    expect(stFive.passed).toBe(false);
+  });
+
+  it('3 täta symmetriska rader mot framstammen (3 lätta först + 6 tunga bakom) ger 3 diagonalkryss (12 band), kod L-framstam OK och ≥ 8 % marginal → klarat', () => {
+    const solved = rows([...light, ...heavy], 0);
+    const ms = missionSecuring(m, CMO123, solved)!;
+    expect(ms.plan.rows.map((r) => r.directSets)).toEqual([1, 1, 1]);
+    expect(ms.plan.total).toBe(12);
+    expect(ms.result.walls.forward.ok).toBe(true);
+    const st = stateOf(m, solved);
+    expect(st.objectives.every((o) => o.done)).toBe(true);
+    expect(st.passed).toBe(true);
+    expect(st.margin!).toBeGreaterThanOrEqual(0.08);
+  });
+});

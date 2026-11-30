@@ -14,7 +14,13 @@
  *  - Kraftåterkoppling (längs-, sido- och girmoment) tillbaka till dragbilens dragkrok i 4-DOF-modellen.
  */
 import { axleCorneringStiffness } from './inertia';
-import { forwardVector, type LiveAxleWheels } from './drive';
+import { brakeFadeFactor, DRIVE_TEST, forwardVector, type LiveAxleWheels } from './drive';
+import {
+  stepTrailerPneumatics,
+  TRAILER_PNEUMATIC_MODEL,
+  type TrailerBrakeMode,
+} from './pneumatics';
+import { computeHydroplaningSpeed, computeTyreDeflection, hydroplaningGripFactor } from './tyres';
 import { G } from './units';
 
 export type TrailerPresetId = 'none' | 'box12' | 'box18';
@@ -137,6 +143,11 @@ export interface TrailerState {
   /** Högsta uppmätta bakåtförstärkning under manöver (glidande toppvärde) */
   peakTruckAy: number;
   peakTrailerAy: number;
+  /** Släpets egna färdbromstemperatur [°C] (värms vid bromsning, ger fading > 320 °C) */
+  brakeTemp_C?: number;
+  /** Släpets egna lufttank [bar] och bromscylindertryck (0–1) via DUOMATIC röd/gul ledning */
+  airPressure_bar?: number;
+  brakeChamber?: number;
 }
 
 export interface TrailerOutput {
@@ -165,6 +176,16 @@ export interface TrailerOutput {
   hitchHoldForce_N: number;
   hitchLatForce_N: number;
   hitchYawTorque_Nm: number;
+  /** Släpets färdbromstemperatur [°C] och kvarvarande bromsverkan (1,0 = kall, ned till 0,55 vid fading) */
+  brakeTemp_C: number;
+  brakeFade: number;
+  /** Släpets egna lufttank [bar] och om nödbroms via röda matningsledningen löst ut */
+  airPressure_bar: number;
+  emergencyBrakeActive: boolean;
+  /** true om släpets boggi vattenplanar */
+  hydroplaning: boolean;
+  /** Påskjutande tryckkraft i dragstången [kN] (> 0 = släpet skjuter på dragbilen, < 0 = sträcker ekipaget) */
+  couplingCompressive_kN: number;
 }
 
 export interface TrailerAnalytics {
@@ -268,6 +289,9 @@ export function initTrailerState(
     travelled: 0,
     peakTruckAy: 0,
     peakTrailerAy: 0,
+    brakeTemp_C: 40,
+    airPressure_bar: TRAILER_PNEUMATIC_MODEL.nominalTank_bar,
+    brakeChamber: 0,
   };
 }
 
@@ -297,6 +321,15 @@ export interface TrailerStepTruckInput {
   windLatForce_N?: number;
   windLongForce_N?: number;
   windRollTorque_Nm?: number;
+  /** Aktivera släpets egna 2-lednings tryckluftskrets (röd matningsledning + gul styrledning) */
+  usePneumatics?: boolean;
+  /** Dragbilens matningstryck i röda ledningen [bar] (standard 10,5 bar) */
+  supplyPressure_bar?: number;
+  /** Bromssynkronisering: 'ebs' (snabb + predominance) eller 'delayed' (försenad ventil → påskjutning) */
+  brakeMode?: TrailerBrakeMode;
+  /** Stående vattendjup under släpets axlar [mm] och mönsterdjup [mm] (för vattenplaning) */
+  waterDepth_mm?: number;
+  treadDepth_mm?: number;
 }
 
 /**
@@ -329,17 +362,64 @@ export function stepTrailer(
   const vTLong = vHf * cosP + vHl * sinP;
   const vTLatHitch = -vHf * sinP + vHl * cosP;
 
-  // Dragkrokens acceleration i dragbilens ram → projicerad till släpets sidriktning (+vänster)
+  // Dragkrokens acceleration i dragbilens ram → projicerad till släpets sidriktning (+vänster) och längsriktning
   const aHf = trk.ax + trk.hitchBehindCog_m * trk.yawRate * trk.yawRate;
   const aHl = trk.ay - trk.hitchBehindCog_m * trk.yawAcc;
+  const aHLongT = aHf * cosP + aHl * sinP;
   const aHLatT = -aHf * sinP + aHl * cosP;
 
-  // Släpets EBS-bromskraft och motstånd längs släpets färdriktning
-  const brakeF = clamp(trk.brakeInput, 0, 1) * trk.mu * G * cosG * axleLoad_kg;
+  // Släpets egna 2-lednings tryckluftsbroms (DUOMATIC röd matning + gul styrning)
+  let airPressure_bar: number = prev.airPressure_bar ?? TRAILER_PNEUMATIC_MODEL.nominalTank_bar;
+  let brakeChamber = prev.brakeChamber ?? 0;
+  let emergencyBrakeActive = false;
+  let effBrakeCmd = clamp(trk.brakeInput, 0, 1);
+  if (trk.usePneumatics) {
+    const pneu = stepTrailerPneumatics(
+      { tankPressure_bar: airPressure_bar, chamberDemand: brakeChamber },
+      effBrakeCmd,
+      trk.supplyPressure_bar ?? TRAILER_PNEUMATIC_MODEL.nominalTank_bar,
+      trk.brakeMode ?? 'ebs',
+      dt,
+    );
+    airPressure_bar = pneu.state.tankPressure_bar;
+    brakeChamber = pneu.state.chamberDemand;
+    emergencyBrakeActive = pneu.emergencyBrakeActive;
+    effBrakeCmd = pneu.effectiveBrake;
+  }
+
+  // Släpets termiska bromsfading (> 320 °C)
+  const prevTemp = prev.brakeTemp_C ?? 40;
+  const brakeFade = brakeFadeFactor(prevTemp);
+
+  // Vattenplaning på släpets boggi (lättare släp / slitna däck tappar grepp tidigare i stående vatten)
+  const waterDepth = trk.waterDepth_mm ?? 0;
+  let muEff = trk.mu;
+  let hydroplaning = false;
+  if (waterDepth > 0 && Math.abs(vTLong) > 1.5) {
+    const perWheelSideKg = axleLoad_kg / 4; // 2 axlar × 2 sidor
+    const defl = computeTyreDeflection(perWheelSideKg, 0.49, spec.twinTyres);
+    const vp = computeHydroplaningSpeed(defl.meanPressure_kPa, trk.treadDepth_mm ?? 10, waterDepth);
+    const hg = hydroplaningGripFactor(vTLong, vp?.criticalSpeed_kmh ?? null, waterDepth);
+    muEff = trk.mu * hg.gripScale;
+    hydroplaning = hg.hydroplaning;
+  }
+
+  // Släpets bromskraft (inkl. termisk fading & vattenplaning) och rull-/luftmotstånd
+  const brakeF = effBrakeCmd * brakeFade * muEff * G * cosG * axleLoad_kg;
   const resistF =
     TRAILER_MODEL.crr * spec.mass_kg * G * cosG +
     0.5 * TRAILER_MODEL.rho * TRAILER_MODEL.cd * spec.extraAeroArea_m2 * vTLong * vTLong;
   const gradeF = spec.mass_kg * G * sinG; // >0 uppför (drar bakåt), <0 nedför (skjuter på)
+
+  // Uppdatera släpets egen bromstemperatur (2-axlig boggi värms vid färdbromsning och kyls av fartvind)
+  const spdT = Math.abs(vTLong);
+  const heatW = brakeF * spdT;
+  const coolW = (32 + 10.5 * spdT) * (prevTemp - DRIVE_TEST.ambientTemp_C);
+  const brakeTemp_C = clamp(
+    prevTemp + ((heatW - coolW) / TRAILER_PNEUMATIC_MODEL.trailerBrakeThermalCap_JPerK) * dt,
+    DRIVE_TEST.ambientTemp_C,
+    800,
+  );
 
   // Nuvarande krängningstillstånd → vänster/höger hjullaster (för lastkänslighet)
   let roll = prev.roll;
@@ -374,7 +454,7 @@ export function stepTrailer(
     const asym = sumL > 1 ? Math.abs(wl0.right_kg - wl0.left_kg) / sumL : 0;
     const gripFac = Math.max(0.76, 1 - 0.18 * asym * asym);
 
-    const capT = trk.mu * gripFac * axleLoad_kg * G;
+    const capT = muEff * gripFac * axleLoad_kg * G;
     const fyMax = Math.sqrt(Math.max(0, capT * capT - Math.min(capT * 0.92, brakeF) ** 2));
     const caT = axleCorneringStiffness(axleLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
     const iH = spec.izz_kgm2 + spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m;
@@ -391,7 +471,7 @@ export function stepTrailer(
       const vAxleLat = vTLatHitch - spec.hitchToAxle_m * rT;
       const alpha = -Math.atan2(vAxleLat, Math.max(1.5, vTLong));
       const fy = fyMax > 1 ? fyMax * Math.tanh((caT * alpha) / fyMax) : 0;
-      const mScrub = -Math.tanh(rT * 4) * trk.mu * G * scrubArm;
+      const mScrub = -Math.tanh(rT * 4) * muEff * G * scrubArm;
       // Släpets egen EBS/ESC-dämpning vid kraftig pendling (TSM – Trailer Stability Mitigation)
       const psiDot = rT - trk.yawRate;
       const mTsm = trk.escEnabled && Math.abs(psiDot) > 0.12 && vTLong > 7 ? clamp(-psiDot * 140_000, -180_000, 180_000) : 0;
@@ -437,6 +517,8 @@ export function stepTrailer(
   // Längsled: släpets rull-/luft-/backmotstånd + släpets EBS-broms + vind (släpmassans tröghet hanteras exakt via externalMass_kg!)
   const dirSign = Math.abs(vTLong) > 0.05 ? Math.sign(vTLong) : 0;
   const fTLongOnTruck = -gradeF + (trk.windLongForce_N ?? 0) - dirSign * (resistF + brakeF);
+  // Verklig påskjutande kraft i dragstången [kN]: > 0 när släpets tröghet skjuter hårdare än släpets egen broms!
+  const couplingCompressive_kN = (-spec.mass_kg * aHLongT + fTLongOnTruck) / 1000;
   // Sidled i släpets ram: F_hitch_on_trailer_lat = m_t·ay_t − fyT − windLat → på dragbilen är den motsatt!
   const windLatAll = trk.windLatForce_N ?? 0;
   const fTLatOnTruck = clamp(-(spec.mass_kg * ayT - fyT - windLatAll), -spec.mass_kg * G * 0.6, spec.mass_kg * G * 0.6);
@@ -462,6 +544,9 @@ export function stepTrailer(
       travelled: prev.travelled + vTLong * dt,
       peakTruckAy,
       peakTrailerAy,
+      brakeTemp_C,
+      airPressure_bar,
+      brakeChamber,
     },
     out: {
       articulationRad: psi,
@@ -473,7 +558,7 @@ export function stepTrailer(
       wheelLoads: { left_kg: wl.left_kg, right_kg: wl.right_kg },
       wheelLift: wl.wheelLift,
       tipped,
-      skidding,
+      skidding: skidding || hydroplaning,
       jackknifeWarn,
       jackknife,
       rwaRatio,
@@ -481,6 +566,12 @@ export function stepTrailer(
       hitchHoldForce_N: resistF + brakeF,
       hitchLatForce_N,
       hitchYawTorque_Nm,
+      brakeTemp_C,
+      brakeFade,
+      airPressure_bar,
+      emergencyBrakeActive,
+      hydroplaning,
+      couplingCompressive_kN,
     },
   };
 }

@@ -230,4 +230,28 @@ describe('Direktsurrning (diagonalsurrning) och surrningspunkter (15 § / EN 126
     const ok = lashingPlan(tall, space, sec, { stf_daN: 500, lc_daN: 2000, anchorLc_daN: 1000 });
     expect(ok.anchorCheck).toMatchObject({ demand_N: 10000, capacity_N: 10000, ok: true });
   });
+
+  it('diagonalsurrning i lashingPlan: 1 kryss (4 band) säkrar fristående rad i alla riktningar även vid μ = 0 och takas av svag golvögla', () => {
+    // Fristående rad 3 × 700 = 2 100 kg mitt i skåpet utan framstams- eller bakstöd och med μ = 0
+    const items = [P('L', 3, 0.025), P('M', 3, 0.825), P('R', 3, 1.625)];
+    const secZero = securingAnalysis(items, space, { mu: 0 });
+    const plain = lashingPlan(items, space, secZero, { stf_daN: 500 });
+    expect(plain.feasible).toBe(false);
+
+    // Med diagonalsurrning LC 2 000 daN blir planen genomförbar trots μ = 0 (1 kryss = 4 band)
+    const dir = lashingPlan(items, space, secZero, { stf_daN: 500, direct: { lc_daN: 2000 }, anchorLc_daN: 2000 });
+    expect(dir.feasible).toBe(true);
+    expect(dir.rows[0]!.directSets).toBe(1);
+    expect(dir.rows[0]!.total).toBe(4);
+    expect(dir.rows[0]!.directAlpha).not.toBeNull();
+    expect(dir.rows[0]!.directBeta).not.toBeNull();
+    expect(dir.anchorCheck).toMatchObject({ demand_N: 20000, capacity_N: 20000, ok: true, directCappedByAnchor: false });
+
+    // Svag golvögla (500 daN) takar FR till 5 000 N → kräver fler kryss (8 eller 12 band) och flaggar directCappedByAnchor
+    const weak = lashingPlan(items, space, secZero, { stf_daN: 500, direct: { lc_daN: 2000 }, anchorLc_daN: 500 });
+    expect(weak.feasible).toBe(true);
+    expect(weak.rows[0]!.directSets).toBeGreaterThan(1);
+    expect(weak.rows[0]!.total).toBe(weak.rows[0]!.directSets * 4);
+    expect(weak.anchorCheck).toMatchObject({ demand_N: 5000, capacity_N: 5000, ok: true, directCappedByAnchor: true });
+  });
 });

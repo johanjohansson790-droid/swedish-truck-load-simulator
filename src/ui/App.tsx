@@ -60,9 +60,11 @@ import {
 } from '../physics/road';
 import { euTurningCircle, turningScrub } from '../physics/turning';
 import { computeHandlingMetrics } from '../physics/inertia';
+import { analyzeBrakeCompatibility } from '../physics/pneumatics';
 import { analyzeSlosh } from '../physics/slosh';
+import { analyzeSuspension } from '../physics/suspension';
 import { analyzeTrailerCombination, TRAILER_PRESETS } from '../physics/trailer';
-import { analyzeSplitMu, computeTyreDeflection, parseTyreSize } from '../physics/tyres';
+import { analyzeHydroplaning, analyzeSplitMu, computeTyreDeflection, parseTyreSize } from '../physics/tyres';
 import { analyzeCrosswind } from '../physics/wind';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll, torsionalRolloverThreshold } from '../physics/stability';
 import { G } from '../physics/units';
@@ -71,7 +73,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.34.0';
+const VERSION = '0.35.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -219,6 +221,8 @@ export function App() {
     barLc: null,
     loop: false,
     loopLc: 2000,
+    direct: false,
+    directLc: 2000,
     ...readJson<Partial<SecuringSettings>>('stls.securing.v2', {}),
   }));
   const [roadChoice, setRoad] = useState<RoadSurface>(() => readJson<RoadSurface>('stls.road.v1', 'dry'));
@@ -345,7 +349,18 @@ export function App() {
   const effSec: SecuringSettings = useMemo(
     () =>
       premise
-        ? { ...secSettings, frictionId: premise.frictionId, body: premise.body, stf: premise.stf_daN, deformable: false, lashOn: true, bar: false, loop: false }
+        ? {
+            ...secSettings,
+            frictionId: premise.frictionId,
+            body: premise.body,
+            stf: premise.stf_daN,
+            deformable: false,
+            lashOn: true,
+            bar: false,
+            loop: false,
+            direct: Boolean(premise.directLc_daN),
+            directLc: premise.directLc_daN ?? 2000,
+          }
         : secSettings,
     [premise, secSettings],
   );
@@ -362,10 +377,11 @@ export function App() {
         stf_daN: effSec.stf,
         lc_daN: effSec.topLc ?? null,
         deformable: effSec.deformable,
-        loop: effSec.loop ? { lc_daN: effSec.loopLc } : null,
+        loop: !effSec.direct && effSec.loop ? { lc_daN: effSec.loopLc } : null,
+        direct: effSec.direct ? { lc_daN: effSec.directLc ?? 2000 } : null,
         anchorLc_daN: effSec.anchorLc ?? null,
       }),
-    [deferredItems, space, securing, effSec.stf, effSec.topLc, effSec.deformable, effSec.loop, effSec.loopLc, effSec.anchorLc],
+    [deferredItems, space, securing, effSec.stf, effSec.topLc, effSec.deformable, effSec.loop, effSec.loopLc, effSec.direct, effSec.directLc, effSec.anchorLc],
   );
   const lashed = useMemo(() => (effSec.lashOn ? lashedIds(lashing) : new Set<string>()), [effSec.lashOn, lashing]);
   const roadMu = ROAD[road].mu;
@@ -484,6 +500,26 @@ export function App() {
         return s + (r && !r.lifted ? r.load : 0);
       }, 0);
     const splitMu = analyzeSplitMu(gross, frontStaticKg, driveStaticKg, splitTrackM, wbM, 0.8, 0.1);
+    const hydroplaning = analyzeHydroplaning(tyres, 6);
+    const suspension = analyzeSuspension(
+      vehicle.axles.map((ax) => {
+        const res = baseAn.axles.find((a) => a.id === ax.id);
+        return {
+          id: ax.id,
+          load_kg: res?.load ?? 0,
+          lifted: Boolean(res?.lifted),
+          steered: ax.steered === true,
+          driven: ax.driven === true,
+          twin: ax.twinTyres === true,
+        };
+      }),
+      80,
+    );
+    const brakeCompat = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18].map((sp) => ({
+      spec: sp,
+      ebs: analyzeBrakeCompatibility(gross, sp.mass_kg, 4.5, 'ebs'),
+      delayed: analyzeBrakeCompatibility(gross, sp.mass_kg, 4.5, 'delayed'),
+    }));
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
@@ -512,6 +548,9 @@ export function App() {
       crosswind,
       tyres,
       splitMu,
+      hydroplaning,
+      suspension,
+      brakeCompat,
     };
   }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {

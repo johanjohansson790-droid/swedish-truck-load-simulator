@@ -207,3 +207,224 @@ export function roadMicroElevation(worldX_m: number, worldZ_m: number): number {
   const w3 = Math.cos(worldX_m * 3.11 + worldZ_m * 1.73 - 0.5) * 0.0009;
   return w1 + w2 + w3;
 }
+
+// ============================================================================================================
+// Vattenplaning (hydroplaning) & däcktermik (NASA TN D-2056 / Horne 1963 + lastberoende kontakttryck)
+// ============================================================================================================
+
+export const HYDROPLANING_MODEL = {
+  /**
+   * NASA/Horne-koefficient för dynamisk vattenplaning: v_p,bas = 6,34 · √(p_kPa) [km/h]
+   * (motsvarar klassiska 10,35 · √(p_psi) enligt Horne & Dreher, NASA TN D-2056, 1963).
+   */
+  nasaCoeff_kmhPerSqrtKpa: 6.34,
+  /** Referensmönsterdjup nytt tungt lastbilsdäck [mm] och lagligt vinter-/sommarminimum [mm] */
+  newTread_mm: 12.0,
+  wornTread_mm: 2.0,
+  /** Restfriktion när däcket helt rider på vattenkilen (v ≥ v_p) – andel av våtfriktionen (UPPSKATTAD) */
+  fullPlaningGripScale: 0.14,
+  /** Däckets termiska kapacitet per fordon [J/K] (~320 kg däckgummi × 1 900 J/(kg·K), halva volymen termiskt aktiv) */
+  tyreThermalCap_JPerK: 304_000,
+  /** Optimalt arbetsfönster för tungt däckgummi [°C] (UPPSKATTAT) */
+  optimalTempLow_C: 40,
+  optimalTempHigh_C: 85,
+  source:
+    'NASA TN D-2056 (Horne & Dreher, 1963: v_p = 6,34·√p_kPa) med uppskattad mönster- och vattendjupskorrektion för tunga lastbilsdäck',
+} as const;
+
+export interface HydroplaningSpeedResult {
+  /** Kontakttryck använt i formeln [kPa] */
+  pressure_kPa: number;
+  /** Grundhastighet enligt NASA/Horne utan mönsterkorrektion: 6,34 · √(p_kPa) [km/h] */
+  baseSpeed_kmh: number;
+  /** Korrektionsfaktor för mönsterdjup och vattendjup ∈ [0,45, 1,08] */
+  treadFactor: number;
+  /** Kritisk vattenplaningshastighet v_p [km/h] */
+  criticalSpeed_kmh: number;
+}
+
+/**
+ * Beräkna kritisk hastighet för dynamisk vattenplaning [km/h] ur däckets faktiska medelkontakttryck p_mean [kPa],
+ * mönsterdjup [mm] och stående vattendjup [mm].
+ *
+ * Returnerar `null` om kontakttrycket saknas eller är ≤ 0 (t.ex. lyft axel eller okända däckdata).
+ * En lätt belastad axel (lågt kontakttryck) eller slitna däck (2 mm) vattenplanar långt tidigare än en fullastad axel!
+ */
+export function computeHydroplaningSpeed(
+  meanPressure_kPa: number | null,
+  treadDepth_mm = 10,
+  waterDepth_mm = 6,
+): HydroplaningSpeedResult | null {
+  if (meanPressure_kPa === null || !Number.isFinite(meanPressure_kPa) || meanPressure_kPa <= 1) return null;
+  const baseSpeed_kmh = HYDROPLANING_MODEL.nasaCoeff_kmhPerSqrtKpa * Math.sqrt(meanPressure_kPa);
+  const d = Math.max(0, Math.min(14, treadDepth_mm));
+  const hw = Math.max(0, waterDepth_mm);
+  // 10 mm mönster i 2 mm vatten → 0,58 + 0,42 = 1,00; 2 mm slitet däck i 6 mm stående vatten → 0,58 + 0,084 − 0,14 = 0,524!
+  const rawFac = 0.58 + 0.042 * Math.min(12, d) - 0.035 * Math.max(0, hw - 2.0);
+  const treadFactor = Math.max(0.45, Math.min(1.08, rawFac));
+  return {
+    pressure_kPa: meanPressure_kPa,
+    baseSpeed_kmh,
+    treadFactor,
+    criticalSpeed_kmh: baseSpeed_kmh * treadFactor,
+  };
+}
+
+export interface HydroplaningGripOut {
+  /** Multiplikator på däckets tillgängliga vägfriktion μ ∈ [0,14, 1,0] */
+  gripScale: number;
+  /** Andel av kritisk vattenplaningsfart v / v_p (0 på torr väg) */
+  planingRatio: number;
+  /** true när hydrodynamisk vattenkil tydligt lyfter kontaktytan (planingRatio ≥ 0,88 och vattendjup ≥ 2 mm) */
+  hydroplaning: boolean;
+  /** Reduktionsfaktor för pneumatiskt eftersprång (ratten tappar styrkänsla vid vattenplaning!) */
+  trailScale: number;
+}
+
+/**
+ * Fart- och vattendjupsberoende greppfaktor vid våt väg och stående vatten.
+ * - `waterDepth_mm <= 0` → alltid 1,0 (torr väg, snö eller is).
+ * - Tunn regnfilm (1–2 mm) ger måttlig viskös reduktion med farten.
+ * - Djupare vattenpöl (≥ 3 mm) ger snabb hydrodynamisk kileffekt kring `criticalSpeed_kmh` så grepp och styrkänsla rasar.
+ */
+export function hydroplaningGripFactor(
+  speed_ms: number,
+  criticalSpeed_kmh: number | null,
+  waterDepth_mm: number,
+): HydroplaningGripOut {
+  const hw = Math.max(0, waterDepth_mm);
+  const vKmh = Math.abs(speed_ms) * 3.6;
+  if (hw <= 1e-4 || criticalSpeed_kmh === null || criticalSpeed_kmh <= 1 || vKmh < 5) {
+    return { gripScale: 1, planingRatio: 0, hydroplaning: false, trailScale: 1 };
+  }
+  const ratio = vKmh / criticalSpeed_kmh;
+  // Viskös våtreduktion ökar gradvis med farten (~0–14 % upp till 0,72·v_p)
+  const depthWeight = Math.min(1, hw / 3.0);
+  const viscousDrop = Math.min(0.16, 0.16 * Math.pow(Math.min(1, ratio / 0.78), 1.4)) * (0.45 + 0.55 * depthWeight);
+
+  // Hydrodynamisk kil vid vattendjup ≥ 1,5 mm när farten närmar sig och passerar v_p
+  let dynamicDrop = 0;
+  if (hw >= 1.5 && ratio > 0.72) {
+    const t = Math.min(1, (ratio - 0.72) / 0.34); // 0 vid 0,72·v_p → 1 vid 1,06·v_p
+    const smooth = t * t * (3 - 2 * t);
+    const maxDyn = (1 - viscousDrop - HYDROPLANING_MODEL.fullPlaningGripScale) * Math.min(1, (hw - 1.2) / 3.3);
+    dynamicDrop = maxDyn * smooth;
+  }
+
+  const gripScale = Math.max(HYDROPLANING_MODEL.fullPlaningGripScale, Math.min(1, 1 - viscousDrop - dynamicDrop));
+  const hydroplaning = hw >= 2.0 && ratio >= 0.88;
+  const trailScale = Math.max(0.08, gripScale * gripScale);
+  return { gripScale, planingRatio: ratio, hydroplaning, trailScale };
+}
+
+export interface TyreThermalOut {
+  /** Ny slitbane-/stomtemperatur [°C] */
+  temp_C: number;
+  /** Termisk greppmultiplikator (kallt ~0,95, optimalt 40–85 °C = 1,00, överhettat > 105 °C ned mot 0,86) */
+  thermalGripFactor: number;
+}
+
+/**
+ * 1-nods termisk däckmodell: rullmotståndshysteres + glidnings-/spinnenergi värmer däcket, medan fartvind
+ * och eventuellt ytvatten kyler det.
+ */
+export function stepTyreTemperature(
+  prevTemp_C: number,
+  speed_ms: number,
+  totalLoad_kg: number,
+  slipIntensity: number,
+  waterDepth_mm: number,
+  ambientTemp_C: number,
+  dt: number,
+): TyreThermalOut {
+  const spd = Math.abs(speed_ms);
+  const slip = Math.max(0, Math.min(1.5, slipIntensity));
+  const hw = Math.max(0, waterDepth_mm);
+  // Rullhysteres (~85 % av rullmotståndseffekten blir däckvärme) + friktionsarbete vid sladd/hjulspinn
+  const rollHeat_W = 0.006 * Math.max(0, totalLoad_kg) * G * spd;
+  const slipHeat_W = slip * Math.max(0, totalLoad_kg) * G * Math.max(0.8, spd) * 0.14;
+  // Konvektiv luftkylning (8 lastbilsdäck ~18 m² → ~62 °C steady state i 72 km/h) + kraftig vattenkylning i regn/vattenpöl
+  const coolCoeff = 60 + 28 * spd + Math.min(6, hw) * (65 + 32 * spd);
+  const cool_W = coolCoeff * (prevTemp_C - ambientTemp_C);
+  const nextTemp = Math.max(
+    ambientTemp_C - 5,
+    Math.min(145, prevTemp_C + ((rollHeat_W + slipHeat_W - cool_W) / HYDROPLANING_MODEL.tyreThermalCap_JPerK) * Math.max(0, dt)),
+  );
+
+  let thermalGripFactor = 1.0;
+  if (nextTemp < HYDROPLANING_MODEL.optimalTempLow_C) {
+    // Kallt gummi tappar upp till ~5 % grepp vid 0 °C
+    const coldFrac = Math.min(1, (HYDROPLANING_MODEL.optimalTempLow_C - nextTemp) / 45);
+    thermalGripFactor = 1 - 0.05 * coldFrac;
+  } else if (nextTemp > HYDROPLANING_MODEL.optimalTempHigh_C) {
+    // Överhettat gummi (> 85 °C → 140 °C) degraderar ned till 0,86×
+    const hotFrac = Math.min(1, (nextTemp - HYDROPLANING_MODEL.optimalTempHigh_C) / 55);
+    thermalGripFactor = 1 - 0.14 * hotFrac;
+  }
+  return { temp_C: nextTemp, thermalGripFactor };
+}
+
+export interface AxleHydroplaningRow {
+  id: string;
+  twin: boolean;
+  lifted: boolean;
+  meanPressure_kPa: number;
+  /** Kritisk vattenplaningsfart vid 6 mm stående vatten med nya 12 mm däck [km/h], null om lyft/okänd */
+  criticalNew_kmh: number | null;
+  /** Kritisk vattenplaningsfart vid 6 mm stående vatten med slitna 2 mm däck [km/h], null om lyft/okänd */
+  criticalWorn_kmh: number | null;
+}
+
+export interface HydroplaningSummary {
+  waterDepth_mm: number;
+  axles: AxleHydroplaningRow[];
+  /** Lägsta kritiska fart med nya 12 mm resp. slitna 2 mm däck (blir null om ingen axel kan fastställas) */
+  lowestNew_kmh: number | null;
+  lowestWorn_kmh: number | null;
+  /** Vilken axel som vattenplanar först */
+  firstAxleId: string | null;
+}
+
+/** Analytisk sammanställning av vattenplaningsgräns per axel vid `waterDepth_mm` stående vatten (standard 6 mm). */
+export function analyzeHydroplaning(
+  axles: readonly { id: string; twin: boolean; lifted: boolean; meanPressure_kPa: number }[],
+  waterDepth_mm = 6,
+): HydroplaningSummary {
+  const rows: AxleHydroplaningRow[] = axles.map((ax) => {
+    if (ax.lifted || !(ax.meanPressure_kPa > 1)) {
+      return {
+        id: ax.id,
+        twin: ax.twin,
+        lifted: ax.lifted,
+        meanPressure_kPa: ax.lifted ? 0 : ax.meanPressure_kPa,
+        criticalNew_kmh: null,
+        criticalWorn_kmh: null,
+      };
+    }
+    const n = computeHydroplaningSpeed(ax.meanPressure_kPa, HYDROPLANING_MODEL.newTread_mm, waterDepth_mm);
+    const w = computeHydroplaningSpeed(ax.meanPressure_kPa, HYDROPLANING_MODEL.wornTread_mm, waterDepth_mm);
+    return {
+      id: ax.id,
+      twin: ax.twin,
+      lifted: false,
+      meanPressure_kPa: ax.meanPressure_kPa,
+      criticalNew_kmh: n?.criticalSpeed_kmh ?? null,
+      criticalWorn_kmh: w?.criticalSpeed_kmh ?? null,
+    };
+  });
+
+  let lowestNew_kmh: number | null = null;
+  let lowestWorn_kmh: number | null = null;
+  let firstAxleId: string | null = null;
+  for (const r of rows) {
+    if (r.criticalNew_kmh !== null && (lowestNew_kmh === null || r.criticalNew_kmh < lowestNew_kmh)) {
+      lowestNew_kmh = r.criticalNew_kmh;
+    }
+    if (r.criticalWorn_kmh !== null && (lowestWorn_kmh === null || r.criticalWorn_kmh < lowestWorn_kmh)) {
+      lowestWorn_kmh = r.criticalWorn_kmh;
+      firstAxleId = r.id;
+    }
+  }
+  return { waterDepth_mm, axles: rows, lowestNew_kmh, lowestWorn_kmh, firstAxleId };
+}
+

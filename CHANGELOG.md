@@ -1,5 +1,63 @@
 # Versionshistorik
 
+## 0.35.0 – 2026-11-30
+
+Fyra stora fysiska och 3D-drivna utbyggnader: dynamisk **vattenplaning (NASA TN D-2056 / Horne)** med lastberoende kontakttryck och 1-nods däcktermik, **2-DOF vertikal fjädring & ISO 8608 vägprofiler** (klass A/B/C + Eisenmann/OECD DIVINE dynamiskt vägslitage), **2-lednings tryckluftsbroms för släp (DUOMATIC)** med UNECE R13 bilaga 10 bromskompatibilitet, släpbromsfading och kopplingskraft, samt full **diagonalsurrning / direktsurrning (EN 12195-1)** ända ut i 3D-scenen, ett sjunde automatiskt körprov (**Vattenplaning 6 mm**) och ett sjuttonde uppdrag (*Skyfall på motorvägen*).
+
+**Vattenplaning (NASA TN D-2056) & 1-nods däcktermik** (`src/physics/tyres.ts`, `src/physics/drive.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Lastberoende vattenplaningshastighet (`computeHydroplaningSpeed`, `hydroplaningGripFactor`, `analyzeHydroplaning`).**
+  Beräknar kritisk vattenplaningshastighet `v_p = 6,34·√(p_kPa)·k_tread(d, h_w)` `[km/h]` ur varje axels faktiska
+  medelkontakttryck, mönsterdjup (`12 / 10 / 2 mm`) och vattendjup (`h_w`). Lätt belastade axlar eller slitna däck
+  (`2 mm`) tappar våtgreppet långt tidigare än tungt belastade axlar, och när vattenkilen tar över kollapsar både
+  våtfriktionen (ned mot `0,14×`) och det pneumatiska eftersprånget (`trailScale = gripScale²`), så rattmotståndet
+  försvinner. Returnerar `null` ("kan inte fastställas") om kontakttryck saknas eller axeln är lyft.
+* **1-nods däcktermik (`stepTyreTemperature`).** Integrerar rullmotståndshysteres, glidningsvärme samt luft- och
+  vattenkylning (jämvikt `~62 °C` i torr landsvägsfart, snabb nedkylning i 6 mm vatten; optimalt grepp `40–85 °C`).
+* **Dynamikfliken:** ny tabell visar kontakttryck och vattenplaningshastighet `v_p` per axel vid `6 mm` vatten för
+  `12 mm` nya respektive `2 mm` slitna däck.
+
+**2-DOF vertikal fjädring, ISO 8608 vägprofiler & dynamiskt vägslitage** (`src/physics/suspension.ts`, `src/physics/drive.ts`, `src/ui/three/Scene3D.tsx`)
+
+* **Deterministiska ISO 8608-vägprofiler (`isoRoadElevation`, `bumpElevationAt`).** 7-moders spatial vägprofil för
+  ISO 8608 klass A (`16·10⁻⁶ m³`), B (`64·10⁻⁶ m³`) och C (`256·10⁻⁶ m³`) kombinerad med kontinuerliga
+  halvsine-vägbulor.
+* **Kvartsbilsanalys & Eisenmann/OECD DIVINE vägslitage (`analyzeSuspension`, `eisenmannWearFactor`).** Beräknar
+  karossfrekvens `f_s`, hjulstudsfrekvens `f_u`, Dynamic Load Coefficient (`DLC = σ_Fz / F_z0`) och dynamisk
+  vägslitagefaktor `D_dyn = 1 + 6·DLC² + 3·DLC⁴` per axel och visas som egen sektion i Dynamikfliken.
+* **Realtidslösare för 3 axlar i 5 ms-loopen (`stepSuspension`).** Driver vertikal axel- och chassirörelse,
+  4-punkts hyttfjädring, nignings-/krängningsimpulser vid vägbulor samt hjulstudsens greppreduktion (`frontGripScale`,
+  `rearGripScale`) i 4-DOF-modellen. Vägklass `Väg A / B / C` kan växlas live i provkörningen.
+
+**2-lednings släpbroms (DUOMATIC), bromskompatibilitet & släpets bromsfading** (`src/physics/pneumatics.ts`, `src/physics/trailer.ts`, `src/rendering/materials/MaterialLibrary.ts`, `src/ui/three/models.ts`)
+
+* **DUOMATIC 2-lednings pneumatik (`stepTrailerPneumatics`).** Modellerar röd matarledning (släpets förrådstank
+  `10,5 bar`, automatisk katastrof-/nödbroms om matartrycket faller under `4,5 bar`) och gul manöverledning med
+  valbart **Släp EBS** (`τ = 0,22 s`) eller **fördröjd ventil** (`τ = 0,48 s` + `0,16 s` löptid) i provkörningen.
+* **UNECE R13 bilaga 10 bromskompatibilitet & kopplingskraft (`analyzeBrakeCompatibility`, `couplingCompressive_kN`).**
+  Analyserar retardationsbalansen mellan dragbil och släp (12 t / 18 t) vid `6,5 bar` styrtryck och räknar ut om
+  släpet skjuter på dragbilen (`+kN`, knäckningsrisk) eller drar sträckt (`−kN`). Visas live i HUD och i Dynamikfliken.
+* **Släpets bromstemperatur, 3D-glöd, däckbuktning & animerade DUOMATIC-slangar.** `stepTrailer` integrerar egen
+  bromstemperatur, termisk fading (`> 320 °C`) och släpvattenplaning. I 3D har släpet nu 3-nivåers `TruckWheelRig`
+  med lastberoende däckbuktning, oberoende termiskt glödande bromsskivor (`trailerBrakeDisc`, `toneMapped: false`)
+  samt animerade röda och gula DUOMATIC-slangar mellan bil och dragstång.
+
+**Direktsurrning (EN 12195-1), 6 mm vattenbassäng, 7:e körprovet & uppdrag 17** (`src/physics/lashing.ts`, `src/physics/cargoDynamics.ts`, `src/game/drivingTests.ts`, `src/game/missions.ts`, `src/ui/components/PhysicsPanels.tsx`, `src/ui/three/Scene3D.tsx`)
+
+* **Diagonalsurrning / direktsurrning i hela kedjan (`directGeometry`, `directSets`, `directSecuredIds`).** Valbart
+  kryssbandsläge (4 symmetriska diagonalband per kryss) i `lashingPlan` och Säkringsfliken: fungerar även på
+  friktionsfri yta (`μ = 0`), takar effektiv kraft mot svagare golvöglor (`directCappedByAnchor`), låser godset i
+  realtidens `cargoDynamics` och ritas som smaragdgröna diagonalband i 3D.
+* **7:e automatiskt körprov: *Vattenplaning 6 mm* (`hydroplane`, `WATER_POOL_ZONE`).** 76 m lång 6 mm vattenbassäng
+  (`waterPool`, `transmission: 0`) vid `z = +15,5 m` med hjulstänk från alla aktiva hjul, `Däck 10/2 mm`-väljare,
+  automatisk bedömning (`≤ 1,35 m` spåravvikelse, `≤ 14°` girning) och sparat personbästa i `km/h`.
+* **Uppdrag 17: *Skyfall på motorvägen* (Svår).** `6 × 1 050 kg` industrikomponenter + `3 × 400 kg` kretspallar på
+  hala plastpallar över räfflat aluminium (`μ = 0,15`, kod L, diagonalsurrning `LC 2 000 daN`): kräver `≥ 8 %`
+  axelmarginal, `|y_G| ≤ 25 mm` och högst `12` band (3 täta diagonalkryss mot > 20 band med överfallssurrning), och
+  öppnar provkörningen direkt på *Vattenplaning 6 mm*.
+
+**Tester:** 920 (+12, 36 testfiler).
+
 ## 0.34.0 – 2026-11-30
 
 Nästa nivå på både tung fordonsfysik och mekanisk 3D-/PBR-grafik: radialfjädring, kontaktyta och pneumatiskt eftersprång (styrkänsla i ratten) för tunga lastbilsdäck, asymmetrisk däckfriktion vänster/höger (**Split-μ** med EBS GMA-bromsstabilisering och mekanisk differentialspärr **Diffspärr** `G`), ISO 8608 mikro-vägprofil, 3D-däckbuktning vid lastning och kurvkörning, glödande ventilerade bromsskivor vid bromsfading, axelbalkar/luftbälgar/roterande kardanaxel under chassit, UNECE R48-blinkers, ett sjätte automatiskt körprov (**Isbroms Split-μ**) samt ett sextonde uppdrag (*Isfläcken vid utfarten*).

@@ -467,3 +467,24 @@ hjulspinn mättad drivaxel (särskilt med upplyft stödaxel på snö/is) ger **b
   * Vid full inbromsning på asymmetriskt underlag (`μ_H` respektive `μ_L`) utan EBS GMA uppstår bromsgirmomentet `M_z = ¼·(μ_H − μ_L)·m·g·T` mot högfriktionssidan. Med `escEnabled = true` dämpar EBS GMA + ESC girningen.
   * Vid igångsättning på Split-μ begränsar en öppen differential drivkraften till `2·min(F_V, F_H)`, elektronisk ASR-bromsdiff adderar delmoment, och mekanisk diffspärr (`diffLock = true`, automatiskt urkopplad över `30 km/h`) låser axelhalvorna för full `F_V + F_H`-dragkraft. Saknas spårvidd returnerar `analyzeSplitMu` `null` ("kan inte fastställas").
 
+## Vattenplaning, 2-DOF vertikal fjädring (ISO 8608), DUOMATIC-släpbroms & direktsurrning (v0.35)
+
+* **Dynamisk vattenplaning (NASA TN D-2056 / Horne) & 1-nods däcktermik (`src/physics/tyres.ts`, `drive.ts`):**
+  * Kritisk vattenplaningshastighet beräknas ur varje axels lastberoende medelkontakttryck `p_mean [kPa]`:
+    `v_p = 6,34 · √(p_kPa) · k_tread(d, h_w)` `[km/h]`,
+    där `k_tread` skalar med mönsterdjup `d ∈ [0, 14] mm` (12 mm nytt → `~1,04`, 2 mm slitet → `~0,70`) och stående vattendjup `h_w [mm]`. Lätt belastade axlar (lågt kontakttryck) eller slitna däck vattenplanar därmed långt tidigare än fullastade axlar. Saknas kontakttryck eller är axeln lyft returneras `null` ("kan inte fastställas").
+  * Över `0,72·v_p` vid `h_w ≥ 1,5 mm` kollapsar våtgreppet mjukt ned mot restfriktionen `0,14×` och det pneumatiska eftersprånget skalar som `gripScale²`, så ratten tappar självcentrerande motstånd när vattenkilen bär däcket.
+  * `stepTyreTemperature` integrerar en 1-nods termisk balans mellan rullmotståndshysteres + glidningsarbete och fartvinds-/vattenkylning (jämvikt `~62 °C` i torr landsvägsfart, snabb nedkylning i 6 mm vatten; optimalt grepp `40–85 °C`).
+* **2-DOF vertikal fjädring, ISO 8608 vägprofiler & dynamiskt vägslitage (`src/physics/suspension.ts`):**
+  * **ISO 8608** vägklasser A (`G_d(n_0) = 16·10⁻⁶ m³`), B (`64·10⁻⁶ m³`) och C (`256·10⁻⁶ m³`) genereras deterministiskt via en 7-moders spatial fassumma `isoRoadElevation(x, z, roadClass)` med rumsfrekvenser `0,05–1,2 cykel/m`, kombinerat med kontinuerliga halvsine-vägbulor (`bumpElevationAt`).
+  * Varje aktiv axel modelleras som ett **2-DOF kvartsbilssystem** (ofjädrad massa `m_u`: `760 / 1 180 / 690 kg` för styr-, driv- och stödaxel; fjäderstyvhet `k_s`, stötdämpare `c_s`, däckets radialstyvhet `k_t`). Ur fjädringens egenfrekvens (`f_s ≈ 1,3–2,1 Hz`), hjulstudsfrekvens (`f_u ≈ 8–11 Hz`) och vägprofilen skattas **Dynamic Load Coefficient (DLC)** `σ_Fz / F_z0` och Eisenmanns / OECD DIVINE:s dynamiska fjärdepotensslitagefaktor:
+    `D_dyn = 1 + 6·DLC² + 3·DLC⁴`.
+  * I provkörningens 5 ms-steg integrerar `stepSuspension` vertikal chassirörelse (`z_s`), ofjädrad hjulrörelse (`z_u`), hjulstuds (tappad vägkraft när `F_z → 0`) samt nignings-/krängningsimpulser direkt in i 4-DOF-greppet och 3D-fjädringen.
+* **2-lednings tryckluftsbroms för släp (DUOMATIC), bromskompatibilitet & släpbromsfading (`src/physics/pneumatics.ts`, `src/physics/trailer.ts`):**
+  * `stepTrailerPneumatics` modellerar röd matarledning (släpets egen förrådstank `10,5 bar`, automatisk **katastrof-/nödbroms** om matarledningen faller under `4,5 bar` eller bryts) och gul manöverledning (valbart **EBS** `τ = 0,22 s` eller äldre **fördröjd reläventil** `τ = 0,48 s` + `0,16 s` löptid).
+  * `analyzeBrakeCompatibility` utvärderar UNECE R13 bilaga 10 kompatibilitetskorridor (`z_släp` vs. `z_dragbil` vid `p_m = 6,5 bar`) och räknar ut resulterande **kopplingskraft i dragstången** (`couplingCompressive_kN`: positiv = släpet skjuter på dragbilen → knäckningsrisk; negativ = dragbilen drar sträckt).
+  * `stepTrailer` integrerar släpets egen bromstemperatur `brakeTemp_C` och termiska bromsfading (`> 320 °C`) samt släpaxelns egen vattenplaning – en överhettad eller fördröjd släpbroms ökar direkt tryckkraften i dragkroken under inbromsning.
+* **Direktsurrning / diagonalsurrning enligt EN 12195-1 (`src/physics/lashing.ts`, `src/physics/cargoDynamics.ts`):**
+  * `lashingPlan` stöder nu valet `direct: { lc_daN }` (4 symmetriska diagonalband per kryss med geometri `directGeometry` och hållkraft enligt `directDiagonalSliding`). Blir genomförbar även på friktionsfri yta (`μ = 0`), takar effektiv kraft `F_R` mot svagare golvöglor (`anchorLc_daN`, `directCappedByAnchor`) och låser diagonalsurrade kollin direkt i realtidens `cargoDynamics` (`directSecuredIds`).
+
+

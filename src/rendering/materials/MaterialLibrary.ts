@@ -43,7 +43,9 @@ export class MaterialLibrary {
   public readonly brushedAluminum: THREE.MeshStandardMaterial;
   public readonly cabGlass: THREE.MeshPhysicalMaterial;
   public readonly brakeDisc: THREE.MeshStandardMaterial;
+  public readonly trailerBrakeDisc: THREE.MeshStandardMaterial;
   public readonly iceSheet: THREE.MeshPhysicalMaterial;
+  public readonly waterPool: THREE.MeshPhysicalMaterial;
 
   public readonly headlight: THREE.MeshStandardMaterial;
   public readonly positionLight: THREE.MeshStandardMaterial;
@@ -154,6 +156,19 @@ export class MaterialLibrary {
       }),
     );
 
+    // Separat bromsskivematerial för tillkopplat släp (oberoende bromstemperatur och HDR-glöd)
+    this.trailerBrakeDisc = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x6e737b,
+        metalness: 0.84,
+        roughness: 0.34,
+        envMapIntensity: 1.05,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
+        toneMapped: false,
+      }),
+    );
+
     // Spegelblank blåvit blankis (utan dyr transmission-pass) för Split-μ-provbanan
     this.iceSheet = this.track(
       new THREE.MeshPhysicalMaterial({
@@ -164,6 +179,22 @@ export class MaterialLibrary {
         clearcoatRoughness: 0.04,
         reflectivity: 0.92,
         envMapIntensity: 1.75,
+        transmission: 0,
+      }),
+    );
+
+    // Stående regnvatten (6 mm vattenplaningsbassäng – spegelblank PBR-yta utan dyr transmission-pass)
+    this.waterPool = this.track(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x1e3a52,
+        metalness: 0.14,
+        roughness: 0.04,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        reflectivity: 0.95,
+        envMapIntensity: 1.9,
+        transparent: true,
+        opacity: 0.78,
         transmission: 0,
       }),
     );
@@ -212,6 +243,16 @@ export class MaterialLibrary {
     if (signals.turnRight !== undefined) this.turnSignalRight.emissiveIntensity = resolveEmissive(signals.turnRight);
   }
 
+  private applyDiscGlow(mat: THREE.MeshStandardMaterial, temp_C: number): void {
+    if (!(temp_C > 330)) {
+      mat.emissiveIntensity = 0.0;
+      return;
+    }
+    const t = Math.min(1, (temp_C - 330) / 430);
+    mat.emissive.setRGB(0.62 + 0.38 * t, 0.04 + 0.32 * t * t, 0.01 + 0.05 * t * t);
+    mat.emissiveIntensity = Math.pow(t, 1.35) * 2.35;
+  }
+
   /**
    * Uppdatera bromsskivornas termiska svartkroppsglöd utifrån skivtemperatur [°C].
    * Kalla/varma skivor (≤ 330 °C) har 0.0 emissive; vid kraftig överhettning (330–760 °C) skiftar glöden från
@@ -219,13 +260,13 @@ export class MaterialLibrary {
    */
   setBrakeDiscTemperature(temp_C: number): void {
     if (this.isDisposed) return;
-    if (!(temp_C > 330)) {
-      this.brakeDisc.emissiveIntensity = 0.0;
-      return;
-    }
-    const t = Math.min(1, (temp_C - 330) / 430);
-    this.brakeDisc.emissive.setRGB(0.62 + 0.38 * t, 0.04 + 0.32 * t * t, 0.01 + 0.05 * t * t);
-    this.brakeDisc.emissiveIntensity = Math.pow(t, 1.35) * 2.35;
+    this.applyDiscGlow(this.brakeDisc, temp_C);
+  }
+
+  /** Uppdatera släpets bromsskivor oberoende av dragbilens skivtemperatur [°C]. */
+  setTrailerBrakeDiscTemperature(temp_C: number): void {
+    if (this.isDisposed) return;
+    this.applyDiscGlow(this.trailerBrakeDisc, temp_C);
   }
 
   get materialCount(): number {

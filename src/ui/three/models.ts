@@ -13,7 +13,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
-import { SPLIT_MU_ZONE } from '../../game/drivingTests';
+import { SPLIT_MU_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
 import type { TrailerSpec } from '../../physics/trailer';
 import { parseTyreSize } from '../../physics/tyres';
 import type { MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
@@ -218,7 +218,15 @@ function tyreGeometry(cache: Cache, R: number, w: number) {
 }
 
 /** Hjul (däck + fälg + nav + muttrar + ventilerad bromsskiva) med axeln längs z, yttersidan åt +z och insidan åt −z. */
-function wheel(cache: Cache, R: number, w: number, outerRim: boolean, matLib?: MaterialLibrary, hasBrakeDisc = true): THREE.Group {
+function wheel(
+  cache: Cache,
+  R: number,
+  w: number,
+  outerRim: boolean,
+  matLib?: MaterialLibrary,
+  hasBrakeDisc = true,
+  brakeDiscMat?: THREE.Material,
+): THREE.Group {
   const g = new THREE.Group();
   const tread = cache.texture('tyreTread', tyreTreadTexture);
   const tyreMat =
@@ -231,6 +239,7 @@ function wheel(cache: Cache, R: number, w: number, outerRim: boolean, matLib?: M
   g.add(rim);
   if (hasBrakeDisc) {
     const discMat =
+      brakeDiscMat ??
       matLib?.brakeDisc ??
       cache.std(0x6e737b, { metalness: 0.84, roughness: 0.34, envMapIntensity: 1.05 });
     const discR = R * 0.41;
@@ -661,7 +670,9 @@ export function setDoors(t: TruckModel, f: number) {
 export interface TrailerModel {
   rig: THREE.Group;
   body: THREE.Group;
-  axles: { x: number; R: number; spinners: THREE.Object3D[] }[];
+  axles: { x: number; R: number; group: THREE.Group; spinners: THREE.Object3D[]; wheels: TruckWheelRig[] }[];
+  /** Röda (matning) & gula (styrning) DUOMATIC-luftslangar mellan dragbil och släp (animeras med ledvinkel ψ) */
+  hoses: { red: THREE.Mesh; yellow: THREE.Mesh; anchorX: number; hitchY: number };
   rearLamp: THREE.MeshStandardMaterial;
   reverseLamp: THREE.MeshStandardMaterial;
   rearEnd: number;
@@ -706,6 +717,7 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
   const reflYellow = cache.std(0xf2c94c, { emissive: 0xc99c22, emissiveIntensity: 0.2, roughness: 0.3 });
   const reflRed = cache.std(0xd63638, { emissive: 0x9e1c1e, emissiveIntensity: 0.22, roughness: 0.3 });
   const markerLamp = matLib?.positionLight ?? cache.std(0xff9b20, { emissive: 0xff8000, emissiveIntensity: 0.35, roughness: 0.3, toneMapped: false });
+  const caliperMat = cache.std(0x3a4048, { metalness: 0.68, roughness: 0.42 });
 
   // Kopplingsögla (origo x = 0) + V-formad dragstång till skåpets framkant
   const hitchY = 0.56;
@@ -720,9 +732,15 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
     beam.rotation.z = Math.atan2(0.16, dx);
     rig.add(beam);
   }
-  // Tryckluftsslangar (röd & gul matar-/bromsledning mellan koppling och framvägg)
-  rig.add(mesh(cache.cyl(0.015, x0 * 0.85, 8).clone().rotateZ(Math.PI / 2), cache.std(0xc83228, { roughness: 0.5 }), x0 * 0.45, hitchY + 0.22, 0.14, false));
-  rig.add(mesh(cache.cyl(0.015, x0 * 0.85, 8).clone().rotateZ(Math.PI / 2), cache.std(0xe3b341, { roughness: 0.5 }), x0 * 0.45, hitchY + 0.22, -0.14, false));
+  // Animerbara DUOMATIC-luftslangar (röd matningsledning + gul styrledning) som sträcks/vinklas med ledvinkel ψ!
+  const hoseGeo = cache.cyl(0.017, 1, 10).clone().rotateX(Math.PI / 2); // längd 1 längs +Z för enkel lookAt/skalning
+  const redHose = mesh(hoseGeo, cache.std(0xd03228, { roughness: 0.45 }), x0 * 0.45, hitchY + 0.24, 0.14, false);
+  const yellowHose = mesh(hoseGeo, cache.std(0xe8b62c, { roughness: 0.45 }), x0 * 0.45, hitchY + 0.24, -0.14, false);
+  redHose.scale.set(1, 1, x0 * 0.95);
+  yellowHose.scale.set(1, 1, x0 * 0.95);
+  redHose.rotation.y = Math.PI / 2;
+  yellowHose.rotation.y = Math.PI / 2;
+  rig.add(redHose, yellowHose);
 
   // Chassiram + sidokjolar + bakre underkörningsskydd
   for (const s of [-1, 1]) {
@@ -774,11 +792,12 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
   sign.rotation.y = Math.PI / 2;
   body.add(sign);
 
-  // Två rullande hjulaxlar (centralaxelboggi)
+  // Två rullande hjulaxlar (centralaxelboggi) med 3-nivåers däckbuktning och egna glödande bromsskivor
   const R = 0.49;
   const wTyre = spec.twinTyres ? 0.56 : 0.385;
   const axPositions = [spec.hitchToAxle_m - spec.bogieSpread_m / 2, spec.hitchToAxle_m + spec.bogieSpread_m / 2];
   const axles: TrailerModel['axles'] = [];
+  const trDiscMat = matLib?.trailerBrakeDisc;
   for (const axX of axPositions) {
     const group = new THREE.Group();
     group.position.set(axX, R, 0);
@@ -786,31 +805,46 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
     group.add(mesh(cache.cyl(0.052, Math.max(0.8, spec.trackWidth_m - wTyre * 0.6), 12).clone().rotateX(Math.PI / 2), frameMat, 0, -0.03, 0));
     for (const s of [-1, 1]) {
       group.add(mesh(cache.cyl(0.125, 0.22, 14), black, 0, 0.24, s * 0.46));
+      group.add(mesh(cache.cyl(0.075, 0.14, 12).clone().rotateZ(Math.PI / 2), dark, 0.14, 0.08, s * (spec.trackWidth_m / 2 - wTyre * 0.45 - 0.1)));
     }
     const spinners: THREE.Object3D[] = [];
+    const wheels: TruckWheelRig[] = [];
     for (const s of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.z = (s * spec.trackWidth_m) / 2;
+      const innerOffsetZ = -s * (spec.twinTyres ? wTyre * 0.36 : wTyre * 0.28);
+      pivot.add(mesh(cache.box(0.2, 0.15, 0.12), caliperMat, 0.12, R * 0.28, innerOffsetZ, false));
+
+      const squish = new THREE.Group();
       const sp = new THREE.Group();
-      sp.position.z = (s * spec.trackWidth_m) / 2;
+      sp.position.z = s * 1e-4;
       if (spec.twinTyres) {
         const tw = (wTyre - 0.03) / 2;
-        const outer = wheel(cache, R, tw, true, matLib);
+        const outer = wheel(cache, R, tw, true, matLib, false);
         outer.position.z = s * (tw / 2 + 0.015);
-        const inner = wheel(cache, R, tw, false, matLib);
+        const inner = wheel(cache, R, tw, false, matLib, true, trDiscMat);
         inner.position.z = -s * (tw / 2 + 0.015);
-        if (s < 0) outer.rotation.y = Math.PI;
+        if (s < 0) {
+          outer.rotation.y = Math.PI;
+          inner.rotation.y = Math.PI;
+        }
         sp.add(outer, inner);
       } else {
-        const wh = wheel(cache, R, wTyre, true, matLib);
+        const wh = wheel(cache, R, wTyre, true, matLib, true, trDiscMat);
         if (s < 0) wh.rotation.y = Math.PI;
         sp.add(wh);
       }
+      squish.add(sp);
+      pivot.add(squish);
+      group.add(pivot);
+
       spinners.push(sp);
-      group.add(sp);
+      wheels.push({ side: s > 0 ? 'left' : 'right', twin: spec.twinTyres, pivot, squish, spinner: sp });
       // Stänkskärm
       body.add(mesh(cache.box(R * 2.2, 0.04, wTyre + 0.1), black, axX, R * 2 + 0.1, (s * spec.trackWidth_m) / 2));
     }
     rig.add(group);
-    axles.push({ x: axX, R, spinners });
+    axles.push({ x: axX, R, group, spinners, wheels });
   }
   // Stänklappar bakom bakre släpaxeln
   const lastAx = axPositions[1]!;
@@ -818,7 +852,16 @@ export function buildTrailer(spec: TrailerSpec, cache: Cache, matLib?: MaterialL
     body.add(mesh(cache.box(0.02, 0.5, wTyre + 0.04), black, lastAx + R + 0.12, 0.38, (s * spec.trackWidth_m) / 2, false));
   }
 
-  return { rig, body, axles, rearLamp, reverseLamp, rearEnd: x1, extWidth: EW };
+  return {
+    rig,
+    body,
+    axles,
+    hoses: { red: redHose, yellow: yellowHose, anchorX: x0, hitchY },
+    rearLamp,
+    reverseLamp,
+    rearEnd: x1,
+    extWidth: EW,
+  };
 }
 
 /** Genomskärning: väggar mot kameran och taket (sett ovanifrån) blir genomskinliga. */
@@ -1381,6 +1424,61 @@ export function buildYard(
   for (const gx of [-22, -62, -102]) {
     addCone(gx, SPLIT_MU_ZONE.iceZ0 - 0.35);
     addCone(gx, SPLIT_MU_ZONE.centerZ + 2.7);
+  }
+
+  // 7. Vattenplaningsbassäng 6 mm (z = +15,5 m, x = −22 .. −98 m): spegelblank PBR-vattenyta utan dyr transmission-pass
+  const poolLen = WATER_POOL_ZONE.x1 - WATER_POOL_ZONE.x0;
+  const poolW = WATER_POOL_ZONE.z1 - WATER_POOL_ZONE.z0;
+  const poolXm = (WATER_POOL_ZONE.x0 + WATER_POOL_ZONE.x1) / 2;
+  const poolZm = WATER_POOL_ZONE.centerZ;
+  const waterMat =
+    matLib?.waterPool ??
+    cache.m(
+      'yardWaterPool',
+      () =>
+        new THREE.MeshPhysicalMaterial({
+          color: 0x1e3a52,
+          metalness: 0.14,
+          roughness: 0.04,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.03,
+          reflectivity: 0.95,
+          envMapIntensity: 1.9,
+          transparent: true,
+          opacity: 0.78,
+          transmission: 0,
+        }),
+    );
+  const poolMesh = mesh(cache.plane(poolLen, poolW), waterMat, poolXm, 0.006, poolZm, false);
+  poolMesh.rotation.x = -Math.PI / 2;
+  poolMesh.receiveShadow = true;
+  g.add(poolMesh);
+  // Låga gummikantlister som ramar in vattenbassängen + gul 0 m-infartslinje + textmärkning + koner
+  for (const lz of [WATER_POOL_ZONE.z0 - 0.07, WATER_POOL_ZONE.z1 + 0.07]) {
+    g.add(mesh(cache.box(poolLen, 0.024, 0.14), darkBump, poolXm, 0.012, lz, false));
+  }
+  const poolGate = mesh(cache.plane(0.35, poolW + 0.3), yellow, WATER_POOL_ZONE.x1, 0.008, poolZm, false);
+  poolGate.rotation.x = -Math.PI / 2;
+  g.add(poolGate);
+  for (const [label, mx, mz] of [
+    ['VATTEN', WATER_POOL_ZONE.x1 + 2.5, poolZm],
+    ['6 mm', WATER_POOL_ZONE.x1 - 3.5, poolZm],
+  ] as [string, number, number][]) {
+    const dm = mesh(
+      cache.plane(2.4, 1.1),
+      cache.m(`dmark|${label}`, () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture(label), transparent: true, depthWrite: false })),
+      mx,
+      0.009,
+      mz,
+      false,
+    );
+    dm.rotation.x = -Math.PI / 2;
+    dm.rotation.z = -Math.PI / 2;
+    g.add(dm);
+  }
+  for (const gx of [-22, -60, -98]) {
+    addCone(gx, WATER_POOL_ZONE.z0 - 0.32);
+    addCone(gx, WATER_POOL_ZONE.z1 + 0.32);
   }
 
   noPick(g);

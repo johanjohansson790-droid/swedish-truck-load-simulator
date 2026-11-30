@@ -155,7 +155,12 @@ export interface LashingRow {
   /** Grimmans vinklar [rad] (antagen geometri, se loopGeometry) */
   loopAlpha: number | null;
   loopBeta: number | null;
-  /** Band för raden: överfallssurrningar (största behovet; samma band verkar i alla riktningar) + grimmor */
+  /** Antal kompletta 4-bands diagonalsurrningskryss (direktsurrning EN 12195-1; 1 kryss = 4 band) */
+  directSets: number;
+  /** Diagonalsurrningens vinklar [rad] (α mot golv, β mot fordonets längsaxel) */
+  directAlpha: number | null;
+  directBeta: number | null;
+  /** Band för raden: överfallssurrningar + grimmor + 4·directSets */
   total: number;
   /** Riktning som kräver flest band */
   governing: Dir | 'tipping' | null;
@@ -170,6 +175,8 @@ export interface AnchorPointCheck {
   ok: boolean | null;
   /** true om grimmans effektiva kraft FR takades av en svagare surrningspunkt (min(LC_band, LC_fästpunkt)) */
   loopCappedByAnchor: boolean;
+  /** true om diagonalsurrningens effektiva kraft FR takades av en svagare surrningspunkt */
+  directCappedByAnchor?: boolean;
 }
 
 export interface LashingPlan {
@@ -179,7 +186,7 @@ export interface LashingPlan {
   forwardHeavy: number;
   ft_N: number;
   mu: number;
-  /** false om μ = 0 och ingen grimma används (överfallssurrning ger ingen friktion) */
+  /** false om μ = 0 och varken grimma eller diagonalsurrning används (överfallssurrning ger ingen friktion) */
   feasible: boolean;
   /** Kontroll av fordonets surrningspunkter i golvet enligt TSFS 2017:25 15 § och EN 12640 */
   anchorCheck: AnchorPointCheck;
@@ -193,6 +200,21 @@ export function loopGeometry(rowLength: number, height: number, sideGap: number)
   const dx = Math.max(rowLength, 0.1);
   const dy = Math.max(sideGap, 0);
   return { alpha: Math.atan2(height / 2, Math.hypot(dx, dy)), beta: Math.atan2(dy, dx) };
+}
+
+/**
+ * Diagonalsurrningens geometri (ANTAGANDE för direktsurrning enligt EN 12195-1): 4 symmetriska diagonalband från
+ * lastens övre hörn (0,85·h) ut till golvets surrningsöglor vid sidoväggarna, med längdutdrag `dx` och sidavstånd `dy`.
+ * Returnerar vertikal vinkel α mot golvet samt horisontell vinkel β mot längsaxeln (sidled har β_sida = π/2 − β).
+ */
+export function directGeometry(rowLength: number, height: number, sideGap: number): { alpha: number; beta: number } {
+  const dx = Math.max(0.45, Math.min(1.4, rowLength * 0.65));
+  const dy = Math.max(0.25, sideGap);
+  const attachH = Math.max(0.25, height * 0.85);
+  return {
+    alpha: Math.atan2(attachH, Math.hypot(dx, dy)),
+    beta: Math.atan2(dy, dx),
+  };
 }
 
 /** Grupperar golvkollin i tvärgående rader (överlapp längs u minst halva det kortare kollit). Staplat gods följer kollit under. */
@@ -235,6 +257,8 @@ export function lashingPlan(
     deformable?: boolean;
     /** Grimma framåt med bandets LC [daN] */
     loop?: { lc_daN: number } | null;
+    /** Diagonalsurrning (direktsurrning EN 12195-1: 4 symmetriska diagonalband per kryss) med bandets LC [daN] */
+    direct?: { lc_daN: number } | null;
     /** Märkt LC [daN] på skåpets surrningspunkter i golvet (TSFS 2017:25 15 § / EN 12640), null/utelämnad = okänd */
     anchorLc_daN?: number | null;
   },
@@ -244,6 +268,8 @@ export function lashingPlan(
   const anchorLc_N = o.anchorLc_daN != null && o.anchorLc_daN > 0 ? daN(o.anchorLc_daN) : null;
   const rawLoopFr_N = o.loop ? daN(o.loop.lc_daN) : 0;
   const effLoopFr_N = o.loop ? (anchorLc_N !== null ? Math.min(rawLoopFr_N, anchorLc_N) : rawLoopFr_N) : 0;
+  const rawDirectFr_N = o.direct ? daN(o.direct.lc_daN) : 0;
+  const effDirectFr_N = o.direct ? (anchorLc_N !== null ? Math.min(rawDirectFr_N, anchorLc_N) : rawDirectFr_N) : 0;
   const mu = sec.mu;
   const byId = new Map(sec.items.map((r) => [r.id, r] as const));
   const rows: LashingRow[] = crossRows(items).map((list, index) => {
@@ -280,55 +306,133 @@ export function lashingPlan(
           : topOverTipping({ n: 1, ft_N, alphaRad: alpha, cy: SECURING_REQ.sidewaysTipping, hOverW, fs: LASHING.fs.left });
       tipping = Math.max(tipping, lashingsFor(it.mass, per));
     }
-    let top = tipping;
-    let governing: LashingRow['governing'] = tipping > 0 ? 'tipping' : null;
-    for (const d of DIRS) {
-      if (o.loop && d === 'forward') continue;
-      if (sliding[d] > top) {
-        top = sliding[d];
-        governing = d;
-      }
-    }
-    // Grimma framåt (avsnitt 6.2.4): de `top` överfallssurrningar som sitter på raden bidrar med friktion framåt
-    // enligt ekv. 10, och grimman dimensioneras för återstående massa framåt enligt ekv. 35.
+
+    // Diagonalsurrning (direktsurrning EN 12195-1): ersätter överfallssurrning + grimma med 4-bands kryss (1 kryss = 4 band)
+    let directSets = 0;
+    let directAlpha: number | null = null;
+    let directBeta: number | null = null;
+    let top = 0;
     let loops = 0;
     let loopAlpha: number | null = null;
     let loopBeta: number | null = null;
-    if (o.loop && massNeeding.forward > 0) {
-      const g = loopGeometry(u1 - u0, height, dx);
-      loopAlpha = g.alpha;
-      loopBeta = g.beta;
-      const heldByTop =
-        top > 0 && Number.isFinite(top)
-          ? topOverSliding({ n: top, mu, alphaRad: alpha, ft_N, c: req('forward'), fs: LASHING.fs.forward })
-          : 0;
-      const remForward = Math.max(0, massNeeding.forward - heldByTop);
-      loops = lashingsFor(remForward, loopLashingForward({ n: 1, fr_N: effLoopFr_N, mu, alphaRad: g.alpha, betaRad: g.beta }));
-      if (loops > 0 && governing === null) governing = 'forward';
+    let governing: LashingRow['governing'] = null;
+
+    const needsAny = DIRS.some((d) => massNeeding[d] > 0) || tipping > 0;
+    if (o.direct && needsAny) {
+      const dg = directGeometry(u1 - u0, height, dx);
+      directAlpha = dg.alpha;
+      directBeta = dg.beta;
+      for (const d of DIRS) {
+        if (massNeeding[d] <= 0) continue;
+        const betaDir = d === 'forward' || d === 'backward' ? dg.beta : Math.PI / 2 - dg.beta;
+        const perSet = directDiagonalSliding({
+          pairs: 1,
+          fr_N: effDirectFr_N,
+          mu,
+          alphaRad: dg.alpha,
+          betaRad: betaDir,
+          c: req(d),
+        });
+        const need = lashingsFor(massNeeding[d], perSet);
+        if (need > directSets) {
+          directSets = need;
+          governing = d;
+        }
+      }
+      // Kontrollera även sidotippning med diagonala banden (2 band på motstående sida med kraft F_R·cos α·sin β + vertikal komponent)
+      for (const it of list) {
+        const r = byId.get(it.id);
+        if (!r || !(r.tips.left || r.tips.right)) continue;
+        const f = footprint(it);
+        const b = Math.min(tipArm(it, f, 'left'), tipArm(it, f, 'right'));
+        const hOverW = it.cogHeight / Math.max(b, 1e-6);
+        // Konservativ tippkontroll: 2 diagonala band per sida ger minst motsvarande topOverTipping med F_T = 0,5·F_R
+        const perTip = topOverTipping({
+          n: 1,
+          ft_N: 0.5 * effDirectFr_N,
+          alphaRad: dg.alpha,
+          cy: SECURING_REQ.sidewaysTipping,
+          hOverW,
+          fs: LASHING.fs.left,
+        });
+        const need = lashingsFor(it.mass, perTip);
+        if (need > directSets) {
+          directSets = need;
+          governing = 'tipping';
+        }
+      }
+    } else {
+      top = tipping;
+      governing = tipping > 0 ? 'tipping' : null;
+      for (const d of DIRS) {
+        if (o.loop && d === 'forward') continue;
+        if (sliding[d] > top) {
+          top = sliding[d];
+          governing = d;
+        }
+      }
+      // Grimma framåt (avsnitt 6.2.4): de `top` överfallssurrningar som sitter på raden bidrar med friktion framåt
+      // enligt ekv. 10, och grimman dimensioneras för återstående massa framåt enligt ekv. 35.
+      if (o.loop && massNeeding.forward > 0) {
+        const g = loopGeometry(u1 - u0, height, dx);
+        loopAlpha = g.alpha;
+        loopBeta = g.beta;
+        const heldByTop =
+          top > 0 && Number.isFinite(top)
+            ? topOverSliding({ n: top, mu, alphaRad: alpha, ft_N, c: req('forward'), fs: LASHING.fs.forward })
+            : 0;
+        const remForward = Math.max(0, massNeeding.forward - heldByTop);
+        loops = lashingsFor(remForward, loopLashingForward({ n: 1, fr_N: effLoopFr_N, mu, alphaRad: g.alpha, betaRad: g.beta }));
+        if (loops > 0 && governing === null) governing = 'forward';
+      }
     }
-    const total = top + loops;
-    return { index: index + 1, ids: list.map((i) => i.id), u0, u1, v0, v1, height, mass: list.reduce((s, i) => s + i.mass, 0), alpha, massNeeding, sliding, tipping, loops, loopAlpha, loopBeta, total, governing };
+    const total = top + loops + directSets * 4;
+    return {
+      index: index + 1,
+      ids: list.map((i) => i.id),
+      u0,
+      u1,
+      v0,
+      v1,
+      height,
+      mass: list.reduce((s, i) => s + i.mass, 0),
+      alpha,
+      massNeeding,
+      sliding,
+      tipping,
+      loops,
+      loopAlpha,
+      loopBeta,
+      directSets,
+      directAlpha,
+      directBeta,
+      total,
+      governing,
+    };
   });
   const total = rows.reduce((s, r) => s + r.total, 0);
-  const usedTop = rows.some((r) => r.total - r.loops > 0);
-  const usedTip = rows.some((r) => r.tipping > 0);
+  const usedTop = rows.some((r) => r.total - r.loops - r.directSets * 4 > 0);
+  const usedTip = rows.some((r) => r.tipping > 0 && r.directSets === 0);
   const usedLoop = rows.some((r) => r.loops > 0);
+  const usedDirect = rows.some((r) => r.directSets > 0);
   const topDemand_N = !usedTop ? 0 : usedTip && topLc_N !== null ? Math.max(ft_N, 0.5 * topLc_N) : ft_N;
-  const demand_N = Math.max(topDemand_N, usedLoop ? effLoopFr_N : 0);
+  const demand_N = Math.max(topDemand_N, usedLoop ? effLoopFr_N : 0, usedDirect ? effDirectFr_N : 0);
   const loopCappedByAnchor = usedLoop && anchorLc_N !== null && anchorLc_N < rawLoopFr_N - 1e-6;
+  const directCappedByAnchor = usedDirect && anchorLc_N !== null && anchorLc_N < rawDirectFr_N - 1e-6;
   const anchorOk: boolean | null = total === 0 ? true : anchorLc_N === null ? null : topDemand_N <= anchorLc_N + 1e-6;
   return {
     rows,
     total,
-    forwardHeavy: o.loop ? 0 : rows.filter((r) => r.sliding.forward > Math.max(r.sliding.left, r.sliding.right, r.sliding.backward, r.tipping, 0) && r.sliding.forward >= 3).length,
+    forwardHeavy: o.loop || o.direct ? 0 : rows.filter((r) => r.sliding.forward > Math.max(r.sliding.left, r.sliding.right, r.sliding.backward, r.tipping, 0) && r.sliding.forward >= 3).length,
     ft_N,
     mu,
-    feasible: mu > 1e-9 || (!!o.loop && rows.every((r) => Number.isFinite(r.total))),
+    feasible: mu > 1e-9 || ((!!o.loop || !!o.direct) && rows.every((r) => Number.isFinite(r.total))),
     anchorCheck: {
       demand_N,
       capacity_N: anchorLc_N,
       ok: anchorOk,
       loopCappedByAnchor,
+      directCappedByAnchor,
     },
   };
 }

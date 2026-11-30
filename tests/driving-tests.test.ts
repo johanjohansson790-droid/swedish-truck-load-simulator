@@ -8,6 +8,7 @@ import {
   stepDrivingTests,
   TRACK_PRESETS,
   updateTrackRecord,
+  WATER_POOL_ZONE,
   type DrivingTestResult,
   type TrackTelemetrySample,
 } from '../src/game/drivingTests';
@@ -30,7 +31,7 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 7 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+  it('alla 8 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
     expect(TRACK_PRESETS.map((p) => p.id)).toEqual([
       'dock',
       'moose',
@@ -39,11 +40,13 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
       'slalom',
       'reverse_dock',
       'split_mu',
+      'hydroplane',
     ]);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);
     expect(TRACK_PRESETS.find((p) => p.id === 'reverse_dock')!.startV).toBe(0);
     expect(TRACK_PRESETS.find((p) => p.id === 'split_mu')!.frontZ).toBe(36);
+    expect(TRACK_PRESETS.find((p) => p.id === 'hydroplane')!.frontZ).toBe(WATER_POOL_ZONE.centerZ);
   });
 
   it('ISO Älgtest: korrekt dubbel undanmanöver utan koner eller lastförskjutning ger GODKÄND', () => {
@@ -222,5 +225,61 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(fail.completed!.passed).toBe(false);
     expect(fail.completed!.detail).toContain('spåravvikelse');
     expect(fail.completed!.detail).toContain('giravvikelse');
+  });
+
+  it('Vattenplaning 6 mm (hydroplane): godkänner rak genomfart i hög fart, sparar högst km/h som rekord och underkänner urspårning/sladd', () => {
+    let st = initDrivingTests();
+    // Passera ingångsporten vid x = −23, z = 15,5 i 20 m/s (72 km/h)
+    ({ state: st } = stepDrivingTests(
+      st,
+      S({ frontX: -23, frontZ: WATER_POOL_ZONE.centerZ, headingRad: 0.02, v: 20.0, hydroplaning: false }),
+      0.05,
+    ));
+    expect(st.active?.kind).toBe('hydroplane');
+    // Mitt i 6 mm vattenbassängen med tillfällig vattenplaning men bibehållen kurs
+    ({ state: st } = stepDrivingTests(
+      st,
+      S({ frontX: -60, frontZ: WATER_POOL_ZONE.centerZ + 0.45, headingRad: 0.08, v: 19.2, hydroplaning: true }),
+      1.8,
+    ));
+    // Utgång ur bassängen vid x = −99
+    const ok = stepDrivingTests(
+      st,
+      S({ frontX: -99, frontZ: WATER_POOL_ZONE.centerZ + 0.3, headingRad: 0.04, v: 18.8, hydroplaning: false }),
+      2.0,
+    );
+    expect(ok.completed).not.toBeNull();
+    expect(ok.completed!.passed).toBe(true);
+    expect(ok.completed!.metricValue).toBe(Math.round(20.0 * 3.6));
+    expect(ok.completed!.detail).toContain('vattenplanade men höll kursen');
+
+    // Personbästa: högre godkänd ingångsfart (km/h) vinner
+    const rec1 = updateTrackRecord({}, ok.completed!);
+    expect(rec1.isNewRecord).toBe(true);
+    expect(formatTrackRecord('hydroplane', rec1.records.hydroplane!.value)).toBe('72 km/h');
+    expect(updateTrackRecord(rec1.records, { ...ok.completed!, metricValue: 68 }).isNewRecord).toBe(false);
+    expect(updateTrackRecord(rec1.records, { ...ok.completed!, metricValue: 80 }).isNewRecord).toBe(true);
+
+    // Kraftig sidavvikelse (> 1,35 m) och girning (> 14°) i vattenplaning → underkänd
+    let stBad = initDrivingTests();
+    ({ state: stBad } = stepDrivingTests(
+      stBad,
+      S({ frontX: -23, frontZ: WATER_POOL_ZONE.centerZ, headingRad: 0, v: 22.0, hydroplaning: true }),
+      0.05,
+    ));
+    ({ state: stBad } = stepDrivingTests(
+      stBad,
+      S({ frontX: -60, frontZ: WATER_POOL_ZONE.centerZ + 2.1, headingRad: 0.35, v: 20.5, hydroplaning: true }),
+      1.8,
+    ));
+    const fail = stepDrivingTests(
+      stBad,
+      S({ frontX: -99, frontZ: WATER_POOL_ZONE.centerZ + 1.8, headingRad: 0.3, v: 19.0, hydroplaning: true }),
+      1.8,
+    );
+    expect(fail.completed!.passed).toBe(false);
+    expect(fail.completed!.detail).toContain('spåravvikelse');
+    expect(fail.completed!.detail).toContain('giravvikelse');
+    expect(fail.completed!.detail).toContain('tappade greppet i vattenplaning');
   });
 });
