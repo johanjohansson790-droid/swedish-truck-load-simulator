@@ -1,5 +1,28 @@
 # Versionshistorik
 
+## 0.33.0 – 2026-11-30
+
+Fristående PBR- och efterbehandlingslyft i ett eget ramverksoberoende renderingslager (`src/rendering/` + `src/components/SimulationCanvas.tsx`), helt isolerat från fysikmotor (`src/physics/`), fordonsspecifikationer (`src/vehicles/`) och befintliga enhetstester.
+
+**Steg 1 – Nordisk fysisk himmel, PMREM-miljöljus & texelsnappade skuggor** (`src/rendering/GraphicsConfig.ts`, `src/rendering/LightingRig.ts`)
+
+* **Fysisk nordisk himmel & PMREM-IBL (`LightingRig`).** Atmosfärisk `Sky` med nordiskt dagsljus (`turbidity: 2,5`, `rayleigh: 1,2`, `mieCoefficient: 0,004`, `mieDirectionalG: 0,82`, solhöjd `36°`) som bakas direkt in i `scene.environment` via `PMREMGenerator.fromScene(skyScene, 0.04)` och kompletteras med `HemisphereLight(0xdce8f8, 0x3a3d42, 0.35)` så chassits undersida behåller detalj.
+* **Texelsnappade solskuggor utan flimmer (`snapTargetToShadowTexel`).** `DirectionalLight` med snäv `±28 m`-frustum runt fordonet där skuggkamerans mål kvantiseras mot det ortonormala skuggtexel-rutnätet (`texelSize = 56 / shadowMapSize`) samt `shadow.bias = -0.0003` och `shadow.normalBias = 0.025`, vilket eliminerar både *shadow swimming* och *shadow acne*.
+* **Kvalitetsprofiler utan dubbel tone mapping (`GraphicsConfig`).** Profiler för `'low' | 'medium' | 'high'` (med bakåtkompatibel `'ultra' → 'high'`-mappning). Garanterar att `WebGLRenderer` kör `THREE.NoToneMapping` när `PostProcessingPipeline` hanterar ACES Filmic, och `THREE.ACESFilmicToneMapping` på `'low'` utan kompositor.
+
+**Steg 2 – PBR-materialbibliotek, HDR-lyktor & anti-tiling PBR-asfalt** (`src/rendering/materials/MaterialLibrary.ts`, `src/rendering/materials/AsphaltMaterial.ts`, `src/ui/three/models.ts`)
+
+* **Delad PBR-palett (`MaterialLibrary`).** Klarlackad `MeshPhysicalMaterial` på hytt och skåp (`clearcoat: 0.9`, `clearcoatRoughness: 0.1`, `roughness: 0.32`), industriellt chassistål (`0x26292e`, `metalness: 0.65`), matt däckgummi (`roughness: 0.88`, `metalness: 0.0`), borstad aluminium på fälgar och bränsletankar (`metalness: 0.85`, `roughness: 0.28`) samt Fresnel-hyttglas utan dyr `transmission`-pass (`transmission: 0`, `opacity: 0.52`, `envMapIntensity: 1.6`).
+* **Selektiva HDR-lyktor (`toneMapped: false`).** Strålkastare, positionsljus, bromsljus och backljus (samt släpets baklyktor) växlar mellan `emissiveIntensity = 2.5` (tänd) och `0.0` (släckt) för att ensamma passera bloom-tröskeln utan att vit skåplack blöder.
+* **Anisotropisk PBR-asfalt utan rutmönster (`AsphaltMaterial`).** Deterministiska `DataTexture`-kartor (`albedoMap` i `SRGBColorSpace`, `normalMap` och `roughnessMap` i `NoColorSpace`), `4× / 8× / 16×` anisotropisk filtrering och en lågfrekvent makroshader (`onBeforeCompile`) i världskoordinater som varierar skrovligheten mellan `0,68` och `0,92`.
+
+**Steg 3 – PostProcessingPipeline (`n8ao` + selektiv HDR-bloom + ACES), SceneController & SimulationCanvas** (`src/rendering/PostProcessingPipeline.ts`, `src/rendering/SceneController.ts`, `src/components/SimulationCanvas.tsx`, `src/ui/three/Scene3D.tsx`)
+
+* **Linjär `HalfFloatType`-kompositor (`postprocessing` + `n8ao`).** Kör `RenderPass` (med hårdvaru-MSAA `4×` på `'high'`) → `N8AOPostPass` skalad för meter-enheter (`aoRadius: 1.2`, `intensity: 2.4`, halvupplösning på `'medium'`, full upplösning med `4` denoise-sampel på `'high'`) → sammanslagen `EffectPass` med `BloomEffect` (`mipmapBlur: true`, `luminanceThreshold: 1.1`, `intensity: 0.55`) och `ToneMappingEffect(ACES_FILMIC)`.
+* **Strikt resurshantering (`dispose()`) & envägs arkitektur.** Samtliga klasser i `src/rendering/` frigör texturer, PMREM-targets, geometrier, material och interna `N8AOPostPass`-renderTargets vid nedmontering och kvalitetsväxling. `SceneController.sync(snapshot)` tar emot en skrivskyddad ögonblicksbild och `SimulationCanvas.tsx` håller React helt utanför 60 Hz-loopen.
+
+**Tester:** 902 (+8 i `tests/rendering.test.ts`, 34 testfiler).
+
 ## 0.32.0 – 2026-11-30
 
 Djupgående realismslyft genom hela simulatorn: pneumatiskt 2-krets tryckluftsbromssystem (EBS-svälltid, luftförbrukning vid bromspumpning, kompressorregulator och automatisk fjäderbroms under `4,5 bar`), aerodynamisk sidvinds- och stormbymodell (`0 / 14 / 21 m/s`) med krängmoment och weathercocking-girmoment på både skåpbil och släpkärra, 2-sektions torsionsmodell för chassiramens vridning (`torsionalRolloverThreshold`), utökad realtids-lastfysik (framåttippning under inbromsning, ändlig klämkraft från överfallssurrning och fallande travat gods), 1:a-persons 3D-hyttinteriör med animerad ratt, 4-punkts hyttfjädring och horisontellt spegelvänd live-backspegel, ett femte automatiskt körprov (**Backficka B2**) samt ett femtonde uppdrag (*Stormbron & höga skåp*).

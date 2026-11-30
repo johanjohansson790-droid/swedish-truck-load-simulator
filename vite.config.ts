@@ -35,7 +35,7 @@ export default defineConfig({
   build: {
     // Enfilsbygget (STLS_NO_PWA) måste ha all kod i en fil – även det lata 3D-läget.
     rollupOptions: { output: { inlineDynamicImports: !!process.env.STLS_NO_PWA } },
-    chunkSizeWarningLimit: 900,
+    chunkSizeWarningLimit: 1100,
   },
   test: {
     environment: 'node',

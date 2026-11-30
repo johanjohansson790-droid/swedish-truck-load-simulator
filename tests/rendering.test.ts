@@ -2,6 +2,8 @@
  * Headless Vitest-tester för renderingslagret (src/rendering/).
  * Verifierar kvalitetsprofiler, tonmappningsisolering (aldrig dubbel ACES), fysisk himmel och texelsnappade skuggor.
  */
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
@@ -18,6 +20,8 @@ import {
 } from '../src/rendering/LightingRig';
 import { AsphaltMaterial } from '../src/rendering/materials/AsphaltMaterial';
 import { ACTIVE_LAMP_EMISSIVE_INTENSITY, MaterialLibrary } from '../src/rendering/materials/MaterialLibrary';
+import { BLOOM_CONFIG, PostProcessingPipeline } from '../src/rendering/PostProcessingPipeline';
+import type { SimulationSnapshot } from '../src/rendering/SceneController';
 
 describe('GraphicsConfig – kvalitetsprofiler & tonmappningsgaranti', () => {
   it('aktiverar aldrig dubbel tone mapping samtidigt som PostProcessingPipeline är påslagen', () => {
@@ -222,4 +226,108 @@ describe('AsphaltMaterial – färgrymder, anisotropi, anti-tiling shader & disp
     expect(disposedCount).toBe(4);
   });
 });
+
+describe('PostProcessingPipeline & envägs snapshot-kontrakt', () => {
+  it('selektiv HDR-bloom har luminanceThreshold 1.1 (> 1.0 vit lack, < 2.5 aktiv lykta) och konstruerar n8ao + ACES i rätt ordning', () => {
+    expect(BLOOM_CONFIG.luminanceThreshold).toBeCloseTo(1.1, 5);
+    expect(BLOOM_CONFIG.luminanceThreshold).toBeGreaterThan(1.0);
+    expect(ACTIVE_LAMP_EMISSIVE_INTENSITY).toBeGreaterThan(BLOOM_CONFIG.luminanceThreshold);
+
+    // Lättviktig mock av WebGLRenderer så PostProcessingPipeline kan verifieras helt headless i Node utan GPU
+    let bufW = 1280;
+    let bufH = 720;
+    const fakeRenderer = {
+      domElement: { width: 1280, height: 720 },
+      outputColorSpace: THREE.SRGBColorSpace,
+      autoClear: true,
+      capabilities: {
+        isWebGL2: true,
+        maxSamples: 8,
+        precision: 'highp',
+        logarithmicDepthBuffer: false,
+        reversedDepthBuffer: false,
+      },
+      extensions: { has: () => true, get: () => ({}) },
+      getDrawingBufferSize: (v: THREE.Vector2) => v.set(bufW, bufH),
+      getSize: (v: THREE.Vector2) => v.set(bufW, bufH),
+      setSize: (w: number, h: number) => {
+        bufW = w;
+        bufH = h;
+      },
+      getPixelRatio: () => 1,
+      getContext: () => ({
+        getParameter: () => 0,
+        getExtension: () => null,
+        getContextAttributes: () => ({ alpha: false }),
+      }),
+      debug: { checkShaderErrors: false },
+    } as unknown as THREE.WebGLRenderer;
+
+    const scene = new THREE.Scene();
+    const cam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 300);
+
+    const pipeHigh = new PostProcessingPipeline(fakeRenderer, scene, cam, 1280, 720, 'high');
+    expect(pipeHigh.composer.passes).toHaveLength(3);
+    expect(pipeHigh.composer.passes[0]).toBe(pipeHigh.renderPass);
+    expect(pipeHigh.composer.passes[1]).toBe(pipeHigh.aoPass);
+    expect(pipeHigh.composer.passes[2]).toBe(pipeHigh.effectPass);
+    expect(pipeHigh.aoPass.configuration.aoRadius).toBeCloseTo(1.2, 5);
+    expect(pipeHigh.aoPass.configuration.intensity).toBeCloseTo(2.4, 5);
+    expect(pipeHigh.aoPass.configuration.halfRes).toBe(false);
+    expect(pipeHigh.aoPass.configuration.denoiseSamples).toBe(4);
+    expect(pipeHigh.bloomEffect.luminanceMaterial.threshold).toBeCloseTo(1.1, 5);
+
+    pipeHigh.resize(1920, 1080);
+    pipeHigh.dispose();
+    expect(pipeHigh.disposed).toBe(true);
+
+    const pipeMed = new PostProcessingPipeline(fakeRenderer, scene, cam, 1280, 720, 'medium');
+    expect(pipeMed.aoPass.configuration.halfRes).toBe(true);
+    expect(pipeMed.aoPass.configuration.denoiseSamples).toBe(2);
+    pipeMed.dispose();
+    expect(pipeMed.disposed).toBe(true);
+
+    // Verifiera att SimulationSnapshot är strikt skrivskyddad typmässigt och bär ljussignaler
+    const snap: SimulationSnapshot = {
+      chassisPosition: { x: -12, y: 0, z: 1.5 },
+      chassisHeadingRad: 0.12,
+      bodyRollRad: -0.02,
+      lights: { headlights: true, brakeLights: true, reverseLights: false },
+    };
+    expect(snap.lights?.brakeLights).toBe(true);
+  });
+});
+
+describe('Arkitekturisolering – src/physics, src/rendering & SimulationCanvas', () => {
+  const collectTsFiles = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...collectTsFiles(full));
+      else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) out.push(full);
+    }
+    return out;
+  };
+
+  it('src/physics har noll three-importer, src/rendering är ramverks-/fysikoberoende och SimulationCanvas saknar useState', () => {
+    for (const file of collectTsFiles(join(process.cwd(), 'src', 'physics'))) {
+      const src = readFileSync(file, 'utf8');
+      expect(src).not.toMatch(/from\s+['"](three|postprocessing|n8ao)/);
+      expect(src).not.toMatch(/rendering\//);
+    }
+
+    for (const file of collectTsFiles(join(process.cwd(), 'src', 'rendering'))) {
+      const src = readFileSync(file, 'utf8');
+      expect(src).not.toMatch(/from\s+['"]react/);
+      expect(src).not.toMatch(/from\s+['"][^'"]*physics\//);
+      expect(src).not.toMatch(/from\s+['"][^'"]*vehicles\//);
+    }
+
+    const canvasBridge = readFileSync(join(process.cwd(), 'src', 'components', 'SimulationCanvas.tsx'), 'utf8');
+    expect(canvasBridge).not.toMatch(/\buseState\b\s*[(<]/);
+    expect(canvasBridge).not.toMatch(/import\s*\{[^}]*\buseState\b/);
+  });
+});
+
+
 

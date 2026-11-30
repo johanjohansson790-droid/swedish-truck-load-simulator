@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.32.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5).
+Version **0.33.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic).
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.

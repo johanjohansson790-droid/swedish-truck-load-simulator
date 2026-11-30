@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.32.0, 2026-11-30)
+# Överlämning – Lastsimulator (v0.33.0, 2026-11-30)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -20,9 +20,9 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Del | Teknik |
 | --- | --- |
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
-| 3D | three.js 0.170: `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
+| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 894 tester (33 testfiler), alla gröna i v0.32.0 |
+| Tester | Vitest: `npm test`, 902 tester (34 testfiler), alla gröna i v0.33.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |

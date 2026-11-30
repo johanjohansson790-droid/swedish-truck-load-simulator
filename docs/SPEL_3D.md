@@ -165,18 +165,15 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
   svenska registreringsskyltar ur profilen, ECE 104-reflexband, takmarkeringsljus och bakre dragkoppling när profilen
   har kopplingsdata.
 
-### Grafiknivå
+### Grafiknivå & PBR-renderingslager (v0.33.0)
 
-Välj under Hjälp → Inställningar:
+Renderingslagret är isolerat i `src/rendering/` (`GraphicsConfig`, `LightingRig`, `MaterialLibrary`, `AsphaltMaterial`, `PostProcessingPipeline`, `SceneController`) utan beroenden mot fysikmotorn. Välj kvalitetsnivå under Hjälp → Inställningar:
 
-* *Ultra:* standard i Windows-appen med eget grafikkort. 8× MSAA, skuggkarta 8192, GTAO med 24 sampel och full
-  anisotrop filtrering.
-* *Hög:* ambient occlusion (GTAO), glöd, MSAA och skuggkarta 4096.
-* *Medel:* skuggor.
-* *Låg:* utan skuggor.
+* *Ultra / Hög (`high`):* standard med eget grafikkort. `HalfFloatType`-kompositor med 4× WebGL2-MSAA, skuggkarta 2048 med texel-snapping (`±28 m`), `n8ao` i full upplösning (4 denoise-sampel), selektiv HDR-bloom (`luminanceThreshold: 1,1` – endast aktiva `toneMapped: false`-lyktor glöder), ACES Filmic i samma shader-pass och 16× anisotropisk PBR-asfalt med anti-tiling (`0,68–0,92`).
+* *Medel (`medium`):* skuggkarta 2048, `n8ao` i halv upplösning (2 denoise-sampel), selektiv HDR-bloom + ACES Filmic och 8× anisotropisk filtrering.
+* *Låg (`low`):* direkt `WebGLRenderer`-utritning med ACES Filmic (aldrig dubbel tone mapping), skuggkarta 1024 och 4× anisotropi.
 
-Himlen är atmosfärisk med Rayleigh- och Mie-spridning, och miljöreflektionerna kommer från samma himmel. Vid
-programvarurendering används högst medelnivå.
+Himlen är fysisk nordisk dagshimmel (`turbidity: 2,5`, `rayleigh: 1,2`, solhöjd `36°`) inbakad i `scene.environment` via `PMREMGenerator`, så klarlack, borstad aluminium och Fresnel-hyttglas (`transmission: 0`) speglar exakt samma sol och horisont. Vid programvarurendering används högst medelnivå.
 
 **Kamera:** Översikt, Från kajen (in i skåpet genom bakdörrarna), Sida och Ovanifrån (1–4). Q/E roterar och +/−
 zoomar. Med musen kan du rotera, panorera och zooma.

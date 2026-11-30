@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-11-30, v0.32.0 (`npm test`, Vitest 2.1.9, Node 22): **894 tester, 894 godkända, 0 underkända.**
+Körning 2026-11-30, v0.33.0 (`npm test`, Vitest 2.1.9, Node 22): **902 tester, 902 godkända, 0 underkända.**
 
 | Fil | Tester | Innehåll |
 |---|---|---|
@@ -34,6 +34,7 @@ Körning 2026-11-30, v0.32.0 (`npm test`, Vitest 2.1.9, Node 22): **894 tester, 
 | `tests/turning.test.ts` | 5 | Styrgeometri och svepbredd: Ackermann-identiteten `cot δ_y − cot δ_i = T/L`, medstyrande stöd-/pusheraxel, boggiskrubb (CMO123 = 0, stel 6×4 = handräknat moment och μ-oberoende styraxelkvot, okänd styrbarhet → null) samt EU:s vändcirkelprov 12,50 / 5,30 m på CMO123 (inre radie 8,362 m, korridor 4,138 m, bakutsväng 66,6 cm) |
 | `tests/gpu.test.ts` | 2 | Grafikkort: RTX 3070 Laptop och Apple M5 = eget/högprestanda, Apple GPU på iPadOS ej integrerad PC-grafik, Ryzens Radeon(TM) Graphics = inbyggt, Radeon RX = eget, SwiftShader = programvara |
 | `tests/models.test.ts` | 5 | 3D-modellens mått: däckdiameter 385/55 R22,5 = 995 mm, 315/70 R22,5 = 1 012,5 mm; CMO123 bakkant 8 676 mm, främre överhäng 1 225 mm; EAO533 främre överhäng 1 455 mm |
+| `tests/rendering.test.ts` | 8 | Isolerat PBR- och post-processinglager (`src/rendering/`): garanti mot dubbel ACES tone mapping, kvalitetsprofiler (`low`/`medium`/`high`/`ultra`), nordisk `Sky` + skuggbias + sub-texel skuggsnapping, PBR-klarlack/stål/gummi/aluminium/Fresnel-glas (`transmission = 0`) + aktiva HDR-lyktor (`toneMapped: false`, `emissiveIntensity = 2,5 > 1,1`), anisotropisk `AsphaltMaterial` (`SRGB` vs `NoColorSpace`, anti-tiling `0,68–0,92`), `PostProcessingPipeline` (`RenderPass → N8AOPostPass → EffectPass(bloom, ACES)`), strikt `dispose()` samt arkitekturisolering (`src/physics/` fri från `three`, `SimulationCanvas` utan `useState`) |
 | `tests/missions.test.ts` | 43 | Uppdrag: alla 15 lösbara (inkl. *Stormbron & höga skåp* med 2 m elskåp + 1 250 kg baspallar i storm och regn utan spännband; *Skåp med kärra – stödlastfällan*; *Halvfulla vätsketankar*; *Snedlast & kurvstabilitet*; *Framaxelfällan*; *Höga maskinpallar*; *Vinterbacken*); tunga pallar bak/fram ger överlast, "kan inte fastställas" ger aldrig godkänt; *Säkrad last*; instruktören; spärrbalk; poäng handräknade, rekord |
 | `tests/report.test.ts` | 2 | Svenskt beräkningsbesked (`formatLoadReport`): förbehåll, axeltryck, uttryckligt "kan inte fastställas" för okända gränser/karossklass/surrningspunkter, varning vid delavlastning och intygskrav för friktion |
 | `tests/regulations-source.test.ts` | 10 | Varje rad i bilaga 1–4, släpvagnstabellen och alla 4 rader i TrF 4 kap. 13 § 1 st jämförs automatiskt med den sparade författningstexten |

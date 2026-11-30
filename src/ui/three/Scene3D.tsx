@@ -13,16 +13,12 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { configureRendererForProfile, getGraphicsProfile } from '../../rendering/GraphicsConfig';
 import { LightingRig } from '../../rendering/LightingRig';
 import { AsphaltMaterial } from '../../rendering/materials/AsphaltMaterial';
 import { ACTIVE_LAMP_EMISSIVE_INTENSITY, MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
+import { PostProcessingPipeline } from '../../rendering/PostProcessingPipeline';
 import { analyze, type Analysis } from '../../analysis';
 import { initCargoDyn, stepCargoDyn } from '../../physics/cargoDynamics';
 import { PNEUMATIC_MODEL } from '../../physics/pneumatics';
@@ -567,16 +563,20 @@ export default function Scene3D(props: Scene3DProps) {
   // ---------- Init (en gång per fordon) ----------
   useEffect(() => {
     const mount = mountRef.current!;
+    const gfxProfile = getGraphicsProfile(quality);
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: !hq, alpha: false, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: !gfxProfile.usePostProcessing,
+        alpha: false,
+        powerPreference: 'high-performance',
+      });
     } catch {
       setWebglError('Spelet kräver WebGL (3D-grafik), som inte är tillgängligt i den här webbläsaren. Uppdatera grafikdrivrutinen eller prova Edge/Chrome.');
       return;
     }
-    const gfxProfile = getGraphicsProfile(quality);
     renderer.setPixelRatio(quality === 'low' ? 1 : Math.min(window.devicePixelRatio, hq ? 2 : 1.5));
-    configureRendererForProfile(renderer, gfxProfile, false);
+    configureRendererForProfile(renderer, gfxProfile, gfxProfile.usePostProcessing);
     mount.appendChild(renderer.domElement);
     Object.assign(renderer.domElement.style, { touchAction: 'none', display: 'block', width: '100%', height: '100%' });
 
@@ -748,32 +748,18 @@ export default function Scene3D(props: Scene3DProps) {
     const bars = new THREE.Group();
     truck.body.add(bars);
 
-    // Efterbehandling (hög nivå): kantutjämning (MSAA), ambient occlusion i skrymslen och svag glöd i lampor
-    let composer: EffectComposer | null = null;
-    if (hq) {
-      const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: ultra ? 8 : 4 });
-      composer = new EffectComposer(renderer, rt);
-      composer.addPass(new RenderPass(scene, camera));
-      const ao = new GTAOPass(scene, camera, 1, 1);
-      ao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: ultra ? 24 : 16 });
-      ao.blendIntensity = 0.85;
-      // Dölj strålkastarkäglorna i GTAO:s normalpass så att de inte ger falsk AO-skugga
-      let beamVis = false;
-      const origAoHide = ao.overrideVisibility.bind(ao);
-      const origAoShow = ao.restoreVisibility.bind(ao);
-      ao.overrideVisibility = () => {
-        origAoHide();
-        beamVis = truck.headBeam.visible;
-        truck.headBeam.visible = false;
-      };
-      ao.restoreVisibility = () => {
-        origAoShow();
-        truck.headBeam.visible = beamVis;
-      };
-      composer.addPass(ao);
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.16, 0.4, 0.95));
-      composer.addPass(new OutputPass());
-    }
+    // Efterbehandling (pmndrs postprocessing + n8ao + selektiv HDR-bloom 1.1 + ACES Filmic i ett gemensamt shader-pass;
+    // WebGLRenderer har då NoToneMapping för att undvika dubbel tone mapping)
+    const postPipeline: PostProcessingPipeline | null = gfxProfile.usePostProcessing
+      ? new PostProcessingPipeline(
+          renderer,
+          scene,
+          camera,
+          Math.max(1, mount.clientWidth),
+          Math.max(1, mount.clientHeight),
+          gfxProfile.quality,
+        )
+      : null;
     // Live vänster backspegel (horisontellt spegelvänd som en verklig konvex backspegel, aktiv i Hyttvy, backning och med släp)
     const mirrorCam = new THREE.PerspectiveCamera(38, 224 / 122, 0.3, 220);
     const mirrorRT = new THREE.WebGLRenderTarget(352, 192, { type: THREE.HalfFloatType });
@@ -802,10 +788,10 @@ export default function Scene3D(props: Scene3DProps) {
       // Genomskärningen gäller lastningen vid kajen; under provkörning visas skåpet helt
       if (!three.current?.driving) updateCutaway(truck.panels, camera, truck.rig.position.x);
       updateCutaway(dock.panels, camera, 0);
-      if (composer) {
+      if (postPipeline) {
         // Skyltar och markörer (lager 1) ritas efter efterbehandlingen så att de förblir skarpa
         camera.layers.disable(OVERLAY);
-        composer.render();
+        postPipeline.render(1 / 60);
         camera.layers.set(OVERLAY);
         renderer.autoClear = false;
         renderer.render(scene, camera);
@@ -820,6 +806,8 @@ export default function Scene3D(props: Scene3DProps) {
         const mh = 122;
         const mx = 14;
         const my = ch - 56 - mh;
+        const prevTm = renderer.toneMapping;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.autoClear = false;
         renderer.setScissorTest(true);
         renderer.setViewport(mx, my, mw, mh);
@@ -829,6 +817,7 @@ export default function Scene3D(props: Scene3DProps) {
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, cw, ch);
         renderer.autoClear = true;
+        renderer.toneMapping = prevTm;
       }
     };
     const anim: Three['anim'] = { sagF: 0, sagR: 0, tSagF: 0, tSagR: 0, dip: 0, vF: 0, vR: 0, roll: 0, vRoll: 0, tRoll: 0, cam: null, moves: [], seq: null, last: performance.now() };
@@ -1027,7 +1016,7 @@ export default function Scene3D(props: Scene3DProps) {
       const w = Math.max(1, mount.clientWidth);
       const h = Math.max(1, mount.clientHeight);
       renderer.setSize(w, h, false);
-      composer?.setSize(w, h);
+      postPipeline?.resize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       render();
@@ -1406,7 +1395,7 @@ export default function Scene3D(props: Scene3DProps) {
       three.current?.snow?.dispose();
       asphaltPbr.dispose();
       matLib.dispose();
-      composer?.dispose();
+      postPipeline?.dispose();
       cache.dispose();
       renderer.dispose();
       mount.removeChild(renderer.domElement);
