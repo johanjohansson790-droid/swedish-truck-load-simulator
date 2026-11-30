@@ -12,8 +12,9 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEFAULT_FLOOR_HEIGHT_M } from '../../cargo/scenario';
-import type { CargoItem } from '../../cargo/types';
-import { BLOWOUT_ZONE, DOWNHILL_FADE_ZONE, HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
+import { isCylinderKind, type CargoItem } from '../../cargo/types';
+import { BLOWOUT_ZONE, DOWNHILL_FADE_ZONE, HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, TRAILER_DOCK_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
+import type { ForkliftKind } from '../../physics/forklift';
 import type { TrailerLoadPreset, TrailerSpec } from '../../physics/trailer';
 import { parseTyreSize } from '../../physics/tyres';
 import type { MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
@@ -152,13 +153,15 @@ export function truckGeometry(v: VehicleProfile): TruckGeometry {
   const L = cs.length_mm / 1000;
   const front = cs.front_mm / 1000;
   const floorY = cs.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : cs.floorHeight_mm / 1000;
-  const lastAxle = (v.axles.at(-1)?.position_mm ?? 0) / 1000;
+  const realAxles = v.axles.filter((a) => !a.coupling);
+  const lastAxle = (realAxles.at(-1)?.position_mm ?? 0) / 1000;
   const rearEnd = v.rearOverhang_mm != null ? lastAxle + v.rearOverhang_mm / 1000 : front + L;
   const len = v.dimensions?.length_mm;
-  const frontOverhang = len ? Math.max(0.9, len / 1000 - rearEnd) : 1.4;
+  const isTrailer = v.category === 'full_trailer' || v.category === 'center_axle_trailer' || v.category === 'semi_trailer';
+  const frontOverhang = isTrailer ? Math.max(0.6, 2.0 - front) : len ? Math.max(0.9, len / 1000 - rearEnd) : 1.4;
   const extWidth = v.dimensions?.width_mm ? v.dimensions.width_mm / 1000 : W + 0.14;
   const boxTop = v.dimensions?.height_mm ? v.dimensions.height_mm / 1000 : floorY + 2.7;
-  const wheels = v.axles.map((a) => {
+  const wheels = realAxles.map((a) => {
     const t = parseTyre(a.tyre?.size);
     const twin = a.twinTyres === true;
     return {
@@ -363,159 +366,202 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, 
     matLib?.turnSignalRight ??
     cache.std(0xff9810, { emissive: 0xff8400, emissiveIntensity: 0, roughness: 0.28, toneMapped: false });
 
-  // --- Hytt (generisk modern förarhytt) ---
+  const isTrailer = v.category === 'full_trailer' || v.category === 'center_axle_trailer' || v.category === 'semi_trailer';
+  const wipers: THREE.Object3D[] = [];
+  const propShaft = new THREE.Group();
+  const railSpan = 0.86;
   const cabX0 = -fo;
   const cabLen = Math.max(1.8, cabBack - cabX0);
   const cabW = Math.min(2.5, EW - 0.05);
   const cabBottom = 1.0;
   const cabTop = Math.min(3.3, boxTop - 0.5);
-  const cab = mesh(new RoundedBoxGeometry(cabLen, cabTop - cabBottom, cabW, 4, 0.12), paint, cabX0 + cabLen / 2, (cabBottom + cabTop) / 2, 0);
-  body.add(cab);
-  // Vindruta (lätt lutande), sidorutor, solskydd och animerade vindrutetorkare
-  const ws = mesh(cache.box(0.05, 0.95, cabW - 0.22), glass, cabX0 - 0.015, cabTop - 0.62, 0, false);
-  ws.rotation.z = 0.08;
-  body.add(ws);
-  body.add(mesh(cache.box(0.25, 0.08, cabW - 0.1), dark, cabX0 + 0.04, cabTop - 0.05, 0));
-  const wipers: THREE.Object3D[] = [];
-  for (const wz of [0.58, -0.34]) {
-    const wp = new THREE.Group();
-    wp.position.set(cabX0 - 0.05, cabTop - 1.04, wz);
-    wp.rotation.z = 0.08;
-    // Torkararm + gummiblad som sveper över rutan kring X-axeln
-    wp.add(mesh(cache.box(0.018, 0.52, 0.016), dark, 0, 0.26, 0, false));
-    wp.add(mesh(cache.box(0.022, 0.56, 0.024), black, -0.008, 0.34, 0, false));
-    body.add(noPick(wp));
-    wipers.push(wp);
-  }
-  // Takljusbåge i polerat rostfritt med 4 runda LED-extraljus (glöder med selektiv HDR-bloom i mörker)
-  const barY = cabTop + 0.14;
-  body.add(mesh(cache.cyl(0.028, cabW - 0.44, 14).clone().rotateX(Math.PI / 2), chrome, cabX0 + 0.24, barY, 0, false));
-  for (const s of [-1, 1]) {
-    body.add(mesh(cache.cyl(0.025, 0.16, 10), chrome, cabX0 + 0.28, cabTop + 0.06, s * (cabW / 2 - 0.28), false));
-  }
-  for (const lz of [-0.62, -0.22, 0.22, 0.62]) {
-    body.add(mesh(cache.cyl(0.095, 0.08, 16).clone().rotateZ(Math.PI / 2), dark, cabX0 + 0.22, barY + 0.04, lz, false));
-    body.add(mesh(cache.cyl(0.082, 0.018, 16).clone().rotateZ(Math.PI / 2), headLamp, cabX0 + 0.175, barY + 0.04, lz, false));
-  }
-  // Utvändig luftintagssnorkel bakom högra hyttväggen
-  body.add(mesh(cache.box(0.16, cabTop - cabBottom - 0.15, 0.22), dark, cabBack - 0.06, (cabBottom + cabTop) / 2 + 0.05, -(cabW / 2 - 0.18)));
-  for (const s of [-1, 1]) {
-    body.add(mesh(cache.box(0.95, 0.62, 0.03), glass, cabX0 + 0.62, cabTop - 0.65, s * (cabW / 2 + 0.005), false));
-    // Dörrens skarvar + infällt dörrhandtag
-    body.add(mesh(cache.box(0.02, cabTop - cabBottom - 0.3, 0.02), dark, cabX0 + 1.25, (cabBottom + cabTop) / 2 - 0.1, s * (cabW / 2 + 0.008), false));
-    body.add(mesh(cache.box(0.14, 0.045, 0.03), dark, cabX0 + 1.06, 1.48, s * (cabW / 2 + 0.016), false));
-    // Backspeglar på dubbelarm (huvudspegel + vidvinkel)
-    const armTop = mesh(cache.box(0.05, 0.04, 0.32), dark, cabX0 + 0.12, cabTop - 0.32, s * (cabW / 2 + 0.16));
-    const armBot = mesh(cache.box(0.045, 0.035, 0.3), dark, cabX0 + 0.14, cabTop - 0.82, s * (cabW / 2 + 0.15));
-    const mirror = mesh(cache.box(0.1, 0.48, 0.22), dark, cabX0 + 0.1, cabTop - 0.58, s * (cabW / 2 + 0.32));
-    const mirrorGlass = mesh(cache.box(0.015, 0.42, 0.18), chrome, cabX0 + 0.152, cabTop - 0.58, s * (cabW / 2 + 0.32), false);
-    body.add(armTop, armBot, mirror, mirrorGlass);
-    // Insteg
-    body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.62, s * (cabW / 2 - 0.08)));
-    body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.92, s * (cabW / 2 - 0.05)));
-    // Strålkastare, dimljus i stötfångaren, främre hörnblinkers + sidorepeater och ljuskägla för kväll/natt
-    const turnMat = s > 0 ? turnLampL : turnLampR;
-    body.add(mesh(cache.box(0.05, 0.16, 0.42), headLamp, cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
-    body.add(mesh(cache.box(0.045, 0.08, 0.18), headLamp, cabX0 - 0.052, 0.72, s * (cabW / 2 - 0.32), false));
-    body.add(mesh(cache.box(0.055, 0.075, 0.14), turnMat, cabX0 - 0.028, 0.93, s * (cabW / 2 - 0.14), false));
-    body.add(mesh(cache.box(0.09, 0.045, 0.025), turnMat, cabX0 + 0.42, 1.18, s * (cabW / 2 + 0.012), false));
-    const beamLen = 14;
-    const beamTilt = 0.055;
-    const beam = mesh(
-      beamGeo,
-      beamMat,
-      cabX0 - 0.05 - (beamLen / 2) * Math.cos(beamTilt),
-      1.05 - (beamLen / 2) * Math.sin(beamTilt),
-      s * (cabW / 2 - 0.33),
-      false,
-    );
-    beam.rotation.z = -Math.PI / 2 + beamTilt;
-    body.add(noPick(beam));
-    // Hjulhus fram
-    body.add(mesh(cache.box(1.25, 0.12, 0.42), black, 0, geo.wheels[0]!.R * 2 + 0.08, s * (cabW / 2 - 0.2)));
-  }
-  // Trottoarspegel (närspegel) ovanför höger sidoruta (lagkrav klass V/VI på tung lastbil)
-  body.add(mesh(cache.box(0.18, 0.12, 0.12), dark, cabX0 + 0.62, cabTop - 0.16, -(cabW / 2 + 0.14), false));
-  // Grill, stötfångare, takmarkeringsljus och svensk registreringsskylt fram
-  body.add(mesh(cache.box(0.05, 0.75, cabW - 0.5), dark, cabX0 - 0.02, 1.62, 0));
-  for (let k = 0; k < 5; k++) body.add(mesh(cache.box(0.06, 0.035, cabW - 0.56), chrome, cabX0 - 0.035, 1.34 + k * 0.13, 0, false));
-  body.add(mesh(cache.box(0.3, 0.38, EW - 0.05), dark, cabX0 + 0.1, 0.78, 0));
-  for (const s of [-1, 1]) body.add(mesh(cache.box(0.04, 0.05, 0.12), headLamp, cabX0 - 0.015, cabTop - 0.05, s * (cabW / 2 - 0.25), false));
   const plateMat = cache.m(`plate|${v.registration}`, () => new THREE.MeshStandardMaterial({ map: plateTexture(v.registration), roughness: 0.45, metalness: 0.1 }));
-  const frontPlate = mesh(cache.plane(0.52, 0.13), plateMat, cabX0 - 0.055, 0.72, 0, false);
-  frontPlate.rotation.y = -Math.PI / 2;
-  body.add(noPick(frontPlate));
-  // Takspoiler upp mot skåpets höjd
-  if (boxTop - cabTop > 0.25) {
-    const shape = new THREE.Shape();
-    const sl = Math.min(1.7, cabLen - 0.2);
-    shape.moveTo(0, 0);
-    shape.lineTo(sl, 0);
-    shape.lineTo(sl, boxTop - cabTop - 0.08);
-    shape.lineTo(sl * 0.35, boxTop - cabTop - 0.12);
-    shape.closePath();
-    const sg = new THREE.ExtrudeGeometry(shape, { depth: cabW - 0.25, bevelEnabled: false });
-    sg.translate(0, 0, -(cabW - 0.25) / 2);
-    body.add(mesh(sg, paint, cabBack - sl - 0.02, cabTop - 0.02, 0));
-  }
 
-  // --- Ram, tvärbalkar, växellåda, kardanaxel, ljuddämpare, LNG-/dieseltank och underkörningsskydd ---
-  const railSpan = 0.86;
-  for (const s of [-1, 1]) body.add(mesh(cache.box(rearEnd - cabX0 - 0.4, 0.27, 0.08), frameMat, (rearEnd + cabX0 + 0.4) / 2, 0.98, s * (railSpan / 2)));
-  for (let cx = 0.4; cx < rearEnd - 0.6; cx += 1.65) {
-    body.add(mesh(cache.box(0.11, 0.21, railSpan - 0.08), frameMat, cx, 0.98, 0, false));
-  }
-  // Växellådshus + roterande kardanaxel (propShaft) med knutkors fram till drivaxelns diffklump
-  const drivenAxleSpec = v.axles.find((a) => a.driven);
-  const driveAxX = (drivenAxleSpec?.position_mm ?? 4700) / 1000;
-  const driveR = geo.wheels.find((w) => w.id === drivenAxleSpec?.id)?.R ?? 0.5;
-  body.add(mesh(cache.box(0.72, 0.34, 0.42), frameMat, 0.78, 0.78, 0));
-  const propShaft = new THREE.Group();
-  const xShaft0 = 1.16;
-  const xShaft1 = Math.max(xShaft0 + 0.5, driveAxX - 0.28);
-  const yShaft0 = 0.76;
-  const yShaft1 = driveR + 0.02;
-  const shaftDx = xShaft1 - xShaft0;
-  const shaftDy = yShaft1 - yShaft0;
-  const shaftLen = Math.hypot(shaftDx, shaftDy);
-  const shaftCarrier = new THREE.Group();
-  shaftCarrier.position.set((xShaft0 + xShaft1) / 2, (yShaft0 + yShaft1) / 2, 0);
-  shaftCarrier.rotation.z = Math.atan2(shaftDy, shaftDx);
-  propShaft.add(mesh(cache.cyl(0.048, shaftLen, 14).clone().rotateZ(Math.PI / 2), frameMat, 0, 0, 0));
-  // Knutkors-gafflar i båda ändar så rotationen kring X syns tydligt under chassit
-  for (const ex of [-shaftLen / 2 + 0.09, shaftLen / 2 - 0.09]) {
-    propShaft.add(mesh(cache.box(0.11, 0.14, 0.045), dark, ex, 0, 0, false));
-    propShaft.add(mesh(cache.box(0.11, 0.045, 0.14), frameMat, ex, 0, 0, false));
-  }
-  shaftCarrier.add(propShaft);
-  rig.add(shaftCarrier);
+  if (isTrailer) {
+    // --- Släpvagnsram, dragstång / A-dragstång, kopplingsögla, stödben och tryckluftsslangar ---
+    const frameStart = front - 0.12;
+    const frameLen = Math.max(1.0, rearEnd - frameStart);
+    for (const s of [-1, 1]) {
+      body.add(mesh(cache.box(frameLen, 0.26, 0.085), frameMat, frameStart + frameLen / 2, 0.96, s * (railSpan / 2)));
+    }
+    for (let cx = frameStart + 0.5; cx < rearEnd - 0.5; cx += 1.8) {
+      body.add(mesh(cache.box(0.11, 0.2, railSpan - 0.08), frameMat, cx, 0.96, 0, false));
+    }
+    // A-formad dragstång framför skåpet fram till kopplingsöglan
+    const hitchX = v.category === 'center_axle_trailer' ? 0 : Math.min(-1.8, front - 2.1);
+    const hitchY = 0.52;
+    const barAnchorX = Math.max(hitchX + 0.8, front + 0.1);
+    const barLen = Math.hypot(barAnchorX - hitchX, 0.36);
+    const barAng = Math.atan2(0.36, barAnchorX - hitchX);
+    for (const s of [-1, 1]) {
+      const bar = mesh(cache.box(barLen, 0.09, 0.09), frameMat, (hitchX + barAnchorX) / 2, hitchY + 0.06, s * 0.18);
+      bar.rotation.y = s * barAng;
+      body.add(bar);
+    }
+    // Kopplingsögla (50 mm VBG-ögla) + stödben när släpet står vid kajen
+    body.add(mesh(cache.cyl(0.08, 0.055, 16), chrome, hitchX, hitchY, 0, false));
+    if (v.category === 'center_axle_trailer') {
+      body.add(mesh(cache.box(0.12, hitchY, 0.12), dark, hitchX + 1.15, hitchY / 2, 0));
+      body.add(mesh(cache.box(0.36, 0.04, 0.36), dark, hitchX + 1.15, 0.02, 0, false));
+    }
+    // Sidoskydd mellan axlar eller längs släpets rambalk
+    const firstW = geo.wheels[0];
+    const lastW = geo.wheels.at(-1);
+    if (firstW && lastW && lastW.x - firstW.x > 3.0) {
+      const sx0 = firstW.x + firstW.R + 0.5;
+      const sx1 = lastW.x - lastW.R - 1.8;
+      if (sx1 - sx0 > 0.8) {
+        for (const s of [-1, 1]) {
+          for (const y of [0.48, 0.78]) body.add(mesh(cache.box(sx1 - sx0, 0.08, 0.04), alu, (sx0 + sx1) / 2, y, s * (EW / 2 - 0.08)));
+        }
+      }
+    }
+  } else {
+    // --- Hytt (generisk modern förarhytt) ---
+    const cab = mesh(new RoundedBoxGeometry(cabLen, cabTop - cabBottom, cabW, 4, 0.12), paint, cabX0 + cabLen / 2, (cabBottom + cabTop) / 2, 0);
+    body.add(cab);
+    // Vindruta (lätt lutande), sidorutor, solskydd och animerade vindrutetorkare
+    const ws = mesh(cache.box(0.05, 0.95, cabW - 0.22), glass, cabX0 - 0.015, cabTop - 0.62, 0, false);
+    ws.rotation.z = 0.08;
+    body.add(ws);
+    body.add(mesh(cache.box(0.25, 0.08, cabW - 0.1), dark, cabX0 + 0.04, cabTop - 0.05, 0));
+    for (const wz of [0.58, -0.34]) {
+      const wp = new THREE.Group();
+      wp.position.set(cabX0 - 0.05, cabTop - 1.04, wz);
+      wp.rotation.z = 0.08;
+      // Torkararm + gummiblad som sveper över rutan kring X-axeln
+      wp.add(mesh(cache.box(0.018, 0.52, 0.016), dark, 0, 0.26, 0, false));
+      wp.add(mesh(cache.box(0.022, 0.56, 0.024), black, -0.008, 0.34, 0, false));
+      body.add(noPick(wp));
+      wipers.push(wp);
+    }
+    // Takljusbåge i polerat rostfritt med 4 runda LED-extraljus (glöder med selektiv HDR-bloom i mörker)
+    const barY = cabTop + 0.14;
+    body.add(mesh(cache.cyl(0.028, cabW - 0.44, 14).clone().rotateX(Math.PI / 2), chrome, cabX0 + 0.24, barY, 0, false));
+    for (const s of [-1, 1]) {
+      body.add(mesh(cache.cyl(0.025, 0.16, 10), chrome, cabX0 + 0.28, cabTop + 0.06, s * (cabW / 2 - 0.28), false));
+    }
+    for (const lz of [-0.62, -0.22, 0.22, 0.62]) {
+      body.add(mesh(cache.cyl(0.095, 0.08, 16).clone().rotateZ(Math.PI / 2), dark, cabX0 + 0.22, barY + 0.04, lz, false));
+      body.add(mesh(cache.cyl(0.082, 0.018, 16).clone().rotateZ(Math.PI / 2), headLamp, cabX0 + 0.175, barY + 0.04, lz, false));
+    }
+    // Utvändig luftintagssnorkel bakom högra hyttväggen
+    body.add(mesh(cache.box(0.16, cabTop - cabBottom - 0.15, 0.22), dark, cabBack - 0.06, (cabBottom + cabTop) / 2 + 0.05, -(cabW / 2 - 0.18)));
+    for (const s of [-1, 1]) {
+      body.add(mesh(cache.box(0.95, 0.62, 0.03), glass, cabX0 + 0.62, cabTop - 0.65, s * (cabW / 2 + 0.005), false));
+      // Dörrens skarvar + infällt dörrhandtag
+      body.add(mesh(cache.box(0.02, cabTop - cabBottom - 0.3, 0.02), dark, cabX0 + 1.25, (cabBottom + cabTop) / 2 - 0.1, s * (cabW / 2 + 0.008), false));
+      body.add(mesh(cache.box(0.14, 0.045, 0.03), dark, cabX0 + 1.06, 1.48, s * (cabW / 2 + 0.016), false));
+      // Backspeglar på dubbelarm (huvudspegel + vidvinkel)
+      const armTop = mesh(cache.box(0.05, 0.04, 0.32), dark, cabX0 + 0.12, cabTop - 0.32, s * (cabW / 2 + 0.16));
+      const armBot = mesh(cache.box(0.045, 0.035, 0.3), dark, cabX0 + 0.14, cabTop - 0.82, s * (cabW / 2 + 0.15));
+      const mirror = mesh(cache.box(0.1, 0.48, 0.22), dark, cabX0 + 0.1, cabTop - 0.58, s * (cabW / 2 + 0.32));
+      const mirrorGlass = mesh(cache.box(0.015, 0.42, 0.18), chrome, cabX0 + 0.152, cabTop - 0.58, s * (cabW / 2 + 0.32), false);
+      body.add(armTop, armBot, mirror, mirrorGlass);
+      // Insteg
+      body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.62, s * (cabW / 2 - 0.08)));
+      body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.92, s * (cabW / 2 - 0.05)));
+      // Strålkastare, dimljus i stötfångaren, främre hörnblinkers + sidorepeater och ljuskägla för kväll/natt
+      const turnMat = s > 0 ? turnLampL : turnLampR;
+      body.add(mesh(cache.box(0.05, 0.16, 0.42), headLamp, cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
+      body.add(mesh(cache.box(0.045, 0.08, 0.18), headLamp, cabX0 - 0.052, 0.72, s * (cabW / 2 - 0.32), false));
+      body.add(mesh(cache.box(0.055, 0.075, 0.14), turnMat, cabX0 - 0.028, 0.93, s * (cabW / 2 - 0.14), false));
+      body.add(mesh(cache.box(0.09, 0.045, 0.025), turnMat, cabX0 + 0.42, 1.18, s * (cabW / 2 + 0.012), false));
+      const beamLen = 14;
+      const beamTilt = 0.055;
+      const beam = mesh(
+        beamGeo,
+        beamMat,
+        cabX0 - 0.05 - (beamLen / 2) * Math.cos(beamTilt),
+        1.05 - (beamLen / 2) * Math.sin(beamTilt),
+        s * (cabW / 2 - 0.33),
+        false,
+      );
+      beam.rotation.z = -Math.PI / 2 + beamTilt;
+      body.add(noPick(beam));
+      // Hjulhus fram
+      body.add(mesh(cache.box(1.25, 0.12, 0.42), black, 0, (geo.wheels[0]?.R ?? 0.5) * 2 + 0.08, s * (cabW / 2 - 0.2)));
+    }
+    // Trottoarspegel (närspegel) ovanför höger sidoruta (lagkrav klass V/VI på tung lastbil)
+    body.add(mesh(cache.box(0.18, 0.12, 0.12), dark, cabX0 + 0.62, cabTop - 0.16, -(cabW / 2 + 0.14), false));
+    // Grill, stötfångare, takmarkeringsljus och svensk registreringsskylt fram
+    body.add(mesh(cache.box(0.05, 0.75, cabW - 0.5), dark, cabX0 - 0.02, 1.62, 0));
+    for (let k = 0; k < 5; k++) body.add(mesh(cache.box(0.06, 0.035, cabW - 0.56), chrome, cabX0 - 0.035, 1.34 + k * 0.13, 0, false));
+    body.add(mesh(cache.box(0.3, 0.38, EW - 0.05), dark, cabX0 + 0.1, 0.78, 0));
+    for (const s of [-1, 1]) body.add(mesh(cache.box(0.04, 0.05, 0.12), headLamp, cabX0 - 0.015, cabTop - 0.05, s * (cabW / 2 - 0.25), false));
+    const frontPlate = mesh(cache.plane(0.52, 0.13), plateMat, cabX0 - 0.055, 0.72, 0, false);
+    frontPlate.rotation.y = -Math.PI / 2;
+    body.add(noPick(frontPlate));
+    // Takspoiler upp mot skåpets höjd
+    if (boxTop - cabTop > 0.25) {
+      const shape = new THREE.Shape();
+      const sl = Math.min(1.7, cabLen - 0.2);
+      shape.moveTo(0, 0);
+      shape.lineTo(sl, 0);
+      shape.lineTo(sl, boxTop - cabTop - 0.08);
+      shape.lineTo(sl * 0.35, boxTop - cabTop - 0.12);
+      shape.closePath();
+      const sg = new THREE.ExtrudeGeometry(shape, { depth: cabW - 0.25, bevelEnabled: false });
+      sg.translate(0, 0, -(cabW - 0.25) / 2);
+      body.add(mesh(sg, paint, cabBack - sl - 0.02, cabTop - 0.02, 0));
+    }
 
-  // Bränsletank: rostfri vakuumisolerad LNG-kryotank om motorn är verifierad LNG (CMO123), annars aluminiumtank
-  const tankLen = Math.min(1.8, Math.max(0.8, geo.wheels[1] ? geo.wheels[1].x - geo.wheels[1].R - 1.3 : 1.5));
-  const isLng = /lng/i.test(v.powertrain?.engine ?? '');
-  const tankZ = -(railSpan / 2 + 0.38);
-  body.add(mesh(cache.cyl(isLng ? 0.34 : 0.32, tankLen, 28).clone().rotateZ(Math.PI / 2), isLng ? chrome : alu, 1.0 + tankLen / 2, 0.72, tankZ));
-  if (isLng) {
-    // Skyddsbur + armaturskåp + blå LNG-dekal på kryotanken
-    body.add(mesh(cache.box(0.32, 0.36, 0.24), dark, 1.05, 0.72, tankZ - 0.26));
-    const lngMat = cache.m('lngBadge', () => new THREE.MeshStandardMaterial({ map: lngBadgeTexture(), roughness: 0.35, metalness: 0.1 }));
-    const lngSign = mesh(cache.plane(0.46, 0.17), lngMat, 1.0 + tankLen * 0.58, 0.72, tankZ - 0.345, false);
-    lngSign.rotation.y = Math.PI;
-    body.add(noPick(lngSign));
-  }
-  body.add(mesh(cache.box(0.62, 0.44, 0.46), alu, 0.62, 0.68, -(railSpan / 2 + 0.34)));
-  body.add(mesh(cache.box(0.8, 0.5, 0.45), dark, 1.5, 0.75, railSpan / 2 + 0.3));
-  // Två tryckluftstankar under vänster rambalk
-  for (const ay of [0.62, 0.86]) {
-    body.add(mesh(cache.cyl(0.11, 0.68, 16).clone().rotateZ(Math.PI / 2), dark, 2.38, ay, railSpan / 2 + 0.22));
-  }
-  // Sidoskydd mellan axlarna
-  const a2 = geo.wheels[1];
-  if (a2) {
-    const x0 = geo.wheels[0]!.x + geo.wheels[0]!.R + 0.25;
-    const x1 = a2.x - a2.R - 0.2;
-    for (const s of [-1, 1])
-      for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), alu, (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
+    // --- Ram, tvärbalkar, växellåda, kardanaxel, ljuddämpare, LNG-/dieseltank och underkörningsskydd ---
+    for (const s of [-1, 1]) body.add(mesh(cache.box(rearEnd - cabX0 - 0.4, 0.27, 0.08), frameMat, (rearEnd + cabX0 + 0.4) / 2, 0.98, s * (railSpan / 2)));
+    for (let cx = 0.4; cx < rearEnd - 0.6; cx += 1.65) {
+      body.add(mesh(cache.box(0.11, 0.21, railSpan - 0.08), frameMat, cx, 0.98, 0, false));
+    }
+    // Växellådshus + roterande kardanaxel (propShaft) med knutkors fram till drivaxelns diffklump
+    const drivenAxleSpec = v.axles.find((a) => a.driven);
+    const driveAxX = (drivenAxleSpec?.position_mm ?? 4700) / 1000;
+    const driveR = geo.wheels.find((w) => w.id === drivenAxleSpec?.id)?.R ?? 0.5;
+    body.add(mesh(cache.box(0.72, 0.34, 0.42), frameMat, 0.78, 0.78, 0));
+    const xShaft0 = 1.16;
+    const xShaft1 = Math.max(xShaft0 + 0.5, driveAxX - 0.28);
+    const yShaft0 = 0.76;
+    const yShaft1 = driveR + 0.02;
+    const shaftDx = xShaft1 - xShaft0;
+    const shaftDy = yShaft1 - yShaft0;
+    const shaftLen = Math.hypot(shaftDx, shaftDy);
+    const shaftCarrier = new THREE.Group();
+    shaftCarrier.position.set((xShaft0 + xShaft1) / 2, (yShaft0 + yShaft1) / 2, 0);
+    shaftCarrier.rotation.z = Math.atan2(shaftDy, shaftDx);
+    propShaft.add(mesh(cache.cyl(0.048, shaftLen, 14).clone().rotateZ(Math.PI / 2), frameMat, 0, 0, 0));
+    // Knutkors-gafflar i båda ändar så rotationen kring X syns tydligt under chassit
+    for (const ex of [-shaftLen / 2 + 0.09, shaftLen / 2 - 0.09]) {
+      propShaft.add(mesh(cache.box(0.11, 0.14, 0.045), dark, ex, 0, 0, false));
+      propShaft.add(mesh(cache.box(0.11, 0.045, 0.14), frameMat, ex, 0, 0, false));
+    }
+    shaftCarrier.add(propShaft);
+    rig.add(shaftCarrier);
+
+    // Bränsletank: rostfri vakuumisolerad LNG-kryotank om motorn är verifierad LNG (CMO123), annars aluminiumtank
+    const tankLen = Math.min(1.8, Math.max(0.8, geo.wheels[1] ? geo.wheels[1].x - geo.wheels[1].R - 1.3 : 1.5));
+    const isLng = /lng/i.test(v.powertrain?.engine ?? '');
+    const tankZ = -(railSpan / 2 + 0.38);
+    body.add(mesh(cache.cyl(isLng ? 0.34 : 0.32, tankLen, 28).clone().rotateZ(Math.PI / 2), isLng ? chrome : alu, 1.0 + tankLen / 2, 0.72, tankZ));
+    if (isLng) {
+      // Skyddsbur + armaturskåp + blå LNG-dekal på kryotanken
+      body.add(mesh(cache.box(0.32, 0.36, 0.24), dark, 1.05, 0.72, tankZ - 0.26));
+      const lngMat = cache.m('lngBadge', () => new THREE.MeshStandardMaterial({ map: lngBadgeTexture(), roughness: 0.35, metalness: 0.1 }));
+      const lngSign = mesh(cache.plane(0.46, 0.17), lngMat, 1.0 + tankLen * 0.58, 0.72, tankZ - 0.345, false);
+      lngSign.rotation.y = Math.PI;
+      body.add(noPick(lngSign));
+    }
+    body.add(mesh(cache.box(0.62, 0.44, 0.46), alu, 0.62, 0.68, -(railSpan / 2 + 0.34)));
+    body.add(mesh(cache.box(0.8, 0.5, 0.45), dark, 1.5, 0.75, railSpan / 2 + 0.3));
+    // Två tryckluftstankar under vänster rambalk
+    for (const ay of [0.62, 0.86]) {
+      body.add(mesh(cache.cyl(0.11, 0.68, 16).clone().rotateZ(Math.PI / 2), dark, 2.38, ay, railSpan / 2 + 0.22));
+    }
+    // Sidoskydd mellan axlarna
+    const a2 = geo.wheels[1];
+    if (a2) {
+      const x0 = geo.wheels[0]!.x + geo.wheels[0]!.R + 0.25;
+      const x1 = a2.x - a2.R - 0.2;
+      for (const s of [-1, 1])
+        for (const y of [0.5, 0.82]) body.add(mesh(cache.box(Math.max(0.2, x1 - x0), 0.08, 0.04), alu, (x0 + x1) / 2, y, s * (EW / 2 - 0.08)));
+    }
   }
   const rearLamp =
     matLib?.brakeLight ??
@@ -1226,19 +1272,167 @@ const goodsTint = (it: CargoItem) => {
 
 /** Nyckel för kollits utseende (byggs om när den ändras). */
 export const palletKey = (it: CargoItem) =>
-  `${it.kind}|${it.length}|${it.width}|${it.height}|${Math.round(it.mass)}|${it.stop}|${it.name}|${it.liquidFill ?? ''}`;
+  `${it.kind}|${it.length}|${it.width}|${it.height}|${Math.round(it.mass)}|${it.stop}|${it.name}|${it.liquidFill ?? ''}|${it.rollAxis ?? ''}|${it.wedgeHeight_mm === null ? 'unk' : (it.wedgeHeight_mm ?? '')}|${it.cradleAngle_deg ?? ''}`;
 
 /**
- * Pall med inplastade kartonger (eller 1 000 l IBC-tank med synlig vätska) och etiketter.
+ * Pall med inplastade kartonger (eller 1 000 l IBC-tank med synlig vätska, eller cylindriskt gods med klossar/vagga) och etiketter.
  * Gruppens origo = fotavtryckets mitt på golvet, längden längs x (gruppen roteras 90° om kollit är roterat).
- * userData.itemId sätts av anroparen; för IBC-tankar sparas userData.liquidPivot för realtidsskvalp i provkörningen.
+ * userData.itemId sätts av anroparen; userData.liquidPivot (IBC) och userData.rollPivot (rullande cylinder) animeras i provkörningen.
  */
 export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
   const g = new THREE.Group();
   const isIbc = it.kind === 'IBC' || it.liquidFill != null;
-  const isPallet = it.kind !== 'colli' && it.kind !== 'custom';
+  const isCyl = isCylinderKind(it.kind);
   const len = it.length;
   const wid = it.width;
+
+  // ---- Cylindriskt gods: stående pappersrulle (ROLL_ST) samt liggande pappersrulle (ROLL_LY), stålcoil (COIL), kabeltrumma (DRUM) ----
+  if (isCyl) {
+    const sc = stopColor(it.stop);
+    const lab = cache.m(`label${it.name}|${Math.round(it.mass)}|${it.stop}`, () =>
+      new THREE.MeshStandardMaterial({ map: palletLabel(it.name, it.mass, it.stop, sc), roughness: 0.6 }),
+    );
+    if (it.kind === 'ROLL_ST') {
+      const r = Math.min(len, wid) / 2 - 0.015;
+      const h = Math.max(0.2, it.height);
+      const paperMat = cache.std(0xc89f6d, { roughness: 0.85, metalness: 0.04 });
+      const endMat = cache.std(0xdcc197, { roughness: 0.88, metalness: 0.02 });
+      const coreMat = cache.std(0x28211b, { roughness: 0.92 });
+      const roll = mesh(cache.cyl(r, h, 28), [paperMat, endMat, endMat], 0, h / 2, 0);
+      g.add(roll);
+      g.add(mesh(cache.cyl(r * 0.16, h + 0.012, 16), coreMat, 0, h / 2, 0, false));
+      const bandColor = sc ? new THREE.Color(sc).getHex() : 0x2b6cb0;
+      g.add(noPick(mesh(cache.cyl(r + 0.006, 0.07, 28), cache.std(bandColor, { roughness: 0.55 }), 0, h * 0.82, 0, false)));
+      const topLab = mesh(cache.plane(0.42, 0.28), lab, 0, h + 0.005, r * 0.45, false);
+      topLab.rotation.x = -Math.PI / 2;
+      g.add(topLab);
+      return g;
+    }
+
+    // Liggande cylindriskt gods (ROLL_LY, COIL, DRUM) – kan rulla längs rollAxis ('u' → x, 'v' → z)
+    const axis = it.rollAxis ?? 'u';
+    const R = Math.min(it.cylinderRadius_m ?? it.height / 2, (axis === 'u' ? len : wid) / 2) - 0.01;
+    const cylLen = (axis === 'u' ? wid : len) - 0.03;
+    const rollPivot = new THREE.Group();
+    rollPivot.position.set(0, R, 0);
+    g.add(rollPivot);
+    g.userData.rollPivot = rollPivot;
+    g.userData.rollAxis = axis;
+
+    const cylGroup = new THREE.Group();
+    // Standard CylinderGeometry står längs Y: för rullning längs x (u) läggs cylinderaxeln längs Z (rotation.x = π/2);
+    // för rullning längs z (v) läggs cylinderaxeln längs X (rotation.z = π/2).
+    if (axis === 'u') cylGroup.rotation.x = Math.PI / 2;
+    else cylGroup.rotation.z = Math.PI / 2;
+    rollPivot.add(cylGroup);
+
+    if (it.kind === 'COIL') {
+      const steel = cache.std(0x7c8996, { metalness: 0.82, roughness: 0.28 });
+      const steelEdge = cache.std(0x525d68, { metalness: 0.78, roughness: 0.36 });
+      const bore = cache.std(0x16191d, { roughness: 0.9 });
+      const strap = cache.std(0x21262c, { metalness: 0.7, roughness: 0.4 });
+      const mark = cache.std(sc ? new THREE.Color(sc).getHex() : 0xd97706, { roughness: 0.45, metalness: 0.2 });
+      cylGroup.add(mesh(cache.cyl(R, cylLen, 32), [steel, steelEdge, steelEdge], 0, 0, 0));
+      cylGroup.add(mesh(cache.cyl(R * 0.36, cylLen + 0.014, 20), bore, 0, 0, 0, false));
+      // Stålband runt coilen (gör rullrotationen tydligt synlig i 3D!)
+      for (const dy of [-cylLen * 0.32, 0, cylLen * 0.32]) {
+        cylGroup.add(noPick(mesh(cache.cyl(R + 0.008, 0.045, 32), strap, 0, dy, 0, false)));
+      }
+      // Radiella referensränder på gavlarna så att rotation syns direkt vid rullning
+      for (const s of [-1, 1]) {
+        cylGroup.add(noPick(mesh(cache.box(R * 1.85, 0.014, 0.055), mark, 0, s * (cylLen / 2 + 0.008), 0, false)));
+      }
+    } else if (it.kind === 'DRUM') {
+      const woodMat = cache.m('wood', () => new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.88 }));
+      const cableMat = cache.std(0x1f252c, { roughness: 0.55, metalness: 0.35 });
+      const hubMat = cache.std(0x8a95a2, { metalness: 0.72, roughness: 0.35 });
+      const flangeT = Math.min(0.08, cylLen * 0.12);
+      const innerLen = Math.max(0.1, cylLen - flangeT * 2);
+      cylGroup.add(mesh(cache.cyl(R * 0.74, innerLen, 26), cableMat, 0, 0, 0));
+      for (const s of [-1, 1]) {
+        cylGroup.add(mesh(cache.cyl(R, flangeT, 28), woodMat, 0, s * (cylLen / 2 - flangeT / 2), 0));
+        cylGroup.add(noPick(mesh(cache.cyl(R * 0.18, flangeT + 0.02, 14), hubMat, 0, s * (cylLen / 2 - flangeT / 2), 0, false)));
+        cylGroup.add(noPick(mesh(cache.box(R * 1.7, 0.012, 0.06), hubMat, 0, s * (cylLen / 2 + 0.008), 0, false)));
+      }
+    } else {
+      // ROLL_LY: liggande pappersrulle
+      const paperMat = cache.std(0xc89f6d, { roughness: 0.84, metalness: 0.04 });
+      const endMat = cache.std(0xdcc197, { roughness: 0.88 });
+      const coreMat = cache.std(0x28211b, { roughness: 0.92 });
+      const mark = cache.std(sc ? new THREE.Color(sc).getHex() : 0x2563eb, { roughness: 0.55 });
+      cylGroup.add(mesh(cache.cyl(R, cylLen, 28), [paperMat, endMat, endMat], 0, 0, 0));
+      cylGroup.add(mesh(cache.cyl(R * 0.16, cylLen + 0.012, 16), coreMat, 0, 0, 0, false));
+      for (const s of [-1, 1]) {
+        cylGroup.add(noPick(mesh(cache.box(R * 1.7, 0.012, 0.05), mark, 0, s * (cylLen / 2 + 0.008), 0, false)));
+      }
+    }
+
+    // Synliga 3D-klossar eller stålvagga under liggande rullande gods (TSFS 2017:25 8 §)
+    const cradleDeg = it.cradleAngle_deg ?? 0;
+    const wedgeMm = it.wedgeHeight_mm ?? 0;
+    if (cradleDeg > 0) {
+      const cradleMat = cache.std(0xd49b1a, { metalness: 0.55, roughness: 0.38 });
+      const hC = Math.min(R * 0.55, Math.max(0.14, R * (1 - Math.cos((cradleDeg * Math.PI) / 180)) + 0.08));
+      const span = Math.min(R * 0.78, R * Math.sin((cradleDeg * Math.PI) / 180) + 0.06);
+      const beamLen = cylLen * 0.92;
+      for (const s of [-1, 1]) {
+        const bx = axis === 'u' ? s * span : 0;
+        const bz = axis === 'u' ? 0 : s * span;
+        const b = mesh(
+          cache.box(axis === 'u' ? 0.12 : beamLen, hC, axis === 'u' ? beamLen : 0.12),
+          cradleMat,
+          bx,
+          hC / 2,
+          bz,
+          false,
+        );
+        noPick(b);
+        g.add(b);
+      }
+      // Tvärbalkar som låser stålvaggan i golvet
+      for (const s of [-1, 1]) {
+        const tie = mesh(
+          cache.box(axis === 'u' ? span * 2.15 : 0.09, 0.055, axis === 'u' ? 0.09 : span * 2.15),
+          cradleMat,
+          axis === 'u' ? 0 : s * (beamLen * 0.42),
+          0.028,
+          axis === 'u' ? s * (beamLen * 0.42) : 0,
+          false,
+        );
+        noPick(tie);
+        g.add(tie);
+      }
+    } else if (wedgeMm > 0) {
+      const hW = Math.max(0.06, Math.min(R * 0.65, wedgeMm / 1000));
+      const dxTouch = Math.sqrt(Math.max(0.02, 2 * R * hW - hW * hW));
+      const wMat = cache.std(0xe6a825, { roughness: 0.65, metalness: 0.1 });
+      const wDepth = Math.min(0.28, hW * 1.45);
+      for (const s of [-1, 1]) {
+        for (const k of [-0.32, 0.32]) {
+          const cx = axis === 'u' ? s * (dxTouch + wDepth * 0.35) : k * cylLen;
+          const cz = axis === 'u' ? k * cylLen : s * (dxTouch + wDepth * 0.35);
+          const wMesh = mesh(
+            cache.box(axis === 'u' ? wDepth : 0.22, hW, axis === 'u' ? 0.22 : wDepth),
+            wMat,
+            cx,
+            hW / 2,
+            cz,
+            false,
+          );
+          noPick(wMesh);
+          g.add(wMesh);
+        }
+      }
+    }
+
+    // Etikett ovanpå cylindern
+    const topLab = mesh(cache.plane(0.42, 0.26), lab, 0, R * 2 + 0.012, 0, false);
+    topLab.rotation.x = -Math.PI / 2;
+    g.add(topLab);
+    return g;
+  }
+
+  const isPallet = it.kind !== 'colli' && it.kind !== 'custom';
   const baseH = isPallet ? Math.min(PALLET_BASE_H, it.height * 0.4) : 0;
   if (isPallet) {
     const baseMat = isIbc
@@ -1351,6 +1545,156 @@ export function buildPalletJack(cache: Cache): THREE.Group {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Körbar 3D-motviktstruck & el-pallyft vid lastkajen (Truckläge [Y])
+
+export interface DrivableForkliftModel {
+  rig: THREE.Group;
+  /** Lutar framåt vid överlast / hård inbromsning med högt lyft last */
+  pitchGroup: THREE.Group;
+  /** Gaffelvagn som lyfts vertikalt (forkHeight_m) */
+  forkCarriage: THREE.Group;
+  /** Ankarpunkt där buret 3D-kolli hängs medan trucken kör */
+  carriedAnchor: THREE.Group;
+  frontWheels: THREE.Object3D[];
+  rearSteerPivots: THREE.Group[];
+  rearWheels: THREE.Object3D[];
+  beaconMat: THREE.MeshStandardMaterial;
+  headlights: THREE.PointLight[];
+}
+
+export function buildDrivableForklift(kind: ForkliftKind, cache: Cache): DrivableForkliftModel {
+  const rig = new THREE.Group();
+  const pitchGroup = new THREE.Group();
+  rig.add(pitchGroup);
+  const forkCarriage = new THREE.Group();
+  const carriedAnchor = new THREE.Group();
+  const frontWheels: THREE.Object3D[] = [];
+  const rearSteerPivots: THREE.Group[] = [];
+  const rearWheels: THREE.Object3D[] = [];
+
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xffaa00,
+    emissive: 0xff9800,
+    emissiveIntensity: 2.0,
+    roughness: 0.2,
+    toneMapped: false,
+  });
+  const headlights: THREE.PointLight[] = [];
+
+  if (kind === 'pallet_jack') {
+    const body = cache.std(0x2563eb, { roughness: 0.4, metalness: 0.25 });
+    const dark = cache.std(0x1f242c, { roughness: 0.72, metalness: 0.35 });
+    const steel = cache.std(0x5d6773, { metalness: 0.7, roughness: 0.35 });
+    // Chassi (+x bakåt med styrarm, −x framåt med gafflar)
+    pitchGroup.add(mesh(cache.box(0.62, 0.76, 0.76), body, 0.32, 0.46, 0));
+    pitchGroup.add(mesh(cache.box(0.66, 0.06, 0.8), dark, 0.32, 0.86, 0));
+    pitchGroup.add(mesh(cache.cyl(0.06, 0.12, 12), beaconMat, 0.28, 0.94, 0.28, false));
+    // Styrbart drivhjul bak (+0,48 m) + styrhandtag
+    const steerPivot = new THREE.Group();
+    steerPivot.position.set(0.46, 0.14, 0);
+    const dw = mesh(cache.cyl(0.14, 0.1, 14).clone().rotateX(Math.PI / 2), dark, 0, 0, 0, false);
+    steerPivot.add(dw);
+    const tiller = mesh(cache.cyl(0.028, 1.05, 10), steel, 0.26, 0.88, 0, false);
+    tiller.rotation.z = -0.35;
+    steerPivot.add(tiller);
+    steerPivot.add(mesh(cache.box(0.1, 0.08, 0.44), dark, 0.45, 1.36, 0, false));
+    pitchGroup.add(steerPivot);
+    rearSteerPivots.push(steerPivot);
+    rearWheels.push(dw);
+    // Gaffelrullar fram (−0,85 m)
+    for (const wz of [-0.22, 0.22]) {
+      const fw = mesh(cache.cyl(0.055, 0.08, 12).clone().rotateX(Math.PI / 2), dark, -0.85, 0.055, wz, false);
+      pitchGroup.add(fw);
+      frontWheels.push(fw);
+    }
+    // Lyftande gafflar
+    for (const fz of [-0.22, 0.22]) {
+      forkCarriage.add(mesh(cache.box(1.15, 0.065, 0.16), steel, -0.62, 0.085, fz));
+    }
+    carriedAnchor.position.set(-0.62, 0.12, 0);
+    forkCarriage.add(carriedAnchor);
+    pitchGroup.add(forkCarriage);
+    noPick(rig);
+    return { rig, pitchGroup, forkCarriage, carriedAnchor, frontWheels, rearSteerPivots, rearWheels, beaconMat, headlights };
+  }
+
+  // Motviktstruck 3,0 t (gul/svart med duplexmast, skyddsbur, bakhjulsstyrning och LED-arbetsljus)
+  const yellow = cache.std(0xeda718, { metalness: 0.26, roughness: 0.38 });
+  const dark = cache.std(0x1d2228, { metalness: 0.35, roughness: 0.72 });
+  const steel = cache.std(0x5e6873, { metalness: 0.74, roughness: 0.36 });
+  const red = cache.std(0xc8372d, { roughness: 0.45 });
+  // Chassi + tung gjutjärnsmotvikt bak (+x)
+  pitchGroup.add(mesh(cache.box(2.15, 0.68, 1.18), yellow, 0.15, 0.56, 0));
+  pitchGroup.add(mesh(cache.box(0.58, 0.92, 1.16), dark, 1.06, 0.68, 0));
+  pitchGroup.add(mesh(cache.box(0.14, 0.16, 0.22), red, 1.37, 0.52, 0, false)); // dragtapp bak
+  pitchGroup.add(mesh(cache.box(0.54, 0.56, 0.48), dark, 0.28, 1.14, 0, false)); // förarsäte
+  // Ratt + spakar
+  const col = mesh(cache.cyl(0.035, 0.65, 10), dark, -0.35, 1.24, 0.05, false);
+  col.rotation.z = -0.32;
+  pitchGroup.add(col);
+  pitchGroup.add(mesh(cache.cyl(0.17, 0.035, 16).clone().rotateZ(0.42), dark, -0.22, 1.52, 0.05, false));
+  // Skyddsbur + rotorljus + arbetslampor
+  for (const px of [-0.56, 0.84]) {
+    for (const pz of [-0.5, 0.5]) {
+      pitchGroup.add(mesh(cache.box(0.065, 1.28, 0.065), dark, px, 1.54, pz, false));
+    }
+  }
+  pitchGroup.add(mesh(cache.box(1.52, 0.075, 1.12), dark, 0.14, 2.18, 0, false));
+  pitchGroup.add(mesh(cache.cyl(0.085, 0.17, 14), beaconMat, 0.46, 2.31, 0, false));
+  const lampMat = cache.std(0xf8fafc, { emissive: 0xfff5d6, emissiveIntensity: 1.8 });
+  for (const lz of [-0.42, 0.42]) {
+    pitchGroup.add(mesh(cache.box(0.08, 0.09, 0.12), lampMat, -0.58, 2.08, lz, false));
+  }
+  const hl = new THREE.PointLight(0xfff4d6, 0, 14, 1.6);
+  hl.position.set(-0.9, 2.0, 0);
+  pitchGroup.add(hl);
+  headlights.push(hl);
+
+  // Fast mastprofil fram (−0,98 m)
+  for (const pz of [-0.36, 0.36]) {
+    pitchGroup.add(mesh(cache.box(0.11, 2.48, 0.095), steel, -0.98, 1.4, pz));
+  }
+  pitchGroup.add(mesh(cache.box(0.07, 0.12, 0.82), steel, -0.98, 2.58, 0, false));
+  pitchGroup.add(mesh(cache.cyl(0.05, 2.25, 12), cache.std(0x9aa4b0, { metalness: 0.88, roughness: 0.2 }), -0.95, 1.28, 0, false)); // hydraulcylinder
+
+  // Lyftande gaffelvagn + skyddsgaller + gafflar + ankarpunkt för kolli
+  forkCarriage.add(mesh(cache.box(0.08, 0.62, 1.04), dark, -1.06, 0.42, 0));
+  for (const pz of [-0.28, 0.28]) {
+    forkCarriage.add(mesh(cache.box(1.18, 0.05, 0.12), steel, -1.66, 0.08, pz));
+    forkCarriage.add(mesh(cache.box(0.05, 0.48, 0.12), steel, -1.1, 0.32, pz, false));
+  }
+  carriedAnchor.position.set(-1.66, 0.11, 0);
+  forkCarriage.add(carriedAnchor);
+  pitchGroup.add(forkCarriage);
+
+  // 2 fasta framhjul (drivhjul, x = −0,72 m, R = 0,32 m) + 2 styrbara bakhjul (x = +0,98 m, R = 0,25 m)
+  const frontGeo = cache.cyl(0.32, 0.22, 18).clone().rotateX(Math.PI / 2);
+  const rearGeo = cache.cyl(0.25, 0.18, 16).clone().rotateX(Math.PI / 2);
+  const rimMat = cache.std(0xdbe2ea, { metalness: 0.6, roughness: 0.35 });
+  const rimF = cache.cyl(0.15, 0.23, 12).clone().rotateX(Math.PI / 2);
+  const rimR = cache.cyl(0.12, 0.19, 12).clone().rotateX(Math.PI / 2);
+  for (const wz of [-0.58, 0.58]) {
+    const fw = new THREE.Group();
+    fw.position.set(-0.72, 0.32, wz);
+    fw.add(mesh(frontGeo, dark, 0, 0, 0, false), mesh(rimF, rimMat, 0, 0, 0, false));
+    pitchGroup.add(fw);
+    frontWheels.push(fw);
+
+    const sp = new THREE.Group();
+    sp.position.set(0.98, 0.25, wz * 0.92);
+    const rw = new THREE.Group();
+    rw.add(mesh(rearGeo, dark, 0, 0, 0, false), mesh(rimR, rimMat, 0, 0, 0, false));
+    sp.add(rw);
+    pitchGroup.add(sp);
+    rearSteerPivots.push(sp);
+    rearWheels.push(rw);
+  }
+
+  noPick(rig);
+  return { rig, pitchGroup, forkCarriage, carriedAnchor, frontWheels, rearSteerPivots, rearWheels, beaconMat, headlights };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Lastkaj (bakom bilen) och gård med axelvåg
 
 export interface DockModel {
@@ -1403,6 +1747,32 @@ export function buildDock(geo: TruckGeometry, cache: Cache): DockModel {
   lip.position.set(x0, floorY + 0.02, 0);
   lip.add(mesh(cache.box(0.42, 0.03, 2.0), plate, -0.21, 0, 0));
   g.add(lip);
+
+  // Kajport B (z = +5,2 m) för tillkopplat typsläp vid ekipagelastning (separat lastbrygga + buffertar + vädertätning)
+  const portBZ = 5.2;
+  for (const s of [-1, 1]) {
+    g.add(mesh(cache.box(0.12, 0.45, 0.28), dockRubber, x0 - 0.06, floorY - 0.38, portBZ + s * 1.3));
+    g.add(mesh(cache.box(0.24, 3.05, 0.24), dockRubber, x0 + 0.1, floorY + 1.52, portBZ + s * 1.48));
+    g.add(mesh(cache.box(0.03, 0.72, 0.11), bollardMat, x0 - 0.025, floorY + 0.85, portBZ + s * 1.48, false));
+  }
+  g.add(mesh(cache.box(0.26, 0.34, 3.2), dockRubber, x0 + 0.1, floorY + 3.12, portBZ));
+  g.add(mesh(cache.box(2.4, 0.04, 2.0), plate, x0 + 1.2, floorY + 0.005, portBZ));
+  for (const s of [-1, 1]) g.add(mesh(cache.box(2.4, 0.06, 0.06), hz, x0 + 1.2, floorY + 0.01, portBZ + s * 1.05, false));
+
+  // Betongramp längs södra kajkanten (z = −6,5..−8,6 m, x = x0 + 3,2..x0 + 11,7 m) så körbar motviktstruck når marknivå och gården!
+  const rampStartX = x0 + 3.2;
+  const rampLen = 8.5;
+  const rampW = 2.1;
+  const rampAng = Math.atan2(floorY, rampLen);
+  const rampHyp = Math.hypot(rampLen, floorY);
+  const rampSlab = mesh(cache.box(rampHyp, 0.18, rampW), conc, rampStartX + rampLen / 2, floorY / 2 - 0.08, z0 - rampW / 2);
+  rampSlab.rotation.z = rampAng;
+  g.add(rampSlab);
+  g.add(mesh(cache.box(rampLen * 0.65, floorY * 0.45, rampW - 0.06), cache.std(0x5c626a), rampStartX + rampLen * 0.68, floorY * 0.22, z0 - rampW / 2, false));
+  // Gul kantlist längs truckrampens ytterkant
+  const rampRail = mesh(cache.box(rampHyp, 0.12, 0.08), bollardMat, rampStartX + rampLen / 2, floorY / 2 + 0.06, z0 - rampW + 0.05, false);
+  rampRail.rotation.z = rampAng;
+  g.add(rampRail);
   // Skärmtak på pelare (genomskärs uppifrån)
   const roofY = floorY + 4.6;
   const roofMat = cache.std(0x3a424c, { metalness: 0.5, roughness: 0.6 });
@@ -1526,14 +1896,14 @@ export function buildYard(
   const display = new THREE.MeshBasicMaterial({ color: 0xffffff });
   const board = mesh(cache.box(2.6, 1.3, 0.12), [cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), display, cache.std(0x222222)], bx, 3.45, 3.4);
   g.add(board);
-  // Belysningsstolpar längs kajinfarten
-  for (const x of [-30, -6, geo.rearEnd + 2])
+  // Belysningsstolpar längs kajinfarten (fri passage vid södra truckrampen)
+  for (const x of [-30, -6, geo.rearEnd + 15.5])
     for (const z of [-7.5]) {
       g.add(mesh(cache.cyl(0.08, 7, 10), cache.std(0x59626c, { metalness: 0.5 }), x, 3.5, z));
       g.add(mesh(cache.box(0.8, 0.12, 0.35), cache.std(0xfff2d0, { emissive: 0xffe2a0, emissiveIntensity: 1.2 }), x, 7.0, z + 0.3, false));
     }
   const obstacles: YardModel['obstacles'] = [];
-  for (const x of [-30, -6, geo.rearEnd + 2]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -7.65, z1: -7.35 });
+  for (const x of [-30, -6, geo.rearEnd + 15.5]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -7.65, z1: -7.35 });
   for (const dx of [-1.1, 1.1]) obstacles.push({ x0: bx + dx - 0.1, x1: bx + dx + 0.1, z0: 3.3, z1: 3.5 });
   // Bakgrund: byggnader i gårdens ytterkant med fönster som tänds på kväll och natt (fria från alla 11 provbanor)
   const windowMat = new THREE.MeshStandardMaterial({ color: 0x263442, emissive: 0xffd28a, emissiveIntensity: 0, roughness: 0.25, metalness: 0.5 });
@@ -1698,6 +2068,47 @@ export function buildYard(
     [2.0, bayZ + bayHalfW + 0.08],
     [8.0, bayZ - bayHalfW - 0.08],
     [8.0, bayZ + bayHalfW + 0.08],
+  ] as [number, number][]) {
+    addCone(cx, cz);
+  }
+
+  // 12b. Släpficka B3 / Kajport B (Körprov #12: z = −31 m, x = +2..+18 m, bredd 3,8 m – fritt från alla byggnader och övriga 11 banor)
+  const tbz = TRAILER_DOCK_ZONE;
+  const tbLen = tbz.stopX - tbz.entryX;
+  const tbMidX = (tbz.entryX + tbz.stopX) / 2;
+  for (const s of [-1, 1]) {
+    const sideLn = mesh(cache.plane(tbLen, 0.15), yellow, tbMidX, 0.006, tbz.centerZ + s * tbz.halfWidth_m, false);
+    sideLn.rotation.x = -Math.PI / 2;
+    g.add(sideLn);
+  }
+  const tbBackLn = mesh(cache.plane(0.2, tbz.halfWidth_m * 2 + 0.16), yellow, tbz.stopX, 0.006, tbz.centerZ, false);
+  tbBackLn.rotation.x = -Math.PI / 2;
+  g.add(tbBackLn);
+  const tbCenter = mesh(cache.plane(tbLen - 2.0, 0.09), white, tbMidX - 0.5, 0.005, tbz.centerZ, false);
+  tbCenter.rotation.x = -Math.PI / 2;
+  g.add(tbCenter);
+  g.add(mesh(cache.box(0.3, 0.24, 3.5), darkBump, tbz.stopX + 0.25, 0.12, tbz.centerZ));
+  for (const sz of [-1.25, 0, 1.25]) {
+    g.add(mesh(cache.box(0.32, 0.25, 0.36), yellow, tbz.stopX + 0.25, 0.125, tbz.centerZ + sz, false));
+  }
+  const b3Mark = mesh(
+    cache.plane(3.2, 1.2),
+    cache.m('dmark|B3 SLÄP', () => new THREE.MeshBasicMaterial({ map: distanceMarkTexture('B3 SLÄP'), transparent: true, depthWrite: false })),
+    tbz.entryX + 2.2,
+    0.008,
+    tbz.centerZ,
+    false,
+  );
+  b3Mark.rotation.x = -Math.PI / 2;
+  b3Mark.rotation.z = -Math.PI / 2;
+  g.add(b3Mark);
+  for (const [cx, cz] of [
+    [tbz.entryX, tbz.centerZ - tbz.halfWidth_m - 0.1],
+    [tbz.entryX, tbz.centerZ + tbz.halfWidth_m + 0.1],
+    [tbMidX, tbz.centerZ - tbz.halfWidth_m - 0.1],
+    [tbMidX, tbz.centerZ + tbz.halfWidth_m + 0.1],
+    [tbz.stopX - 0.5, tbz.centerZ - tbz.halfWidth_m - 0.1],
+    [tbz.stopX - 0.5, tbz.centerZ + tbz.halfWidth_m + 0.1],
   ] as [number, number][]) {
     addCone(cx, cz);
   }

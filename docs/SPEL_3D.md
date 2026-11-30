@@ -159,17 +159,13 @@ Väglagets grepp används också när bilen kör till vågen. Friktionstalen fö
     återfjädring samt multitouch-pedaler för styrning (`◀` / `▶`), gas, broms, `VEB+`, `Sträck` (med släp), växel (`D / R` eller
     `↺ Räta upp`) och avslut, så man kan hålla gas/broms och styra mjukt samtidigt. Toppraden har även direktknappar för
     väglag och dygnstid.
-  * **Komplett provbana med 11 automatiska körprov & sparade personbästa (v0.29–v0.39):** toppraden ger rullande
+  * **Komplett provbana med 12 automatiska körprov & sparade personbästa (v0.29–v1.0.0):** toppraden ger rullande
     snabbstart, sparade lokala personbästa (`stls.trackRecords.v1`) och automatisk mätning/bedömning
     (`src/game/drivingTests.ts`) för **ISO 3888-2 Älgtest**, **0–80 m Bromsprov** (stoppsträcka + bromsvärme `ΔT °C`),
     **Kurvcirkel R 16 m** (270° varv), **5-portars Slalom**, **Backficka B2**, **Isbroms Split-μ**,
-    **Vattenplaning 6 mm** (`hydroplane`, högsta godkända genomfartsfart i `km/h`), **24 m Rondell & Svepprov**
-    (`swept_turn` vid `(-64, +68)`, inre radie `11,5 m`, yttre `19,5 m`, 32 rondellkoner och breddad infart — kortast godkända 270°-varvtid utan fällda koner vinner), **Backprov +8 % (80 m)** (`hill_climb`
-    vid `z = −60 m`, aktiverar `+8 %` motlut automatiskt, mäter 80 m backtagning från stillastående och underkänner
-    bakåtrullning eller sänkt lutning `< 6 %`), **Punkteringsprov 70 km/h** (`blowout_test` vid `z = +96 m`, 80 m
-    konkorridor där höger framdäck `FR` automatiskt smäller vid 0 m-porten och högsta godkända ingångsfart i `km/h` utan
-    konfällning eller avvikelse `> 2,35 m` sparas som rekord) samt **Hallandsåsen −8 % (200 m)** (`downhill_fade` vid `z = −78 m`, aktiverar `−8 %` nedförsbacke automatiskt, kräver `40–70 km/h`, bromstemp `< 420 °C`, lufttryck `≥ 5,5 bar` och stopp i målfickan med **lägst max-bromstemperatur i `°C`** som rekord), plus tre **fysiska vägbulor**, **fällbara trafikkoner**
-    (fälls även av släp) och valbar **körbar backlutning** (`0 %`, `+8 %`, `+10 %`, `−8 %`).
+    **Vattenplaning 6 mm**, **24 m Rondell & Svepprov**, **Backprov +8 % (80 m)**, **Punkteringsprov 70 km/h**,
+    **Hallandsåsen −8 % (200 m)** samt **Släpbackning Kajport B** (`trailer_dock`, 16 m djup Släpficka B3 på `z = −31 m` som automatiskt kopplar släp, lägger i backen och kontrollerar sidofel `≤ 55 cm`, vinkel `≤ 7,5°` och ledvinkel `≤ 65°`), plus tre fysiska vägbulor, fällbara trafikkoner och valbar körbar backlutning (`0 %`, `+8 %`, `+10 %`, `−8 %`).
+  * **Ekipagelastning vid Kajport A + B, rullande 3D-cylindrar, Truckläge (`Y`) & grafiskt A4-lastblad (`Ctrl+P`) (v1.0.0):** koppla typsläp vid Kajport B (`Dragbil (Kaj A)` / `Släp (Kaj B)`), se motparten parkerad bredvid med genomskinliga väggar och lastade 3D-kollin, följ `LDM`/EUR i toppraden och skriv ut ett grafiskt A4-lastblad med 2D SVG-ritningar (`Ctrl+P`). Liggande stålcoils, pappersrullar och kabeltrummor visar synliga 3D-klossar/stålvagga och rullar fysiskt i provkörningen om de lämnas oklossade. Tryck **`Y`** för att själv köra 3D-motviktstrucken (3,0 t) eller el-pallyften (2,2 t) på kajen, nedför södra betongrampen till marknivå och fram till CMO123:s öppningsbara vänstersida (`W/S`, `A/D`, `R/F`, `Mellanslag`, `Tab`, `C`).
   * **Fyra körkameror & live 3D-instrumentkluster (v0.25–v0.38):** Följekamera (anpassar avstånd även för 24 m och
     25,25 m BK4 fullsläp, fartberoende synfält), Hyttvy (följer hyttens 4-punkts fjädring och krängning med 3D-interiör,
     animerad ratt, **live 3D-digitalinstrumentkluster** i ~12 Hz med hastighet, varvtal med grönt vridmomentsfält och
@@ -252,6 +248,9 @@ optimerarens kandidater.
 | 19 | BK4 64 t fjärrtåg | Svår | 6 × 1 100 kg stålrulle + 9 × 600 kg emballage (12 000 kg), blandat på kajen; BK4 + 38 t 5-axligt 25,25 m fullsläp (0 kg stödlast, ~63,6 t tågvikt) | Allt lastat inom BK4, minst 5 % axelmarginal (kräver centrerade tunga rullar i mitten) och sidbalans `|y_G| ≤ 20 mm`; provkörning startar med 38 t BK4-fullsläp i **Backprov +8 %** |
 | 20 | Punktering på E4 | Svår | 6 × 1 050 kg maskinblock + 6 × 450 kg reservdel, blandat på kajen; förutsättning: sågat trä på aluminium (μ 0,4), EN 12642 kod L, STF 500 daN, ≤ 4 band | Allt lastat, ingen överlast, minst 12 % axelmarginal (avlasta framaxeln A1 för mindre sidodrag vid punktering), knivskarp sidbalans `|y_G| ≤ 15 mm` och ≤ 4 spännband; provkörning startar i **Punkteringsprov 70 km/h** |
 | 21 | Hallandsåsen med 41 t ekipage | Svår | 6 × 1 000 kg maskinmodul + 6 × 600 kg kabeltrumma, blandat på kajen; förutsättning: 18 t centralaxelkärra (1 000 kg stödlast 8,6 m bakom A1, ~41 t tågvikt), sågat trä på aluminium (μ 0,4), EN 12642 kod L, STF 500 daN, ≤ 4 band | Allt lastat, ingen överlast, minst 4 % axelmarginal trots stödlastens hävstång, sidbalans `|y_G| ≤ 20 mm` och ≤ 4 spännband; provkörning startar med 18 t kärra i **Hallandsåsen −8 % (200 m)** (använd VEB+ och släpsträckbroms `H`) |
+| 22 | Stålcoilen från SSAB | Svår | 2 × 2 400 kg liggande stålcoils (`COIL`, Ø 1,2 m) + 6 × 700 kg stödpall; förutsättning: gummimatta μ 0,6, EN 12642 kod XL, 0 spännband | Allt lastat, minst 5 % marginal, sidbalans `≤ 20 mm`, säkrat utan band – kräver klossning (`≥ 140 mm`) eller `39°` stålvagga enligt TSFS 2017:25 8 § |
+| 23 | Fjärrtåget Göteborg–Luleå | Svår | 12 × 900 kg på dragbil (Kajport A) + 20 × 1 100 kg på 38 t 5-axligt BK4-fullsläp (Kajport B, antaget typsläp) | Lasta både dragbil och släp inom BK4 med minst 5 % marginal (akta dollyns 18 t-gräns!) och sidbalans `≤ 25 mm`; provkörning startar i **Släpbackning Kajport B** |
+| 24 | Kundlossning med motviktstruck | Medel | 4 × 1 150 kg stående pappersrullar (`ROLL_ST`, stopp 1 från vänster sida) + 6 × 800 kg terminalpall (stopp 2 bakifrån), blandat på kajen | Allt lastat, stopp 1 kan tas ut från vänster sida utan att flytta stopp 2, lagligt vid avgång och efter stopp 1 (perfekt för körbara `Truckläge [Y]`) |
 
 I *Säkrad last* är karossklass, bandens STF och friktionen **uppdragets förutsättningar**, inte uppgifter om CMO123.
 Säkringsinställningarna är låsta, och banden räknas som monterade enligt planen. Uppdraget är lösbart med två rader om

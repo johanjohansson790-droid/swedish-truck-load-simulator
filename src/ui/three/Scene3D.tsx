@@ -21,6 +21,14 @@ import { ACTIVE_LAMP_EMISSIVE_INTENSITY, MaterialLibrary } from '../../rendering
 import { PostProcessingPipeline } from '../../rendering/PostProcessingPipeline';
 import { analyze, type Analysis } from '../../analysis';
 import { initCargoDyn, stepCargoDyn } from '../../physics/cargoDynamics';
+import {
+  FORKLIFT_SPECS,
+  forkLoadWorldPos,
+  initForkliftState,
+  stepForklift,
+  type ForkliftKind,
+  type ForkliftState,
+} from '../../physics/forklift';
 import { PNEUMATIC_MODEL, type TrailerBrakeMode } from '../../physics/pneumatics';
 import { initSloshSystem, stepSloshSystem } from '../../physics/slosh';
 import {
@@ -44,6 +52,7 @@ import {
   type TrailerLoadPreset,
   type TrailerOutput,
   type TrailerPresetId,
+  type TrailerSpec,
   type TrailerState,
 } from '../../physics/trailer';
 import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
@@ -70,7 +79,7 @@ import { capacityProfile, type CapacityResult } from '../../capacity';
 import { canPlace, clampToSpace, snapCm } from '../../cargo/collision';
 import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
 import { footprint, type CargoItem } from '../../cargo/types';
-import { canReachPlace, canTakeOut, corridor, type AccessSide } from '../../game/access';
+import { canReachPlace, canTakeOut, corridor, openSides, type AccessSide } from '../../game/access';
 import type { SecuringResult } from '../../physics/securing';
 import type { LashingPlan } from '../../physics/lashing';
 import { ROAD, type RoadSurface } from '../../physics/road';
@@ -81,6 +90,7 @@ import { hudItems, t1, t2 } from '../components/limits';
 import { createDriveAudio, sfx } from '../sound';
 import {
   buildDock,
+  buildDrivableForklift,
   buildPallet,
   buildPalletJack,
   buildTrailer,
@@ -95,6 +105,7 @@ import {
   truckGeometry,
   updateCutaway,
   type DockModel,
+  type DrivableForkliftModel,
   type TrailerModel,
   type TruckModel,
   type YardModel,
@@ -172,6 +183,15 @@ export interface TestDriveSpec {
   defaultTrack?: TrackId;
   /** Vertikal stödlast S [kg] som redan ingår i params.mass_kg (undviker dubbelräkning när typsläp kopplas) */
   couplingIncludedInTruckMass_kg?: number;
+  /** Verklig lastad släpspecifikation från ekipagelastning vid Kajport B (ersätter förvalspreset i provkörningen) */
+  loadedTrailerSpec?: TrailerSpec | null;
+}
+
+export interface CompanionUnitView {
+  vehicle: VehicleProfile;
+  items: CargoItem[];
+  label: string;
+  targetUnit: 'truck' | 'trailer';
 }
 
 export interface Scene3DProps {
@@ -222,6 +242,13 @@ export interface Scene3DProps {
   onRotate: (id: string) => void;
   onBlocked?: (message: string) => void;
   onDepartDone?: () => void;
+  /** Övrig enhet i tvådelat ekipage som står parkerad bredvid vid Kajport B (z = +5,2 m) */
+  companion?: CompanionUnitView | null;
+  onSelectUnit?: (unit: 'truck' | 'trailer') => void;
+  /** Körbar 3D-motviktstruck / el-pallyft vid lastkajen (Truckläge [Y]) */
+  forkliftMode?: 'off' | ForkliftKind;
+  onForkliftMode?: (mode: 'off' | ForkliftKind) => void;
+  onForkliftCommit?: (id: string, patch: Partial<CargoItem>) => void;
 }
 
 export type View = 'snett' | 'last' | 'sida' | 'ovan';
@@ -445,6 +472,27 @@ export default function Scene3D(props: Scene3DProps) {
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [tip, setTip] = useState<{ text: string; bad: boolean } | null>(null);
   const [driveHud, setDriveHud] = useState<{ v: number; a: number; a1: number; rear: number } | null>(null);
+  const [forkliftHud, setForkliftHud] = useState<{
+    kind: ForkliftKind;
+    speedKmh: number;
+    forkHeight_m: number;
+    maxLift_m: number;
+    carriedName: string | null;
+    carriedKg: number;
+    tipRatio: number;
+    rearWheelLift: boolean;
+    tippedForward: boolean;
+    camMode: 'chase' | 'cab' | 'overview';
+    msg: string | null;
+  } | null>(null);
+  const flTouchRef = useRef({
+    throttle: 0,
+    steer: 0,
+    lift: 0,
+    brake: false,
+    togglePickup: false,
+    cycleCam: false,
+  });
   const [departRunning, setDepartRunning] = useState(false);
   const [testHud, setTestHud] = useState<{
     v: number;
@@ -1814,11 +1862,16 @@ export default function Scene3D(props: Scene3DProps) {
       trailerOut = null;
       activeTrailerId = 'none';
     };
+    const resolveTrailerSpec = (id: Exclude<TrailerPresetId, 'none'>): TrailerSpec =>
+      td.loadedTrailerSpec && td.loadedTrailerSpec.id === id
+        ? td.loadedTrailerSpec
+        : applyTrailerLoadPreset(TRAILER_PRESETS[id], trailerLoadRef.current);
+
     const mountTrailer = (id: TrailerPresetId, resetTruckIfNearDock = true) => {
       disposeTrailer();
       activeTrailerId = id;
       if (id === 'none') return;
-      const spec = applyTrailerLoadPreset(TRAILER_PRESETS[id], trailerLoadRef.current);
+      const spec = resolveTrailerSpec(id);
       // Vid kajen står dragbilen backad mot betongkajen – flytta fram på öppen gård så släpet står fritt!
       if (resetTruckIfNearDock && st.x > -12 && Math.abs(st.z) < 8) {
         st = makeStart({ id: 'dock', label: '', short: '', frontX: -14, frontZ: 0, heading: 0, startV: 0, hint: '' });
@@ -1856,6 +1909,8 @@ export default function Scene3D(props: Scene3DProps) {
           pal.rotation.set(0, itemRotatedById.get(id) ? Math.PI / 2 : 0, 0);
           const liq = pal.userData.liquidPivot as THREE.Object3D | undefined;
           if (liq) liq.rotation.set(0, 0, 0);
+          const rp = pal.userData.rollPivot as THREE.Object3D | undefined;
+          if (rp) rp.rotation.set(0, 0, 0);
         }
       }
       for (const c of t.yard.cones) {
@@ -2224,6 +2279,13 @@ export default function Scene3D(props: Scene3DProps) {
     const camTgt = t.controls.target.clone();
     const applyTrackPreset = (id: TrackId) => {
       currentTrackId = id;
+      // Körprov #12 (Släpbackning Kajport B) kräver ett påkopplat släp – koppla automatiskt om bilen kör solo!
+      if (id === 'trailer_dock' && activeTrailerId === 'none') {
+        const autoId: Exclude<TrailerPresetId, 'none'> =
+          td.defaultTrailer && td.defaultTrailer !== 'none' ? td.defaultTrailer : 'box12';
+        setTrailerId(autoId);
+        mountTrailer(autoId, false);
+      }
       const basePreset = TRACK_PRESETS.find((p) => p.id === id) ?? TRACK_PRESETS[0]!;
       const nextGrade = basePreset.defaultGradePct ?? 0;
       gradePctRef.current = nextGrade;
@@ -2239,7 +2301,7 @@ export default function Scene3D(props: Scene3DProps) {
               ? { ...basePreset, frontX: isBk4 ? -27 : -24, frontZ: -14.2 }
               : basePreset;
       st = makeStart(preset);
-      reverse = id === 'reverse_dock';
+      reverse = id === 'reverse_dock' || id === 'trailer_dock';
       tipped = false;
       blowoutRef.current = 'none';
       setBlowoutWheel('none');
@@ -2250,7 +2312,7 @@ export default function Scene3D(props: Scene3DProps) {
       suspState = initSuspensionState();
       resetPalletsAndCones();
       if (activeTrailerId !== 'none') {
-        const specNow = applyTrailerLoadPreset(TRAILER_PRESETS[activeTrailerId], trailerLoadRef.current);
+        const specNow = resolveTrailerSpec(activeTrailerId);
         trailerState = initTrailerState(st.x, st.z, st.heading, g.rearEnd - refOffset(), specNow);
         trailerOut = null;
         if (trailerModel) {
@@ -2445,10 +2507,7 @@ export default function Scene3D(props: Scene3DProps) {
         prevFrontBump = fb;
         prevRearBump = rb;
 
-        const trSpec =
-          activeTrailerId !== 'none'
-            ? applyTrailerLoadPreset(TRAILER_PRESETS[activeTrailerId], trailerLoadRef.current)
-            : null;
+        const trSpec = activeTrailerId !== 'none' ? resolveTrailerSpec(activeTrailerId) : null;
         // Läs av faktisk vägfriktion, vattendjup och kontinuerlig ISO 8608 + vägbulehöjd under vänster/höger hjulspår
         const halfTrack = ((curParams.chassis?.frontTrack_m ?? 2.02) + (curParams.chassis?.rearTrack_m ?? 1.84)) * 0.25;
         const leftNormX = Math.sin(st.heading);
@@ -2678,6 +2737,8 @@ export default function Scene3D(props: Scene3DProps) {
             tippedCargoCount: cargoDyn.tippedCount,
             hydroplaning: out.hydroplaning || (trailerOut?.hydroplaning ?? false),
             gradePct: gradePctRef.current,
+            hasTrailer: activeTrailerId !== 'none',
+            articulationDeg: trailerOut?.articulationDeg ?? 0,
           },
           subDt,
         );
@@ -2715,7 +2776,7 @@ export default function Scene3D(props: Scene3DProps) {
         sfx.cargoImpact(Math.min(1, maxStepImpact / 22000));
       }
 
-      // Synka 3D-pallarnas verkliga läge (inkl. fallande travat gods), sid- & längsliggande tippvinkel och vätskeskvalp
+      // Synka 3D-pallarnas verkliga läge (inkl. fallande travat gods), sid-/längstippvinkel, rullrotation och vätskeskvalp
       for (const ci of cargoDyn.items) {
         const pal = t.pallets.get(ci.id);
         if (!pal || pal.parent !== t.truck.body) continue;
@@ -2724,6 +2785,12 @@ export default function Scene3D(props: Scene3DProps) {
         pal.position.set(front + ci.u + ci.lu / 2, floorY + ci.w + liftY, W / 2 - (ci.v + ci.lv / 2));
         pal.rotation.order = 'ZXY';
         pal.rotation.set(-ci.tiltRad, itemRotatedById.get(ci.id) ? Math.PI / 2 : 0, ci.pitchTiltRad);
+        const rollPiv = pal.userData.rollPivot as THREE.Object3D | undefined;
+        if (rollPiv) {
+          const axis = pal.userData.rollAxis as 'u' | 'v' | undefined;
+          if (axis === 'v') rollPiv.rotation.x = ci.rollAngleRad;
+          else rollPiv.rotation.z = -ci.rollAngleRad;
+        }
       }
       for (const ts of slosh.tanks) {
         const pal = t.pallets.get(ts.params.id);
@@ -3342,10 +3409,10 @@ export default function Scene3D(props: Scene3DProps) {
                   isFullTrailer: trailerModel?.isFullTrailer ?? false,
                   rearAxles: trailerModel?.rearAxles ?? 2,
                   loadPreset: trailerLoadRef.current,
-                  axleLoads: computeTrailerAxleLoads(TRAILER_PRESETS[activeTrailerId], trailerLoadRef.current),
+                  axleLoads: computeTrailerAxleLoads(resolveTrailerSpec(activeTrailerId), trailerLoadRef.current),
                   combinationMass_kg:
                     curParams.mass_kg +
-                    TRAILER_PRESETS[activeTrailerId].mass_kg -
+                    resolveTrailerSpec(activeTrailerId).mass_kg -
                     (td.couplingIncludedInTruckMass_kg ?? 0),
                   articulationDeg: trailerOut?.articulationDeg ?? 0,
                   turntableArticulationDeg: trailerOut?.turntableArticulationDeg ?? 0,
@@ -3462,6 +3529,385 @@ export default function Scene3D(props: Scene3DProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.testDrive?.id]);
+
+  // ---------- Ekipagelastning: parkerad motpart (släp vid Kajport B eller dragbil bredvid) i 3D ----------
+  useEffect(() => {
+    const t = three.current;
+    const comp = props.companion;
+    if (!t || !comp || props.testDrive || props.depart) return;
+    const compGeo = truckGeometry(comp.vehicle);
+    const compModel = buildTruck(comp.vehicle, compGeo, t.cache, t.matLib);
+    setDoors(compModel, 1);
+    // Justera så motpartens bakstam ligger exakt dikt mot Kajport B (x = dock.x0 - 0,08, z = +5,2 m)
+    const offsetX = t.dock.x0 - 0.08 - compGeo.rearEnd;
+    compModel.rig.position.set(offsetX, 0, 5.2);
+    // Gör skåpväggar och tak halvgenomskinliga så alla lastade pallar/coils på släpet syns direkt!
+    for (const p of compModel.panels) {
+      p.mesh.material = p.ghost;
+      p.mesh.castShadow = false;
+    }
+    for (const it of comp.items) {
+      if (!it.loaded) continue;
+      const pm = buildPallet(it, t.cache);
+      const f = footprint(it);
+      pm.position.set(
+        compGeo.front + (f.u0 + f.u1) / 2,
+        compGeo.floorY + it.w,
+        compGeo.W / 2 - (f.v0 + f.v1) / 2,
+      );
+      pm.rotation.y = it.rotated ? Math.PI / 2 : 0;
+      compModel.body.add(pm);
+    }
+    // Flytande skylt ovanför motparten (Kajport B / Kajport A)
+    const tagSprite = spriteFrom(
+      t.cache,
+      `comp|${comp.vehicle.id}|${comp.label}|${comp.items.filter((i) => i.loaded).length}`,
+      () =>
+        labelCanvas(
+          [
+            { text: comp.label, color: '#f0f6fc', size: 46, weight: 700 },
+            {
+              text: `${comp.items.filter((i) => i.loaded).length} kollin · ${fmtKg(
+                comp.items.filter((i) => i.loaded).reduce((s, i) => s + i.mass, 0),
+              )}`,
+              color: '#79c0ff',
+              size: 38,
+            },
+          ],
+          '#58a6ff',
+        ),
+    );
+    tagSprite.scale.set(3.4, 1.7, 1);
+    tagSprite.position.set(offsetX + compGeo.front + compGeo.L / 2, compGeo.boxTop + 1.4, 5.2);
+    overlay(tagSprite);
+    t.scene.add(compModel.rig);
+    t.scene.add(tagSprite);
+    t.kick();
+    return () => {
+      t.scene.remove(compModel.rig);
+      t.scene.remove(tagSprite);
+      t.kick();
+    };
+  }, [props.companion, props.testDrive, props.depart, vehicle.id]);
+
+  // ---------- Körbar 3D-motviktstruck & el-pallyft vid lastkajen (Truckläge [Y]) ----------
+  useEffect(() => {
+    const t = three.current;
+    const mode = props.forkliftMode ?? 'off';
+    if (!t || mode === 'off' || props.testDrive || props.depart) {
+      setForkliftHud(null);
+      return;
+    }
+    const g = truckGeometry(vehicle);
+    const space = cargoSpaceOf(vehicle);
+    const spec = FORKLIFT_SPECS[mode];
+    const flModel: DrivableForkliftModel = buildDrivableForklift(mode, t.cache);
+    t.scene.add(flModel.rig);
+
+    let flSt: ForkliftState = initForkliftState(mode, t.dock.x0 + 3.4, g.floorY, -2.8, 0);
+    let camMode: 'chase' | 'cab' | 'overview' = 'chase';
+    let carriedItem: CargoItem | null = null;
+    let carriedPreview: THREE.Group | null = null;
+    let feedbackMsg: string | null = null;
+    let feedbackUntil = 0;
+
+    const showMsg = (m: string) => {
+      feedbackMsg = m;
+      feedbackUntil = performance.now() + 3400;
+    };
+
+    const groundAt = (x: number, z: number): number => {
+      // På lastkajens betongplan
+      if (x >= t.dock.x0 - 0.25 && x <= t.dock.area.x1 + 0.2 && z >= t.dock.area.z0 - 0.15 && z <= t.dock.area.z1 + 0.15) {
+        return g.floorY;
+      }
+      // Inne i lastbilens/släpets skåp
+      if (x >= g.front - 0.2 && x <= g.rearEnd + 0.3 && Math.abs(z) <= g.W / 2 + 0.15) {
+        return g.floorY;
+      }
+      // Södra betongrampen ner till gårdsplanens asfalt (z ∈ [−8,6, −6,5], x ∈ [x0 + 3,2, x0 + 11,7])
+      const rampX0 = t.dock.x0 + 3.2;
+      const rampLen = 8.5;
+      if (z >= t.dock.area.z0 - 2.35 && z < t.dock.area.z0 && x >= rampX0 - 0.4 && x <= rampX0 + rampLen + 0.6) {
+        const frac = Math.max(0, Math.min(1, (x - rampX0) / rampLen));
+        return g.floorY * frac;
+      }
+      return 0;
+    };
+
+    const setCarriedVisibility = (id: string, visible: boolean) => {
+      const m = t.pallets.get(id);
+      if (m) m.visible = visible;
+    };
+
+    const clearCarriedPreview = () => {
+      if (carriedPreview) {
+        flModel.carriedAnchor.remove(carriedPreview);
+        carriedPreview = null;
+      }
+      if (carriedItem) {
+        setCarriedVisibility(carriedItem.id, true);
+        carriedItem = null;
+      }
+      flSt = { ...flSt, carriedId: null, carriedUnit: null };
+    };
+
+    const togglePickupDrop = () => {
+      const curItems = propsRef.current.items;
+      const fw = forkLoadWorldPos(flSt);
+      if (!carriedItem) {
+        // Leta närmaste nåbara kolli på kajen eller i skåpet
+        let best: { it: CargoItem; dist: number; worldY: number } | null = null;
+        let dockIdx = 0;
+        for (const it of curItems) {
+          let ix: number;
+          let iy: number;
+          let iz: number;
+          if (it.loaded) {
+            const f = footprint(it);
+            ix = g.front + (f.u0 + f.u1) / 2;
+            iy = g.floorY + it.w;
+            iz = g.W / 2 - (f.v0 + f.v1) / 2;
+          } else {
+            const sl = t.dock.slot(dockIdx++);
+            ix = sl.x;
+            iy = sl.y;
+            iz = sl.z;
+          }
+          const dXZ = Math.hypot(ix - fw.x, iz - fw.z);
+          const dY = Math.abs(iy - fw.y);
+          if (dXZ <= 2.35 && dY <= 1.0 && (!best || dXZ < best.dist)) {
+            best = { it, dist: dXZ, worldY: iy };
+          }
+        }
+        if (!best) {
+          sfx.error();
+          showMsg('Inget kolli inom räckhåll – kör närmare med gafflarna i rätt höjd (R/F).');
+          return;
+        }
+        if (best.it.loaded && propsRef.current.access) {
+          const sides = openSides(vehicle);
+          const check = canTakeOut(best.it, curItems, space, sides.length ? sides : ['rear']);
+          if (!check.ok) {
+            sfx.error();
+            showMsg(`${best.it.name} blockeras av ${check.blockedBy[0]?.name ?? 'annat kolli'}.`);
+            return;
+          }
+        }
+        carriedItem = best.it;
+        flSt = { ...flSt, carriedId: best.it.id, carriedUnit: 'truck' };
+        setCarriedVisibility(best.it.id, false);
+        carriedPreview = buildPallet(best.it, t.cache);
+        if (best.it.rotated) carriedPreview.rotation.y = Math.PI / 2;
+        flModel.carriedAnchor.add(carriedPreview);
+        sfx.lift();
+        showMsg(`Lyfte ${best.it.name} (${fmtKg(best.it.mass)}) – kör till flaket eller kajen och tryck Mellanslag.`);
+      } else {
+        // Släpp buret kolli på flaket eller på kajen
+        const it = carriedItem;
+        const lu = it.rotated ? it.width : it.length;
+        const lv = it.rotated ? it.length : it.width;
+        const overDeck =
+          fw.x >= g.front - 0.3 &&
+          fw.x <= g.front + g.L + 0.3 &&
+          Math.abs(fw.z) <= g.W / 2 + 0.25 &&
+          fw.y >= g.floorY - 0.55;
+        if (overDeck) {
+          const rawU = fw.x - g.front - lu / 2;
+          const rawV = g.W / 2 - fw.z - lv / 2;
+          const clamped = clampToSpace(it, snapCm(rawU), snapCm(rawV), space);
+          const others = curItems.filter((x) => x.id !== it.id);
+          const fits = canPlace(it, clamped.u, clamped.v, others, space, it.rotated);
+          const sides = openSides(vehicle);
+          const reach = !propsRef.current.access || canReachPlace(it, clamped.u, clamped.v, others, space, sides.length ? sides : ['rear'], it.rotated).ok;
+          if (!fits || !reach) {
+            sfx.error();
+            showMsg(!fits ? 'Kollision eller utanför flaket – flytta trucken en bit.' : 'Vägen in är blockerad från öppningarna.');
+            return;
+          }
+          clearCarriedPreview();
+          propsRef.current.onForkliftCommit?.(it.id, { loaded: true, u: clamped.u, v: clamped.v, w: 0 });
+          sfx.place();
+          showMsg(`Placerade ${it.name} vid u=${Math.round(clamped.u * 100)} cm, v=${Math.round(clamped.v * 100)} cm.`);
+        } else if (
+          fw.x >= t.dock.x0 - 0.35 &&
+          fw.x <= t.dock.area.x1 + 0.4 &&
+          fw.z >= t.dock.area.z0 - 0.4 &&
+          fw.z <= t.dock.area.z1 + 0.4
+        ) {
+          clearCarriedPreview();
+          propsRef.current.onForkliftCommit?.(it.id, { loaded: false });
+          sfx.lift();
+          showMsg(`Ställde ned ${it.name} på lastkajen.`);
+        } else {
+          sfx.error();
+          showMsg('Kör fram till flaket (bakdörr eller öppen sida med höjda gafflar) eller upp på kajen.');
+        }
+      }
+    };
+
+    const held = new Set<string>();
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (e.type === 'keydown') {
+        if (k === 'escape' || k === 'y') {
+          e.preventDefault();
+          e.stopPropagation();
+          propsRef.current.onForkliftMode?.('off');
+          return;
+        }
+        if (k === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) togglePickupDrop();
+          return;
+        }
+        if (k === 'c' && !e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          camMode = camMode === 'chase' ? 'cab' : camMode === 'cab' ? 'overview' : 'chase';
+          return;
+        }
+        if (k === 'tab' && !e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          propsRef.current.onForkliftMode?.(mode === 'counterbalance' ? 'pallet_jack' : 'counterbalance');
+          return;
+        }
+        if (['w', 'a', 's', 'd', 'r', 'f', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].includes(k)) {
+          e.preventDefault();
+          e.stopPropagation();
+          held.add(k);
+        }
+      } else {
+        held.delete(k);
+      }
+    };
+    const clearHeld = () => held.clear();
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
+    window.addEventListener('blur', clearHeld);
+
+    t.controls.enabled = false;
+    let raf = 0;
+    let lastT = performance.now();
+    let hudAt = 0;
+    const camPos = t.camera.position.clone();
+    const camTgt = t.controls.target.clone();
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+      lastT = now;
+
+      if (flTouchRef.current.togglePickup) {
+        flTouchRef.current.togglePickup = false;
+        togglePickupDrop();
+      }
+      if (flTouchRef.current.cycleCam) {
+        flTouchRef.current.cycleCam = false;
+        camMode = camMode === 'chase' ? 'cab' : camMode === 'cab' ? 'overview' : 'chase';
+      }
+
+      const drive =
+        (held.has('w') || held.has('arrowup') ? 1 : 0) -
+        (held.has('s') || held.has('arrowdown') ? 1 : 0) +
+        flTouchRef.current.throttle;
+      const steer =
+        (held.has('a') || held.has('arrowleft') ? 1 : 0) -
+        (held.has('d') || held.has('arrowright') ? 1 : 0) +
+        flTouchRef.current.steer;
+      const lift = (held.has('r') ? 1 : 0) - (held.has('f') ? 1 : 0) + flTouchRef.current.lift;
+      const brake = held.has('shift') || flTouchRef.current.brake;
+
+      const out = stepForklift(
+        flSt,
+        {
+          drive: Math.max(-1, Math.min(1, drive)),
+          steer: Math.max(-1, Math.min(1, steer)),
+          lift: Math.max(-1, Math.min(1, lift)),
+          brake,
+          carriedMass_kg: carriedItem?.mass ?? 0,
+          carriedCogH_m: carriedItem?.cogHeight ?? 0.6,
+          groundY_m: groundAt(flSt.x, flSt.z),
+        },
+        dt,
+      );
+      flSt = out.state;
+      // Begränsa inom gårdsområdet kring kaj och lastbil
+      flSt.x = Math.max(-18, Math.min(t.dock.area.x1 - 0.8, flSt.x));
+      flSt.z = Math.max(-14, Math.min(12, flSt.z));
+
+      // Synka 3D-truckens rigg, lyftgafflar, bakhjulsstyrning, hjulrullning, tippvinkel & rotorljus
+      flModel.rig.position.set(flSt.x, flSt.y, flSt.z);
+      flModel.rig.rotation.y = flSt.heading;
+      flModel.pitchGroup.rotation.z = flSt.pitchRad;
+      flModel.forkCarriage.position.y = flSt.forkHeight_m - spec.minForkY_m;
+      for (const sp of flModel.rearSteerPivots) sp.rotation.y = -flSt.steer;
+      for (const fw of flModel.frontWheels) fw.rotation.z = flSt.travelled / 0.32;
+      for (const rw of flModel.rearWheels) rw.rotation.z = flSt.travelled / 0.25;
+      flModel.beaconMat.emissiveIntensity = 0.8 + 1.8 * (0.5 + 0.5 * Math.sin(now * 0.012));
+      const darkTime = (propsRef.current.timeOfDay ?? 'day') !== 'day';
+      for (const hl of flModel.headlights) hl.intensity = darkTime ? 24 : 0;
+
+      // Kamera: Följekamera / Förarplats / Översikt
+      const [fx, fz] = [-Math.cos(flSt.heading), Math.sin(flSt.heading)];
+      let wantPos: THREE.Vector3;
+      let wantTgt: THREE.Vector3;
+      if (camMode === 'cab') {
+        wantPos = new THREE.Vector3(flSt.x - fx * 0.2, flSt.y + 1.72, flSt.z - fz * 0.2);
+        wantTgt = new THREE.Vector3(flSt.x + fx * 6.0, flSt.y + 0.9 + flSt.forkHeight_m * 0.35, flSt.z + fz * 6.0);
+      } else if (camMode === 'overview') {
+        wantPos = new THREE.Vector3(flSt.x + 4, flSt.y + 13.5, flSt.z + 11.5);
+        wantTgt = new THREE.Vector3(flSt.x, flSt.y + 1.0, flSt.z);
+      } else {
+        wantPos = new THREE.Vector3(flSt.x - fx * 6.2, flSt.y + 3.4, flSt.z - fz * 6.2);
+        wantTgt = new THREE.Vector3(flSt.x + fx * 2.2, flSt.y + 1.1 + flSt.forkHeight_m * 0.25, flSt.z + fz * 2.2);
+      }
+      const kCam = Math.min(1, dt * 7);
+      camPos.lerp(wantPos, kCam);
+      camTgt.lerp(wantTgt, kCam);
+      t.camera.position.copy(camPos);
+      t.controls.target.copy(camTgt);
+      t.camera.lookAt(camTgt);
+      updateCutaway(t.truck.panels, t.camera, 0);
+      updateCutaway(t.dock.panels, t.camera, 0);
+      t.render();
+
+      if (now - hudAt > 85) {
+        hudAt = now;
+        setForkliftHud({
+          kind: mode,
+          speedKmh: Math.abs(flSt.v) * 3.6,
+          forkHeight_m: flSt.forkHeight_m,
+          maxLift_m: spec.maxForkY_m,
+          carriedName: carriedItem?.name ?? null,
+          carriedKg: carriedItem?.mass ?? 0,
+          tipRatio: out.tipRatio,
+          rearWheelLift: out.rearWheelLift,
+          tippedForward: flSt.tippedForward,
+          camMode,
+          msg: now < feedbackUntil ? feedbackMsg : null,
+        });
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      clearCarriedPreview();
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
+      window.removeEventListener('blur', clearHeld);
+      t.scene.remove(flModel.rig);
+      flModel.beaconMat.dispose();
+      t.controls.enabled = true;
+      setForkliftHud(null);
+      setCamera('snett');
+      t.kick();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.forkliftMode, props.testDrive, props.depart, vehicle.id]);
 
   // ---------- Avfärd och vägning ----------
   useEffect(() => {
@@ -5037,6 +5483,130 @@ export default function Scene3D(props: Scene3DProps) {
           </>
         );
       })()}
+      {forkliftHud && (
+        <div className="forklift-hud" role="region" aria-label="Körbar motviktstruck">
+          <div className="fl-head">
+            <strong>{FORKLIFT_SPECS[forkliftHud.kind].label}</strong>
+            <div className="row">
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => props.onForkliftMode?.(forkliftHud.kind === 'counterbalance' ? 'pallet_jack' : 'counterbalance')}
+                title="Byt mellan motviktstruck (3 t) och el-pallyft (2,2 t) (Tab)"
+              >
+                {forkliftHud.kind === 'counterbalance' ? 'Byt → El-pallyft' : 'Byt → Motviktstruck'} <kbd>Tab</kbd>
+              </button>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => {
+                  flTouchRef.current.cycleCam = true;
+                }}
+                title="Byt kamera (C)"
+              >
+                Kamera: {forkliftHud.camMode === 'chase' ? 'Följe' : forkliftHud.camMode === 'cab' ? 'Förare' : 'Översikt'} <kbd>C</kbd>
+              </button>
+              <button type="button" className="btn danger small" onClick={() => props.onForkliftMode?.('off')}>
+                Avsluta <kbd>Y</kbd>
+              </button>
+            </div>
+          </div>
+          <div className="fl-metrics num">
+            <div>
+              <span className="muted">Fart</span>
+              <strong>{forkliftHud.speedKmh.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} km/h</strong>
+            </div>
+            <div>
+              <span className="muted">Gaffelhöjd</span>
+              <strong>
+                {forkliftHud.forkHeight_m.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} /{' '}
+                {forkliftHud.maxLift_m.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} m
+              </strong>
+            </div>
+            <div>
+              <span className="muted">Last på gafflar</span>
+              <strong>{forkliftHud.carriedName ? `${forkliftHud.carriedName} (${fmtKg(forkliftHud.carriedKg)})` : 'Tomma gafflar'}</strong>
+            </div>
+            <div className={forkliftHud.tippedForward || forkliftHud.rearWheelLift ? 'fl-warn' : ''}>
+              <span className="muted">Framåttippning</span>
+              <strong>
+                {Math.round(forkliftHud.tipRatio * 100)} %
+                {forkliftHud.tippedForward ? ' · TIPPAD!' : forkliftHud.rearWheelLift ? ' · BAKHJUL LÄTTAR!' : ''}
+              </strong>
+            </div>
+          </div>
+          {forkliftHud.msg && <div className="fl-msg small">{forkliftHud.msg}</div>}
+          <div className="small muted fl-keys">
+            <kbd>W/S</kbd> kör · <kbd>A/D</kbd> bakhjulsstyrning · <kbd>R/F</kbd> höj/sänk gafflar · <kbd>Mellanslag</kbd> lyft/ställ ned ·{' '}
+            <kbd>Skift</kbd> hård broms (testa tipprisk!) · Södra betongrampen leder ner till gården &amp; vänster sida.
+          </div>
+          {touchUi && (
+            <div className="fl-touch">
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn"
+                  onPointerDown={() => (flTouchRef.current.steer = 1)}
+                  onPointerUp={() => (flTouchRef.current.steer = 0)}
+                  onPointerLeave={() => (flTouchRef.current.steer = 0)}
+                >
+                  ◀ Vänster
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onPointerDown={() => (flTouchRef.current.steer = -1)}
+                  onPointerUp={() => (flTouchRef.current.steer = 0)}
+                  onPointerLeave={() => (flTouchRef.current.steer = 0)}
+                >
+                  Höger ▶
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onPointerDown={() => (flTouchRef.current.lift = 1)}
+                  onPointerUp={() => (flTouchRef.current.lift = 0)}
+                  onPointerLeave={() => (flTouchRef.current.lift = 0)}
+                >
+                  ▲ Lyft
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onPointerDown={() => (flTouchRef.current.lift = -1)}
+                  onPointerUp={() => (flTouchRef.current.lift = 0)}
+                  onPointerLeave={() => (flTouchRef.current.lift = 0)}
+                >
+                  ▼ Sänk
+                </button>
+              </div>
+              <div className="row">
+                <button type="button" className="btn primary" onClick={() => (flTouchRef.current.togglePickup = true)}>
+                  {forkliftHud.carriedName ? 'Ställ ned' : 'Lyft pall'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onPointerDown={() => (flTouchRef.current.throttle = -1)}
+                  onPointerUp={() => (flTouchRef.current.throttle = 0)}
+                  onPointerLeave={() => (flTouchRef.current.throttle = 0)}
+                >
+                  Backa
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onPointerDown={() => (flTouchRef.current.throttle = 1)}
+                  onPointerUp={() => (flTouchRef.current.throttle = 0)}
+                  onPointerLeave={() => (flTouchRef.current.throttle = 0)}
+                >
+                  Kör fram
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       {props.depart && driveHud && (
         <div className="drive-hud num" aria-live="off">
           <div>

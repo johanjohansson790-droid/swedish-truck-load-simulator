@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { canPlace } from '../../cargo/collision';
 import { cargoSpaceOf, makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
+import { isRolling, itemRollThreshold, minWedgeHeight_mm } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree, rotate } from './cargoActions';
 import { kgs } from './format';
@@ -76,7 +77,15 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
       ? { ...makePallet('EUR', mass, 0, 0, 'Kolli'), kind: 'colli' as const, length: 1.0, width: 1.0, height: 1.0, cogHeight: 0.5 }
       : makePallet(kind, mass);
     const n = items.length + 1;
-    const it = { ...base, id: newId(), name: kind === 'colli' ? `Kolli ${n}` : kind === 'IBC' ? `IBC-tank ${n}` : `Pall ${n}` };
+    const prefix: Partial<Record<CargoKind, string>> = {
+      colli: 'Kolli',
+      IBC: 'IBC-tank',
+      ROLL_ST: 'Pappersrulle',
+      ROLL_LY: 'Liggande rulle',
+      COIL: 'Stålcoil',
+      DRUM: 'Kabeltrumma',
+    };
+    const it = { ...base, id: newId(), name: `${prefix[kind] ?? 'Pall'} ${n}` };
     const pos = findFree(it, items, vehicle);
     if (!pos) {
       onAdd({ ...it, loaded: false });
@@ -96,8 +105,8 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
           onChange={(e) => {
             const nextKind = e.target.value as CargoKind;
             setKind(nextKind);
-            if (nextKind === 'IBC') setMass(660);
-            else if (kind === 'IBC' && mass === 660) setMass(900);
+            const defs: Partial<Record<CargoKind, number>> = { IBC: 660, ROLL_ST: 1150, ROLL_LY: 1150, COIL: 2400, DRUM: 1400, EUR: 900 };
+            if (defs[nextKind] !== undefined) setMass(defs[nextKind]!);
           }}
           aria-label="Typ av lastbärare"
         >
@@ -228,6 +237,50 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
               ))}
             </div>
           )}
+          {isRolling(sel) && (() => {
+            const th = itemRollThreshold(sel);
+            const req = minWedgeHeight_mm(sel.cylinderRadius_m ?? sel.height / 2, 0.8);
+            return (
+              <div className="row" style={{ marginTop: 8, alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <span className="small muted">
+                  Rullande gods (8 §):{' '}
+                  <strong>
+                    {th === null ? 'klosshöjd okänd' : `tröskel ${th.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g`}
+                  </strong>{' '}
+                  (krav ≥ {req} mm för 0,8 g)
+                </span>
+                {[
+                  { lbl: '0 mm', w: 0, c: 0 },
+                  { lbl: '100 mm', w: 100, c: 0 },
+                  { lbl: '140 mm', w: 140, c: 0 },
+                  { lbl: '200 mm', w: 200, c: 0 },
+                  { lbl: 'Vagga 39°', w: 0, c: 39 },
+                  { lbl: 'Okänd', w: null as number | null, c: 0 },
+                ].map((opt) => (
+                  <button
+                    key={opt.lbl}
+                    type="button"
+                    className={`btn small ${
+                      opt.c > 0
+                        ? (sel.cradleAngle_deg ?? 0) >= 38
+                          ? 'sel'
+                          : ''
+                        : opt.w === null
+                          ? sel.wedgeHeight_mm === null && !(sel.cradleAngle_deg && sel.cradleAngle_deg > 0)
+                            ? 'sel'
+                            : ''
+                          : sel.wedgeHeight_mm === opt.w && !(sel.cradleAngle_deg && sel.cradleAngle_deg > 0)
+                            ? 'sel'
+                            : ''
+                    }`}
+                    onClick={() => onUpdate(sel.id, { wedgeHeight_mm: opt.w, cradleAngle_deg: opt.c })}
+                  >
+                    {opt.lbl}
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
           <h3>Position (cm, från framstam / vänster vägg / golv)</h3>
           <div className="grid3">
             <Num label="Längs (cm)" value={sel.u} factor={100} onChange={(v) => tryPatch({ u: Math.round(v * 100) / 100 })} />

@@ -15,12 +15,21 @@ export interface HistoryState {
   selectedId: string | null;
 }
 
+export type UnitKind = 'truck' | 'trailer';
+
 export type Action =
   | { type: 'select'; id: string | null }
   | { type: 'updateItem'; id: string; patch: Partial<CargoItem> }
   | { type: 'addItem'; item: CargoItem }
   | { type: 'removeItem'; id: string }
   | { type: 'setItems'; items: CargoItem[] }
+  | { type: 'setTrailer'; trailerId: Scenario['trailerId']; trailerItems?: CargoItem[] }
+  | { type: 'updateTrailerItem'; id: string; patch: Partial<CargoItem> }
+  | { type: 'addTrailerItem'; item: CargoItem }
+  | { type: 'removeTrailerItem'; id: string }
+  | { type: 'setTrailerItems'; items: CargoItem[] }
+  | { type: 'moveItemUnit'; id: string; from: UnitKind; to: UnitKind; patch?: Partial<CargoItem> }
+  | { type: 'setCouplingPos'; couplingPos_m: number | null }
   | { type: 'setRoadClass'; roadClass: RoadClass }
   | { type: 'toggleLift'; axleId: string }
   | { type: 'setName'; name: string }
@@ -59,6 +68,39 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       return { ...commit(h, { ...s, items: s.items.filter((i) => i.id !== a.id) }), selectedId: null };
     case 'setItems':
       return commit(h, { ...s, items: a.items });
+    case 'setTrailer': {
+      const nextId = a.trailerId ?? null;
+      const nextTrailerItems =
+        a.trailerItems !== undefined ? a.trailerItems : nextId === null ? [] : (s.trailerItems ?? []).map((i) => ({ ...i, loaded: false }));
+      return { ...commit(h, { ...s, trailerId: nextId, trailerItems: nextTrailerItems }), selectedId: null };
+    }
+    case 'updateTrailerItem':
+      return commit(h, { ...s, trailerItems: (s.trailerItems ?? []).map((i) => (i.id === a.id ? { ...i, ...a.patch } : i)) });
+    case 'addTrailerItem':
+      return { ...commit(h, { ...s, trailerItems: [...(s.trailerItems ?? []), a.item] }), selectedId: a.item.id };
+    case 'removeTrailerItem':
+      return { ...commit(h, { ...s, trailerItems: (s.trailerItems ?? []).filter((i) => i.id !== a.id) }), selectedId: null };
+    case 'setTrailerItems':
+      return commit(h, { ...s, trailerItems: a.items });
+    case 'moveItemUnit': {
+      if (a.from === a.to) return h;
+      const src = a.from === 'truck' ? s.items : (s.trailerItems ?? []);
+      const found = src.find((i) => i.id === a.id);
+      if (!found) return h;
+      const moved: CargoItem = { ...found, loaded: false, u: 0, v: 0, w: 0, ...a.patch };
+      if (a.from === 'truck') {
+        return {
+          ...commit(h, { ...s, items: s.items.filter((i) => i.id !== a.id), trailerItems: [...(s.trailerItems ?? []), moved] }),
+          selectedId: moved.id,
+        };
+      }
+      return {
+        ...commit(h, { ...s, trailerItems: (s.trailerItems ?? []).filter((i) => i.id !== a.id), items: [...s.items, moved] }),
+        selectedId: moved.id,
+      };
+    }
+    case 'setCouplingPos':
+      return commit(h, { ...s, couplingPos_m: a.couplingPos_m });
     case 'setRoadClass':
       return commit(h, { ...s, roadClass: a.roadClass });
     case 'toggleLift':

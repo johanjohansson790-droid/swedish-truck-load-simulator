@@ -282,16 +282,32 @@ export function lashingPlan(
     const dx = Math.max(v0, space.width - v1, 0);
     const alpha = Math.atan2(height, dx);
     const massNeeding = { forward: 0, backward: 0, left: 0, right: 0 } as Record<Dir, number>;
+    // Rullande gods i rullriktningen: ekv. 10 med klossningens rullgräns c_rull i stället för μ (klämkraften från
+    // överfallssurrningen ökar normalkraften och därmed klossens återförande moment på samma sätt som friktionen).
+    const massFric = { forward: 0, backward: 0, left: 0, right: 0 } as Record<Dir, number>;
+    const rollingNeed = { forward: [], backward: [], left: [], right: [] } as Record<Dir, { mass: number; mu: number }[]>;
     for (const it of list) {
       const r = byId.get(it.id);
       if (!r) continue;
-      for (const d of DIRS) if (r.status[d] === 'needs') massNeeding[d] += it.mass;
+      for (const d of DIRS) {
+        if (r.status[d] !== 'needs') continue;
+        massNeeding[d] += it.mass;
+        if (r.rolls?.[d]) rollingNeed[d].push({ mass: it.mass, mu: Math.max(0, Math.min(mu, r.rollThreshold_g ?? 0)) });
+        else massFric[d] += it.mass;
+      }
     }
+    const fracDemand = (m: number, per: number) => (m <= 1e-9 || per === Infinity ? 0 : per <= 1e-9 ? Infinity : m / per);
+    const ceilDemand = (x: number) => (x <= 1e-9 ? 0 : Number.isFinite(x) ? Math.ceil(x - 1e-9) : Infinity);
     const sliding = {} as Record<Dir, number>;
     for (const d of DIRS) {
       const per = topOverSliding({ n: 1, mu, alphaRad: alpha, ft_N, c: req(d), fs: LASHING.fs[d] });
-      sliding[d] = lashingsFor(massNeeding[d], per);
+      let demand = fracDemand(massFric[d], per);
+      for (const rn of rollingNeed[d]) {
+        demand += fracDemand(rn.mass, topOverSliding({ n: 1, mu: rn.mu, alphaRad: alpha, ft_N, c: req(d), fs: LASHING.fs[d] }));
+      }
+      sliding[d] = ceilDemand(demand);
     }
+    const rowMuMin = (d: Dir) => Math.min(mu, ...rollingNeed[d].map((x) => x.mu));
     let tippingDemand = 0;
     for (const it of list) {
       const r = byId.get(it.id);
@@ -329,7 +345,7 @@ export function lashingPlan(
         const perSet = directDiagonalSliding({
           pairs: 1,
           fr_N: effDirectFr_N,
-          mu,
+          mu: rowMuMin(d),
           alphaRad: dg.alpha,
           betaRad: betaDir,
           c: req(d),
@@ -384,8 +400,9 @@ export function lashingPlan(
           top > 0 && Number.isFinite(top)
             ? topOverSliding({ n: top, mu, alphaRad: alpha, ft_N, c: req('forward'), fs: LASHING.fs.forward })
             : 0;
-        const remForward = Math.max(0, massNeeding.forward - heldByTop);
-        loops = lashingsFor(remForward, loopLashingForward({ n: 1, fr_N: effLoopFr_N, mu, alphaRad: g.alpha, betaRad: g.beta }));
+        const rollFwd = rollingNeed.forward.reduce((s, x) => s + x.mass, 0);
+        const remForward = Math.max(0, massFric.forward - heldByTop) + rollFwd;
+        loops = lashingsFor(remForward, loopLashingForward({ n: 1, fr_N: effLoopFr_N, mu: rowMuMin('forward'), alphaRad: g.alpha, betaRad: g.beta }));
         if (loops > 0 && governing === null) governing = 'forward';
       }
     }

@@ -4,15 +4,32 @@
  */
 import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
-import { coachTip, MISSIONS, missionExtraLoads, missionItems, missionScenario, missionSecuring, missionState, recordResult, scoreMission, type Mission } from '../src/game/missions';
-import type { CargoItem } from '../src/cargo/types';
+import { coachTip, MISSIONS, missionExtraLoads, missionItems, missionScenario, missionSecuring, missionState, missionTrailerItems, recordResult, scoreMission, type Mission } from '../src/game/missions';
+import { isCylinderKind, type CargoItem } from '../src/cargo/types';
 import { generateCandidates } from '../src/optimizer/optimize';
+import { analyzeEkipage } from '../src/trailerUnit';
 import { unloadingPlan } from '../src/unloading';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
 
 const mission = (id: string) => MISSIONS.find((m) => m.id === id)!;
-const stateOf = (m: Mission, items: CargoItem[], lifted: string[] = m.lifted) => {
+const stateOf = (m: Mission, items: CargoItem[], lifted: string[] = m.lifted, trailerItems?: CargoItem[]) => {
   const extraLoads = missionExtraLoads(m, CMO123);
+  const trItems = trailerItems ?? (m.trailerId ? missionTrailerItems(m) : []);
+  if (m.trailerId) {
+    const { truckAnalysis, ekipage } = analyzeEkipage({
+      truck: CMO123,
+      truckItems: items,
+      trailerId: m.trailerId,
+      trailerItems: trItems,
+      roadClass: m.roadClass,
+      lifted,
+      couplingPos_m: m.couplingPos_m ?? null,
+      samples: 0,
+      otherExtraLoads: extraLoads,
+    });
+    const o = { roadClass: m.roadClass, lifted, extraLoads: [...extraLoads, ...ekipage.couplingExtraLoads] };
+    return missionState(m, CMO123, items, truckAnalysis, unloadingPlan(CMO123, items, o), lifted, ekipage, trItems);
+  }
   const o = { roadClass: m.roadClass, lifted, ...(extraLoads.length ? { extraLoads } : {}) };
   return missionState(m, CMO123, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o), lifted);
 };
@@ -48,14 +65,28 @@ describe('Uppdrag – data', () => {
       let found = false;
       for (const s of subsets) {
         const ids = new Set(s.map((i) => i.id));
-        const items = all.map((i) => ({ ...i, loaded: ids.has(i.id) }));
+        // För rullande gods i lastsäkringsuppdrag (t.ex. m22) prövas att spelaren klossar till 140 mm (8 §)
+        const items = all.map((i) => ({
+          ...i,
+          loaded: ids.has(i.id),
+          ...(m.securing && isCylinderKind(i.kind) && i.kind !== 'ROLL_ST' ? { wedgeHeight_mm: 140 } : {}),
+        }));
         const cands = generateCandidates({ vehicle: CMO123, items, roadClass: m.roadClass, lifted: m.lifted }).map((c) => c.items);
         // Optimeraren känner inte till lastsäkring: pröva också den täta uppställningen från framstammen
         if (m.securing || m.goals.startGrade) cands.push(rows(items.filter((i) => i.loaded)));
+        // För uppdrag med lastbart typsläp (t.ex. m23): placera släpgodset balanserat kring släpets mitt
+        const trSolved = m.trailerId
+          ? missionTrailerItems(m).map((it, k) => ({
+              ...it,
+              loaded: true,
+              u: 2.4 + Math.floor(k / 3) * 1.2,
+              v: 0.025 + (k % 3) * 0.8,
+            }))
+          : undefined;
         // Vinterbacken: stödaxeln får lyftas (dragkraftshjälp)
         const liftOptions = m.goals.startGrade && !m.liftLocked ? [m.lifted, ['A3']] : [m.lifted];
         for (const c of cands.flatMap((c) => liftOptions.map((l) => [c, l] as const)))
-          if (stateOf(m, c[0], c[1]).passed) {
+          if (stateOf(m, c[0], c[1], trSolved).passed) {
             found = true;
             break;
           }

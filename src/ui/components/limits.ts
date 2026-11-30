@@ -38,7 +38,14 @@ export function hudItems(a: Analysis): HudItem[] {
       out.push({ key: ax.id, label: ax.id, value: null, lifted: true, gov: { limit: null, technical: false, status: 'ok' } });
       continue;
     }
-    out.push({ key: ax.id, label: ax.id, value: ax.load, gov: governing(ck(`legal.axle.${ax.id}`), ck(`tech.axle.${ax.id}`)) });
+    const legalAx = ck(`legal.axle.${ax.id}`);
+    const techAx = ck(`tech.axle.${ax.id}`);
+    // Stödpunkt i dragöglan (släpkärra) prövas inte som axel – visas utan gräns
+    if (ev && !legalAx && !techAx) {
+      out.push({ key: ax.id, label: ax.id, value: ax.load, gov: { limit: null, technical: false, status: 'ok' } });
+      continue;
+    }
+    out.push({ key: ax.id, label: ax.id, value: ax.load, gov: governing(legalAx, techAx) });
   }
   for (const g of ev?.checks.filter((c) => c.id.startsWith('legal.group.')) ?? [])
     out.push({ key: g.id, label: 'Boggi', value: g.value.nominal, gov: governing(g, ck(`tech.group.${g.id.slice('legal.group.'.length)}`)) });

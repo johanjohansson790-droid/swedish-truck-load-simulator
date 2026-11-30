@@ -6,11 +6,14 @@
  * och ersätter aldrig vägning eller kontroll av märkning och intyg.
  */
 import type { Analysis } from './analysis';
-import type { RoadClass } from './cargo/scenario';
+import { deckUtilization } from './cargo/ldm';
+import { cargoSpaceOf, type RoadClass } from './cargo/scenario';
 import type { CargoItem } from './cargo/types';
 import type { LashingPlan } from './physics/lashing';
+import { rollingChecks } from './physics/rolling';
 import { DIRS, type Dir, type SecuringResult } from './physics/securing';
 import type { CheckStatus } from './regulations/evaluate';
+import type { EkipageAnalysis } from './trailerUnit';
 import type { UnloadPlan } from './unloading';
 import type { VehicleProfile } from './vehicles/types';
 
@@ -46,11 +49,16 @@ export interface LoadReportInput {
   directLc_daN?: number | null;
   needsFrictionCertificate: boolean;
   unload: UnloadPlan | null;
+  /** Eventuell ekipagelastning (dragbil + lastbart typsläp vid Kajport B) */
+  ekipage?: EkipageAnalysis | null;
+  trailerItems?: CargoItem[];
 }
 
 export function formatLoadReport(inp: LoadReportInput): string {
   const { vehicle: v, analysis: a, securing: sec, lashing: plan } = inp;
   const loaded = inp.items.filter((i) => i.loaded);
+  const util = deckUtilization(inp.items, cargoSpaceOf(v), v.weights.payloadMax_kg);
+  const fmt2 = (x: number) => x.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const lines: string[] = [];
 
   lines.push(`BERÄKNINGSUNDERLAG – LASTSIMULATOR v${inp.version}`);
@@ -60,6 +68,9 @@ export function formatLoadReport(inp: LoadReportInput): string {
   lines.push(`Fordon:         ${v.registration} – ${v.make} ${v.model} (${v.axleConfiguration})`);
   lines.push(`Bärighetsklass: ${inp.roadClass}${inp.lifted.length ? ` · Upplyfta axlar: ${inp.lifted.join(', ')}` : ' · Alla axlar nedsänkta'}`);
   lines.push(`Lastat gods:    ${loaded.length} kollin, summa ${kg(a.payload)} · Bruttovikt ${kg(a.gross.nominal)} (95 %-band ${kg(a.gross.low)}–${kg(a.gross.high)})`);
+  lines.push(
+    `Utnyttjande:    ${fmt2(util.floorLdm)} / ${fmt2(util.deckLdm)} LDM (längd ${fmt2(util.occupiedLength_m)} m, ${util.eurEquivalents.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} / ${util.eurSlots} EUR-platser, golvyta ${Math.round(util.floorShare * 100)} %)`,
+  );
   if (a.overRisk !== null) {
     lines.push(`Risk vid vägning (osäkerhetsmodell): ${(a.overRisk * 100).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %`);
   }
@@ -153,18 +164,68 @@ export function formatLoadReport(inp: LoadReportInput): string {
       }`,
     );
   }
+  const rChecks = rollingChecks(inp.items);
+  if (rChecks.length > 0) {
+    lines.push('  Rullande cylindriskt gods (TSFS 2017:25 8 § – klossning/vagga):');
+    for (const rc of rChecks) {
+      const thTxt = rc.threshold_g === null ? 'okänd (kan inte fastställas)' : `${rc.threshold_g.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g`;
+      const stTxt = rc.ok === null ? 'KAN INTE FASTSTÄLLAS' : rc.ok ? 'OK (klossat/vaggat)' : `OTILLRÄCKLIGT (krav ≥ ${rc.minWedge_mm} mm kloss)`;
+      lines.push(`    - ${rc.name} (R=${Math.round(rc.radius_m * 1000)} mm): tröskel ${thTxt} mot krav ${rc.required_g.toLocaleString('sv-SE')} g → ${stTxt}`);
+    }
+  }
   lines.push('');
 
-  lines.push('4. PLACERADE KOLLIN (cm från framstam / vänster innervägg)');
+  lines.push('4. PLACERADE KOLLIN – DRAGBIL (cm från framstam / vänster innervägg)');
   if (loaded.length === 0) {
     lines.push('  (inga kollin lastade)');
   } else {
     for (const it of [...loaded].sort((x, y) => x.u - y.u || x.v - y.v)) {
+      const wedgeNote =
+        it.cradleAngle_deg && it.cradleAngle_deg > 0
+          ? `, stålvagga ${it.cradleAngle_deg}°`
+          : it.wedgeHeight_mm === null
+            ? ', klosshöjd okänd'
+            : it.wedgeHeight_mm && it.wedgeHeight_mm > 0
+              ? `, kloss ${it.wedgeHeight_mm} mm`
+              : '';
       lines.push(
-        `  - ${it.name} (${it.kind}${it.rotated ? ', roterad' : ''}): ${kg(it.mass)}, u=${Math.round(it.u * 100)} cm, v=${Math.round(it.v * 100)} cm${
+        `  - ${it.name} (${it.kind}${it.rotated ? ', roterad' : ''}${wedgeNote}): ${kg(it.mass)}, u=${Math.round(it.u * 100)} cm, v=${Math.round(it.v * 100)} cm${
           it.stop !== null ? `, stopp ${it.stop}` : ''
         }`,
       );
+    }
+  }
+
+  if (inp.ekipage) {
+    const ek = inp.ekipage;
+    const trLoaded = (inp.trailerItems ?? []).filter((i) => i.loaded);
+    lines.push('');
+    lines.push('5. EKIPAGE & TILLKOPPLAT TYPSLÄP (ANTAGET TYPSLÄP – EJ REGISTRERAT FORDON)');
+    lines.push(`  Typsläp:        ${ek.trailerProfile.make} ${ek.trailerProfile.model} (${ek.trailerProfile.axleConfiguration})`);
+    lines.push(
+      `  Släpvikt:       ${trLoaded.length} kollin, last ${kg(ek.trailerAnalysis.payload)} · Bruttovikt ${kg(ek.trailerAnalysis.gross.nominal)} · Stödlast S = ${kg(ek.couplingLoad_kg)}${ek.couplingPosIsPremise ? ` (antagen koppling ${ek.couplingPos_m.toLocaleString('sv-SE')} m)` : ''}`,
+    );
+    lines.push(
+      `  Ekipage LDM:    ${fmt2(ek.totalLdm.floorLdm)} / ${fmt2(ek.totalLdm.deckLdm)} LDM (${ek.totalLdm.eurEquivalents.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} / ${ek.totalLdm.eurSlots} EUR-platser)`,
+    );
+    for (const ax of ek.trailerAnalysis.axles) {
+      lines.push(`  - ${ax.id} (${ax.label}): ${kg(ax.load)} (tom ${kg(ax.tare)} + last ${kg(ax.cargo)})`);
+    }
+    lines.push(
+      `  Fordonståg (4 kap. 13 § / UNECE R55): Juridiskt ${STATUS_SV[ek.combination.legal]} · Tekniskt ${STATUS_SV[ek.combination.technical]} · Tågvikt ${kg(ek.combination.trainGross_kg)}`,
+    );
+    for (const c of ek.combination.checks) {
+      const limStr = c.limit === null ? 'kan inte fastställas' : `${c.limit.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} ${c.unit}`;
+      lines.push(`  - [${STATUS_SV[c.status]}] ${c.label}: ${c.value.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} ${c.unit} mot ${limStr}`);
+    }
+    if (ek.trainFee.total > 0) {
+      lines.push(`  Överlastavgift fordonståg (lag 1972:435 4 §): ${ek.trainFee.total.toLocaleString('sv-SE')} kr (grund: ${ek.trainFee.basis === 'train' ? 'tågberäkning' : 'summa per fordon'})`);
+    }
+    if (trLoaded.length > 0) {
+      lines.push('  Placerade kollin på släpet:');
+      for (const it of [...trLoaded].sort((x, y) => x.u - y.u || x.v - y.v)) {
+        lines.push(`    - ${it.name} (${it.kind}): ${kg(it.mass)}, u=${Math.round(it.u * 100)} cm, v=${Math.round(it.v * 100)} cm`);
+      }
     }
   }
 

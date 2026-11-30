@@ -7,6 +7,7 @@ import type { Analysis } from '../analysis';
 import { cargoSpaceOf, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import type { CargoItem, CargoKind } from '../cargo/types';
 import type { CheckStatus } from '../regulations/evaluate';
+import type { EkipageAnalysis, LoadableTrailerId } from '../trailerUnit';
 import type { UnloadPlan } from '../unloading';
 import { overallStatus, tightest } from '../ui/components/limits';
 import type { VehicleProfile } from '../vehicles/types';
@@ -34,6 +35,10 @@ export interface CargoSpec {
   cogHeight?: number;
   /** Fyllnadsgrad (0–1) för vätsketankar/IBC (null = fast last) */
   liquidFill?: number | null;
+  /** Klosshöjd [mm] för rullande gods (0 = oklossad, null = okänd) */
+  wedgeHeight_mm?: number | null;
+  /** Vaggvinkel [°] för stålvagga under rullande gods (t.ex. 39°) */
+  cradleAngle_deg?: number | null;
 }
 
 /**
@@ -69,6 +74,10 @@ export interface Mission {
   couplingPos_m?: number;
   /** Förvalt typsläp i 3D-provkörningen för detta uppdrag */
   defaultTrailer?: TrailerPresetId;
+  /** Lastbart typsläp vid Kajport B (ekipagelastning bil + släp) */
+  trailerId?: LoadableTrailerId;
+  /** Gods som ska lastas på det tillkopplade släpet (Kajport B) */
+  trailerCargo?: CargoSpec[];
   /** Förvald sidvind i 3D-provkörningen för detta uppdrag */
   defaultWind?: WindPresetId;
   /** Förvald provbana vid start av 3D-provkörning för detta uppdrag */
@@ -94,6 +103,8 @@ export interface Mission {
     startGrade?: { pct: number; surface: RoadSurface };
     /** Största tillåtna sidoförskjutning av ekipagets tyngdpunkt |y_G| [mm] (symmetrisk lastning för kurvstabilitet) */
     maxLateralCog_mm?: number;
+    /** Alla kollin på tillkopplat släp ska lastas och klara släpets + fordonstågets gränser */
+    requireTrailerLoaded?: boolean;
   };
   /** Lasten ska säkras enligt TSFS 2017:25 med dessa förutsättningar */
   securing?: SecuringPremise;
@@ -114,9 +125,8 @@ export function missionExtraLoads(m: Mission, v: VehicleProfile): PointLoad[] {
   return [{ id: '__coupling_S', forceN: kgToN(m.couplingLoad_kg), x: posM, y: 0, z: 0.8 }];
 }
 
-/** Gods i följesedelsform → kollin på kajen (deterministiska id:n). */
-export function missionItems(m: Mission): CargoItem[] {
-  const rows: CargoItem[][] = m.cargo.map((c, ci) =>
+function specsToItems(specs: CargoSpec[], idPrefix: string, mixed?: boolean): CargoItem[] {
+  const rows: CargoItem[][] = specs.map((c, ci) =>
     Array.from({ length: c.count }, (_, k) => {
       const p = makePallet(c.kind, c.mass, 0, 0, c.name ? `${c.name} ${k + 1}` : '');
       return {
@@ -124,6 +134,8 @@ export function missionItems(m: Mission): CargoItem[] {
         height: c.height ?? p.height,
         cogHeight: c.cogHeight ?? (c.height !== undefined ? c.height / 2 : p.cogHeight),
         liquidFill: c.liquidFill !== undefined ? c.liquidFill : p.liquidFill,
+        ...(c.wedgeHeight_mm !== undefined ? { wedgeHeight_mm: c.wedgeHeight_mm } : {}),
+        ...(c.cradleAngle_deg !== undefined ? { cradleAngle_deg: c.cradleAngle_deg } : {}),
         id: `${ci}:${k}`,
         loaded: false,
         stop: c.stop ?? null,
@@ -132,11 +144,22 @@ export function missionItems(m: Mission): CargoItem[] {
   );
   // Blandat på kajen: varva följesedelns rader (1:a från varje rad, sedan 2:a ...)
   const order: CargoItem[] = [];
-  if (m.mixed) {
-    const max = Math.max(...rows.map((r) => r.length));
+  if (mixed) {
+    const max = Math.max(0, ...rows.map((r) => r.length));
     for (let k = 0; k < max; k++) for (const r of rows) if (r[k]) order.push(r[k]!);
   } else order.push(...rows.flat());
-  return order.map((it, i) => ({ ...it, id: `${m.id}-${i + 1}`, name: it.name || `Pall ${i + 1}` }));
+  return order.map((it, i) => ({ ...it, id: `${idPrefix}-${i + 1}`, name: it.name || `Pall ${i + 1}` }));
+}
+
+/** Gods i följesedelsform → kollin på kajen (deterministiska id:n). */
+export function missionItems(m: Mission): CargoItem[] {
+  return specsToItems(m.cargo, m.id, m.mixed);
+}
+
+/** Släpgods i följesedelsform → kollin för tillkopplat typsläp vid Kajport B. */
+export function missionTrailerItems(m: Mission): CargoItem[] {
+  if (!m.trailerCargo?.length) return [];
+  return specsToItems(m.trailerCargo, `${m.id}-tr`, m.mixed);
 }
 
 export function missionScenario(m: Mission): Scenario {
@@ -148,6 +171,7 @@ export function missionScenario(m: Mission): Scenario {
     roadClass: m.roadClass,
     liftedAxles: [...m.lifted],
     items: missionItems(m),
+    ...(m.trailerId ? { trailerId: m.trailerId, trailerItems: missionTrailerItems(m) } : {}),
     notes: m.briefing,
     updatedAt: new Date(0).toISOString(),
   };
@@ -615,6 +639,80 @@ export const MISSIONS: Mission[] = [
     parSeconds: 230,
     parMoves: 12,
   },
+  {
+    id: 'm22',
+    title: 'Stålcoilen från SSAB',
+    difficulty: 'Svår',
+    road: 'dry',
+    defaultTrack: 'brake',
+    briefing:
+      'Två tunga liggande stålcoils à 2 400 kg (Ø 1,2 m, rullar i färdriktningen) och 6 stöd-/emballagepallar à 700 kg (totalt 9 000 kg) ska från stålverket. ' +
+      'Förutsättning: gummimatta (μ = 0,6 med intyg), EN 12642 kod XL-skåp och 0 spännband tillgängliga. ' +
+      'OBS enligt TSFS 2017:25 8 §: friktionsmatta hindrar INTE cylindriskt gods från att rulla – du måste klossa (≥ 140 mm) eller lägga stålcoilsen i stålvagga (39°), balansera axlarna (≥ 5 % marginal) och hålla sidbalansen (≤ 20 mm)!',
+    summary: '2 × 2 400 kg stålcoils + 6 × 700 kg pallar utan band – klossa/vagga enligt 8 § och undvik framaxelöverlast.',
+    tip: 'Ställer du båda 2 400 kg stålcoilsen kloss mot framstammen slår framaxeln A1 i 9 000 kg! Placera de 2 stålcoilsen symmetriskt i bredd längre bak (t.ex. u = 2,4 m) omgivna av stödpallarna – och markera varje coil för att sätta minst 140 mm kloss eller 39° stålvagga!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'COIL', mass: 2400, count: 2, name: 'Stålcoil', wedgeHeight_mm: 0 },
+      { kind: 'EUR', mass: 700, count: 6, name: 'Stödpall' },
+    ],
+    securing: { frictionId: 'rubber', body: 'XL', stf_daN: 500, maxStraps: 0 },
+    goals: { allLoaded: true, minMargin: 0.05, maxLateralCog_mm: 20 },
+    parSeconds: 210,
+    parMoves: 10,
+  },
+  {
+    id: 'm23',
+    title: 'Fjärrtåget Göteborg–Luleå',
+    difficulty: 'Svår',
+    road: 'dry',
+    trailerId: 'full38',
+    defaultTrailer: 'full38',
+    defaultTrack: 'trailer_dock',
+    briefing:
+      'Helt tvådelat 25,25 m BK4-ekipage vid Kajport A och Kajport B! Dragbilen (CMO123, BK4) ska bära 12 EUR-pallar à 900 kg (10 800 kg) ' +
+      'och det 5-axliga 38 t fullsläpet vid Kajport B (antaget typsläp med 2-axlig dolly + 3-axlig trippelboggi) ska bära 20 EUR-pallar à 1 100 kg (22 000 kg → ~55,4 t tågvikt). ' +
+      'Byt mellan Dragbil och Släp i toppraden, lasta båda enheterna med ≥ 5 % marginal på alla axlar/grupper (akta dollyns 18 t-gräns!) och prova sedan Släpbackning Kajport B i provkörningen!',
+    summary: 'Lasta både dragbil (12 × 900 kg) och 38 t 5-axligt BK4-fullsläp (20 × 1 100 kg) vid Kajport A & B med ≥ 5 % marginal.',
+    tip: 'På 38 t-fullsläpet får du 18 t boggiöverlast på dollyn om alla 20 tunga pallarna ställs kloss mot släpets framstam! Fördela släplastens tyngdpunkt mot mitten av det 15,65 m långa släpet så både dollyn (≤ 18 t) och trippelboggin (≤ 24 t) får god marginal.',
+    vehicleId: 'CMO123',
+    roadClass: 'BK4',
+    lifted: [],
+    liftLocked: false,
+    cargo: [{ kind: 'EUR', mass: 900, count: 12, name: 'Dragbilspall' }],
+    trailerCargo: [{ kind: 'EUR', mass: 1100, count: 20, name: 'Släppall' }],
+    goals: { allLoaded: true, requireTrailerLoaded: true, minMargin: 0.05, maxLateralCog_mm: 25 },
+    parSeconds: 360,
+    parMoves: 32,
+  },
+  {
+    id: 'm24',
+    title: 'Kundlossning med motviktstruck',
+    difficulty: 'Medel',
+    road: 'dry',
+    briefing:
+      '4 stående kraftpappersrullar à 1 150 kg (Ø 1,2 m, stopp 1) till tryckeriet – lossas med motviktstruck genom CMO123:s öppningsbara vänstersida – ' +
+      'och 6 terminalpallar à 800 kg (stopp 2) som lossas bakifrån vid huvudterminalen (totalt 9 400 kg). ' +
+      'Lasta allt utan överlast vid avgång och efter stopp 1, så att alla 4 pappersrullar kan tas ut från vänster sida utan att flytta stopp 2. Tips: testa gärna körbara Truckläget (Y)!',
+    summary: '4 × 1 150 kg stående pappersrullar (lossas från vänster sida) + 6 × 800 kg terminalpallar – testa även Truckläge (Y)!',
+    tip: 'Pappersrullarna är 1,2×1,2 m: ställ dem längst fram i två par (rad 1–2) eller längs vänster sida så att motviktstrucken når alla 4 genom vänster sidovägg utan att stopp 2 blockerar. Håll koll på Lossningsfliken (D) så framaxeln inte slår över efter stopp 1!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'ROLL_ST', mass: 1150, count: 4, stop: 1, name: 'Pappersrulle' },
+      { kind: 'EUR', mass: 800, count: 6, stop: 2, name: 'Terminalpall' },
+    ],
+    goals: { allLoaded: true, unloadOrder: true },
+    unloadAt: { 1: ['left'], 2: ['rear'] },
+    mixed: true,
+    parSeconds: 220,
+    parMoves: 10,
+  },
 ];
 
 export interface Objective {
@@ -665,54 +763,94 @@ export function missionSecuring(m: Mission, v: VehicleProfile, items: CargoItem[
 const DIR_SV: Record<Dir, string> = { forward: 'framåt', backward: 'bakåt', left: 'åt vänster', right: 'åt höger' };
 const WALL_SV: Record<Dir, string> = { forward: 'framstammen', backward: 'bakdörrarna', left: 'vänster sida', right: 'höger sida' };
 
-/** Mål för lastsäkring: alla kollin säkrade (förstängda, friktion eller surrade), väggarna klarar kraften, högst N band. */
+/** Mål för lastsäkring: alla kollin säkrade (förstängda, klossade, friktion eller surrade), väggarna klarar kraften, högst N band. */
 function securingObjectives(m: Mission, ms: MissionSecuring, loadedCount: number): Objective[] {
   const p = m.securing!;
   const { result, plan, lashed } = ms;
   const open = new Map<Dir, number>();
   let tipping = 0;
+  let rollingNeeds = 0;
   for (const r of result.items) {
     const covered = lashed.has(r.id) && Number.isFinite(plan.total);
-    for (const d of DIRS) if (r.status[d] === 'needs' && !covered) open.set(d, (open.get(d) ?? 0) + 1);
+    for (const d of DIRS) {
+      if (r.status[d] === 'needs' && !covered) {
+        open.set(d, (open.get(d) ?? 0) + 1);
+        if (r.rolls) rollingNeeds++;
+      }
+    }
     if (DIRS.some((d) => r.tips[d]) && !covered) tipping++;
   }
   const wallBad = DIRS.filter((d) => result.walls[d].ok === false);
   const wallUnknown = DIRS.filter((d) => result.walls[d].ok === null);
-  const secured = loadedCount > 0 && open.size === 0 && tipping === 0 && wallBad.length === 0 && wallUnknown.length === 0;
+  const rollUnknown = result.rollUnknown > 0;
+  const secured =
+    loadedCount > 0 && !rollUnknown && open.size === 0 && tipping === 0 && wallBad.length === 0 && wallUnknown.length === 0;
   const detail = !loadedCount
     ? 'inget lastat'
-    : open.size
-      ? `osäkrat ${[...open.keys()].map((d) => DIR_SV[d]).join(', ')}`
-      : tipping
-        ? `${tipping} kollin kan tippa`
-        : wallBad.length
-          ? `${WALL_SV[wallBad[0]!]} klarar inte kraften`
-          : wallUnknown.length
-            ? `kraften mot ${WALL_SV[wallUnknown[0]!]} kan inte fastställas`
-            : undefined;
+    : rollUnknown
+      ? 'klosshöjd på rullande gods är okänd – kan inte fastställas'
+      : rollingNeeds > 0
+        ? `rullande gods saknar klossning/vagga (${[...open.keys()].map((d) => DIR_SV[d]).join(', ')})`
+        : open.size
+          ? `osäkrat ${[...open.keys()].map((d) => DIR_SV[d]).join(', ')}`
+          : tipping
+            ? `${tipping} kollin kan tippa`
+            : wallBad.length
+              ? `${WALL_SV[wallBad[0]!]} klarar inte kraften`
+              : wallUnknown.length
+                ? `kraften mot ${WALL_SV[wallUnknown[0]!]} kan inte fastställas`
+                : undefined;
   const n = plan.total;
   return [
     { id: 'secured', text: 'Lasten säkrad enligt TSFS 2017:25', done: secured, detail },
     {
       id: 'straps',
-      text: p.maxStraps === 0 ? 'Utan spännband (förstängning + friktion)' : `Högst ${p.maxStraps} spännband`,
-      done: loadedCount > 0 && Number.isFinite(n) && n <= p.maxStraps,
-      detail: Number.isFinite(n) ? `${n} band behövs` : 'överfallssurrning räcker inte',
+      text: p.maxStraps === 0 ? 'Utan spännband (förstängning + klossning/friktion)' : `Högst ${p.maxStraps} spännband`,
+      done: loadedCount > 0 && !rollUnknown && Number.isFinite(n) && n <= p.maxStraps,
+      detail: rollUnknown
+        ? 'klosshöjd okänd'
+        : Number.isFinite(n)
+          ? `${n} band behövs`
+          : 'överfallssurrning räcker inte (klossa rullande gods eller välj direktsurrning)',
     },
   ];
 }
 
 /** Målen och om de är uppfyllda just nu. */
-export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], a: Analysis, unload: UnloadPlan | null, lifted: string[] = m.lifted): MissionState {
+export function missionState(
+  m: Mission,
+  v: VehicleProfile,
+  items: CargoItem[],
+  a: Analysis,
+  unload: UnloadPlan | null,
+  lifted: string[] = m.lifted,
+  ekipage?: EkipageAnalysis | null,
+  trailerItems?: CargoItem[],
+): MissionState {
   const loaded = items.filter((i) => i.loaded);
   const { status, techOver } = overallStatus(a.evaluation);
   const tight = tightest(a.evaluation);
-  const margin = tight ? tight.margin : null;
+  let margin = tight ? tight.margin : null;
+  if (m.goals.requireTrailerLoaded && ekipage?.trailerAnalysis.evaluation) {
+    const trTight = tightest(ekipage.trailerAnalysis.evaluation);
+    if (trTight && (margin === null || trTight.margin < margin)) margin = trTight.margin;
+  }
   const obj: Objective[] = [];
 
   if (m.goals.allLoaded) {
     const left = items.length - loaded.length;
-    obj.push({ id: 'all', text: `Lasta alla ${items.length} kollin`, done: left === 0, detail: left ? `${left} kvar på kajen` : undefined });
+    obj.push({ id: 'all', text: `Lasta alla ${items.length} kollin${m.trailerId ? ' på dragbilen' : ''}`, done: left === 0, detail: left ? `${left} kvar på kajen` : undefined });
+  }
+  if (m.goals.requireTrailerLoaded && m.trailerId) {
+    const trAll = trailerItems ?? [];
+    const trLoaded = trAll.filter((i) => i.loaded);
+    const trLeft = trAll.length - trLoaded.length;
+    obj.push({
+      id: 'trailerAll',
+      text: `Lasta alla ${trAll.length} kollin på släpet (Kajport B)`,
+      done: trAll.length > 0 && trLeft === 0,
+      detail: trAll.length === 0 ? 'släpgods saknas' : trLeft ? `${trLeft} kvar på kajen` : undefined,
+    });
   }
   if (m.goals.minPayload_kg !== undefined) {
     const p = loaded.reduce((s, i) => s + i.mass, 0);
@@ -722,7 +860,7 @@ export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], 
   const legalOk = a.ok && placementOk && !techOver && (status === 'ok' || status === 'near');
   obj.push({
     id: 'legal',
-    text: 'Ingen överlast',
+    text: m.trailerId ? 'Ingen överlast på dragbilen' : 'Ingen överlast',
     done: legalOk && loaded.length > 0,
     detail: !placementOk
       ? 'kollision eller utanför flaket'
@@ -732,11 +870,35 @@ export function missionState(m: Mission, v: VehicleProfile, items: CargoItem[], 
           ? 'en gräns överskrids'
           : undefined,
   });
+  if (m.goals.requireTrailerLoaded && m.trailerId) {
+    const trAn = ekipage?.trailerAnalysis ?? null;
+    const trEv = trAn?.evaluation ?? null;
+    const trPlaceOk = !!trAn && trAn.placement.length === 0;
+    const trLegalOk = !!trEv && (trEv.legal === 'ok' || trEv.legal === 'near') && trEv.technical !== 'over';
+    const comb = ekipage?.combination ?? null;
+    const combOk = !!comb && comb.legal !== 'over' && comb.technical !== 'over';
+    const trLoadedCount = (trailerItems ?? []).filter((i) => i.loaded).length;
+    obj.push({
+      id: 'trailerLegal',
+      text: 'Ingen överlast på släp eller fordonståg',
+      done: trLoadedCount > 0 && trPlaceOk && trLegalOk && combOk,
+      detail: !trAn
+        ? 'släp inte kopplat'
+        : !trPlaceOk
+          ? 'kollision eller utanför släpets flak'
+          : !trLegalOk
+            ? 'axel-/boggi- eller totalviktsgräns på släpet överskrids'
+            : !combOk
+              ? 'fordonstågets vikt- eller kopplingsgräns överskrids'
+              : undefined,
+    });
+  }
   if (m.goals.minMargin !== undefined) {
+    const allUnitsOk = legalOk && (!m.goals.requireTrailerLoaded || (obj.find((x) => x.id === 'trailerLegal')?.done ?? false));
     obj.push({
       id: 'margin',
       text: `Minst ${pct(m.goals.minMargin)} marginal till varje gräns`,
-      done: margin !== null && margin >= m.goals.minMargin - 1e-9 && legalOk,
+      done: margin !== null && margin >= m.goals.minMargin - 1e-9 && allUnitsOk,
       detail: margin === null ? 'kan inte fastställas' : `minsta marginal ${pct(margin)}`,
     });
   }
@@ -807,6 +969,10 @@ export function coachTip(m: Mission, st: MissionState, loadedCount: number): str
   switch (next.id) {
     case 'all':
       return 'Lasta resten framifrån och bakåt – pallyften kommer inte förbi pallar som står i vägen.';
+    case 'trailerAll':
+      return 'Byt aktiv enhet till Släp (Kajport B) i toppraden och lasta släpets återstående kollin.';
+    case 'trailerLegal':
+      return 'Släpet eller fordonståget har överlast. Fördela tyngdpunkten på släpet mellan dolly och bakboggi (eller mot centralaxeln).';
     case 'payload':
       return 'Lasta fler pallar tills lastvikten räcker. Håll ögonen på siffrorna vid hjulen.';
     case 'legal':

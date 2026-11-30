@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { newId } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
+import { isRolling, itemRollThreshold, minWedgeHeight_mm } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree, nudge, rotate } from './cargoActions';
 
@@ -8,22 +9,38 @@ const STEPS = [0.01, 0.05, 0.1] as const;
 
 /**
  * Pekvänlig verktygsrad för valt kolli, direkt under vyn ovanifrån:
- * finjustering i 1/5/10 cm, vikt, rotation, lossa, kopiera, ta bort.
+ * finjustering i 1/5/10 cm, vikt, rotation, klossning/vagga (8 §), lossa, kopiera, ta bort.
  */
-export function SelectionBar({ vehicle, items, item, locked = false, onUpdate, onAdd, onRemove, onClose }: {
+export function SelectionBar({
+  vehicle,
+  items,
+  item,
+  locked = false,
+  onUpdate,
+  onAdd,
+  onRemove,
+  onMoveUnit,
+  moveUnitLabel,
+  onClose,
+}: {
   vehicle: VehicleProfile;
-  /** Uppdragsläge: bara flytta, rotera och lossa (godset får inte ändras) */
+  /** Uppdragsläge: bara flytta, rotera, klossa och lossa (godset får inte ändras i vikt) */
   locked?: boolean;
   items: CargoItem[];
   item: CargoItem;
   onUpdate: (id: string, patch: Partial<CargoItem>) => void;
   onAdd: (item: CargoItem) => void;
   onRemove: (id: string) => void;
+  onMoveUnit?: () => void;
+  moveUnitLabel?: string;
   onClose: () => void;
 }) {
   const [step, setStep] = useState<(typeof STEPS)[number]>(0.01);
   const [msg, setMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const rolling = isRolling(item);
+  const rollTh = rolling ? itemRollThreshold(item) : null;
+  const reqMm = rolling ? minWedgeHeight_mm(item.cylinderRadius_m ?? item.height / 2, 0.8) : 0;
 
   const move = (du: number, dv: number) => {
     const p = nudge(item, du, dv, items, vehicle);
@@ -50,7 +67,13 @@ export function SelectionBar({ vehicle, items, item, locked = false, onUpdate, o
         <strong>{item.name}</strong>
         <span className="muted small num">
           {Math.round(item.mass)} kg
-          {item.liquidFill != null ? ` (${Math.round(item.liquidFill * 100)} % vätska)` : ''} · {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
+          {item.liquidFill != null ? ` (${Math.round(item.liquidFill * 100)} % vätska)` : ''}
+          {rolling
+            ? rollTh === null
+              ? ' · klosshöjd okänd'
+              : ` · c_rull ${rollTh.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g (${rollTh >= 0.8 ? '✓' : `krav ≥ ${reqMm} mm`})`
+            : ''}{' '}
+          · {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
           {item.rotated ? ' · roterad' : ''}
         </span>
         <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">
@@ -148,6 +171,11 @@ export function SelectionBar({ vehicle, items, item, locked = false, onUpdate, o
           <button className="btn" onClick={() => onUpdate(item.id, { loaded: false })} title="Delete">
             Lossa
           </button>
+          {onMoveUnit && moveUnitLabel && !locked && (
+            <button className="btn" onClick={onMoveUnit} title="Flytta kollit mellan dragbil och släp">
+              ⇄ {moveUnitLabel}
+            </button>
+          )}
           {locked ? null : !confirmDelete ? (
             <button className="btn danger" onClick={() => setConfirmDelete(true)}>
               Ta bort
@@ -159,6 +187,36 @@ export function SelectionBar({ vehicle, items, item, locked = false, onUpdate, o
           )}
         </div>
       </div>
+      {rolling && (
+        <div className="selrow wedge-row" role="group" aria-label="Klossning / stålvagga (TSFS 2017:25 8 §)">
+          <span className="small muted">Kloss / vagga (8 §):</span>
+          {[
+            { lbl: 'Oklossad (0 mm)', w: 0, c: 0 },
+            { lbl: '100 mm', w: 100, c: 0 },
+            { lbl: '140 mm', w: 140, c: 0 },
+            { lbl: '200 mm', w: 200, c: 0 },
+            { lbl: 'Stålvagga 39°', w: 0, c: 39 },
+            { lbl: 'Okänd', w: null as number | null, c: 0 },
+          ].map((opt) => {
+            const active =
+              opt.c > 0
+                ? (item.cradleAngle_deg ?? 0) >= 38
+                : opt.w === null
+                  ? item.wedgeHeight_mm === null && !(item.cradleAngle_deg && item.cradleAngle_deg > 0)
+                  : item.wedgeHeight_mm === opt.w && !(item.cradleAngle_deg && item.cradleAngle_deg > 0);
+            return (
+              <button
+                key={opt.lbl}
+                type="button"
+                className={`btn small ${active ? 'sel' : ''}`}
+                onClick={() => onUpdate(item.id, { wedgeHeight_mm: opt.w, cradleAngle_deg: opt.c })}
+              >
+                {opt.lbl}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {msg && <div className="small" style={{ color: 'var(--near)' }}>{msg}</div>}
     </div>
   );

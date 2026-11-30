@@ -24,7 +24,8 @@ export type TrackId =
   | 'swept_turn'
   | 'hill_climb'
   | 'blowout_test'
-  | 'downhill_fade';
+  | 'downhill_fade'
+  | 'trailer_dock';
 
 /** Geometri för den spegelblanka Split-μ-isfläcken längs höger hjulspår på z ≈ +36 m. */
 export const SPLIT_MU_ZONE = {
@@ -83,6 +84,19 @@ export const DOWNHILL_FADE_ZONE = {
   maxBrakeTemp_C: 450,
   minAirPressure_bar: 5.0,
   maxSpeed_kmh: 85,
+} as const;
+
+/** Geometri för Körprov #12: Släpbackning till Kajport B / Släpficka B3 längs z = −31 m (fri från alla 11 banor och byggnader). */
+export const TRAILER_DOCK_ZONE = {
+  entryX: 2.0,
+  stopX: 18.0,
+  targetMinX: 14.2,
+  stopBeamX: 18.35,
+  centerZ: -31.0,
+  halfWidth_m: 1.9,
+  maxLatErr_m: 0.55,
+  maxAngleErr_deg: 7.5,
+  maxArticulation_deg: 65.0,
 } as const;
 
 export interface TrackStartPreset {
@@ -214,6 +228,16 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     defaultGradePct: DOWNHILL_FADE_ZONE.defaultGradePct,
     hint: '200 m nedför −8 %! Växla ned (Q) och håll VEB+ motorbroms (B) + ev. släpsträckbroms (H) i stället för att nöta fotbromsen – stanna kontrollerat i stoppzonen efter mål utan bromsfading (< 450 °C) eller tryckfall (< 5 bar)!',
   },
+  {
+    id: 'trailer_dock',
+    label: 'Släpbackning Kajport B',
+    short: 'Släpback',
+    frontX: -24,
+    frontZ: TRAILER_DOCK_ZONE.centerZ + 3.0,
+    heading: 0,
+    startV: 0,
+    hint: 'Backa in tillkopplat släp rakt i Släpficka B3 (z = −31 m) utan fällkniv (< 65°) eller fällda koner – använd backspegeln och små styrutslag!',
+  },
 ];
 
 export interface DrivingTestResult {
@@ -265,6 +289,10 @@ export interface TrackTelemetrySample {
   springBrakeActive?: boolean;
   /** Släpets bromstemperatur [°C] (räknas in i högsta bromstemperatur i Hallandsåsen −8 %) */
   trailerBrakeTemp_C?: number;
+  /** Om släp är tillkopplat (krävs för Körprov #12 Släpbackning Kajport B) */
+  hasTrailer?: boolean;
+  /** Absolut ledvinkel mellan dragbil och släp [°] (för fällknivskontroll i Körprov #12) */
+  articulationDeg?: number;
 }
 
 interface ActiveRun {
@@ -307,6 +335,9 @@ interface ActiveRun {
   downhillMaxSpeed_kmh: number;
   downhillMaxGradePct: number;
   springBrakeTripped: boolean;
+  /** Släpbackning Kajport B: högsta uppmätta ledvinkel [°] och om släp var kopplat */
+  maxArticulation_deg: number;
+  hadTrailer: boolean;
 }
 
 export interface DrivingTestState {
@@ -348,6 +379,7 @@ export function updateTrackRecord(
     res.kind === 'split_mu' ||
     res.kind === 'slalom' ||
     res.kind === 'reverse_dock' ||
+    res.kind === 'trailer_dock' ||
     res.kind === 'swept_turn' ||
     res.kind === 'hill_climb' ||
     res.kind === 'downhill_fade';
@@ -433,6 +465,8 @@ export function stepDrivingTests(
       downhillMaxSpeed_kmh: Math.abs(s.v) * 3.6,
       downhillMaxGradePct: s.gradePct ?? 0,
       springBrakeTripped: Boolean(s.springBrakeActive),
+      maxArticulation_deg: Math.abs(s.articulationDeg ?? 0),
+      hadTrailer: Boolean(s.hasTrailer),
     });
 
     if (s.v >= 2.8) {
@@ -504,6 +538,14 @@ export function stepDrivingTests(
     } else if (s.v <= -0.35 && rearX >= -4.5 && rearX <= 6.5 && Math.abs(rearZ + 16) <= 5.5) {
       // 5. Backficka B2 (startar när bakändan backar in mot fickans förzon vid z ≈ −16)
       active = baseRun('reverse_dock');
+    } else if (
+      s.v <= -0.35 &&
+      rearX >= TRAILER_DOCK_ZONE.entryX - 6.5 &&
+      rearX <= TRAILER_DOCK_ZONE.entryX + 5.5 &&
+      Math.abs(rearZ - TRAILER_DOCK_ZONE.centerZ) <= 6.5
+    ) {
+      // 12. Släpbackning Kajport B / Släpficka B3 (z ≈ −31 m)
+      active = baseRun('trailer_dock');
     }
   }
 
@@ -521,22 +563,25 @@ export function stepDrivingTests(
 
   // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ, backprov, backtagning, punktering och utförsbacke)
   const maxRunT =
-    active.kind === 'reverse_dock'
-      ? 95
-      : active.kind === 'hill_climb'
-        ? 65
-        : active.kind === 'downhill_fade'
-          ? 60
-          : active.kind === 'swept_turn'
-            ? 50
-            : active.kind === 'blowout_test'
-              ? 35
-              : 25;
+    active.kind === 'trailer_dock'
+      ? 140
+      : active.kind === 'reverse_dock'
+        ? 95
+        : active.kind === 'hill_climb'
+          ? 65
+          : active.kind === 'downhill_fade'
+            ? 60
+            : active.kind === 'swept_turn'
+              ? 50
+              : active.kind === 'blowout_test'
+                ? 35
+                : 25;
   if (
     active.t > maxRunT ||
     (active.kind !== 'brake' &&
       active.kind !== 'split_mu' &&
       active.kind !== 'reverse_dock' &&
+      active.kind !== 'trailer_dock' &&
       active.kind !== 'hill_climb' &&
       active.kind !== 'blowout_test' &&
       active.kind !== 'downhill_fade' &&
@@ -1029,6 +1074,71 @@ export function stepDrivingTests(
           ? `Kontrollerad utförskörning i ${Math.round(active.downhillMaxGradePct)} % · min lufttryck ${fmt1(active.minAirPressure_bar)} bar · toppfart ${Math.round(active.downhillMaxSpeed_kmh)} km/h · 0 koner.`
           : `${fails.join(', ')}.`,
         metricValue: passed ? active.peakBrakeTemp_C : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.5 }, completed: r };
+    }
+  }
+
+  // ---- 12. SLÄPBACKNING KAJPORT B / SLÄPFICKA B3 (z = −31 m, x = +2..+18 m) ----
+  if (active.kind === 'trailer_dock') {
+    if (s.hasTrailer) active.hadTrailer = true;
+    const art = Math.abs(s.articulationDeg ?? 0);
+    active.maxArticulation_deg = Math.max(active.maxArticulation_deg, art);
+    if (rearX < -18 || Math.abs(rearZ - TRAILER_DOCK_ZONE.centerZ) > 12.5) {
+      return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
+    }
+    const jackknifed = art > TRAILER_DOCK_ZONE.maxArticulation_deg;
+    const hitStopBeam = rearX > TRAILER_DOCK_ZONE.stopBeamX;
+    if (jackknifed) {
+      const r: DrivingTestResult = {
+        kind: 'trailer_dock',
+        title: 'Släpbackning Kajport B',
+        passed: false,
+        headline: 'Fällkniv under släpbackning',
+        detail: `Ledvinkeln nådde ${fmt1(active.maxArticulation_deg)}° (krav ≤ ${Math.round(TRAILER_DOCK_ZONE.maxArticulation_deg)}°) – ta fram ett par meter och räta upp ekipaget i tid.`,
+        metricValue: 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+    if ((rearX >= TRAILER_DOCK_ZONE.targetMinX && Math.abs(s.v) <= 0.06 && active.t > 1.2) || hitStopBeam) {
+      const latErr = Math.abs(rearZ - TRAILER_DOCK_ZONE.centerZ);
+      let hRad = s.rearHeadingRad ?? s.headingRad ?? 0;
+      while (hRad > Math.PI) hRad -= 2 * Math.PI;
+      while (hRad < -Math.PI) hRad += 2 * Math.PI;
+      const angErrDeg = Math.abs((hRad * 180) / Math.PI);
+      const trailerOk = active.hadTrailer;
+      const latOk = latErr <= TRAILER_DOCK_ZONE.maxLatErr_m;
+      const angOk = angErrDeg <= TRAILER_DOCK_ZONE.maxAngleErr_deg;
+      const artOk = active.maxArticulation_deg <= TRAILER_DOCK_ZONE.maxArticulation_deg;
+      const passed = trailerOk && !hitStopBeam && latOk && angOk && artOk && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (!trailerOk) fails.push('inget släp tillkopplat (koppla kärra eller fullsläp)');
+      if (hitStopBeam) fails.push('backade in i stoppbalken');
+      if (!latOk) fails.push(`sidofel ${Math.round(latErr * 100)} cm (krav ≤ ${Math.round(TRAILER_DOCK_ZONE.maxLatErr_m * 100)} cm)`);
+      if (!angOk) fails.push(`sned släpvinkel ${fmt1(angErrDeg)}° (krav ≤ ${fmt1(TRAILER_DOCK_ZONE.maxAngleErr_deg)}°)`);
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'trailer_dock',
+        title: 'Släpbackning Kajport B',
+        passed,
+        headline: passed ? `GODKÄND på ${fmt1(active.t)} s` : `Underkänd (${fmt1(active.t)} s)`,
+        detail: passed
+          ? `Sidofel ±${Math.round(latErr * 100)} cm · släpvinkel ${fmt1(angErrDeg)}° · max ledvinkel ${fmt1(active.maxArticulation_deg)}° · ${fmt1(TRAILER_DOCK_ZONE.stopX - rearX)} m till stoppbalk.`
+          : `${fails.join(', ')}.`,
+        metricValue: passed ? active.t : 0,
         maxRoll_deg: active.maxRoll_deg,
         maxAy_g: active.maxAy_g,
         maxBeta_deg: active.maxBeta_deg,

@@ -53,6 +53,11 @@ export interface VehicleAxleProfile {
   /** Tekniskt tillåtet (garanti-)axeltryck [kg]. null = okänt */
   technicalMax_kg: number | null;
   tyre?: { size: string | null; loadIndex: string | null };
+  /**
+   * Stödpunkt i dragöglan (släpkärra/centralaxelsläp): ingen verklig axel utan dragbilens krok som bär stödlasten S.
+   * Ingår i jämvikten men prövas inte mot axeltrycksgränserna i 4 kap. 12 §.
+   */
+  coupling?: boolean;
 }
 
 export interface ShareModelProfile {

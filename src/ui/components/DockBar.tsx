@@ -1,8 +1,31 @@
 import { useState } from 'react';
 import { makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
+import { isRolling, itemRollThreshold, minWedgeHeight_mm } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree } from './cargoActions';
+
+const DEFAULT_KIND_MASS: Partial<Record<CargoKind, number>> = {
+  EUR: 700,
+  FIN: 800,
+  IND: 900,
+  HALF: 350,
+  IBC: 660,
+  ROLL_ST: 1150,
+  ROLL_LY: 1150,
+  COIL: 2400,
+  DRUM: 1400,
+  colli: 500,
+};
+
+const KIND_NAMES: Partial<Record<CargoKind, [string, string, string]>> = {
+  colli: ['kolli', 'kollin', 'Kolli'],
+  IBC: ['IBC-tank', 'IBC-tankar', 'IBC-tank'],
+  ROLL_ST: ['stående rulle', 'stående rullar', 'Pappersrulle'],
+  ROLL_LY: ['liggande rulle', 'liggande rullar', 'Liggande rulle'],
+  COIL: ['stålcoil', 'stålcoils', 'Stålcoil'],
+  DRUM: ['kabeltrumma', 'kabeltrummor', 'Kabeltrumma'],
+};
 
 /** Kajens kontroller: ställ fram nya kollin, lasta allt som står på kajen, töm flaket. */
 export function DockBar({ vehicle, items, onSetItems, accept }: {
@@ -21,9 +44,7 @@ export function DockBar({ vehicle, items, onSetItems, accept }: {
   const spawn = () => {
     const n = Math.max(1, Math.min(40, Math.floor(count)));
     const base = items.length;
-    const labelSing = kind === 'colli' ? 'kolli' : kind === 'IBC' ? 'IBC-tank' : 'pall';
-    const labelPlur = kind === 'colli' ? 'kollin' : kind === 'IBC' ? 'IBC-tankar' : 'pallar';
-    const namePrefix = kind === 'colli' ? 'Kolli' : kind === 'IBC' ? 'IBC-tank' : 'Pall';
+    const [labelSing, labelPlur, namePrefix] = KIND_NAMES[kind] ?? ['pall', 'pallar', 'Pall'];
     const added = Array.from({ length: n }, (_, k) => {
       const p =
         kind === 'colli'
@@ -53,7 +74,7 @@ export function DockBar({ vehicle, items, onSetItems, accept }: {
         onChange={(e) => {
           const next = e.target.value as CargoKind;
           setKind(next);
-          if (next === 'IBC') setMass(660);
+          if (DEFAULT_KIND_MASS[next] !== undefined) setMass(DEFAULT_KIND_MASS[next]!);
         }}
         aria-label="Typ"
       >
@@ -83,21 +104,44 @@ export function DockBar({ vehicle, items, onSetItems, accept }: {
 }
 
 /** Verktygsrad för ett kolli som står på kajen. */
-export function DockSelection({ item, locked = false, onBest, onFront, onMass, onRemove, onClose }: {
+export function DockSelection({
+  item,
+  locked = false,
+  onBest,
+  onFront,
+  onMass,
+  onPatch,
+  onMoveUnit,
+  moveUnitLabel,
+  onRemove,
+  onClose,
+}: {
   item: CargoItem;
   /** Uppdragsläge: vikten får inte ändras, bästa plats kostar poäng */
   locked?: boolean;
   onBest: () => void;
   onFront: () => void;
   onMass: (kg: number) => void;
+  onPatch?: (patch: Partial<CargoItem>) => void;
+  onMoveUnit?: () => void;
+  moveUnitLabel?: string;
   onRemove: () => void;
   onClose: () => void;
 }) {
+  const rolling = isRolling(item);
+  const rollTh = rolling ? itemRollThreshold(item) : null;
+  const reqMm = rolling ? minWedgeHeight_mm(item.cylinderRadius_m ?? item.height / 2, 0.8) : 0;
   return (
     <div className="selbar" aria-label={`Valt på kajen: ${item.name}`}>
       <div className="selhead">
         <strong>{item.name}</strong>
-        <span className="muted small num">på kajen · {Math.round(item.mass)} kg</span>
+        <span className="muted small num">
+          på kajen · {Math.round(item.mass)} kg
+          {rolling &&
+            (rollTh === null
+              ? ' · klosshöjd okänd'
+              : ` · kloss/vagga ${rollTh.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g (krav 0,80 g)`)}
+        </span>
         <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">
           ✕
         </button>
@@ -110,6 +154,40 @@ export function DockSelection({ item, locked = false, onBest, onFront, onMass, o
         <button className="btn" onClick={onFront}>
           Längst fram <kbd>F</kbd>
         </button>
+        {rolling && onPatch && (
+          <div className="seg wedge-row" role="group" aria-label="Klossning / stålvagga (TSFS 8 §)" title={`Minsta kloss för 0,8 g: ${reqMm} mm`}>
+            {[
+              { lbl: '0 mm', w: 0, c: 0 },
+              { lbl: '100 mm', w: 100, c: 0 },
+              { lbl: '140 mm', w: 140, c: 0 },
+              { lbl: '200 mm', w: 200, c: 0 },
+              { lbl: 'Vagga 39°', w: 0, c: 39 },
+              { lbl: 'Okänd', w: null as number | null, c: 0 },
+            ].map((opt) => {
+              const active =
+                opt.c > 0
+                  ? (item.cradleAngle_deg ?? 0) >= 38
+                  : opt.w === null
+                    ? item.wedgeHeight_mm === null && !(item.cradleAngle_deg && item.cradleAngle_deg > 0)
+                    : item.wedgeHeight_mm === opt.w && !(item.cradleAngle_deg && item.cradleAngle_deg > 0);
+              return (
+                <button
+                  key={opt.lbl}
+                  type="button"
+                  className={`btn small ${active ? 'sel' : ''}`}
+                  onClick={() => onPatch({ wedgeHeight_mm: opt.w, cradleAngle_deg: opt.c })}
+                >
+                  {opt.lbl}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {onMoveUnit && moveUnitLabel && !locked && (
+          <button className="btn" onClick={onMoveUnit} title="Flytta kollit mellan dragbil och släp">
+            ⇄ {moveUnitLabel}
+          </button>
+        )}
         {!locked && (
         <div className="massctl" role="group" aria-label="Vikt">
           <button className="btn" onClick={() => onMass(item.mass - 50)}>

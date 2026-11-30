@@ -16,6 +16,12 @@ export interface Scenario {
   items: CargoItem[];
   notes: string;
   updatedAt: string;
+  /** Tillkopplat lastbart typsläp (ekipagelastning). Saknas/null = solobil. */
+  trailerId?: 'box12' | 'box18' | 'full32' | 'full38' | null;
+  /** Kollin i släpets lastutrymme (u/v/w i släpets koordinater) samt släpets kollin på kajen */
+  trailerItems?: CargoItem[];
+  /** Dragkrokens läge bakom A1 [m] (spelpremiss när fordonsprofilen saknar uppmätt läge) */
+  couplingPos_m?: number | null;
 }
 
 /** Golvhöjd som används när profilen saknar uppgift (påverkar endast kvasistatiska fall). */
@@ -52,8 +58,11 @@ export function makePallet(kind: CargoKind, mass: number, u = 0, v = 0, name?: s
   const t = PALLET_TYPES.find((p) => p.kind === kind) ?? PALLET_TYPES[0]!;
   const isIbc = kind === 'IBC';
   const fill = isIbc ? Math.max(0.15, Math.min(1, (mass - t.tare) / 1000)) : null;
-  const height = isIbc ? 1.16 : 1.2;
-  const cogHeight = isIbc && fill !== null ? 0.16 + 0.5 * fill * 0.98 : 0.6;
+  const height = t.height ?? (isIbc ? 1.16 : 1.2);
+  const isCyl = t.radius !== undefined;
+  const lying = isCyl && t.rollAxis !== undefined && t.rollAxis !== 'none';
+  // Homogen cylinder: liggande → TP på radiehöjd; stående → halva höjden. Pallgods: TP på 0,6 m (antagande).
+  const cogHeight = isIbc && fill !== null ? 0.16 + 0.5 * fill * 0.98 : isCyl ? (lying ? t.radius! : height / 2) : 0.6;
   return {
     id: newId(),
     name: name ?? t.name,
@@ -74,6 +83,7 @@ export function makePallet(kind: CargoKind, mass: number, u = 0, v = 0, name?: s
     fixed: false,
     stackable: false,
     ...(isIbc ? { liquidFill: Math.round((fill ?? 0.6) * 100) / 100 } : {}),
+    ...(isCyl ? { rollAxis: t.rollAxis ?? 'none', cylinderRadius_m: t.radius!, wedgeHeight_mm: 0, cradleAngle_deg: 0 } : {}),
   };
 }
 

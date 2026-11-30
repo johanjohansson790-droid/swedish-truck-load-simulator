@@ -35,7 +35,7 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 12 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+  it('alla 13 snabbstarts-presets (kaj + 12 körprov) finns med rimliga startlägen framför portarna', () => {
     expect(TRACK_PRESETS.map((p) => p.id)).toEqual([
       'dock',
       'moose',
@@ -49,6 +49,7 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
       'hill_climb',
       'blowout_test',
       'downhill_fade',
+      'trailer_dock',
     ]);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);

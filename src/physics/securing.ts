@@ -24,6 +24,7 @@
  */
 import type { Space } from '../cargo/collision';
 import { footprint, type CargoItem, type Footprint } from '../cargo/types';
+import { isRolling, itemRollThreshold, rollsIn } from './rolling';
 import { G } from './units';
 
 export const SECURING_REQ = {
@@ -93,7 +94,8 @@ export const WALL_STRENGTH: Record<Exclude<BodyStrength, 'unknown'>, Record<'fro
 export const WALL_SOURCE = 'EU:s riktlinjer för bästa praxis – lastsäkring (2014) avsnitt 2.1–2.3, EN 12642';
 
 export type Dir = 'forward' | 'backward' | 'left' | 'right';
-export type DirStatus = 'blocked' | 'friction' | 'needs';
+/** blocked = förstängd (16 §), friction = friktionen räcker, wedged = klossad/vagga håller rullande gods (8 §), needs = kräver säkring */
+export type DirStatus = 'blocked' | 'friction' | 'wedged' | 'needs';
 export const DIRS: Dir[] = ['forward', 'backward', 'left', 'right'];
 
 export interface ItemSecuring {
@@ -105,6 +107,12 @@ export interface ItemSecuring {
   free: Record<Dir, number | null>;
   /** Risk att tippa i riktningen om kollit inte stöttas (stel kropp, EN 12195-1 ekv. 3) */
   tips: Record<Dir, boolean>;
+  /** Rullande cylindriskt gods: rullar kollit i riktningen? (TSFS 2017:25 8 § allmänt råd) */
+  rolls: Record<Dir, boolean>;
+  /** Klossningens/vaggans rullgräns [g] (null = ej rullande eller okänd klosshöjd) */
+  rollThreshold_g: number | null;
+  /** true om kollit rullar men klosshöjden är okänd (kan inte fastställas) */
+  rollUnknown: boolean;
 }
 
 export interface WallLoad {
@@ -124,6 +132,10 @@ export interface SecuringResult {
   needs: Record<Dir, number>;
   /** Antal kollin med tipprisk utan stöd i minst en riktning */
   tipping: number;
+  /** Antal rullande kollin som kräver mer säkring i rullriktningen (otillräcklig eller okänd klossning) */
+  rolling: number;
+  /** Antal rullande kollin med okänd klosshöjd (kan inte fastställas) */
+  rollUnknown: number;
   mu: number;
   /** Vägglast per riktning. Med spärrbalk avser `backward` balken i stället för bakdörrarna. */
   walls: Record<Dir, WallLoad>;
@@ -265,13 +277,30 @@ export function securingAnalysis(
     const status = {} as Record<Dir, DirStatus>;
     const tips = {} as Record<Dir, boolean>;
     const fr = {} as Record<Dir, number | null>;
+    const rolls = {} as Record<Dir, boolean>;
+    const rolling = isRolling(it);
+    const thr = rolling ? itemRollThreshold(it) : null;
     for (const d of DIRS) {
       const b = free[d].get(it.id);
       fr[d] = b ?? null;
-      status[d] = b !== undefined ? 'blocked' : mu >= req(d) - 1e-9 ? 'friction' : 'needs';
-      tips[d] = b === undefined && tipReq(d) * it.cogHeight > tipArm(it, f, d) + 1e-9;
+      rolls[d] = rolling && rollsIn(it, d);
+      if (b !== undefined) status[d] = 'blocked';
+      else if (rolls[d]) status[d] = thr !== null && thr >= req(d) - 1e-9 ? 'wedged' : 'needs';
+      else status[d] = mu >= req(d) - 1e-9 ? 'friction' : 'needs';
+      // En cylinder i rullriktningen rullar i stället för att tippa
+      tips[d] = !rolls[d] && b === undefined && tipReq(d) * it.cogHeight > tipArm(it, f, d) + 1e-9;
     }
-    return { id: it.id, name: it.name, mass: it.mass, status, free: fr, tips };
+    return {
+      id: it.id,
+      name: it.name,
+      mass: it.mass,
+      status,
+      free: fr,
+      tips,
+      rolls,
+      rollThreshold_g: thr,
+      rollUnknown: rolling && thr === null && DIRS.some((d) => rolls[d] && status[d] !== 'blocked'),
+    };
   });
   const needs = { forward: 0, backward: 0, left: 0, right: 0 } as Record<Dir, number>;
   for (const r of out) for (const d of DIRS) if (r.status[d] === 'needs') needs[d]++;
@@ -279,12 +308,26 @@ export function securingAnalysis(
   for (const d of DIRS) {
     const blockedItems = out.filter((r) => r.status[d] === 'blocked');
     const mass = blockedItems.reduce((s, r) => s + r.mass, 0);
-    const load_N = mass * Math.max(0, req(d) - mu) * G;
+    // Rullande gods mot väggen hålls inte av golvfriktionen utan bara av klossningen (okänd → 0, konservativt)
+    const load_N = blockedItems.reduce((s, r) => {
+      const muI = r.rolls[d] ? Math.min(mu, r.rollThreshold_g ?? 0) : mu;
+      return s + r.mass * Math.max(0, req(d) - muI) * G;
+    }, 0);
     const capacity_N = d === 'backward' && bar ? bar.capacity_N : wallCapacity(body, d, o.payload_kg ?? null);
     const ok = load_N <= 1e-9 ? true : capacity_N === null ? null : load_N <= capacity_N + 1e-6;
     walls[d] = { mass, load_N, capacity_N, ok };
   }
-  return { items: out, needs, tipping: out.filter((r) => DIRS.some((d) => r.tips[d])).length, mu, walls, body, bar };
+  return {
+    items: out,
+    needs,
+    tipping: out.filter((r) => DIRS.some((d) => r.tips[d])).length,
+    rolling: out.filter((r) => DIRS.some((d) => r.rolls[d] && r.status[d] === 'needs')).length,
+    rollUnknown: out.filter((r) => r.rollUnknown).length,
+    mu,
+    walls,
+    body,
+    bar,
+  };
 }
 
 /** Lastvikt som får blockeras mot en vägg med kapaciteten F [N] vid kravet c och friktionen μ (riktlinjerna, tabell 1). */

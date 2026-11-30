@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **0.39.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic) samt fysikdriven 3D-mekanik (2-DOF fjädringsrörelse, 3D-däckbuktning, **nedsjunket vobblande punkterat 3D-hjul** på alla fyra hjulpositioner `VF/HF/VB/HB`, termiskt glödande bromsskivor på både bil och släp, **poolat 3D-partikelsystem för däck-, broms-, punkteringsrök och avgasplym**, animerade DUOMATIC-slangar, 6 mm vattenbassäng med hjulstänk, live 3D-digitalinstrumentkluster i hytten med `PUNK`-lampa, animerade vindrutetorkare, animerad underhängd bakgavellyft `T`, takljusbåge med 4 LED-extraljus, rostfri LNG-kryotank på LNG-bilar, EN 12640-golvöglor, levande svensk logistikterminal med vädertätning/container/skyltning/granskog och **animerad 3D-motviktstruck med varningsljus**, axelbalkar, luftbälgar och roterande kardanaxel).
+Version **1.0.0 ("Proffsutgåvan")** är ett 3D-spel och planeringsverktyg för **Windows** (mus och tangentbord, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic), **tvådelad ekipagelastning (dragbil vid Kajport A + lastbart typsläp vid Kajport B) med flakmeter (`LDM`), EUR-pallplatser och utskrivbart grafiskt A4-lastblad (`Ctrl+P` / PDF)**, **rullande cylindriskt gods (pappersrullar, stålcoils, kabeltrummor) med klossnings-/vaggfysik enligt TSFS 2017:25 8 §**, **körbar 3D-motviktstruck & el-pallyft vid lastkajen (`Truckläge [Y]`)** samt fysikdriven 3D-mekanik (2-DOF fjädringsrörelse, 3D-däckbuktning, nedsjunket vobblande punkterat 3D-hjul på `VF/HF/VB/HB`, termiskt glödande bromsskivor på bil och släp, poolat 3D-partikelsystem för rök och avgasplym, animerade DUOMATIC-slangar, 6 mm vattenbassäng med hjulstänk, live 3D-digitalinstrumentkluster i hytten, animerade vindrutetorkare, underhängd bakgavellyft `T`, takljusbåge med 4 LED-extraljus, LNG-kryotank, EN 12640-golvöglor och levande svensk logistikterminal med södra truckrampen).
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -23,24 +23,26 @@ Version **0.39.0** är ett 3D-spel för **Windows** (mus och tangentbord, t.ex. 
   **kopplingsbara typsläp med live lastfördelning (`Mitt / Fram / Bak / Hög TP`)** (2-axlig centralaxelkärra 12 t / 18 t,
   4-axligt 32 t 24 m fullsläp samt 5-axligt 38 t 25,25 m BK4-fullsläp med 3-axlig trippelboggi, synliga 3D-pallar
   och X-ray i släpskåpet, axelgruppslaster i HUD:en, äkta bakåtförstärkning RWA, 2-leds inskärning, kopplingskraft i
-  dragstången och knäckvarning). På gården finns 11 snabbstartsbanor
+  dragstången och knäckvarning – nu även matade med släpets **verkliga lastade kollin från Kajport B**!). På gården finns **12 snabbstartsbanor**
   med automatisk bedömningsmotor och sparade personbästa för ISO-älgtest, 0–80 m bromsprov, R 16 m kurvcirkel, 5-portars slalom,
   **Backficka B2**, **Isbroms Split-μ**, **Vattenplaning 6 mm**, **24 m Rondell & Svepprov**, **Backprov +8 % (80 m)**,
-  **Punkteringsprov 70 km/h** och **Hallandsåsen −8 % (200 m)**,
+  **Punkteringsprov 70 km/h**, **Hallandsåsen −8 % (200 m)** och **Släpbackning Kajport B** (`Släpficka B3`),
   1:a-persons hyttinteriör med animerad ratt, live 3D-instrumentkluster, animerade vindrutetorkare, 4-punkts
   hyttfjädring och live-backspegel, fysiska vägbulor, fällbara koner och steglös touch-ratt på iPad.
-* Det finns tjugoen uppdrag med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar*,
+* Det finns **tjugofyra uppdrag** med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar*,
   *Framaxelfällan*, *Snedlast & kurvstabilitet*, *Halvfulla vätsketankar* (IBC), *Skåp med kärra – stödlastfällan*,
   *Stormbron & höga skåp*, *Isfläcken vid utfarten*, *Skyfall på motorvägen*, *24 m-ekipaget med fullsläp*,
-  *BK4 64 t fjärrtåg*, *Punktering på E4* och *Hallandsåsen med 41 t ekipage*.
-  En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive tröghets-, ramvridnings-,
-  vattenplanings-, **däckpunkterings-**, 2-DOF fjädrings-/ISO 8608-, UNECE R13 bilaga 10 bromskompatibilitets-, sidvinds-,
+  *BK4 64 t fjärrtåg*, *Punktering på E4*, *Hallandsåsen med 41 t ekipage*, **Stålcoilen från SSAB** (rullande 8 §-klossning),
+  **Fjärrtåget Göteborg–Luleå** (tvådelat BK4-ekipage vid Kajport A & B) och **Kundlossning med motviktstruck** (vänstersidig trucklossning av stående pappersrullar).
+  En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive flakmeter (`LDM`),
+  utskrivbart grafiskt **A4-lastblad (`Ctrl+P` / PDF)**, körbar 3D-motviktstruck/el-pallyft (`Y`), tröghets-, ramvridnings-,
+  vattenplanings-, däckpunkterings-, 2-DOF fjädrings-/ISO 8608-, UNECE R13 bilaga 10 bromskompatibilitets-, sidvinds-,
   skvalp-, ekipage- (RWA/2-leds inskärning) och krängningspendelanalys, live-förhandsgranskning av lossningsstopp i 3D,
   exporterbart svenskt beräkningsbesked (`.txt`) och kombinationskontroll för fordonståg enligt TrF 4 kap. 13 § och UNECE R55
   (D/Dc/V).
-* Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, väggarnas och surrningspunkternas
-  hållfasthet (15 § / EN 12640 / EN 12642), formsluten kapacitet samt överfallssurrning, grimma och **diagonalsurrning /
-  direktsurrning** enligt EN 12195-1 (med gröna 3D-kryssband). Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka,
+* Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, **klossning/stålvagga för rullande cylindriskt gods (8 §)**, väggarnas och surrningspunkternas
+  hållfasthet (15 § / EN 12640 / EN 12642), formsluten kapacitet samt överfallssurrning, grimma och diagonalsurrning /
+  direktsurrning enligt EN 12195-1 (med gröna 3D-kryssband). Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka,
   bromsvärme, kurvgräns och vädret i scenen.
 * Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). EAO533 (Scania R520 6×2*4) finns också.
 

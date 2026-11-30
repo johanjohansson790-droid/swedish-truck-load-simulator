@@ -542,5 +542,22 @@ hjulspinn mättad drivaxel (särskilt med upplyft stödaxel på snö/is) ger **b
   * **Tabellkalibrering (`src/calibration/calibration.ts`):** Stöder nu kalibrering av övre punkt i tabellbaserad boggi (`groups.*.share.tableHigh.*`, t.ex. CMO123:s 19 t-andel) utöver `fixed`, med mängdlikhet på `lifted` och skydd mot nollosäkerhet.
   * **Övriga fysikjusteringar:** `dt ≤ 1e-6`-skydd, longitudinell viktöverföring (`mLong`) och ofjädrad markreaktion (`mUnsprung`) i `drive.ts`; borttagen dubbelrotation av `cogOffsetU/V` och klämkraft riktad mot tippning i `cargoDynamics.ts`; mättad skvalpvägg ger `0` överskottskraft i `slosh.ts`; summerade flerkolli-tippband i `lashing.ts`; och `extraLoads` (stödlast `S`) konsekvent inkluderad i kapacitet, åtgärder, lossning, optimering, stabilitet, väglag och vägning.
 
+## Rullande cylindriskt gods, ekipagelastning & körbar motviktstruck (v1.0.0)
+
+* **Klossning och stålvagga för rullande cylindriskt gods (`src/physics/rolling.ts`, `src/physics/securing.ts`, `src/physics/lashing.ts`):**
+  * För liggande cylindriskt gods (`ROLL_LY`, `COIL`, `DRUM`) med radie $R$ hindrar inte glidfriktion (inte ens gummimatta $\mu = 0{,}6$) godset från att rulla; utan klossar finns endast rullmotståndet $c_{\text{rull},0} = 0{,}01$.
+  * Med klosshöjd $h$ ges den horisontella rulltröskeln av momentjämvikt kring klossens kontaktyta:
+    $$c_{\text{rull}} = \frac{\sqrt{2Rh - h^2}}{R - h}$$
+    Exempel för $R = 0{,}60\text{ m}$ och krav $0{,}80\,g$ framåt (TSFS 2017:25 7–8 §§): minsta klosshöjd är $h_{\min} = 132\text{ mm}$ ($c_{\text{rull}} = 0{,}802 \ge 0{,}80$; vid $130\text{ mm}$ blir $c_{\text{rull}} = 0{,}794 < 0{,}80$). Med stålvagga i vinkel $\theta$ gäller $c_{\text{rull}} = \tan\theta$ ($39^\circ \Rightarrow 0{,}810\,g$). Saknas klosshöjd (`null`) redovisas *"kan inte fastställas"*.
+  * I realtids-lastfysiken (`src/physics/cargoDynamics.ts`) rullar oklossade cylindrar i rullriktningen med en homogen solid cylinders tröghetsfaktor $a = \frac{2}{3}(a_{\text{net}} - 0{,}01\,g)$ och ackumulerad rullvinkel $\theta_{\text{rull}} = \Delta s / R$, medan klossade cylindrar står stilla upp till $c_{\text{rull}} \cdot g_n$.
+* **Ekipagelastning Bil + Släp & Flakmeter (`src/trailerUnit.ts`, `src/cargo/ldm.ts`):**
+  * Varje lastbart typsläp (`box12`, `box18`, `full32`, `full38`, uttryckligen `estimated` – *antagna typsläp*) löses med samma statiska balkmotor och osäkerhetsanalys som dragbilen. På centralaxelsläp införs dragöglan `K` (`coupling: true`) som stödpunkt; reaktionen är den vertikala stödlasten `S` som matas direkt in i dragbilens analys. `loadedTrailerSpec` härleder släpets verkliga massa, tyngdpunkt $(x_G, z_G)$ och tröghetsmoment ($I_{xx}, I_{zz}$ via Steiners sats) till 3D-provkörningen.
+  * Flakmeter (`LDM`) = $\sum A_{\text{golv}} / 2{,}40\text{ m}$ ($1\text{ EUR} = 0{,}40\text{ LDM}$); staplat gods ($w > 0$) lägger till $0$ golv-LDM.
+* **Körbar 3D-motviktstruck & el-pallyft (`src/physics/forklift.ts`):**
+  * Bakhjulsstyrd Ackermann-kinematik ($\dot{\psi} = v \tan(\delta)/L$), lyftmast ($0{,}05\text{–}2{,}55\text{ m}$ på 3,0 t motviktstruck; $0{,}05\text{–}0{,}22\text{ m}$ på 2,2 t el-pallyft) samt framåt-tippmomentbalans kring framaxeln:
+    $$\text{tipRatio} = \frac{m_{\text{last}} (g d_{\text{last}} + a_{\text{broms}} z_{\text{last}})}{m_{\text{truck}} (g x_{\text{mot}} - a_{\text{broms}} z_{\text{truck}})}$$
+    Vid $\text{tipRatio} \ge 0{,}92$ lättar bakhjulen och vid $\ge 1{,}15$ (med lyft last) tippar motviktstrucken framåt.
+
+
 
 

@@ -1,6 +1,8 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { analyze } from '../analysis';
+import { deckUtilization } from '../cargo/ldm';
 import { formatLoadReport } from '../report';
+import { analyzeEkipage, LOADABLE_TRAILERS, type LoadableTrailerId } from '../trailerUnit';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
@@ -34,7 +36,9 @@ import { VehiclePanel } from './components/VehiclePanel';
 import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog, WeighingReport } from './components/GameMenus';
 import { Icon } from './components/Icon';
 import { MenuButton, type MenuItem } from './components/MenuButton';
+import { PrintLoadSheet } from './components/PrintLoadSheet';
 import type { DriveCarParams } from '../physics/drive';
+import type { ForkliftKind } from '../physics/forklift';
 import { DRIVE_DEFAULTS } from '../physics/longitudinal';
 import { GpuNotice } from './components/GpuNotice';
 import { gpuInfo, isDesktopApp } from './three/gpu';
@@ -73,7 +77,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.39.0';
+const VERSION = '1.0.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -233,6 +237,9 @@ export function App() {
   const [curveTest, setCurveTest] = useState<{ id: number; side: 'left' | 'right'; newV: Record<string, number> } | null>(null);
   const [previewUnloadStop, setPreviewUnloadStop] = useState<number | null>(null);
   const [testDrive, setTestDrive] = useState<TestDriveSpec | null>(null);
+  const [activeUnit, setActiveUnit] = useState<'truck' | 'trailer'>('truck');
+  const [forkliftMode, setForkliftMode] = useState<'off' | ForkliftKind>('off');
+  const [printOpen, setPrintOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const [camSlot, setCamSlot] = useState<HTMLDivElement | null>(null);
 
@@ -277,58 +284,133 @@ export function App() {
 
   // Öppningar som pallarna får föras in/ut genom. Uppdrag: alltid bakifrån vid kajen.
   const space = useMemo(() => cargoSpaceOf(vehicle), [vehicle]);
-  const accessSides: AccessSide[] | null = useMemo(() => {
-    const open = openSides(vehicle);
-    const sides = mission ? open.filter((s) => s === 'rear') : accessMode === 'free' ? null : accessMode === 'rearSide' ? open : open.filter((s) => s === 'rear');
-    return sides && sides.length ? sides : null;
-  }, [vehicle, mission, accessMode]);
-  const reachFilter = (it: CargoItem) =>
-    accessSides ? (u: number, v: number, rotated: boolean = it.rotated) => canReachPlace(it, u, v, scenario.items, space, accessSides, rotated).ok : undefined;
 
   useEffect(() => {
     setPreviewUnloadStop(null);
   }, [scenario.items, depart, testDrive]);
 
+  const effUnit: 'truck' | 'trailer' = scenario.trailerId ? activeUnit : 'truck';
+  const trailerItemsRaw: CargoItem[] = useMemo(() => scenario.trailerItems ?? [], [scenario.trailerItems]);
+
   const items: CargoItem[] = useMemo(() => {
-    if (preview) return scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
+    if (preview && effUnit === 'truck') return scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
     if (previewUnloadStop !== null) {
       return scenario.items.map((i) => (i.loaded && i.stop !== null && i.stop <= previewUnloadStop ? { ...i, loaded: false } : i));
     }
     return scenario.items;
-  }, [scenario.items, preview, previewUnloadStop]);
+  }, [scenario.items, preview, effUnit, previewUnloadStop]);
+
+  const trailerItems: CargoItem[] = useMemo(() => {
+    if (preview && effUnit === 'trailer') {
+      return trailerItemsRaw.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
+    }
+    return trailerItemsRaw;
+  }, [trailerItemsRaw, preview, effUnit]);
+
   const missionExtras = useMemo(() => (mission ? missionExtraLoads(mission, vehicle) : []), [mission, vehicle]);
+
+  // Ekipageanalys när ett lastbart typsläp är tillkopplat vid Kajport B (matar live stödlast S in i dragbilens analys!)
+  const ekipagePack = useMemo(() => {
+    if (!scenario.trailerId) return null;
+    return analyzeEkipage({
+      truck: vehicle,
+      truckItems: items,
+      trailerId: scenario.trailerId,
+      trailerItems,
+      roadClass: scenario.roadClass,
+      lifted: scenario.liftedAxles,
+      couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
+      samples: preview ? 0 : 200,
+      otherExtraLoads: missionExtras,
+    });
+  }, [scenario.trailerId, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, vehicle, items, trailerItems, preview, mission, missionExtras]);
+
+  const ekipage = ekipagePack?.ekipage ?? null;
+
   // Under dragning: snabb analys utan Monte Carlo. Annars full analys med osäkerhetsband.
   const analysis = useMemo(
     () =>
-      analyze(vehicle, items, {
-        roadClass: scenario.roadClass,
-        lifted: scenario.liftedAxles,
-        samples: preview ? 0 : 200,
-        ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
-      }),
-    [vehicle, items, scenario.roadClass, scenario.liftedAxles, preview, missionExtras],
+      ekipagePack
+        ? ekipagePack.truckAnalysis
+        : analyze(vehicle, items, {
+            roadClass: scenario.roadClass,
+            lifted: scenario.liftedAxles,
+            samples: preview ? 0 : 200,
+            ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
+          }),
+    [ekipagePack, vehicle, items, scenario.roadClass, scenario.liftedAxles, preview, missionExtras],
   );
-  const selected = items.find((i) => i.id === hist.selectedId) ?? null;
+
+  // Aktiv enhet som visas/redigeras i 3D och detaljpanelerna (dragbil vid Kajport A eller släp vid Kajport B)
+  const activeVehicle = effUnit === 'trailer' && ekipage ? ekipage.trailerProfile : vehicle;
+  const activeItemsRaw = effUnit === 'trailer' && ekipage ? trailerItemsRaw : scenario.items;
+  const activeItems = effUnit === 'trailer' && ekipage ? trailerItems : items;
+  const activeAnalysis = effUnit === 'trailer' && ekipage ? ekipage.trailerAnalysis : analysis;
+  const activeSpace = useMemo(() => cargoSpaceOf(activeVehicle), [activeVehicle]);
+  const activeLifted = useMemo(() => (effUnit === 'trailer' ? [] : scenario.liftedAxles), [effUnit, scenario.liftedAxles]);
+  const activeAccessSides: AccessSide[] | null = useMemo(() => {
+    const open = openSides(activeVehicle);
+    const sides = mission ? open.filter((s) => s === 'rear') : accessMode === 'free' ? null : accessMode === 'rearSide' ? open : open.filter((s) => s === 'rear');
+    return sides && sides.length ? sides : null;
+  }, [activeVehicle, mission, accessMode]);
+  const reachFilter = (it: CargoItem) =>
+    activeAccessSides ? (u: number, v: number, rotated: boolean = it.rotated) => canReachPlace(it, u, v, activeItemsRaw, activeSpace, activeAccessSides, rotated).ok : undefined;
+  const activeUtil = useMemo(
+    () => deckUtilization(activeItems, activeSpace, activeVehicle.weights.payloadMax_kg),
+    [activeItems, activeSpace, activeVehicle.weights.payloadMax_kg],
+  );
+  const companion = useMemo(() => {
+    if (!ekipage) return null;
+    return effUnit === 'truck'
+      ? { vehicle: ekipage.trailerProfile, items: trailerItemsRaw, label: `Kajport B · ${ekipage.trailerProfile.model}`, targetUnit: 'trailer' as const }
+      : { vehicle, items: scenario.items, label: `Kajport A · ${vehicle.registration}`, targetUnit: 'truck' as const };
+  }, [ekipage, effUnit, trailerItemsRaw, vehicle, scenario.items]);
+
+  const selected = activeItems.find((i) => i.id === hist.selectedId) ?? null;
   // Senaste riskskattning (Monte Carlo körs inte under dragning)
   const riskRef = useRef<number | null>(null);
-  if (analysis.overRisk !== null) riskRef.current = analysis.overRisk;
+  if (activeAnalysis.overRisk !== null) riskRef.current = activeAnalysis.overRisk;
   const risk = riskRef.current;
   const deferredItems = useDeferredValue(scenario.items);
+  const activeDeferredItems = useDeferredValue(activeItemsRaw);
   const stale = deferredItems !== scenario.items;
   const heavyOpts = useMemo(
     () => ({
       roadClass: scenario.roadClass,
       lifted: scenario.liftedAxles,
-      ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
+      extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? [])],
     }),
-    [scenario.roadClass, scenario.liftedAxles, missionExtras],
+    [scenario.roadClass, scenario.liftedAxles, missionExtras, ekipage],
   );
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
-  const mState = useMemo(
-    () => (mission ? missionState(mission, vehicle, scenario.items, analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 }), unloadingPlan(vehicle, scenario.items, heavyOpts), heavyOpts.lifted) : null),
-    [mission, vehicle, scenario.items, heavyOpts],
-  );
+  const mState = useMemo(() => {
+    if (!mission) return null;
+    const trPack = scenario.trailerId
+      ? analyzeEkipage({
+          truck: vehicle,
+          truckItems: scenario.items,
+          trailerId: scenario.trailerId,
+          trailerItems: trailerItemsRaw,
+          roadClass: scenario.roadClass,
+          lifted: scenario.liftedAxles,
+          couplingPos_m: scenario.couplingPos_m ?? mission.couplingPos_m ?? null,
+          samples: 0,
+          otherExtraLoads: missionExtras,
+        })
+      : null;
+    const truckAn = trPack ? trPack.truckAnalysis : analyze(vehicle, scenario.items, { ...heavyOpts, samples: 0 });
+    return missionState(
+      mission,
+      vehicle,
+      scenario.items,
+      truckAn,
+      unloadingPlan(vehicle, scenario.items, heavyOpts),
+      heavyOpts.lifted,
+      trPack?.ekipage ?? null,
+      trailerItemsRaw,
+    );
+  }, [mission, vehicle, scenario.items, scenario.trailerId, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, trailerItemsRaw, missionExtras, heavyOpts]);
   const liftable = useMemo(() => vehicle.axles.filter((a) => a.liftable), [vehicle]);
   const liftInfo = useMemo(() => {
     const base = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 });
@@ -384,6 +466,30 @@ export function App() {
     [deferredItems, space, securing, effSec.stf, effSec.topLc, effSec.deformable, effSec.loop, effSec.loopLc, effSec.direct, effSec.directLc, effSec.anchorLc],
   );
   const lashed = useMemo(() => (effSec.lashOn ? lashedIds(lashing) : new Set<string>()), [effSec.lashOn, lashing]);
+  const activePayload = activeVehicle.weights.payloadMax_kg;
+  const activeSecuring = useMemo(
+    () =>
+      effUnit === 'truck'
+        ? securing
+        : securingAnalysis(activeDeferredItems, activeSpace, { mu, body: effSec.body, payload_kg: activePayload, bar: barOpt }),
+    [effUnit, securing, activeDeferredItems, activeSpace, mu, effSec.body, activePayload, barOpt],
+  );
+  const activeLashing = useMemo(
+    () =>
+      effUnit === 'truck'
+        ? lashing
+        : lashingPlan(activeDeferredItems, activeSpace, activeSecuring, {
+            stf_daN: effSec.stf,
+            lc_daN: effSec.topLc ?? null,
+            deformable: effSec.deformable,
+            loop: !effSec.direct && effSec.loop ? { lc_daN: effSec.loopLc } : null,
+            direct: effSec.direct ? { lc_daN: effSec.directLc ?? 2000 } : null,
+            anchorLc_daN: effSec.anchorLc ?? null,
+          }),
+    [effUnit, lashing, activeDeferredItems, activeSpace, activeSecuring, effSec.stf, effSec.topLc, effSec.deformable, effSec.loop, effSec.loopLc, effSec.direct, effSec.directLc, effSec.anchorLc],
+  );
+  const activeLashed = useMemo(() => (effSec.lashOn ? lashedIds(activeLashing) : new Set<string>()), [effSec.lashOn, activeLashing]);
+  const activeEurSlots = useMemo(() => Math.max(1, Math.floor(activeSpace.width / 0.8) * Math.floor(activeSpace.length / 1.2)), [activeSpace]);
   const roadMu = ROAD[road].mu;
   // Tunga dynamikberäkningar (bisektioner med många analyser) körs bara när Dynamikfliken visas
   const dynOpen = sideOpen && sideTab === 'dynamik';
@@ -409,7 +515,6 @@ export function App() {
   }, [dynOpen, vehicle, deferredItems, heavyOpts, roadMu]);
   const cargoAy = useMemo(() => cargoLateralLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
   const cargoAx = useMemo(() => cargoForwardLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
-  const eurSlots = useMemo(() => Math.max(1, Math.floor(space.width / 0.8) * Math.floor(space.length / 1.2)), [space]);
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
   // Fordonsdata för dynamiken (null tills användaren anger dem under Fordon)
@@ -608,6 +713,8 @@ export function App() {
   // ---------- Provkörning på gården (4-DOF chassi + tvåvägs lastfysik) ----------
   const startTestDrive = () => {
     if (depart || testDrive) return;
+    setForkliftMode('off');
+    if (effUnit !== 'truck') setActiveUnit('truck');
     const dims = vehicle.dimensions;
     const frontArea = ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000);
     const a1 = vehicle.axles[0]!;
@@ -622,7 +729,7 @@ export function App() {
       const opts = {
         roadClass: scenario.roadClass,
         lifted: liftedList,
-        ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
+        extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? [])],
       };
       const a = analyze(vehicle, scenario.items, { ...opts, samples: 0 });
       const acc = analyze(vehicle, scenario.items, { ...opts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
@@ -733,10 +840,11 @@ export function App() {
       kR: cur.kR,
       limF,
       limR,
-      defaultTrailer: mission?.defaultTrailer,
+      defaultTrailer: scenario.trailerId ?? mission?.defaultTrailer,
       defaultWind: mission?.defaultWind,
       defaultTrack: mission?.defaultTrack,
-      couplingIncludedInTruckMass_kg: mission?.couplingLoad_kg ?? 0,
+      couplingIncludedInTruckMass_kg: ekipage ? Math.max(0, ekipage.couplingLoad_kg) : (mission?.couplingLoad_kg ?? 0),
+      loadedTrailerSpec: ekipage?.loadedSpec ?? null,
     });
     setSideOpen(false);
     setNotice(
@@ -752,23 +860,35 @@ export function App() {
     }
   };
 
-  // ---------- Åtgärder ----------
+  // ---------- Åtgärder (stöder aktiv enhet: dragbil eller släp) ----------
   const countMove = () => setGame((g) => (g.kind === 'mission' && !g.ended ? { ...g, moves: g.moves + 1 } : g));
   const countHint = () => setGame((g) => (g.kind === 'mission' && !g.ended ? { ...g, hints: g.hints + 1 } : g));
   const setItems = (next: CargoItem[], message: string) => {
-    dispatch({ type: 'setItems', items: next });
+    dispatch(effUnit === 'trailer' ? { type: 'setTrailerItems', items: next } : { type: 'setItems', items: next });
     setNotice(message);
   };
   const update = (id: string, patch: Partial<CargoItem>, move = true) => {
-    dispatch({ type: 'updateItem', id, patch });
+    dispatch(effUnit === 'trailer' ? { type: 'updateTrailerItem', id, patch } : { type: 'updateItem', id, patch });
     if (move) countMove();
+  };
+  const addActiveItem = (item: CargoItem) => {
+    dispatch(effUnit === 'trailer' ? { type: 'addTrailerItem', item } : { type: 'addItem', item });
+  };
+  const removeActiveItem = (id: string) => {
+    dispatch(effUnit === 'trailer' ? { type: 'removeTrailerItem', id } : { type: 'removeItem', id });
+  };
+  const moveItemOtherUnit = (id: string) => {
+    if (!scenario.trailerId) return;
+    const to = effUnit === 'truck' ? 'trailer' : 'truck';
+    dispatch({ type: 'moveItemUnit', id, from: effUnit, to });
+    setNotice(to === 'trailer' ? 'Kollit flyttat till släpets kaj (Kajport B).' : 'Kollit flyttat till dragbilens kaj (Kajport A).');
   };
   /** Lossa till kajen – bara om kollit har fri väg till en öppning. */
   const unloadItem = (id: string) => {
-    const it = scenario.items.find((i) => i.id === id);
+    const it = activeItemsRaw.find((i) => i.id === id);
     if (!it || !it.loaded) return;
-    if (accessSides) {
-      const r = canTakeOut(it, scenario.items, space, accessSides);
+    if (activeAccessSides) {
+      const r = canTakeOut(it, activeItemsRaw, activeSpace, activeAccessSides);
       if (!r.ok) {
         sfx.error();
         setNotice(`${it.name} kan inte tas ut – ${r.blockedBy.slice(0, 3).map((b) => b.name).join(', ')} står i vägen.`, 'warn');
@@ -784,6 +904,9 @@ export function App() {
     setPreview(null);
     setDepart(null);
     setTestDrive(null);
+    setForkliftMode('off');
+    setPrintOpen(false);
+    setActiveUnit('truck');
     setPreviewUnloadStop(null);
     setSideTab((t) => (t === 'gods' ? 'status' : t));
     dispatch({ type: 'reset', scenario: missionScenario(m) });
@@ -795,6 +918,9 @@ export function App() {
     setPreview(null);
     setDepart(null);
     setTestDrive(null);
+    setForkliftMode('off');
+    setPrintOpen(false);
+    setActiveUnit('truck');
     setPreviewUnloadStop(null);
     setFreeWeighing(null);
     if (game.kind !== 'free') dispatch({ type: 'reset', scenario: freeScenario() });
@@ -810,6 +936,8 @@ export function App() {
       setNotice(`Inte klart än: ${missing.join('; ')}.`, 'warn');
       return;
     }
+    setForkliftMode('off');
+    if (effUnit !== 'truck') setActiveUnit('truck');
     const secs = seconds;
     // Kontrollvägning: verkligheten är ett stickprov inom fordonsdatans osäkerhet (nytt frö varje försök).
     const w = weigh(vehicle, scenario.items, heavyOpts, (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
@@ -828,7 +956,9 @@ export function App() {
   };
   /** Fritt läge: kör till vågen (simulerad vägning med samma osäkerhetsmodell). */
   const weighFree = () => {
-    if (!scenario.items.some((i) => i.loaded)) return setNotice('Lasta något först.');
+    if (!scenario.items.some((i) => i.loaded)) return setNotice('Lasta något på dragbilen först.');
+    setForkliftMode('off');
+    if (effUnit !== 'truck') setActiveUnit('truck');
     const w = weigh(vehicle, scenario.items, heavyOpts, (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
     if (!w) return setNotice('Lastfallet kan inte vägas (fysikaliskt orimligt).');
     dispatch({ type: 'select', id: null });
@@ -843,8 +973,12 @@ export function App() {
   };
 
   const bestFor = (it: CargoItem) => {
-    const p = bestPlacement(vehicle, scenario.items, it.id, heavyOpts, reachFilter(it));
-    if (!p) return setNotice(accessSides ? `${it.name} får inte plats – eller pallyften kommer inte fram. Lasta framifrån och bakåt.` : `${it.name} får inte plats på flaket.`);
+    const bestOpts =
+      effUnit === 'trailer'
+        ? { roadClass: scenario.roadClass, lifted: [] as string[] }
+        : heavyOpts;
+    const p = bestPlacement(activeVehicle, activeItemsRaw, it.id, bestOpts, reachFilter(it));
+    if (!p) return setNotice(activeAccessSides ? `${it.name} får inte plats – eller pallyften kommer inte fram. Lasta framifrån och bakåt.` : `${it.name} får inte plats på flaket.`);
     update(it.id, { u: p.u, v: p.v, rotated: p.rotated, loaded: true });
     if (mission) countHint();
     sfx.place();
@@ -855,18 +989,18 @@ export function App() {
     );
   };
   const frontFor = (it: CargoItem) => {
-    const pos = findFree(it, scenario.items, vehicle, reachFilter(it));
+    const pos = findFree(it, activeItemsRaw, activeVehicle, reachFilter(it));
     if (!pos) {
       sfx.error();
-      return setNotice(accessSides ? `${it.name} får inte plats där pallyften kommer fram.` : `${it.name} får inte plats på flaket.`);
+      return setNotice(activeAccessSides ? `${it.name} får inte plats där pallyften kommer fram.` : `${it.name} får inte plats på flaket.`);
     }
     update(it.id, { ...pos, loaded: true });
     sfx.place();
   };
   const rotateItem = (id: string) => {
-    const it = scenario.items.find((i) => i.id === id);
+    const it = activeItemsRaw.find((i) => i.id === id);
     if (!it) return;
-    const r = rotate(it, scenario.items, vehicle);
+    const r = rotate(it, activeItemsRaw, activeVehicle);
     if (r) update(id, r);
     else {
       sfx.error();
@@ -922,10 +1056,14 @@ export function App() {
   const keyState = useRef({
     hist,
     scenario,
-    vehicle,
+    vehicle: activeVehicle,
+    activeItemsRaw,
+    effUnit,
     menu,
     mission,
     testDrive,
+    forkliftMode,
+    printOpen,
     depart,
     timeOfDay,
     road,
@@ -937,15 +1075,20 @@ export function App() {
     rotateItem,
     bestFor,
     frontFor,
+    update,
     setNotice,
   });
   keyState.current = {
     hist,
     scenario,
-    vehicle,
+    vehicle: activeVehicle,
+    activeItemsRaw,
+    effUnit,
     menu,
     mission,
     testDrive,
+    forkliftMode,
+    printOpen,
     depart,
     timeOfDay,
     road,
@@ -957,15 +1100,33 @@ export function App() {
     rotateItem,
     bestFor,
     frontFor,
+    update,
     setNotice,
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ks = keyState.current;
-      // Under provkörningen styr 3D-scenen tangentbordet
-      if (ks.testDrive) return;
+      // Under provkörningen eller Truckläge styr 3D-scenen tangentbordet
+      if (ks.testDrive || ks.forkliftMode !== 'off') return;
       const ctrl = e.ctrlKey || e.metaKey;
       const field = isField(e.target);
+      if (ctrl && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPrintOpen((o) => !o);
+        return;
+      }
+      if (e.key === 'Escape' && ks.printOpen) {
+        e.preventDefault();
+        setPrintOpen(false);
+        return;
+      }
+      if (ks.printOpen) return;
+      if ((e.key === 'y' || e.key === 'Y') && !ks.menu && !ks.depart && !field && !ctrl && !e.altKey) {
+        e.preventDefault();
+        setForkliftMode('counterbalance');
+        ks.setNotice('Truckläge: W/S kör · A/D bakhjulsstyrning · R/F gaffelhöjd · Mellanslag lyft/ställ ned · Esc/Y avsluta.');
+        return;
+      }
       if ((e.key === 'n' || e.key === 'N') && !ks.menu && !field && !ctrl && !e.altKey) {
         const order: TimeOfDay[] = ['day', 'evening', 'night'];
         const next = order[(order.indexOf(ks.timeOfDay) + 1) % order.length]!;
@@ -978,7 +1139,7 @@ export function App() {
         ks.startTestDrive();
         return;
       }
-      const { hist: h, scenario: s, vehicle: v, menu: mn, mission: ms } = ks;
+      const { hist: h, vehicle: v, menu: mn, mission: ms } = ks;
       if (e.key === 'Escape') {
         if (ks.saveName !== null) setSaveName(null);
         else if (mn === 'result') return;
@@ -1003,14 +1164,14 @@ export function App() {
         return;
       }
       if (ctrl || e.altKey) return;
-      const it = s.items.find((i) => i.id === h.selectedId);
+      const it = ks.activeItemsRaw.find((i) => i.id === h.selectedId);
       if (e.key.startsWith('Arrow') && it?.loaded) {
         e.preventDefault();
         const st = e.shiftKey ? 0.1 : 0.01;
         const d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key] as [number, number] | undefined;
         if (!d) return;
-        const p = nudge(it, d[0], d[1], s.items, v);
-        if (p) dispatch({ type: 'updateItem', id: it.id, patch: p });
+        const p = nudge(it, d[0], d[1], ks.activeItemsRaw, v);
+        if (p) ks.update(it.id, p, false);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && it?.loaded) {
         e.preventDefault();
         ks.unloadItem(it.id);
@@ -1021,7 +1182,7 @@ export function App() {
       } else if (e.key.toLowerCase() === 'f' && it && !it.loaded) {
         ks.frontFor(it);
       } else if (e.key === 'Tab') {
-        const dock = s.items.filter((i) => !i.loaded);
+        const dock = ks.activeItemsRaw.filter((i) => !i.loaded);
         if (!dock.length) return;
         e.preventDefault();
         const k = dock.findIndex((i) => i.id === h.selectedId);
@@ -1061,28 +1222,40 @@ export function App() {
     <div className="game3d">
       <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
         <Scene3D
-          key={quality}
+          key={`${quality}-${activeVehicle.id}`}
           quality={quality}
-          vehicle={vehicle}
-          items={previewUnloadStop !== null ? items : scenario.items}
+          vehicle={activeVehicle}
+          items={effUnit === 'truck' && previewUnloadStop !== null ? items : activeItemsRaw}
           preview={preview}
           selectedId={hist.selectedId}
-          analysis={analysis}
+          analysis={activeAnalysis}
           roadClass={scenario.roadClass}
-          lifted={scenario.liftedAxles}
-          access={accessSides}
+          lifted={activeLifted}
+          access={activeAccessSides}
           depart={depart}
-          securing={showSecuring ? securing : null}
-          lashing={effSec.lashOn ? lashing : null}
+          securing={showSecuring ? activeSecuring : null}
+          lashing={effSec.lashOn ? activeLashing : null}
           showLashing3d={showSecuring}
-          bar={securing.bar ? { u: securing.bar.u, count: effSec.barCount } : null}
-          lashed={lashed}
-          brakeTest={brakeTest}
-          curveTest={curveTest}
+          bar={activeSecuring.bar ? { u: activeSecuring.bar.u, count: effSec.barCount } : null}
+          lashed={activeLashed}
+          brakeTest={effUnit === 'truck' ? brakeTest : null}
+          curveTest={effUnit === 'truck' ? curveTest : null}
           road={road}
-          keysEnabled={menu === null && !depart && !testDrive}
+          keysEnabled={menu === null && !depart && !testDrive && forkliftMode === 'off' && !printOpen}
           testDrive={testDrive}
           timeOfDay={timeOfDay}
+          companion={companion}
+          onSelectUnit={(u) => {
+            setPreview(null);
+            dispatch({ type: 'select', id: null });
+            setActiveUnit(u);
+          }}
+          forkliftMode={forkliftMode}
+          onForkliftMode={(m) => {
+            setForkliftMode(m);
+            if (m === 'off') setNotice('Truckläget avslutat.');
+          }}
+          onForkliftCommit={(id, patch) => update(id, patch, true)}
           onDriveEvent={onDriveEvent}
           onDriveEnd={() => {
             setTestDrive(null);
@@ -1092,7 +1265,7 @@ export function App() {
           onPreview={(id, u, v) => setPreview({ id, u, v })}
           onCommit={(id, u, v) => {
             setPreview(null);
-            const it = scenario.items.find((i) => i.id === id);
+            const it = activeItemsRaw.find((i) => i.id === id);
             if (it && (it.u !== u || it.v !== v || !it.loaded)) update(id, { u, v, loaded: true });
           }}
           onUnload={(id) => {
@@ -1155,9 +1328,55 @@ export function App() {
                     {openSides(vehicle).some((x) => x !== 'rear') && <option value="rearSide">Bak + öppningsbar sida</option>}
                     <option value="free">Fri placering</option>
                   </select>
+                  <select
+                    value={scenario.trailerId ?? ''}
+                    aria-label="Tillkopplat släp (Kajport B)"
+                    title="Koppla ett lastbart typsläp vid Kajport B (antaget typsläp)"
+                    onChange={(e) => {
+                      const val = (e.target.value || null) as LoadableTrailerId | null;
+                      dispatch({ type: 'setTrailer', trailerId: val });
+                      if (!val) setActiveUnit('truck');
+                      else setNotice(`Typsläp kopplat vid Kajport B (${TRAILER_PRESETS[val].label}). Byt enhet med Dragbil / Släp.`);
+                    }}
+                  >
+                    <option value="">Solo (inget släp)</option>
+                    {LOADABLE_TRAILERS.map((tid) => (
+                      <option key={tid} value={tid}>
+                        + {TRAILER_PRESETS[tid].label}
+                      </option>
+                    ))}
+                  </select>
                 </>
               )}
-              {liftable.map((a) => (
+              {ekipage && (
+                <div className="unit-switch" role="group" aria-label="Aktiv enhet (dragbil eller släp)">
+                  <button
+                    type="button"
+                    className={`btn ${effUnit === 'truck' ? 'sel' : ''}`}
+                    onClick={() => {
+                      setPreview(null);
+                      dispatch({ type: 'select', id: null });
+                      setActiveUnit('truck');
+                    }}
+                    title="Lasta dragbilen vid Kajport A"
+                  >
+                    Dragbil (Kaj A)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${effUnit === 'trailer' ? 'sel' : ''}`}
+                    onClick={() => {
+                      setPreview(null);
+                      dispatch({ type: 'select', id: null });
+                      setActiveUnit('trailer');
+                    }}
+                    title="Lasta tillkopplat släp vid Kajport B (antaget typsläp)"
+                  >
+                    Släp (Kaj B)
+                  </button>
+                </div>
+              )}
+              {effUnit === 'truck' && liftable.map((a) => (
                 <button
                   key={a.id}
                   className={`btn ${scenario.liftedAxles.includes(a.id) ? 'on' : ''}`}
@@ -1187,6 +1406,26 @@ export function App() {
                 <Icon name="flag" />
                 Uppdrag
               </button>
+              <button
+                className={`btn ${forkliftMode !== 'off' ? 'on' : ''}`}
+                disabled={!!depart || !!testDrive || ended}
+                onClick={() => {
+                  const next = forkliftMode === 'off' ? 'counterbalance' : 'off';
+                  setForkliftMode(next);
+                  if (next !== 'off') setNotice('Truckläge: W/S kör · A/D bakhjulsstyrning · R/F gaffelhöjd · Mellanslag lyft/ställ ned · Y/Esc avsluta.');
+                }}
+                title="Kör 3D-motviktstruck / el-pallyft vid lastkajen (Y)"
+              >
+                Truck <kbd>Y</kbd>
+              </button>
+              <button
+                className="btn"
+                disabled={!!depart || !!testDrive}
+                onClick={() => setPrintOpen(true)}
+                title="Öppna utskrivbart grafiskt A4-lastblad / PDF (Ctrl+P)"
+              >
+                A4-blad
+              </button>
               {inMission && !ended && (
                 <button className="btn" onClick={startTestDrive} disabled={!!depart || !!testDrive} title="Provkör på gården (P)">
                   <Icon name="truck" />
@@ -1204,6 +1443,7 @@ export function App() {
                       { label: 'Kör till vågen (simulerad)', icon: 'scale', disabled: !!depart, onSelect: weighFree },
                       { label: 'Provbromsa 0,8 g', icon: 'brake', disabled: !!depart, onSelect: brakeTestRun },
                       { label: 'Provsväng 0,5 g', icon: 'curve', disabled: !!depart, onSelect: () => curveTestRun() },
+                      { label: 'Körbar 3D-motviktstruck', icon: 'truck', hint: 'Y', disabled: !!depart, onSelect: () => setForkliftMode('counterbalance') },
                       { label: 'Provkör på gården', icon: 'truck', hint: 'P', disabled: !!depart, onSelect: startTestDrive },
                     ]}
                   />
@@ -1218,7 +1458,8 @@ export function App() {
                       { label: 'Fil', heading: true },
                       { label: 'Exportera scenario (JSON)', icon: 'unload', onSelect: () => downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario) },
                       { label: 'Importera scenario (JSON)…', icon: 'folder', onSelect: () => fileRef.current?.click() },
-                      { label: 'Beräkningsbesked', heading: true },
+                      { label: 'Beräkningsbesked & utskrift', heading: true },
+                      { label: 'Skriv ut A4-lastblad / PDF…', icon: 'plan', hint: 'Ctrl+P', onSelect: () => setPrintOpen(true) },
                       {
                         label: 'Kopiera beräkningsbesked',
                         icon: 'plan',
@@ -1237,6 +1478,8 @@ export function App() {
                             directLc_daN: effSec.direct ? (effSec.directLc ?? 2000) : null,
                             needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
                             unload,
+                            ekipage,
+                            trailerItems: trailerItemsRaw,
                           });
                           navigator.clipboard?.writeText(txt).then(
                             () => setNotice('Beräkningsbesked kopierat till urklipp.', 'ok'),
@@ -1262,6 +1505,8 @@ export function App() {
                             directLc_daN: effSec.direct ? (effSec.directLc ?? 2000) : null,
                             needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
                             unload,
+                            ekipage,
+                            trailerItems: trailerItemsRaw,
                           });
                           const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
                           const url = URL.createObjectURL(blob);
@@ -1380,7 +1625,24 @@ export function App() {
               }}
             />
           </header>
-          {!testDrive && <LiveStrip analysis={analysis} risk={risk} />}
+          {!testDrive && (
+            <LiveStrip
+              analysis={activeAnalysis}
+              risk={risk}
+              utilization={activeUtil}
+              ekipageInfo={
+                ekipage
+                  ? {
+                      unitLabel: effUnit === 'trailer' ? 'Släp' : 'Bil',
+                      trainGross_kg: ekipage.combination.trainGross_kg,
+                      couplingLoad_kg: ekipage.couplingLoad_kg,
+                      totalLdm: ekipage.totalLdm,
+                      status: ekipage.combination.legal === 'over' || ekipage.combination.technical === 'over' ? 'over' : ekipage.combination.legal,
+                    }
+                  : null
+              }
+            />
+          )}
           {previewUnloadStop !== null && !testDrive && (
             <div className="toast info" style={{ marginTop: 4 }}>
               <span>
@@ -1432,7 +1694,7 @@ export function App() {
           </aside>
         )}
 
-        <aside className={`hud-right ${sideOpen && !depart && !testDrive ? 'open' : 'closed'}`} hidden={!!depart || !!testDrive}>
+        <aside className={`hud-right ${sideOpen && !depart && !testDrive && forkliftMode === 'off' ? 'open' : 'closed'}`} hidden={!!depart || !!testDrive || forkliftMode !== 'off'}>
           <button className="btn side-toggle" onClick={() => setSideOpen(!sideOpen)} title="Detaljpanel (D)" aria-expanded={sideOpen}>
             {sideOpen ? 'Dölj ▸' : '◂ Detaljer'}
           </button>
@@ -1473,9 +1735,9 @@ export function App() {
                 {sideTab === 'status' && (
                   <>
                     <MissionCard
-                      analysis={analysis}
-                      remedy={stale || preview ? null : remedy}
-                      unload={unload}
+                      analysis={activeAnalysis}
+                      remedy={effUnit === 'truck' && !stale && !preview ? remedy : null}
+                      unload={effUnit === 'truck' ? unload : null}
                       risk={risk}
                       onApplyShift={(shift, text) => {
                         setItems(applyShift(scenario.items, shift), text);
@@ -1486,16 +1748,16 @@ export function App() {
                       }}
                     />
                     <div className="panel">
-                      <h2>Nyckeltal</h2>
-                      <Kpis analysis={analysis} vehicle={vehicle} />
+                      <h2>Nyckeltal{effUnit === 'trailer' ? ' (släp · antaget typsläp)' : ''}</h2>
+                      <Kpis analysis={activeAnalysis} vehicle={activeVehicle} />
                     </div>
                   </>
                 )}
                 {sideTab === 'axlar' && (
                   <div className="panel">
-                    <h2>Axeltryck i detalj</h2>
-                    <AxleGauges analysis={analysis} vehicle={vehicle} />
-                    {liftInfo.map((l) => (
+                    <h2>Axeltryck i detalj{effUnit === 'trailer' ? ' – släp' : ''}</h2>
+                    <AxleGauges analysis={activeAnalysis} vehicle={activeVehicle} />
+                    {effUnit === 'truck' && liftInfo.map((l) => (
                       <div key={l.id} className="small muted" style={{ marginTop: 6 }}>
                         Om {l.id} {l.lifting ? 'lyfts' : 'sänks'}:{' '}
                         {l.delta
@@ -1509,12 +1771,13 @@ export function App() {
                 )}
                 {sideTab === 'sakring' && (
                   <div className="panel">
-                    <h2>Lastsäkring</h2>
+                    <h2>Lastsäkring{effUnit === 'trailer' ? ' – släp' : ''}</h2>
                     <SecuringPanel
-                      result={securing}
-                      plan={lashing}
+                      result={activeSecuring}
+                      plan={activeLashing}
                       settings={effSec}
-                      lashed={lashed}
+                      lashed={activeLashed}
+                      items={activeItemsRaw}
                       locked={
                         premise
                           ? `Uppdragets förutsättningar: EN 12642 kod ${premise.body}, STF ${premise.stf_daN} daN${premise.directLc_daN ? `, diagonalsurrning LC ${premise.directLc_daN} daN` : ''}, μ ${frictionOption(premise.frictionId).mu.toLocaleString('sv-SE')}, högst ${premise.maxStraps} band. Banden räknas som monterade enligt planen.`
@@ -1526,8 +1789,8 @@ export function App() {
                       onBrakeTest={brakeTestRun}
                       onCurveTest={() => curveTestRun()}
                       busy={!!depart}
-                      payload={payload}
-                      eurSlots={eurSlots}
+                      payload={activePayload}
+                      eurSlots={activeEurSlots}
                     />
                   </div>
                 )}
@@ -1568,24 +1831,33 @@ export function App() {
                 )}
                 {sideTab === 'gods' && !inMission && (
                   <div className="panel">
-                    <h2>Godslista och snabbåtgärder</h2>
+                    <h2>Godslista och snabbåtgärder{effUnit === 'trailer' ? ' (släp)' : ''}</h2>
                     <CargoPanel
-                      vehicle={vehicle}
-                      items={scenario.items}
+                      vehicle={activeVehicle}
+                      items={activeItemsRaw}
                       selectedId={hist.selectedId}
                       onSelect={(id) => dispatch({ type: 'select', id })}
-                      onUpdate={(id, patch) => dispatch({ type: 'updateItem', id, patch })}
-                      onAdd={(item) => dispatch({ type: 'addItem', item })}
-                      onRemove={(id) => dispatch({ type: 'removeItem', id })}
+                      onUpdate={(id, patch) => update(id, patch, false)}
+                      onAdd={addActiveItem}
+                      onRemove={removeActiveItem}
                       onSetItems={setItems}
                     />
                   </div>
                 )}
                 {sideTab === 'regler' && (
                   <div className="panel">
-                    <h2>Alla kontroller och källor</h2>
-                    {analysis.evaluation && <ChecksTable checks={analysis.evaluation.checks} />}
-                    {!inMission && <CombinationPanel vehicle={vehicle} analysis={analysis} items={scenario.items} roadClass={scenario.roadClass} lifted={scenario.liftedAxles} />}
+                    <h2>Alla kontroller och källor{effUnit === 'trailer' ? ' (släp)' : ''}</h2>
+                    {activeAnalysis.evaluation && <ChecksTable checks={activeAnalysis.evaluation.checks} />}
+                    {(!inMission || ekipage) && (
+                      <CombinationPanel
+                        vehicle={vehicle}
+                        analysis={analysis}
+                        items={scenario.items}
+                        roadClass={scenario.roadClass}
+                        lifted={scenario.liftedAxles}
+                        ekipage={ekipage}
+                      />
+                    )}
                   </div>
                 )}
                 <div className="small muted disclaimer">Hjälpmedel för lastplanering. Ersätter inte vägning eller kontroll av tillåtna vikter.</div>
@@ -1594,18 +1866,20 @@ export function App() {
           )}
         </aside>
 
-        <div className="hud-cams" ref={setCamSlot} hidden={!!testDrive} />
-        <div className="hud-bottom" hidden={!!testDrive || !!depart}>
+        <div className="hud-cams" ref={setCamSlot} hidden={!!testDrive || forkliftMode !== 'off'} />
+        <div className="hud-bottom" hidden={!!testDrive || !!depart || forkliftMode !== 'off'}>
           {ended ? null : selected && selected.loaded ? (
             <SelectionBar
               key={selected.id}
-              vehicle={vehicle}
-              items={scenario.items}
+              vehicle={activeVehicle}
+              items={activeItemsRaw}
               item={selected}
               locked={inMission}
               onUpdate={(id, patch) => (patch.loaded === false ? unloadItem(id) : update(id, patch, patch.rotated !== undefined))}
-              onAdd={(item) => dispatch({ type: 'addItem', item })}
-              onRemove={(id) => dispatch({ type: 'removeItem', id })}
+              onAdd={addActiveItem}
+              onRemove={removeActiveItem}
+              onMoveUnit={ekipage && !inMission ? () => moveItemOtherUnit(selected.id) : undefined}
+              moveUnitLabel={effUnit === 'truck' ? 'Till släp' : 'Till dragbil'}
               onClose={() => dispatch({ type: 'select', id: null })}
             />
           ) : selected && !selected.loaded ? (
@@ -1623,16 +1897,19 @@ export function App() {
                   patch.liquidFill = fill;
                   patch.cogHeight = Math.round((0.15 + 0.5 * fill) * 100) / 100;
                 }
-                dispatch({ type: 'updateItem', id: selected.id, patch });
+                update(selected.id, patch, false);
               }}
-              onRemove={() => dispatch({ type: 'removeItem', id: selected.id })}
+              onPatch={(patch) => update(selected.id, patch, false)}
+              onMoveUnit={ekipage && !inMission ? () => moveItemOtherUnit(selected.id) : undefined}
+              moveUnitLabel={effUnit === 'truck' ? 'Till släp' : 'Till dragbil'}
+              onRemove={() => removeActiveItem(selected.id)}
               onClose={() => dispatch({ type: 'select', id: null })}
             />
           ) : (
             <div className="hintbar small">
               <span>
-                {accessSides ? 'Pallyften kör in bakifrån – lasta framifrån och bakåt. ' : ''}
-                <kbd>Vänsterklick</kbd> dra pall · <kbd>Dubbelklick</kbd> rotera · <kbd>Höger</kbd> panorera · <kbd>Hjul</kbd> zooma ·{' '}
+                {activeAccessSides ? 'Pallyften kör in bakifrån – lasta framifrån och bakåt. ' : ''}
+                <kbd>Vänsterklick</kbd> dra pall · <kbd>Dubbelklick</kbd> rotera · <kbd>Y</kbd> Truckläge · <kbd>Ctrl+P</kbd> A4-lastblad ·{' '}
                 <kbd>Tab</kbd> nästa pall på kajen
                 {inMission ? (
                   <>
@@ -1645,10 +1922,10 @@ export function App() {
           )}
           {!inMission && !depart && (
             <DockBar
-              vehicle={vehicle}
-              items={scenario.items}
+              vehicle={activeVehicle}
+              items={activeItemsRaw}
               onSetItems={setItems}
-              accept={accessSides ? (it, its, u, v) => canReachPlace(it, u, v, its, space, accessSides).ok : undefined}
+              accept={activeAccessSides ? (it, its, u, v) => canReachPlace(it, u, v, its, activeSpace, activeAccessSides).ok : undefined}
             />
           )}
         </div>
@@ -1772,6 +2049,26 @@ export function App() {
             <InfoPanel />
           </div>
         </Overlay>
+      )}
+      {printOpen && (
+        <PrintLoadSheet
+          version={VERSION}
+          scenarioName={scenario.name}
+          vehicle={vehicle}
+          roadClass={scenario.roadClass}
+          lifted={scenario.liftedAxles}
+          items={scenario.items}
+          analysis={analysis}
+          securing={securing}
+          lashing={lashing}
+          stf_daN={effSec.stf}
+          directLc_daN={effSec.direct ? (effSec.directLc ?? 2000) : null}
+          needsFrictionCertificate={frictionOption(effSec.frictionId).needsCertificate}
+          unload={unload}
+          ekipage={ekipage}
+          trailerItems={trailerItemsRaw}
+          onClose={() => setPrintOpen(false)}
+        />
       )}
     </div>
   );

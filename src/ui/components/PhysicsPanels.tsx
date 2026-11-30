@@ -41,6 +41,8 @@ import { WIND_MODEL, type CrosswindSummary } from '../../physics/wind';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import { trainOverloadFee } from '../../game/weighing';
+import { rollingChecks } from '../../physics/rolling';
+import type { EkipageAnalysis } from '../../trailerUnit';
 import type { VehicleProfile } from '../../vehicles/types';
 import { kgs } from './format';
 import { Icon } from './Icon';
@@ -94,6 +96,7 @@ export function SecuringPanel({
   eurSlots = 18,
   locked = null,
   lashed = new Set<string>(),
+  items = [],
 }: {
   result: SecuringResult;
   plan: LashingPlan;
@@ -111,6 +114,8 @@ export function SecuringPanel({
   locked?: string | null;
   /** Kollin som säkras av monterade band */
   lashed?: Set<string>;
+  /** Lastade kollin för rullande gods-kontroller (TSFS 2017:25 8 §) */
+  items?: CargoItem[];
 }) {
   const dis = !!locked;
   const wallName = (d: Dir) => (d === 'backward' && result.bar ? 'spärrbalken' : WALL_NAME[d]);
@@ -230,7 +235,7 @@ export function SecuringPanel({
             </thead>
             <tbody>
               {DIRS.map((d) => {
-                const blocked = result.items.filter((r) => r.status[d] === 'blocked').length;
+                const blocked = result.items.filter((r) => r.status[d] === 'blocked' || r.status[d] === 'wedged').length;
                 const fric = result.items.filter((r) => r.status[d] === 'friction').length;
                 const needs = result.needs[d];
                 const w = result.walls[d];
@@ -308,6 +313,40 @@ export function SecuringPanel({
               Fordonsdelar som används vid lastsäkringen ska klara påfrestningarna (15 §).
             </div>
           )}
+          {(() => {
+            const rChecks = rollingChecks(items);
+            if (!rChecks.length) return null;
+            return (
+              <div style={{ marginTop: 8 }}>
+                <h3>Rullande cylindriskt gods (TSFS 2017:25 8 §)</h3>
+                <div className="small muted" style={{ marginBottom: 4 }}>
+                  Glidfriktion (även gummimatta μ = 0,6) hindrar inte rullning – liggande rullar, stålcoils och trummor kräver klossning (h) eller stålvagga (θ).
+                </div>
+                <table className="checks phys-table">
+                  <thead>
+                    <tr>
+                      <td>Kolli</td>
+                      <td className="r">Tröskel</td>
+                      <td className="r">Krav</td>
+                      <td className="r">Status</td>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rChecks.map((rc) => (
+                      <tr key={rc.id} className={rc.ok === false ? 'over' : ''}>
+                        <td>{rc.name}</td>
+                        <td className="r num">{rc.threshold_g === null ? 'okänd' : `${nf(rc.threshold_g, 2)} g`}</td>
+                        <td className="r num">{nf(rc.required_g, 1)} g (≥ {rc.minWedge_mm} mm)</td>
+                        <td className="r num">
+                          {rc.ok === null ? 'kan ej fastställas' : rc.ok ? '✓ klossat' : '✗ rullar'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
 
           <h3>Överfallssurrning</h3>
           <div className="phys-grid">
@@ -1510,19 +1549,21 @@ const TRAILER_PRESETS: Record<string, { label: string; kind: TrailerKind; frontG
   'cart-3': { label: '3-axlig släpkärra (trippel)', kind: 'center_axle_trailer', frontGroupKind: 'triple', positions: [0, 1.35, 2.7] },
 };
 
-/** Fordonståg & koppling (TrF 4 kap. 13 § och UNECE R55 D/Dc/V). All släpdata matas in av användaren. */
+/** Fordonståg & koppling (TrF 4 kap. 13 § och UNECE R55 D/Dc/V). Stöder både live-ekipage (Kajport B) och fri kalkyl. */
 export function CombinationPanel({
   vehicle,
   analysis,
   items,
   roadClass,
   lifted,
+  ekipage = null,
 }: {
   vehicle: VehicleProfile;
   analysis: Analysis;
   items: CargoItem[];
   roadClass: RoadClass;
   lifted: string[];
+  ekipage?: EkipageAnalysis | null;
 }) {
   const [enabled, setEnabled] = useState(false);
   const [presetKey, setPresetKey] = useState('full-4');
@@ -1571,6 +1612,40 @@ export function CombinationPanel({
   return (
     <div className="phys" style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
       <h3>Fordonståg &amp; koppling (4 kap. 13 §)</h3>
+      {ekipage && (
+        <div className="notice info small" style={{ marginBottom: 8 }}>
+          <strong>Aktivt ekipage (Kajport B · antaget typsläp, ej registrerat fordon):</strong>{' '}
+          {ekipage.trailerProfile.make} {ekipage.trailerProfile.model} · Släpbrutto {kgs(ekipage.trailerAnalysis.gross.nominal)} · Stödlast S ={' '}
+          {kgs(ekipage.couplingLoad_kg)} · Samlad tågvikt <strong>{kgs(ekipage.combination.trainGross_kg)}</strong> ·{' '}
+          {nf(ekipage.totalLdm.floorLdm, 2)} / {nf(ekipage.totalLdm.deckLdm, 2)} LDM.
+          <table className="checks phys-table" style={{ marginTop: 6 }}>
+            <thead>
+              <tr>
+                <td>Fordonstågskontroll</td>
+                <td className="r">Värde</td>
+                <td className="r">Gräns</td>
+                <td className="r">Status</td>
+              </tr>
+            </thead>
+            <tbody>
+              {ekipage.combination.checks.map((c) => (
+                <tr key={c.id} className={c.status === 'over' ? 'over' : ''}>
+                  <td>{c.label}</td>
+                  <td className="r num">{fmtVal(c.value, c.unit)}</td>
+                  <td className="r num">{c.limit === null ? 'okänd' : fmtVal(c.limit, c.unit)}</td>
+                  <td className="r num">{badge(c.status)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {ekipage.trainFee.total > 0 && (
+            <div style={{ marginTop: 6 }}>
+              Överlastavgift fordonståg (lag 1972:435 4 §): <strong>{ekipage.trainFee.total.toLocaleString('sv-SE')} kr</strong> (
+              {ekipage.trainFee.basis === 'train' ? 'tågberäkning' : 'summa per fordon'}).
+            </div>
+          )}
+        </div>
+      )}
       <label className="check">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Pröva tillkopplat släp (egna inmatade uppgifter)
       </label>

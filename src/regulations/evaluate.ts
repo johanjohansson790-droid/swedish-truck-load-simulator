@@ -8,14 +8,18 @@ import type { VehicleProfile } from '../vehicles/types';
 import {
   ADVISORY_DEFAULTS,
   AXLE_LIMITS,
+  bk1TrailerTableLimit,
   BOGIE_BANDS,
   grossTableLimit,
   MOTOR_VEHICLE_AXLE_COUNT_CAP,
   RAISED_CONDITION_TEXT,
+  SFS_VERSION,
   TRIPLE_BANDS,
   type Band,
   type RuleSource,
 } from './se-data';
+
+const src1 = (ref: string): RuleSource => ({ verification: 'primary', ref: `TrF ${ref}; ${SFS_VERSION}` });
 
 export type CheckStatus = 'ok' | 'near' | 'over' | 'indeterminate';
 export type CheckCategory = 'legal' | 'technical' | 'advisory';
@@ -144,7 +148,8 @@ export function evaluate(inp: EvalInput): Evaluation {
   const wf = inp.warnFraction ?? ADVISORY_DEFAULTS.warnFraction;
   const { vehicle: v, roadClass: bk, lifted } = inp;
   const checks: Check[] = [];
-  const active = v.axles.filter((a) => !lifted.includes(a.id));
+  // Dragöglans stödpunkt (släpkärra) är ingen axel: den ingår i jämvikten men prövas inte mot axel-/bruttotabeller.
+  const active = v.axles.filter((a) => !lifted.includes(a.id) && !a.coupling);
   const condGross = raisedCondition(v, lifted, inp.axleLoads);
   // Enkel formatering (ingen Intl) – evaluate() körs hundratals gånger per beräkning av kapacitet/åtgärder.
   const t = (kg: number) => `${(Math.round(kg / 10) / 100).toString().replace('.', ',')} t`;
@@ -207,12 +212,20 @@ export function evaluate(inp: EvalInput): Evaluation {
   // --- Juridiskt: bruttovikt ---
   const distance = (active[active.length - 1]!.position_mm - active[0]!.position_mm) / 1000;
   {
-    const { limit: tableLimit, source: tableSource } = grossTableLimit(bk, distance);
+    const isTrailer = v.category === 'full_trailer' || v.category === 'center_axle_trailer' || v.category === 'semi_trailer';
+    // Bilaga 1: för en släpvagn med minst 6,6 m mellan första och sista axel gäller i stället den särskilda släpvagnstabellen.
+    const trailerTable = isTrailer && bk === 'BK1' ? bk1TrailerTableLimit(distance) : null;
+    const base = grossTableLimit(bk, distance);
+    const tableLimit = trailerTable ?? base.limit;
+    const tableSource = trailerTable !== null ? src1('bilaga 1, släpvagnstabellen (≥ 6,6 m)') : base.source;
     const s = statusFor(inp.gross, tableLimit, wf);
     checks.push({
       id: 'legal.gross.table',
       category: 'legal',
-      label: `Bruttovikt enligt bruttoviktstabell ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`,
+      label:
+        trailerTable !== null
+          ? `Bruttovikt enligt släpvagnstabellen BK1 (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`
+          : `Bruttovikt enligt bruttoviktstabell ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`,
       value: inp.gross,
       limit: tableLimit,
       ...s,

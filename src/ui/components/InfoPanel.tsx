@@ -26,7 +26,13 @@ export function InfoPanel() {
           </li>
           <li>
             <strong>Lastsäkring</strong> beräknas enligt TSFS 2017:25 (0,8 g framåt, 0,5 g bakåt och i sidled, friktionstabell
-            bilaga 1), EN 12642 (kod L/XL) och EN 12195-1 (överfallssurrning, grimma, diagonalsurrning och spärrbalkar).
+            bilaga 1, samt 8 § klossning/vagga för rullande cylindriskt gods), EN 12642 (kod L/XL) och EN 12195-1
+            (överfallssurrning, grimma, diagonalsurrning och spärrbalkar).
+          </li>
+          <li>
+            <strong>Ekipagelastning &amp; typsläp (Kajport B):</strong> de lastbara typsläpen (12 t/18 t centralaxelsläp,
+            32 t/38 t BK4 fullsläp) är <em>antagna typsläp</em> (ej registrerade fordonsprofiler). Flakmeter (LDM) och
+            EUR-pallplatser är planeringsmått som inte påverkar laglighetsbedömningen.
           </li>
           <li>
             <strong>Kontrollvägningen i spelet</strong> är ett stickprov inom fordonsdatans osäkerhet (samma modell som

@@ -910,3 +910,311 @@ td > kbd { margin-left: 0; }
     display: none;
   }
 }
+
+/* ---------- v1.0.0: Enhetsväxlare (Dragbil / Släp), Klossning, Truckläge & A4-lastblad ---------- */
+.unit-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.unit-switch .btn {
+  border: 0;
+  border-radius: 0;
+  padding: 4px 10px;
+  min-height: 30px;
+  font-size: 12.5px;
+}
+.unit-switch .btn.sel {
+  background: var(--accent);
+  color: #0b0f14;
+  font-weight: 700;
+}
+.wedge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.forklift-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 35;
+  width: min(760px, calc(100vw - 24px));
+  background: rgba(14, 19, 27, 0.94);
+  border: 1px solid rgba(237, 167, 24, 0.55);
+  border-radius: 12px;
+  padding: 10px 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.forklift-hud .fl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.forklift-hud .fl-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.forklift-hud .fl-metrics > div {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.forklift-hud .fl-metrics strong {
+  font-size: 14px;
+}
+.forklift-hud .fl-warn {
+  border-color: var(--over) !important;
+  background: rgba(248, 81, 73, 0.16) !important;
+  color: #ff9c97;
+}
+.forklift-hud .fl-msg {
+  background: rgba(88, 166, 255, 0.14);
+  border: 1px solid rgba(88, 166, 255, 0.4);
+  border-radius: 7px;
+  padding: 5px 9px;
+  color: #dbeafe;
+}
+.forklift-hud .fl-touch {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---------- Grafiskt A4-lastblad (modal + @media print) ---------- */
+.print-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(6, 10, 15, 0.86);
+  overflow: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.print-toolbar {
+  width: min(860px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.print-sheet {
+  width: min(860px, 100%);
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 6px;
+  padding: 22px 26px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.ps-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  border-bottom: 2px solid #0f172a;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+}
+.ps-header h1 {
+  margin: 0;
+  font-size: 17px;
+  letter-spacing: 0.03em;
+  color: #0f172a;
+}
+.ps-sub {
+  color: #475569;
+  font-size: 11px;
+  margin-top: 2px;
+}
+.ps-veh-box {
+  text-align: right;
+  font-size: 11.5px;
+}
+.ps-disclaimer {
+  background: #fef3c7;
+  border: 1px solid #d97706;
+  color: #78350f;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  margin-bottom: 10px;
+}
+.ps-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ps-kpis > div {
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: #f8fafc;
+}
+.ps-kpis span {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  color: #64748b;
+  font-weight: 600;
+}
+.ps-kpis strong {
+  font-size: 13px;
+  color: #0f172a;
+}
+.ps-kpis small {
+  font-size: 9.5px;
+  color: #475569;
+}
+.ps-st-ok { color: #15803d !important; }
+.ps-st-near { color: #b45309 !important; }
+.ps-st-over { color: #dc2626 !important; }
+.ps-st-indeterminate { color: #64748b !important; }
+.ps-svg-wrap {
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  background: #ffffff;
+}
+.ps-svg-title {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #334155;
+  margin-bottom: 4px;
+}
+.ps-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.ps-two-col {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.ps-block {
+  margin-bottom: 10px;
+}
+.ps-block h2 {
+  margin: 0 0 5px;
+  font-size: 12px;
+  color: #0f172a;
+  border-bottom: 1px solid #cbd5e1;
+  padding-bottom: 3px;
+}
+.ps-meta {
+  font-size: 10.5px;
+  color: #334155;
+  margin-bottom: 5px;
+}
+.ps-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.2px;
+}
+.ps-table th,
+.ps-table td {
+  border-bottom: 1px solid #e2e8f0;
+  padding: 3px 5px;
+  text-align: left;
+}
+.ps-table th {
+  background: #f1f5f9;
+  color: #334155;
+  font-weight: 600;
+}
+.ps-table .r {
+  text-align: right;
+}
+.ps-table tr.ps-over td {
+  background: #fee2e2;
+  color: #991b1b;
+  font-weight: 600;
+}
+.ps-footer {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px;
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid #94a3b8;
+  font-size: 10px;
+  color: #475569;
+}
+.ps-footer > div {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.ps-footer i {
+  display: block;
+  border-bottom: 1px solid #64748b;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+  body,
+  html {
+    background: #ffffff !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+  .game3d > :not(.print-modal-backdrop),
+  .no-print {
+    display: none !important;
+  }
+  .print-modal-backdrop {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  .print-sheet {
+    width: 100% !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+  }
+  .ps-ekipage {
+    page-break-inside: avoid;
+  }
+}

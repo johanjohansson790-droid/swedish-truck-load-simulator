@@ -167,8 +167,7 @@ som ger minst fritt utrymme används. Staplat gods räknas inte som förstängt 
 **Friktion (bilaga 1).** Värdet 0,2 ska användas om ytorna inte är rena eller om materialkombinationen inte finns i
 tabellen. Högre värden kräver intyg, till exempel från friktionsprov. Appen märker dem "kräver intyg".
 
-**Tippning.** Enligt EN 12195-1 ekv. 3 är kollit stabilt om b > c·d. Här är b avståndet från tyngdpunkten till
-tippkanten och d tyngdpunktens höjd. I sidled används c = 0,6 enligt 8 § allmänt råd, framåt 0,8 och bakåt 0,5.
+**Tippning och rullning (8 §).** Enligt EN 12195-1 ekv. 3 är kollit tippstabilt om b > c·d. Här är b avståndet från tyngdpunkten till tippkanten och d tyngdpunktens höjd (c = 0,6 i sidled enligt 8 § allmänt råd, 0,8 framåt, 0,5 bakåt). För **rullande cylindriskt gods** (`ROLL_LY`, `COIL`, `DRUM`, v1.0.0) ger glidfriktion ensam inget rullskydd: klossning ($c_{\text{rull}} = \sqrt{2Rh - h^2}/(R - h)$) eller stålvagga ($\tan\theta$) krävs upp till 0,8 g / 0,5 g. Saknas klosshöjd (`null`) redovisas `"kan inte fastställas"`.
 
 **Väggarnas hållfasthet (EN 12642, riktlinjerna avsnitt 2.1–2.3).** Kraften från förstängt gods, Σ m·(c − μ)·g,
 jämförs med väggens provkrav s·P·g, där P är nyttolasten (för CMO123 verifierade 14 797 kg).
@@ -257,8 +256,7 @@ precis enligt 4 kap. 13 § andra stycket andra meningen.
 
 ## Inte implementerat
 
-* Verifierade släpvagnsprofiler för specifika registrerade släpfordon (kombinationskontrollen enligt 4 kap. 13 §, D/Dc/V,
-  `maxCenterAxleTrailer_kg` och 4 § överlastavgift finns för användarangivna släpdata, och antagna 3D-typsläp finns i provkörningen).
+* Verifierade släpvagnsprofiler för specifika registrerade släpfordon (kombinationskontrollen enligt 4 kap. 13 §, bilaga 1:s släpvagnstabell, D/Dc/V, `maxCenterAxleTrailer_kg` och 4 § överlastavgift finns för användarangivna släpdata, och fyra lastbara antagna typsläp med tydlig `estimated`-proveniens finns i v1.0.0 vid Kajport B och i provkörningen).
 * 4 kap. 14 §: undantag för internationell trafik (bland annat 26 t för treaxligt motorfordon).
 * Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga

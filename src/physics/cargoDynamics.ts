@@ -16,6 +16,7 @@
  */
 import type { Space } from '../cargo/collision';
 import { footprint, type CargoItem } from '../cargo/types';
+import { itemRollThreshold, rollDirection, ROLLING_RESISTANCE, type RollDirection } from './rolling';
 import { G } from './units';
 
 export interface DynamicCargoItem {
@@ -56,6 +57,11 @@ export interface DynamicCargoItem {
   shifted: boolean;
   /** true om kollit tippat (|tiltRad| eller |pitchTiltRad| ≥ 0,20 rad ≈ 11°) eller fallit från travad höjd */
   tipped: boolean;
+  /** Rullande cylindriskt gods (TSFS 2017:25 8 §): rullriktning, radie, klossningsgräns [g] och ackumulerad rullvinkel [rad] */
+  rollDir: RollDirection;
+  rollRadius_m: number;
+  rollThreshold_g: number;
+  rollAngleRad: number;
 }
 
 export interface CargoDynState {
@@ -127,6 +133,9 @@ export function initCargoDyn(p: {
         it.fixed ||
         Boolean(p.directSecuredIds?.has(it.id)) ||
         (p.lashed.has(it.id) && !hasFiniteClamp);
+      const rDir = rollDirection(it);
+      const rRad = it.cylinderRadius_m && it.cylinderRadius_m > 0 ? it.cylinderRadius_m : 0;
+      const rThr = rDir !== 'none' ? (itemRollThreshold(it) ?? ROLLING_RESISTANCE) : Infinity;
       return {
         id: it.id,
         mass: it.mass,
@@ -154,6 +163,10 @@ export function initCargoDyn(p: {
         armAboveRollAxis,
         shifted: false,
         tipped: false,
+        rollDir: rDir,
+        rollRadius_m: rRad,
+        rollThreshold_g: rThr,
+        rollAngleRad: 0,
       };
     });
 
@@ -239,29 +252,61 @@ export function stepCargoDyn(
     const gnEff = gn + it.clampForce_N / Math.max(1, it.mass);
     const fricA = prev.mu * gnEff;
 
-    const spd = Math.hypot(it.vu, it.vv);
-    if (spd > 1e-4) {
-      // Kinetisk Coulomb-friktion mot rörelseriktningen
-      const fx = (-fricA * it.vu) / spd;
-      const fy = (-fricA * it.vv) / spd;
-      const nvu = it.vu + (auDrive + fx) * dt;
-      const nvv = it.vv + (avDrive + fy) * dt;
-      // Förhindra att friktionen ensam vänder riktningen när drivkraften understiger friktionen
-      if (driveMag <= fricA && nvu * it.vu + nvv * it.vv <= 0) {
-        it.vu = 0;
-        it.vv = 0;
+    if (it.rollDir !== 'none' && it.rollRadius_m > 0) {
+      // Cylindriskt gods: rullar längs rullaxeln mot kloss-/vagggränsen (homogen cylinder: a_rull = (2/3)·a_net),
+      // och glider axiellt mot vanlig Coulomb-friktion μ·g_n,eff.
+      const prevU = it.u;
+      const prevV = it.v;
+      const rollResist = gnEff * it.rollThreshold_g;
+      const rollKinetic = gnEff * ROLLING_RESISTANCE;
+      const step1D = (vel: number, drive: number, statLim: number, kinLim: number, inertiaScale: number): number => {
+        if (Math.abs(vel) > 1e-4) {
+          const f = -Math.sign(vel) * kinLim;
+          const nv = vel + inertiaScale * (drive + f) * dt;
+          return Math.abs(drive) <= kinLim && nv * vel <= 0 ? 0 : nv;
+        }
+        if (Math.abs(drive) > statLim + 1e-6) {
+          const excess = Math.abs(drive) - statLim;
+          return Math.sign(drive) * inertiaScale * excess * dt;
+        }
+        return 0;
+      };
+      if (it.rollDir === 'longitudinal') {
+        it.vu = step1D(it.vu, auDrive, rollResist, rollKinetic, 2 / 3);
+        it.vv = step1D(it.vv, avDrive, fricA, fricA, 1);
       } else {
-        it.vu = nvu;
-        it.vv = nvv;
+        it.vu = step1D(it.vu, auDrive, fricA, fricA, 1);
+        it.vv = step1D(it.vv, avDrive, rollResist, rollKinetic, 2 / 3);
       }
-    } else if (driveMag > fricA + 1e-6) {
-      // Statisk friktion övervunnen → börjar accelerera i drivkraftens riktning
-      const excess = driveMag - fricA;
-      it.vu += ((auDrive / driveMag) * excess) * dt;
-      it.vv += ((avDrive / driveMag) * excess) * dt;
+      it.u += it.vu * dt;
+      it.v += it.vv * dt;
+      const dsRoll = it.rollDir === 'longitudinal' ? it.u - prevU : it.v - prevV;
+      it.rollAngleRad += dsRoll / it.rollRadius_m;
+    } else {
+      const spd = Math.hypot(it.vu, it.vv);
+      if (spd > 1e-4) {
+        // Kinetisk Coulomb-friktion mot rörelseriktningen
+        const fx = (-fricA * it.vu) / spd;
+        const fy = (-fricA * it.vv) / spd;
+        const nvu = it.vu + (auDrive + fx) * dt;
+        const nvv = it.vv + (avDrive + fy) * dt;
+        // Förhindra att friktionen ensam vänder riktningen när drivkraften understiger friktionen
+        if (driveMag <= fricA && nvu * it.vu + nvv * it.vv <= 0) {
+          it.vu = 0;
+          it.vv = 0;
+        } else {
+          it.vu = nvu;
+          it.vv = nvv;
+        }
+      } else if (driveMag > fricA + 1e-6) {
+        // Statisk friktion övervunnen → börjar accelerera i drivkraftens riktning
+        const excess = driveMag - fricA;
+        it.vu += ((auDrive / driveMag) * excess) * dt;
+        it.vv += ((avDrive / driveMag) * excess) * dt;
+      }
+      it.u += it.vu * dt;
+      it.v += it.vv * dt;
     }
-    it.u += it.vu * dt;
-    it.v += it.vv * dt;
 
     const gaps = freeGaps(it);
 
