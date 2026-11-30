@@ -34,6 +34,7 @@ import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../..
 import { CHASSIS_MODEL, type HandlingMetrics } from '../../physics/inertia';
 import { SLOSH_MODEL, type SloshSummary } from '../../physics/slosh';
 import { TRAILER_MODEL, type TrailerAnalytics } from '../../physics/trailer';
+import { type SplitMuSummary } from '../../physics/tyres';
 import { WIND_MODEL, type CrosswindSummary } from '../../physics/wind';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
@@ -516,6 +517,15 @@ export function DynamicsPanel({
     slosh: SloshSummary;
     trailers: TrailerAnalytics[];
     crosswind: CrosswindSummary;
+    tyres: {
+      id: string;
+      twin: boolean;
+      lifted: boolean;
+      deflection_mm: number;
+      contactLength_mm: number;
+      meanPressure_kPa: number;
+    }[];
+    splitMu: SplitMuSummary | null;
   };
   cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
   cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
@@ -1056,7 +1066,69 @@ export function DynamicsPanel({
               </div>
             )}
             <div className="small muted">
-              {CHASSIS_MODEL.source}; {WIND_MODEL.source.toLowerCase()}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, backficka B2, gupp, tryckluftsbroms, stormbyar, vätskeskvalp och tvåvägs lastförskjutning.
+              {CHASSIS_MODEL.source}; {WIND_MODEL.source.toLowerCase()}. Samma 4-DOF-modell driver provkörningen (P) inklusive älgtest, slalom, backficka B2, Split-μ-isbroms, gupp, tryckluftsbroms, stormbyar, vätskeskvalp och tvåvägs lastförskjutning.
+            </div>
+
+            <h3>Däckfjädring, kontaktyta &amp; Split-μ / Diffspärr (uppsk.)</h3>
+            <table className="checks phys-table">
+              <thead>
+                <tr>
+                  <td>Axel</td>
+                  <td className="r">Radialfjädring δ_z</td>
+                  <td className="r">Kontaktyta L_c</td>
+                  <td className="r">Kontakttryck</td>
+                </tr>
+              </thead>
+              <tbody>
+                {vehicleDyn.tyres.map((ty) => (
+                  <tr key={ty.id}>
+                    <td>
+                      {ty.id} <span className="small muted">({ty.twin ? 'tvilling' : 'enkel'})</span>
+                    </td>
+                    <td className="r num">{ty.lifted ? 'lyft' : `${nf(ty.deflection_mm, 0)} mm`}</td>
+                    <td className="r num">{ty.lifted ? '–' : `${nf(ty.contactLength_mm, 0)} mm`}</td>
+                    <td className="r num">{ty.lifted ? '–' : `${int(ty.meanPressure_kPa)} kPa`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <table className="checks phys-table">
+              <tbody>
+                <tr>
+                  <td>Split-μ nödbroms (μ 0,8 asfalt / 0,1 is)</td>
+                  <td className="r num">
+                    {vehicleDyn.splitMu === null ? (
+                      'kan inte fastställas'
+                    ) : (
+                      <>
+                        <strong>{nf(vehicleDyn.splitMu.brakingYawMoment_kNm, 1)} kNm</strong> girmoment
+                        <div className="small muted">
+                          kräver ≈ {nf(vehicleDyn.splitMu.countersteerRequired_deg, 1)}° motstyrning utan EBS GMA
+                        </div>
+                      </>
+                    )}
+                  </td>
+                </tr>
+                <tr>
+                  <td>Start i backe på Split-μ (μ 0,8 / 0,1)</td>
+                  <td className="r num">
+                    {vehicleDyn.splitMu === null ? (
+                      'kan inte fastställas'
+                    ) : (
+                      <>
+                        Öppen <strong>{nf(vehicleDyn.splitMu.startGradeOpenDiff_pct, 1)} %</strong> · Diffspärr{' '}
+                        <strong>{nf(vehicleDyn.splitMu.startGradeDiffLock_pct, 1)} %</strong>
+                        <div className="small muted">
+                          ASR bromsdiff ≈ {nf(vehicleDyn.splitMu.startGradeAsr_pct, 1)} % (tangent G låser diffspärren ≤ 30 km/h)
+                        </div>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div className="small muted">
+              Uppskattade radialdäcksstyvheter (980 kN/m enkel, 1 720 kN/m tvilling; Gillespie / ETRTO). Däckbuktningen syns live i 3D vid lastning och kurvkörning.
             </div>
             {vehicleDyn.trailers.length > 0 && (
               <>

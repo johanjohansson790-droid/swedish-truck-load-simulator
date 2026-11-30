@@ -173,6 +173,22 @@ describe('MaterialLibrary – PBR-parametrar, HDR-lyktor (toneMapped: false) & s
     expect(lib.brakeLight.emissiveIntensity).toBe(0);
     expect(lib.reverseLight.emissiveIntensity).toBe(0);
 
+    // Körriktningsvisare (amber toneMapped: false) och blankis (transmission === 0)
+    expect(lib.turnSignalLeft.toneMapped).toBe(false);
+    expect(lib.turnSignalRight.toneMapped).toBe(false);
+    lib.setLightSignals({ turnLeft: true, turnRight: false });
+    expect(lib.turnSignalLeft.emissiveIntensity).toBeCloseTo(2.5, 5);
+    expect(lib.turnSignalRight.emissiveIntensity).toBe(0);
+    expect(lib.iceSheet.transmission).toBe(0);
+    expect(lib.iceSheet.clearcoat).toBeCloseTo(1.0, 5);
+
+    // Termisk glöd på bromsskivor: 0 under 330 °C, selektiv HDR-bloom (> 1,1) vid kraftig överhettning 700 °C
+    expect(lib.brakeDisc.toneMapped).toBe(false);
+    lib.setBrakeDiscTemperature(180);
+    expect(lib.brakeDisc.emissiveIntensity).toBe(0);
+    lib.setBrakeDiscTemperature(700);
+    expect(lib.brakeDisc.emissiveIntensity).toBeGreaterThan(BLOOM_CONFIG.luminanceThreshold);
+
     // Extra släplykta ska också spåras och frigöras i dispose()
     const trailerBrake = lib.createLampMaterial('brake');
     expect(trailerBrake.toneMapped).toBe(false);

@@ -23,6 +23,7 @@ import { analyze, type Analysis } from '../../analysis';
 import { initCargoDyn, stepCargoDyn } from '../../physics/cargoDynamics';
 import { PNEUMATIC_MODEL } from '../../physics/pneumatics';
 import { initSloshSystem, stepSloshSystem } from '../../physics/slosh';
+import { computeTyreDeflection, roadMicroElevation } from '../../physics/tyres';
 import { computeWindForces, gustAtTime, WIND_PRESETS, type WindPresetId } from '../../physics/wind';
 import {
   initTrailerState,
@@ -37,6 +38,7 @@ import { forwardVector, stepDrive, type DriveCarParams, type DriveOutput, type D
 import {
   formatTrackRecord,
   initDrivingTests,
+  SPLIT_MU_ZONE,
   stepDrivingTests,
   TRACK_PRESETS,
   updateTrackRecord,
@@ -129,6 +131,8 @@ export interface TestDriveSpec {
   defaultTrailer?: TrailerPresetId;
   /** Förvald sidvind vid start av provkörning (t.ex. 'storm' i Uppdrag 15) */
   defaultWind?: WindPresetId;
+  /** Förvald bana vid start av provkörning (t.ex. 'split_mu' i Uppdrag 16) */
+  defaultTrack?: TrackId;
 }
 
 export interface Scene3DProps {
@@ -421,6 +425,11 @@ export default function Scene3D(props: Scene3DProps) {
     windSpeed_ms: number;
     windLat_kN: number;
     mirrorVisible: boolean;
+    diffLock: boolean;
+    diffLockActive: boolean;
+    steeringFeel_Nm: number;
+    muLeft: number;
+    muRight: number;
     trailer: {
       id: Exclude<TrailerPresetId, 'none'>;
       combinationMass_kg: number;
@@ -440,6 +449,8 @@ export default function Scene3D(props: Scene3DProps) {
   const xrayBoxRef = useRef(false);
   const [escEnabled, setEscEnabled] = useState(true);
   const escEnabledRef = useRef(true);
+  const [diffLock, setDiffLock] = useState(false);
+  const diffLockRef = useRef(false);
   const [gradePct, setGradePct] = useState(0);
   const gradePctRef = useRef(0);
   const [activeTrack, setActiveTrack] = useState<TrackId>('dock');
@@ -461,6 +472,11 @@ export default function Scene3D(props: Scene3DProps) {
   const toggleEsc = () => {
     escEnabledRef.current = !escEnabledRef.current;
     setEscEnabled(escEnabledRef.current);
+  };
+  const toggleDiffLock = () => {
+    diffLockRef.current = !diffLockRef.current;
+    setDiffLock(diffLockRef.current);
+    sfx.air();
   };
   const selectGrade = (pct: number) => {
     gradePctRef.current = pct;
@@ -618,7 +634,7 @@ export default function Scene3D(props: Scene3DProps) {
       quality,
       maxRendererAnisotropy: renderer.capabilities.getMaxAnisotropy(),
     });
-    const yard = buildYard(geo, cache, asphaltPbr.albedoMap, asphaltPbr.material);
+    const yard = buildYard(geo, cache, asphaltPbr.albedoMap, asphaltPbr.material, matLib);
     scene.add(yard.group);
     // Ultra: planspegel strax över marken för våt asfalt och is. Egen skuggare som blandar in speglingen med
     // genomskinlighet (Reflectors standardskuggare ritar helt ogenomskinligt). Spärras när scene.overrideMaterial är
@@ -790,12 +806,13 @@ export default function Scene3D(props: Scene3DProps) {
       updateCutaway(dock.panels, camera, 0);
       if (postPipeline) {
         // Skyltar och markörer (lager 1) ritas efter efterbehandlingen så att de förblir skarpa
+        const prevAutoClear = renderer.autoClear;
         camera.layers.disable(OVERLAY);
         postPipeline.render(1 / 60);
         camera.layers.set(OVERLAY);
         renderer.autoClear = false;
         renderer.render(scene, camera);
-        renderer.autoClear = true;
+        renderer.autoClear = prevAutoClear;
         camera.layers.enable(0);
       } else renderer.render(scene, camera);
 
@@ -807,6 +824,7 @@ export default function Scene3D(props: Scene3DProps) {
         const mx = 14;
         const my = ch - 56 - mh;
         const prevTm = renderer.toneMapping;
+        const prevAutoClear = renderer.autoClear;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.autoClear = false;
         renderer.setScissorTest(true);
@@ -816,7 +834,7 @@ export default function Scene3D(props: Scene3DProps) {
         renderer.render(mirrorScene, mirrorOrtho);
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, cw, ch);
-        renderer.autoClear = true;
+        renderer.autoClear = prevAutoClear;
         renderer.toneMapping = prevTm;
       }
     };
@@ -1010,6 +1028,7 @@ export default function Scene3D(props: Scene3DProps) {
         if (propsRef.current.lifted.includes(axle.id)) continue;
         for (const wheel of axle.spinners) wheel.rotation.z = dist / axle.R;
       }
+      truck.propShaft.rotation.x = (dist / 0.5) * 2.64;
     };
 
     const resize = () => {
@@ -1653,6 +1672,8 @@ export default function Scene3D(props: Scene3DProps) {
     setXrayBox(false);
     escEnabledRef.current = true;
     setEscEnabled(true);
+    diffLockRef.current = false;
+    setDiffLock(false);
     gradePctRef.current = 0;
     setGradePct(0);
     manualGearRef.current = null;
@@ -1919,6 +1940,21 @@ export default function Scene3D(props: Scene3DProps) {
       camTgt.set(rx + fx0 * 4, 1.6, rz + fz0 * 4);
       sfx.air();
     };
+    if (td.defaultTrack && td.defaultTrack !== 'dock') {
+      setActiveTrack(td.defaultTrack);
+      applyTrackPreset(td.defaultTrack);
+    }
+    const sampleSurfaceMu = (wx: number, wz: number): number => {
+      if (
+        wx >= SPLIT_MU_ZONE.x0 &&
+        wx <= SPLIT_MU_ZONE.x1 &&
+        wz >= SPLIT_MU_ZONE.iceZ0 &&
+        wz <= SPLIT_MU_ZONE.iceZ1
+      ) {
+        return Math.min(curParams.mu, SPLIT_MU_ZONE.iceMu);
+      }
+      return curParams.mu;
+    };
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       if (e.type === 'keydown') {
@@ -1937,12 +1973,13 @@ export default function Scene3D(props: Scene3DProps) {
         if (k === 'x' && !e.repeat) toggleXrayBox();
         if (k === 'l' && !e.repeat) doToggleTagLift();
         if (k === 'e' && !e.repeat) toggleEsc();
+        if (k === 'g' && !e.repeat) toggleDiffLock();
         if (k === 'm' && !e.repeat) toggleManualMode();
         if (k === 'q' && !e.repeat) shiftManualGear(1);
         if (k === 'z' && !e.repeat) shiftManualGear(-1);
         keys.add(k);
       } else keys.delete(k);
-      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b', 'c', 'x', 'l', 'e', 'm', 'q', 'z'].includes(k)) {
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b', 'c', 'x', 'l', 'e', 'g', 'm', 'q', 'z'].includes(k)) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
@@ -2052,6 +2089,18 @@ export default function Scene3D(props: Scene3DProps) {
         prevRearBump = rb;
 
         const trSpec = activeTrailerId !== 'none' ? TRAILER_PRESETS[activeTrailerId] : null;
+        // Läs av faktisk vägfriktion under vänster (+Z_lokal) respektive höger (−Z_lokal) hjulspår (Split-μ på isbanan!)
+        const halfTrack = ((curParams.chassis?.frontTrack_m ?? 2.02) + (curParams.chassis?.rearTrack_m ?? 1.84)) * 0.25;
+        const leftNormX = Math.sin(st.heading);
+        const leftNormZ = Math.cos(st.heading);
+        const muLeftStep = Math.min(
+          sampleSurfaceMu(frontWx + leftNormX * halfTrack, frontWz + leftNormZ * halfTrack),
+          sampleSurfaceMu(rearWx + leftNormX * halfTrack, rearWz + leftNormZ * halfTrack),
+        );
+        const muRightStep = Math.min(
+          sampleSurfaceMu(frontWx - leftNormX * halfTrack, frontWz - leftNormZ * halfTrack),
+          sampleSurfaceMu(rearWx - leftNormX * halfTrack, rearWz - leftNormZ * halfTrack),
+        );
         const r = stepDrive(
           st,
           {
@@ -2059,6 +2108,9 @@ export default function Scene3D(props: Scene3DProps) {
             manualGear: manualGearRef.current,
             usePneumatics: true,
             hasTrailer: activeTrailerId !== 'none',
+            muLeft: muLeftStep,
+            muRight: muRightStep,
+            diffLock: diffLockRef.current,
             cogShiftX_m: cargoDyn.cogShiftX_m + slosh.cogShiftX_m,
             cogShiftY_m: cargoDyn.cogShiftY_m + slosh.cogShiftY_m,
             rollImpulse_Nms: pendingRollImp,
@@ -2122,7 +2174,7 @@ export default function Scene3D(props: Scene3DProps) {
               yawAcc: out.yawAcc,
               hitchBehindCog_m: g.rearEnd - off,
               brakeInput: trBrakeCmd,
-              mu: curParams.mu,
+              mu: 0.5 * (muLeftStep + muRightStep),
               gradePct: gradePctRef.current,
               escEnabled: escEnabledRef.current,
               windLatForce_N: wTr.latForce_N,
@@ -2312,20 +2364,29 @@ export default function Scene3D(props: Scene3DProps) {
       for (const ax of t.truck.axles) {
         if (isAxleLiftedNow(ax.id)) continue;
         const wl = wheelLoadForAxle(ax, out.wheelLoads);
-        for (const sp of ax.spinners) {
-          sp.rotation.z = travelled / ax.R;
-          if (ax === a1) sp.rotation.y = sp.position.z >= 0 ? ack.leftRad : ack.rightRad;
+        for (const w of ax.wheels) {
+          w.spinner.rotation.z = travelled / ax.R;
+          if (ax === a1) w.pivot.rotation.y = w.side === 'left' ? ack.leftRad : ack.rightRad;
           else if (ax.x > 0 && axleById.get(ax.id)?.steered === true) {
             // Verklig medstyrande stödaxel dämpar ut styrutslaget över 40 km/h
             const fadeSteer = Math.max(0, Math.min(1, 1 - (Math.abs(st.v) - 5) / 7));
-            sp.rotation.y = rearSteerAngle(ack.turnRadius_m, curParams.wheelbase, ax.x, st.steer) * fadeSteer;
+            w.pivot.rotation.y = rearSteerAngle(ack.turnRadius_m, curParams.wheelbase, ax.x, st.steer) * fadeSteer;
+          } else {
+            w.pivot.rotation.y = 0;
           }
-          // Synligt hjullyft i 3D när hjullasten på innerhjulet faller till 0 kg!
-          const wKg = wl ? (sp.position.z >= 0 ? wl.left_kg : wl.right_kg) : 1000;
+          // Fysisk 3D-däcknedfjädring & däcksidesbuktning + synligt hjullyft när hjullasten faller till 0 kg!
+          const wKg = wl ? (w.side === 'left' ? wl.left_kg : wl.right_kg) : 1000;
+          const defl = computeTyreDeflection(wKg, ax.R, w.twin);
+          const eps = defl.squishRatio;
           const liftY = wKg <= 10 ? 0.11 : 0;
-          sp.position.y += (liftY - sp.position.y) * Math.min(1, dt * 14);
+          const targetPivotY = liftY - defl.deflection_m;
+          w.pivot.position.y += (targetPivotY - w.pivot.position.y) * Math.min(1, dt * 16);
+          const curEps = w.squish.scale.y > 0 ? 1 - w.squish.scale.y : 0;
+          const smEps = curEps + (eps - curEps) * Math.min(1, dt * 16);
+          w.squish.scale.set(1 + 0.14 * smEps, 1 - smEps, 1 + 0.36 * smEps);
         }
       }
+      t.truck.propShaft.rotation.x = (travelled / 0.506) * 2.64;
 
       // 4-DOF krängning och nigning drivs direkt av fysikmotorn (ingen dubbel fjäderfördröjning!)
       if (curParams.chassis) {
@@ -2345,10 +2406,17 @@ export default function Scene3D(props: Scene3DProps) {
         t.anim.tSagR = base.tSagR + (td.limR > 1e-6 ? ((td.kR * out.ax) / td.limR) * SAG_DYN : 0);
       }
 
+      // Blinkers (1,5 Hz enligt UNECE R48: varningsblinkers vid backning, annars körriktningsvisare vid kraftigt styrutslag)
+      const blinkOn = Math.floor(driveElapsed_s * 3) % 2 === 0;
+      const wantLeftBlink = reverse || st.steer > 0.11;
+      const wantRightBlink = reverse || st.steer < -0.11;
       t.matLib.setLightSignals({
         brakeLights: baseInp.brake > 0 ? true : 0.11,
         reverseLights: reverse,
+        turnLeft: wantLeftBlink && blinkOn,
+        turnRight: wantRightBlink && blinkOn,
       });
+      t.matLib.setBrakeDiscTemperature(out.brakeTemp_C);
       if (sprayPos && sprayVel && sprayLife && sprayAlpha && sprayPoints) {
         const spraying = Math.abs(st.v) > 3 || out.wheelspin || out.skidding;
         if (spraying) {
@@ -2401,11 +2469,16 @@ export default function Scene3D(props: Scene3DProps) {
       const rp = t.truck.rig.position;
       const camMode = driveCamRef.current;
       const k = 1 - Math.exp(-dt * 3.5);
-      // 4-punkts hyttfjädring (luftfjädrad hytt över ramen, ~1,5 Hz)
+      // 4-punkts hyttfjädring (luftfjädrad hytt över ramen, ~1,5 Hz + ISO 8608 mikro-vägprofil vid fart)
       const cabDt = Math.min(0.03, dt);
-      cabPitchRate += (-out.ax * 0.011 - 92 * cabPitch - 11 * cabPitchRate) * cabDt;
+      const speedMicro = Math.min(1, Math.max(0, (Math.abs(st.v) - 0.8) / 10));
+      const roadL = speedMicro > 0 ? roadMicroElevation(rp.x + Math.sin(st.heading), rp.z + Math.cos(st.heading)) : 0;
+      const roadR = speedMicro > 0 ? roadMicroElevation(rp.x - Math.sin(st.heading), rp.z - Math.cos(st.heading)) : 0;
+      const microPitch = (roadL + roadR) * 18 * speedMicro;
+      const microRoll = (roadL - roadR) * 26 * speedMicro;
+      cabPitchRate += (-out.ax * 0.011 + microPitch - 92 * cabPitch - 11 * cabPitchRate) * cabDt;
       cabPitch = Math.max(-0.045, Math.min(0.045, cabPitch + cabPitchRate * cabDt));
-      cabRollRate += (out.ay * 0.013 - 108 * cabRoll - 12 * cabRollRate) * cabDt;
+      cabRollRate += (out.ay * 0.013 + microRoll - 108 * cabRoll - 12 * cabRollRate) * cabDt;
       cabRoll = Math.max(-0.055, Math.min(0.055, cabRoll + cabRollRate * cabDt));
 
       t.truck.cabInterior.visible = camMode === 'cab';
@@ -2485,7 +2558,11 @@ export default function Scene3D(props: Scene3DProps) {
                       ? `${Math.min(100, Math.round((a.circleArc / (Math.PI * 1.5)) * 100))} % av varvet (${Math.round((a.circleArc * 180) / Math.PI)}°/270°)`
                       : a.kind === 'reverse_dock'
                         ? `Backa rakt in i ficka B2 (${a.t.toLocaleString('sv-SE', { maximumFractionDigits: 0 })} s) och stanna före stoppbalken!`
-                        : `${a.slalomSwitches} sidbyten – växla höger/vänster om konerna!`;
+                        : a.kind === 'split_mu'
+                          ? a.brakeStartX !== null
+                            ? 'Split-μ bromsning pågår – parera girningen och håll filen till stopp!'
+                            : 'Höger hjul på blankis (μ 0,1) – bromsa fullt nu och håll kursen!'
+                          : `${a.slalomSwitches} sidbyten – växla höger/vänster om konerna!`;
               return { title, progress };
             })()
           : null;
@@ -2537,6 +2614,11 @@ export default function Scene3D(props: Scene3DProps) {
           windSpeed_ms: lastWindSpeed_ms,
           windLat_kN: lastWindLat_kN,
           mirrorVisible: wantMirror,
+          diffLock: diffLockRef.current,
+          diffLockActive: out.diffLockActive,
+          steeringFeel_Nm: out.steeringFeel_Nm,
+          muLeft: out.muLeft,
+          muRight: out.muRight,
           trailer:
             activeTrailerId !== 'none'
               ? {
@@ -2573,6 +2655,8 @@ export default function Scene3D(props: Scene3DProps) {
       setXrayBox(false);
       escEnabledRef.current = true;
       setEscEnabled(true);
+      diffLockRef.current = false;
+      setDiffLock(false);
       gradePctRef.current = 0;
       setGradePct(0);
       manualGearRef.current = null;
@@ -2594,15 +2678,20 @@ export default function Scene3D(props: Scene3DProps) {
       t.truck.rig.position.set(0, 0, 0);
       t.truck.rig.rotation.y = 0;
       t.follow(rearEnd - 2, 0);
-      for (const ax of t.truck.axles)
-        for (const sp of ax.spinners) {
-          sp.rotation.set(0, 0, 0);
-          sp.position.y = 0;
+      for (const ax of t.truck.axles) {
+        for (const w of ax.wheels) {
+          w.pivot.rotation.set(0, 0, 0);
+          w.pivot.position.y = 0;
+          w.squish.scale.set(1, 1, 1);
+          w.spinner.rotation.set(0, 0, 0);
         }
+      }
+      t.truck.propShaft.rotation.set(0, 0, 0);
       t.anim.tRoll = base.tRoll;
       t.anim.tSagF = base.tSagF;
       t.anim.tSagR = base.tSagR;
-      t.matLib.setLightSignals({ brakeLights: 0.11, reverseLights: false });
+      t.matLib.setLightSignals({ brakeLights: 0.11, reverseLights: false, turnLeft: false, turnRight: false });
+      t.matLib.setBrakeDiscTemperature(20);
       t.controls.enabled = true;
       t.labels.visible = true;
       t.marker.visible = true;
@@ -2808,7 +2897,16 @@ export default function Scene3D(props: Scene3DProps) {
       const res = analysis.axles.find((x) => x.id === a.id);
       const lifted = !!res?.lifted;
       const ax = t.truck.axles.find((x) => x.id === a.id);
-      if (ax) ax.group.position.y = ax.R + (lifted ? 0.22 : 0);
+      if (ax) {
+        ax.group.position.y = ax.R + (lifted ? 0.22 : 0);
+        for (const w of ax.wheels) {
+          const sideKg = lifted || !res ? 0 : (w.side === 'left' ? res.left : res.right) ?? res.load / 2;
+          const defl = computeTyreDeflection(sideKg, ax.R, w.twin);
+          const eps = defl.squishRatio;
+          w.pivot.position.y = -defl.deflection_m;
+          w.squish.scale.set(1 + 0.14 * eps, 1 - eps, 1 + 0.36 * eps);
+        }
+      }
       const x = a.position_mm / 1000;
       const item = hud.find((h) => h.key === a.id);
       const color = item && !lifted ? statusColor(item.gov.status) : '#6f7d8e';
@@ -3445,6 +3543,26 @@ export default function Scene3D(props: Scene3DProps) {
                   <span className={`th-lamp ${testHud.asrActive ? 'on warn' : !testHud.escEnabled ? 'off' : ''}`} title="Antispinn (ASR)">ASR</span>
                   <span className={`th-lamp ${testHud.escActive ? 'on warn' : !testHud.escEnabled ? 'off' : ''}`} title="Elektronisk antisladd (ESC)">ESC</span>
                   <span className={`th-lamp ${testHud.rspActive ? 'on bad' : !testHud.escEnabled ? 'off' : ''}`} title="Vältprevention (Roll Stability Program)">RSP</span>
+                  <span
+                    className={`th-lamp ${testHud.diffLockActive ? 'on warn' : testHud.diffLock ? 'off' : ''}`}
+                    title={
+                      testHud.diffLockActive
+                        ? 'Mekanisk diffspärr (DLC) låst på drivaxeln'
+                        : testHud.diffLock
+                          ? 'Diffspärr begärd – kopplas in automatiskt ≤ 30 km/h'
+                          : 'Mekanisk diffspärr (tangent G, aktiv ≤ 30 km/h)'
+                    }
+                  >
+                    DIFF
+                  </span>
+                  {Math.abs(testHud.muLeft - testHud.muRight) > 0.05 && (
+                    <span
+                      className="th-lamp on bad"
+                      title={`Split-μ! Vänster hjulspår μ = ${testHud.muLeft.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} / Höger hjulspår μ = ${testHud.muRight.toLocaleString('sv-SE', { maximumFractionDigits: 2 })}`}
+                    >
+                      SPLIT-μ {testHud.muLeft.toLocaleString('sv-SE', { maximumFractionDigits: 1 })}/{testHud.muRight.toLocaleString('sv-SE', { maximumFractionDigits: 1 })}
+                    </span>
+                  )}
                   {testHud.springBrakeActive ? (
                     <span className="th-lamp on bad" title="Fjäderbroms aktiverad (< 4,5 bar lufttryck) – stanna och låt kompressorn ladda!">
                       FJÄDERBROMS!
@@ -3486,6 +3604,13 @@ export default function Scene3D(props: Scene3DProps) {
                   </button>
                   <button className="btn ghost small th-cam" onClick={() => shiftManualGear(1)} title="Växla upp (Q)">
                     +<kbd>Q</kbd>
+                  </button>
+                  <button
+                    className={`btn ghost small th-cam ${diffLock ? 'sel' : ''}`}
+                    onClick={toggleDiffLock}
+                    title="Mekanisk differentialspärr på drivaxeln – maxgrepp på iskant/Split-μ upp till 30 km/h (G)"
+                  >
+                    Diff<kbd>G</kbd>
                   </button>
                   {props.testDrive.altLifted && (
                     <button
@@ -3601,6 +3726,22 @@ export default function Scene3D(props: Scene3DProps) {
                     {' · '}
                     <span className="muted">Sidvind</span>{' '}
                     <strong>{testHud.windLat_kN.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kN</strong>
+                  </>
+                )}
+              </span>
+            </div>
+            <div className="th-row small">
+              <span className="muted">Styrkänsla (ratt)</span>{' '}
+              <span>
+                <strong>{Math.abs(testHud.steeringFeel_Nm).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} Nm</strong>
+                {Math.abs(testHud.muLeft - testHud.muRight) > 0.05 && (
+                  <>
+                    {' · '}
+                    <span className="muted">μ V/H</span>{' '}
+                    <strong style={{ color: '#f85149' }}>
+                      {testHud.muLeft.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} /{' '}
+                      {testHud.muRight.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                    </strong>
                   </>
                 )}
               </span>

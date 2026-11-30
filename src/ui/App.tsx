@@ -62,6 +62,7 @@ import { euTurningCircle, turningScrub } from '../physics/turning';
 import { computeHandlingMetrics } from '../physics/inertia';
 import { analyzeSlosh } from '../physics/slosh';
 import { analyzeTrailerCombination, TRAILER_PRESETS } from '../physics/trailer';
+import { analyzeSplitMu, computeTyreDeflection, parseTyreSize } from '../physics/tyres';
 import { analyzeCrosswind } from '../physics/wind';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll, torsionalRolloverThreshold } from '../physics/stability';
 import { G } from '../physics/units';
@@ -70,7 +71,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '0.33.0';
+const VERSION = '0.34.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -456,6 +457,33 @@ export function App() {
       gross,
       trackM,
     );
+    const tyres = vehicle.axles.map((ax) => {
+      const res = baseAn.axles.find((a) => a.id === ax.id);
+      const lifted = Boolean(res?.lifted);
+      const parsed = parseTyreSize(ax.tyre?.size);
+      const radiusM = (parsed?.diameter ?? 1.0) / 2;
+      const twin = ax.twinTyres === true;
+      const sideKg = lifted || !res ? 0 : Math.max(res.left ?? res.load / 2, res.right ?? res.load / 2);
+      const defl = computeTyreDeflection(sideKg, radiusM, twin);
+      return {
+        id: ax.id,
+        twin,
+        lifted,
+        deflection_mm: defl.deflection_m * 1000,
+        contactLength_mm: defl.contactLength_m * 1000,
+        meanPressure_kPa: defl.meanPressure_kPa,
+      };
+    });
+    const knownTracks = vehicle.axles.map((a) => a.trackWidth_mm).filter((t): t is number => t != null && t > 500);
+    const splitTrackM = knownTracks.length > 0 ? knownTracks.reduce((s, x) => s + x, 0) / knownTracks.length / 1000 : null;
+    const frontStaticKg = baseAn.axles[0] && !baseAn.axles[0].lifted ? baseAn.axles[0].load : 0;
+    const driveStaticKg = vehicle.axles
+      .filter((a) => a.driven)
+      .reduce((s, a) => {
+        const r = baseAn.axles.find((x) => x.id === a.id);
+        return s + (r && !r.lifted ? r.load : 0);
+      }, 0);
+    const splitMu = analyzeSplitMu(gross, frontStaticKg, driveStaticKg, splitTrackM, wbM, 0.8, 0.1);
     return {
       retard_kW: retard,
       auxBrake: vehicle.powertrain?.auxBrake ?? null,
@@ -482,6 +510,8 @@ export function App() {
       slosh: analyzeSlosh(deferredItems, gross, floorH, handling.mass.cog.z - handling.mass.rollArm_m),
       trailers,
       crosswind,
+      tyres,
+      splitMu,
     };
   }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
   const curves = useMemo(() => {
@@ -648,6 +678,7 @@ export function App() {
       limR,
       defaultTrailer: mission?.defaultTrailer,
       defaultWind: mission?.defaultWind,
+      defaultTrack: mission?.defaultTrack,
     });
     setSideOpen(false);
     setNotice(

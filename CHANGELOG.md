@@ -1,5 +1,44 @@
 # Versionshistorik
 
+## 0.34.0 – 2026-11-30
+
+Nästa nivå på både tung fordonsfysik och mekanisk 3D-/PBR-grafik: radialfjädring, kontaktyta och pneumatiskt eftersprång (styrkänsla i ratten) för tunga lastbilsdäck, asymmetrisk däckfriktion vänster/höger (**Split-μ** med EBS GMA-bromsstabilisering och mekanisk differentialspärr **Diffspärr** `G`), ISO 8608 mikro-vägprofil, 3D-däckbuktning vid lastning och kurvkörning, glödande ventilerade bromsskivor vid bromsfading, axelbalkar/luftbälgar/roterande kardanaxel under chassit, UNECE R48-blinkers, ett sjätte automatiskt körprov (**Isbroms Split-μ**) samt ett sextonde uppdrag (*Isfläcken vid utfarten*).
+
+**Däckens radialfjädring, Split-μ & mekanisk differentialspärr** (`src/physics/tyres.ts`, `src/physics/drive.ts`, `src/ui/components/PhysicsPanels.tsx`)
+
+* **Radialfjädring, kordalängd för kontaktyta & styrkänsla (`computeTyreDeflection`, `computeSteeringFeelTorque`).**
+  Beräknar vertikal däcknedfjädring `δ_z = F_z / k_t` (`980 kN/m` enkelhjul 385/55 R22,5, `1 720 kN/m` tvillingpar
+  2 × 315/70 R22,5), kordalängd `L_c = 2·√(2·R·δ_z − δ_z²)`, kontakttryck `[kPa]` samt självcentrerande styrmoment i
+  ratten `[Nm]` ur det pneumatiska eftersprånget `t_p(α)` som avtar när framhjulen börjar ploga på halka.
+* **Split-μ (asymmetrisk friktion `muLeft`/`muRight`), EBS GMA & mekanisk diffspärr (`diffLock`, tangent `G`).**
+  * Vid hård inbromsning med höger hjulspår på blankis (`μ = 0,1`) och vänster på bar asfalt (`μ = 0,8`) skapas det
+    verkliga bromsgirmomentet `M_z = ½·(F_broms,V − F_broms,H)·T` som drar nosen mot högfriktionssidan; med `ESC PÅ`
+    dämpar EBS GMA + ESC girningen, medan `ESC AV` ger full obalans som föraren måste parera med ratten.
+  * Vid start på Split-μ ger en öppen differential högst `2·min(F_V, F_H)` (det spinnande hjulet på isen begränsar
+    drivkraften), ASR-bromsdiffen överför delmoment, och **mekanisk diffspärr (`G`)** låser axelhalvorna för full
+    `F_V + F_H`-dragkraft upp till `30 km/h` (där den automatiskt kopplas ur för att skydda bakaxeln).
+* **Ny sektion i Dynamikfliken (`analyzeSplitMu`).** Visar radialfjädring `δ_z [mm]`, kontaktyta `L_c [mm]` och
+  kontakttryck per axel samt Split-μ bromsgirmoment `[kNm]` och backstartförmåga (öppen diff vs ASR vs diffspärr;
+  `"kan inte fastställas"` om spårvidd saknas).
+
+**3D-däckbuktning, glödande bromsskivor, chassimekanik, Isbroms Split-μ & uppdrag 16** (`src/rendering/materials/MaterialLibrary.ts`, `src/ui/three/models.ts`, `src/ui/three/Scene3D.tsx`, `src/game/drivingTests.ts`, `src/game/missions.ts`)
+
+* **3D-däckbuktning & mekaniskt underrede (`buildTruck`, `buildTrailer`).** Varje hjul har nu en 3-nivåers upphängning
+  (`pivot → squish → spinner`) som komprimerar däcket mot asfalten och buktar däcksidan i realtid efter faktisk
+  hjullast (både vid kajlastning och i 4-DOF-kurvor), ventilerade gjutjärnsbromsskivor med fasta bromsok, solida
+  axelbalkar, diffklump, roterande kardanaxel med knutkors, parabelbladfjädrar fram, dubbla gummiluftbälgar bak,
+  bromsklockor och 1,5 Hz UNECE R48-blinkers/varningsblinkers.
+* **Termisk HDR-glöd på överhettade bromsskivor (`setBrakeDiscTemperature`).** Över `330 °C` glöder bromsskivorna från
+  körsbärsrött till orangerött (`toneMapped: false`), så kraftig bromsfading ger mjuk selektiv HDR-bloom inne i fälgen.
+* **6:e automatiskt körprov: *Isbroms Split-μ* (`split_mu`).** Spegelblank PBR-isbana (`iceSheet`, `transmission: 0`)
+  längs höger hjulspår vid `z = +36 m`: mäter bromssträcka `[m]` (med sparat personbästa), spåravvikelse (`≤ 1,25 m`)
+  och girvinkel (`≤ 12°`). Dessutom bevaras nu `renderer.autoClear` strikt runt overlay- och backspegelpassen.
+* **Uppdrag 16: *Isfläcken vid utfarten* (Svår).** `6 × 1 050 kg` vägsalt + `6 × 350 kg` sandpallar i snö och iskant med
+  låst stödaxel nere: kräver `≥ 8,5 %` startförmåga på packad snö utan överlast på `A1` samt `|y_G| ≤ 25 mm`, och öppnar
+  provkörningen direkt på Split-μ-isbanan.
+
+**Tester:** 908 (+6, 35 testfiler).
+
 ## 0.33.0 – 2026-11-30
 
 Fristående PBR- och efterbehandlingslyft i ett eget ramverksoberoende renderingslager (`src/rendering/` + `src/components/SimulationCanvas.tsx`), helt isolerat från fysikmotor (`src/physics/`), fordonsspecifikationer (`src/vehicles/`) och befintliga enhetstester.

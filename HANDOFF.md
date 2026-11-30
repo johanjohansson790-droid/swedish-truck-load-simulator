@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v0.33.0, 2026-11-30)
+# Överlämning – Lastsimulator (v0.34.0, 2026-11-30)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -22,7 +22,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics`, `src/regulations`, `src/game`, `src/analysis.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 902 tester (34 testfiler), alla gröna i v0.33.0 |
+| Tester | Vitest: `npm test`, 908 tester (35 testfiler), alla gröna i v0.34.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -102,14 +102,15 @@ Alla är märkta i koden:
 * **Bromsningen** räknas med ideala bromsar, μ·g med ABS. Bromsfördelningen per axel är okänd för CMO123.
 * **Tippgränsen** i appen gäller en stel bil och är därför en övre gräns. En lastberoende tippgräns med krängning
   finns i koden, men krängstyvheten och krängaxelns höjd saknas.
-* **Provkörningen** (`src/physics/drive.ts`, `src/physics/inertia.ts`, `src/physics/cargoDynamics.ts`, `src/physics/slosh.ts`, `src/physics/trailer.ts`, `src/physics/pneumatics.ts`, `src/physics/wind.ts`):
-  * 4-DOF realtidsmodell (2-DOF däck/gir + 2:a ordningens krängnings- och nigningspendel, 12-stegs automat/manuell
-    växellåda, 2-krets pneumatiskt tryckluftsbromssystem med svälltid och fjäderbroms `< 4,5 bar`, termisk bromsfading,
-    ESC/RSP/ASR/ABS, körbar väglutning, aerodynamisk sidvind & stormbyar, kopplingsbar 2-axlig centralaxelkärra med RWA,
-    tvåvägs lastfysik med framåttippning/klämkraft/fall i skåpet och Housner-vätskeskvalp för IBC-tankar). Använder
-    uppskattade chassi-, däck-, pneumatik-, ramvridnings- och aerodynamikparametrar (UMTRI/Gillespie/UNECE R13/SAE
-    J1252), helt separerade från laglighetskontrollen. Utan `chassis` faller `stepDrive` tillbaka på enkel kinematisk
-    cykelmodell.
+* **Provkörningen** (`src/physics/drive.ts`, `src/physics/inertia.ts`, `src/physics/cargoDynamics.ts`, `src/physics/slosh.ts`, `src/physics/trailer.ts`, `src/physics/pneumatics.ts`, `src/physics/wind.ts`, `src/physics/tyres.ts`):
+  * 4-DOF realtidsmodell (2-DOF däck/gir + 2:a ordningens krängnings- och nigningspendel, radialdäcksfjädring &
+    pneumatiskt eftersprång för styrkänsla, Split-μ vänster/höger med EBS GMA och mekanisk diffspärr ≤ 30 km/h, 12-stegs
+    automat/manuell växellåda, 2-krets pneumatiskt tryckluftsbromssystem med svälltid och fjäderbroms `< 4,5 bar`,
+    termisk bromsfading med glödande 3D-bromsskivor, ESC/RSP/ASR/ABS, körbar väglutning, aerodynamisk sidvind &
+    stormbyar, kopplingsbar 2-axlig centralaxelkärra med RWA, tvåvägs lastfysik med framåttippning/klämkraft/fall i
+    skåpet och Housner-vätskeskvalp för IBC-tankar). Använder uppskattade chassi-, däck-, pneumatik-, ramvridnings- och
+    aerodynamikparametrar (UMTRI/Gillespie/ETRTO/UNECE R13/SAE J1252), helt separerade från laglighetskontrollen. Utan
+    `chassis` faller `stepDrive` tillbaka på enkel kinematisk cykelmodell.
   * Drivaxelns grepp räknas med lastöverföring k·a_x från fysikmotorn och friktionscirkeln.
   * Största hjulvinkeln är antagen till 32° i 4-DOF/provkörning och luftmotståndet till C_d 0,6.
 * **Boggins fördelning** under last är ett antagande för CMO123 (75/25 tom, 60,5/39,5 vid 19 t).

@@ -18,6 +18,7 @@ import type { PointLoad } from '../physics/types';
 import { kgToN } from '../physics/units';
 import type { WindPresetId } from '../physics/wind';
 import { openSides, SIDE_NAME, unloadSequence, type AccessSide } from './access';
+import type { TrackId } from './drivingTests';
 
 export type Difficulty = 'Lätt' | 'Medel' | 'Svår';
 
@@ -68,6 +69,8 @@ export interface Mission {
   defaultTrailer?: TrailerPresetId;
   /** Förvald sidvind i 3D-provkörningen för detta uppdrag */
   defaultWind?: WindPresetId;
+  /** Förvald provbana vid start av 3D-provkörning för detta uppdrag */
+  defaultTrack?: TrackId;
   /** Tips som visas i uppdragsrutan */
   tip: string;
   vehicleId: string;
@@ -449,6 +452,30 @@ export const MISSIONS: Mission[] = [
     goals: { allLoaded: true, maxLateralCog_mm: 25 },
     mixed: true,
     parSeconds: 230,
+    parMoves: 12,
+  },
+  {
+    id: 'm16',
+    title: 'Isfläcken vid utfarten',
+    difficulty: 'Svår',
+    road: 'snow',
+    defaultTrack: 'split_mu',
+    briefing:
+      'Vinterterminal med snömodd och isfläckar längs vägrenen (Split-μ)! På kajen står 6 tunga vägsaltpallar à 1 050 kg och 6 lätta gruspallar à 350 kg blandat. ' +
+      'Lasta allt med stödaxeln nere utan överlast, centrera tyngdpunkten i sidled (högst 25 mm) för rak inbromsning på iskant och se till att drivaxeln får kraft nog att starta i 8,5 % vinterbacke!',
+    summary: '6 × 1 050 kg + 6 × 350 kg i snö och iskant – ge drivaxeln vintergrepp utan att överlasta framaxeln eller snedlasta.',
+    tip: 'Ställer du 1 050 kg-pallarna längst fram slår A1 i 9 000 kg och drivaxeln tappar fästet i backen! Lasta de 6 lätta 350 kg-pallarna främst och de 6 tunga bakom dem, symmetriskt i bredd. Provkör sedan (P) direkt på Isbroms Split-μ (och testa G diffspärr)!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: true,
+    cargo: [
+      { kind: 'EUR', mass: 1050, count: 6, name: 'Vägsalt' },
+      { kind: 'EUR', mass: 350, count: 6, name: 'Sandpall' },
+    ],
+    goals: { allLoaded: true, startGrade: { pct: 8.5, surface: 'snow' }, maxLateralCog_mm: 25 },
+    mixed: true,
+    parSeconds: 210,
     parMoves: 12,
   },
 ];

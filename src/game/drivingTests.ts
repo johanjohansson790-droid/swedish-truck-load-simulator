@@ -5,13 +5,24 @@
  *  3. Kurvcirkel (R 16 m Skidpad): centrum (−56, −20), 270° varv
  *  4. 5-portars Slalom (girtröghet I_zz): x = −26 → −98 längs z = −46
  *  5. Backficka B2 (precisionsbackning med spegel / släp): z = −16, x = +2 → +13,5
+ *  6. Isbroms Split-μ (asymmetrisk friktion: vänster asfalt μ=0,8 / höger blankis μ=0,1): z = +36, x = −22 → −102
  *
  * Mäter ingångsfart, stoppsträcka, högsta krängning, max sidoacceleration, sladdvinkel β, hjullyft,
  * fällda koner och om godset förskjuts – och sparar personbästa lokalt.
  */
 import { G } from '../physics/units';
 
-export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock';
+export type TrackId = 'dock' | 'moose' | 'brake' | 'circle' | 'slalom' | 'reverse_dock' | 'split_mu';
+
+/** Geometri för den spegelblanka Split-μ-isfläcken längs höger hjulspår på z ≈ +36 m. */
+export const SPLIT_MU_ZONE = {
+  x0: -112,
+  x1: -18,
+  iceZ0: 33.6,
+  iceZ1: 35.95,
+  centerZ: 36,
+  iceMu: 0.1,
+} as const;
 
 export interface TrackStartPreset {
   id: TrackId;
@@ -77,6 +88,16 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     heading: 0,
     startV: 0,
     hint: 'Backa in rakt i den gula lastfickan B2 (z = −16) med hjälp av backspegeln och stanna helt!',
+  },
+  {
+    id: 'split_mu',
+    label: 'Isbroms Split-μ',
+    short: 'Split-μ',
+    frontX: -2,
+    frontZ: 36,
+    heading: 0,
+    startV: 15.3, // 55 km/h rullande start mot isfläcken (höger hjul på blankis μ 0,1, vänster på asfalt μ 0,8)
+    hint: 'Höger hjulpar går på blankis (μ 0,1) och vänster på asfalt (μ 0,8) – bromsa vid 0 m och håll kursen med ratten (testa även G diffspärr vid start)!',
   },
 ];
 
@@ -144,6 +165,9 @@ interface ActiveRun {
   /** Slalom: antal sidbyten runt z = −46 */
   slalomLastSide: number;
   slalomSwitches: number;
+  /** Split-μ: största sidoförskjutning från spårmitten z = +36 [m] och största kursavvikelse [°] */
+  splitMaxLatErr_m: number;
+  splitMaxYawErr_deg: number;
 }
 
 export interface DrivingTestState {
@@ -163,7 +187,7 @@ const fmt1 = (x: number) => x.toLocaleString('sv-SE', { minimumFractionDigits: 1
 /** Formatera ett sparat banrekord kort för provkörningens topprad. */
 export function formatTrackRecord(kind: TrackTestKind, value: number): string {
   if (kind === 'moose') return `${Math.round(value)} km/h`;
-  if (kind === 'brake') return `${fmt1(value)} m`;
+  if (kind === 'brake' || kind === 'split_mu') return `${fmt1(value)} m`;
   if (kind === 'circle') return `${value.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} g`;
   return `${fmt1(value)} s`;
 }
@@ -171,7 +195,7 @@ export function formatTrackRecord(kind: TrackTestKind, value: number): string {
 /**
  * Uppdatera personbästa för ett avklarat körprov (ren funktion utan sidoproblem):
  * - Älgtest (km/h) och Kurvcirkel (g): högre värde är bättre.
- * - Bromsprov (m) och Slalom (s): lägre värde (> 0) är bättre.
+ * - Bromsprov (m), Split-μ (m), Backprov (s) och Slalom (s): lägre värde (> 0) är bättre.
  */
 export function updateTrackRecord(
   records: TrackRecords,
@@ -179,7 +203,8 @@ export function updateTrackRecord(
 ): { records: TrackRecords; isNewRecord: boolean } {
   if (!res.passed || !(res.metricValue > 0)) return { records, isNewRecord: false };
   const prev = records[res.kind];
-  const lowerBetter = res.kind === 'brake' || res.kind === 'slalom' || res.kind === 'reverse_dock';
+  const lowerBetter =
+    res.kind === 'brake' || res.kind === 'split_mu' || res.kind === 'slalom' || res.kind === 'reverse_dock';
   const better = !prev || (lowerBetter ? res.metricValue < prev.value - 1e-6 : res.metricValue > prev.value + 1e-6);
   if (!better) return { records, isNewRecord: false };
   return {
@@ -241,6 +266,8 @@ export function stepDrivingTests(
       circleSteps: 0,
       slalomLastSide: s.frontZ >= -46 ? 1 : -1,
       slalomSwitches: 0,
+      splitMaxLatErr_m: Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ),
+      splitMaxYawErr_deg: 0,
     });
 
     if (s.v >= 2.8) {
@@ -251,6 +278,10 @@ export function stepDrivingTests(
       // 2. Bromsprovets 0 m-linje (x = −22, z ≈ 0, fart ≥ 25 km/h)
       else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ) <= 4.0 && s.v >= 6.9) {
         active = baseRun('brake');
+      }
+      // 6. Split-μ isbromsbana (x = −22, z ≈ +36, fart ≥ 25 km/h)
+      else if (s.frontX <= -22 && s.frontX >= -30 && Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ) <= 3.6 && s.v >= 6.9) {
+        active = baseRun('split_mu');
       }
       // 3. Slalom ingångsport (x = −26, z ≈ −46)
       else if (s.frontX <= -26 && s.frontX >= -34 && Math.abs(s.frontZ + 46) <= 5.5) {
@@ -281,11 +312,11 @@ export function stepDrivingTests(
   const conesHit = Math.max(0, s.conesKnocked - active.startCones);
   const cargoMoved = s.shiftedCount > active.startShifted || s.tippedCargoCount > active.startTippedCargo;
 
-  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov och backprov)
+  // Avbryt om bilen kör ut ur testet eller står stilla för länge (utom bromsprov, Split-μ och backprov)
   const maxRunT = active.kind === 'reverse_dock' ? 95 : 25;
   if (
     active.t > maxRunT ||
-    (active.kind !== 'brake' && active.kind !== 'reverse_dock' && s.v < 0.8 && active.t > 1.5)
+    (active.kind !== 'brake' && active.kind !== 'split_mu' && active.kind !== 'reverse_dock' && s.v < 0.8 && active.t > 1.5)
   ) {
     return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
   }
@@ -455,6 +486,53 @@ export function stepDrivingTests(
         wheelLift: active.wheelLift,
       };
       return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+  }
+
+  // ---- 6. ISBROMS SPLIT-μ (ASYMMETRISK FRIKTION VÄNSTER/HÖGER) ----
+  if (active.kind === 'split_mu') {
+    active.splitMaxLatErr_m = Math.max(active.splitMaxLatErr_m, Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ));
+    let hRad = s.headingRad ?? 0;
+    while (hRad > Math.PI) hRad -= 2 * Math.PI;
+    while (hRad < -Math.PI) hRad += 2 * Math.PI;
+    active.splitMaxYawErr_deg = Math.max(active.splitMaxYawErr_deg, Math.abs((hRad * 180) / Math.PI));
+
+    if (active.brakeStartX === null && s.brakeInput > 0.25) {
+      active.brakeStartX = s.frontX;
+      active.brakeStartZ = s.frontZ;
+      active.brakeStartV = s.v;
+    }
+    if (active.brakeStartX !== null && s.v <= 0.08) {
+      const dist = Math.hypot(s.frontX - active.brakeStartX, s.frontZ - (active.brakeStartZ ?? SPLIT_MU_ZONE.centerZ));
+      const kmh = Math.round(active.brakeStartV * 3.6);
+      const latOk = active.splitMaxLatErr_m <= 1.25;
+      const yawOk = active.splitMaxYawErr_deg <= 12.0;
+      const passed = dist > 1 && latOk && yawOk && conesHit === 0 && !cargoMoved;
+      const fails: string[] = [];
+      if (!latOk) fails.push(`spåravvikelse ${fmt1(active.splitMaxLatErr_m)} m (krav ≤ 1,25 m)`);
+      if (!yawOk) fails.push(`giravvikelse ${fmt1(active.splitMaxYawErr_deg)}° (krav ≤ 12°)`);
+      if (conesHit > 0) fails.push(`${conesHit} kon${conesHit > 1 ? 'er' : ''} fälld${conesHit > 1 ? 'a' : ''}`);
+      if (cargoMoved) fails.push('osäkrat gods förskjöts');
+      const r: DrivingTestResult = {
+        kind: 'split_mu',
+        title: 'Isbroms Split-μ',
+        passed,
+        headline: passed ? `${fmt1(dist)} m från ${kmh} km/h` : `Underkänd (${fmt1(dist)} m)`,
+        detail: passed
+          ? `Spår ±${Math.round(active.splitMaxLatErr_m * 100)} cm · max gir ${fmt1(active.splitMaxYawErr_deg)}° · 0 koner.`
+          : `${fails.join(', ')}.`,
+        metricValue: passed ? dist : 0,
+        maxRoll_deg: active.maxRoll_deg,
+        maxAy_g: active.maxAy_g,
+        maxBeta_deg: active.maxBeta_deg,
+        conesHit,
+        cargoMoved,
+        wheelLift: active.wheelLift,
+      };
+      return { state: { active: null, lastResult: r, cooldown: 3.0 }, completed: r };
+    }
+    if (s.frontX < -130 || Math.abs(s.frontZ - SPLIT_MU_ZONE.centerZ) > 8.5) {
+      return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
     }
   }
 

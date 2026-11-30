@@ -30,11 +30,20 @@ const S = (p: Partial<TrackTelemetrySample> = {}): TrackTelemetrySample => ({
 });
 
 describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
-  it('alla 6 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
-    expect(TRACK_PRESETS.map((p) => p.id)).toEqual(['dock', 'moose', 'brake', 'circle', 'slalom', 'reverse_dock']);
+  it('alla 7 snabbstarts-presets finns med rimliga startlägen framför portarna', () => {
+    expect(TRACK_PRESETS.map((p) => p.id)).toEqual([
+      'dock',
+      'moose',
+      'brake',
+      'circle',
+      'slalom',
+      'reverse_dock',
+      'split_mu',
+    ]);
     expect(TRACK_PRESETS.find((p) => p.id === 'moose')!.frontZ).toBe(22);
     expect(TRACK_PRESETS.find((p) => p.id === 'brake')!.startV).toBeGreaterThan(10);
     expect(TRACK_PRESETS.find((p) => p.id === 'reverse_dock')!.startV).toBe(0);
+    expect(TRACK_PRESETS.find((p) => p.id === 'split_mu')!.frontZ).toBe(36);
   });
 
   it('ISO Älgtest: korrekt dubbel undanmanöver utan koner eller lastförskjutning ger GODKÄND', () => {
@@ -188,5 +197,30 @@ describe('Körprovsmotor – snabbstarts-presets och portdetektering', () => {
     expect(bad.completed!.passed).toBe(false);
     expect(bad.completed!.detail).toContain('stoppbalken');
     expect(bad.completed!.detail).toContain('sidofel');
+  });
+
+  it('Isbroms Split-μ (split_mu): godkänner rakt stopp inom spåret och underkänner kraftig girning / spåravvikelse', () => {
+    let st = initDrivingTests();
+    ({ state: st } = stepDrivingTests(st, S({ frontX: -23, frontZ: 36.0, headingRad: 0.01, v: 15.0 }), 0.05));
+    expect(st.active?.kind).toBe('split_mu');
+    ({ state: st } = stepDrivingTests(st, S({ frontX: -25, frontZ: 36.2, headingRad: 0.05, v: 14.5, brakeInput: 1 }), 0.1));
+    const ok = stepDrivingTests(st, S({ frontX: -62.0, frontZ: 36.4, headingRad: 0.06, v: 0, brakeInput: 1 }), 3.2);
+    expect(ok.completed).not.toBeNull();
+    expect(ok.completed!.passed).toBe(true);
+    expect(ok.completed!.metricValue).toBeCloseTo(Math.hypot(-62 - -25, 36.4 - 36.2), 4);
+
+    // Kortare Split-μ-bromssträcka ger nytt personbästa
+    const rec1 = updateTrackRecord({}, ok.completed!);
+    expect(rec1.isNewRecord).toBe(true);
+    expect(formatTrackRecord('split_mu', rec1.records.split_mu!.value)).toContain('m');
+
+    // För stor girvinkel (> 12°) och spåravvikelse (> 1,25 m) på blankisen → underkänd
+    let stYaw = initDrivingTests();
+    ({ state: stYaw } = stepDrivingTests(stYaw, S({ frontX: -23, frontZ: 36.0, headingRad: 0, v: 15.0 }), 0.05));
+    ({ state: stYaw } = stepDrivingTests(stYaw, S({ frontX: -25, frontZ: 36.1, headingRad: 0.05, v: 14.5, brakeInput: 1 }), 0.1));
+    const fail = stepDrivingTests(stYaw, S({ frontX: -60, frontZ: 38.0, headingRad: 0.35, v: 0, brakeInput: 1 }), 3.0);
+    expect(fail.completed!.passed).toBe(false);
+    expect(fail.completed!.detail).toContain('spåravvikelse');
+    expect(fail.completed!.detail).toContain('giravvikelse');
   });
 });

@@ -23,6 +23,7 @@
  */
 import { axleCorneringStiffness, CHASSIS_MODEL } from './inertia';
 import { PNEUMATIC_MODEL, stepPneumatics } from './pneumatics';
+import { computeSteeringFeelTorque, TYRE_COMPLIANCE_MODEL } from './tyres';
 import { G } from './units';
 
 export const DRIVE_TEST = {
@@ -193,6 +194,11 @@ export interface DriveInput {
   usePneumatics?: boolean;
   /** Om släp är tillkopplat (ökar luftförbrukningen vid bromsansättning med 35 %) */
   hasTrailer?: boolean;
+  /** Valfri asymmetrisk friktion för vänster resp. höger hjulspår (Split-μ, t.ex. iskant höger μ=0,1 / asfalt vänster μ=0,8) */
+  muLeft?: number;
+  muRight?: number;
+  /** Mekanisk differentialspärr på drivaxeln (kopplas automatiskt ur över 30 km/h för att skydda drivlinan) */
+  diffLock?: boolean;
 }
 
 export interface LiveAxleWheels {
@@ -267,6 +273,13 @@ export interface DriveOutput {
   lowAirWarn: boolean;
   springBrakeActive: boolean;
   compressorOn: boolean;
+  /** Mekanisk diffspärr aktiv i steget (kräver diffLock = true och |v| ≤ 30 km/h) */
+  diffLockActive: boolean;
+  /** Självcentrerande styrmoment i ratten [Nm] (avtar när framaxeln tappar greppet) */
+  steeringFeel_Nm: number;
+  /** Faktiskt friktionstal under vänster resp. höger hjulspår */
+  muLeft: number;
+  muRight: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -397,8 +410,14 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const gradeF = m * G * sinG; // > 0 uppför (bromsar framåtrörelse), < 0 nedför (driver på framåt)
   let throttleIn = clamp(inp.throttle, 0, 1);
   let brakeIn = clamp(inp.brake, 0, 1);
+  const muLeft = Math.max(0.02, inp.muLeft ?? p.mu);
+  const muRight = Math.max(0.02, inp.muRight ?? p.mu);
+  const muMean = 0.5 * (muLeft + muRight);
+  const muHigh = Math.max(muLeft, muRight);
+  const isSplitMu = Math.abs(muLeft - muRight) > 1e-4;
+  const diffLockActive = Boolean(inp.diffLock) && speed <= TYRE_COMPLIANCE_MODEL.diffLockMaxSpeed_ms;
   const resist = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v;
-  const lim = p.mu * G * cosG;
+  const lim = muMean * G * cosG;
 
   // Växellåda + termisk broms (aktiv i 4-DOF-läget; utan `chassis` behålls exakt enkel modell)
   const prevTemp = s.brakeTemp_C ?? 40;
@@ -485,20 +504,48 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   }
   const airCap = ch && inp.usePneumatics ? clamp(airPressure_bar / 6.5, 0.15, 1) : 1;
 
-  // Friktionscirkel för färdbroms + termisk fading (i 4-DOF-läget)
-  const availBrakeA = Math.sqrt(Math.max(0, lim * lim - ay0 * ay0));
-  const brakeF = brakeIn * fade * lim * m;
-  const absActive = brakeIn > 0.05 && speed > 0.5 && brakeIn * fade * lim >= availBrakeA - 0.05;
-  if (brakeIn > 0 && speed > 0.1 && brakeIn * fade * lim > availBrakeA + 1e-6) skidding = true;
+  // Friktionscirkel för färdbroms + termisk fading + eventuell Split-μ (vänster vs höger hjulspår)
+  const latFactor = lim > 1e-9 ? Math.sqrt(Math.max(0, 1 - Math.min(1, Math.abs(ay0) / lim) ** 2)) : 0;
+  const availBrakeL_N = 0.5 * m * muLeft * G * cosG * latFactor;
+  const availBrakeR_N = 0.5 * m * muRight * G * cosG * latFactor;
+  const availBrakeA = (availBrakeL_N + availBrakeR_N) / Math.max(1, m);
+  const pedalDemandPerSide_N = 0.5 * brakeIn * fade * (isSplitMu ? muHigh : muMean) * G * cosG * m;
+  let brkLeft_N = Math.min(pedalDemandPerSide_N, availBrakeL_N);
+  let brkRight_N = Math.min(pedalDemandPerSide_N, availBrakeR_N);
+  // EBS GMA / MIR (Giermomentabschwächung + Select-Low bak): begränsar bromskraftsöverskottet på högfriktionssidan när ESC/EBS är på
+  if (isSplitMu && ch && inp.escEnabled) {
+    if (brkLeft_N > brkRight_N) brkLeft_N = brkRight_N + 0.35 * (brkLeft_N - brkRight_N);
+    else brkRight_N = brkLeft_N + 0.35 * (brkRight_N - brkLeft_N);
+  }
+  const brakeF = isSplitMu ? brkLeft_N + brkRight_N : brakeIn * fade * lim * m;
+  const minSideCap_N = Math.min(availBrakeL_N, availBrakeR_N);
+  const absActive =
+    brakeIn > 0.05 &&
+    speed > 0.5 &&
+    (isSplitMu ? pedalDemandPerSide_N >= minSideCap_N - 0.025 * m * G : brakeIn * fade * lim >= availBrakeA - 0.05);
+  if (brakeIn > 0 && speed > 0.1 && !isSplitMu && brakeIn * fade * lim > availBrakeA + 1e-6) skidding = true;
 
-  // Friktionscirkel på drivaxeln
+  // Friktionscirkel på drivaxeln (inklusive öppen differential vs ASR-bromsdiff vs mekanisk diffspärr på Split-μ!)
   const latRatio = lim > 1e-9 ? Math.min(1, Math.abs(ay0) / lim) : 0;
-  const muEff = p.mu * Math.sqrt(Math.max(0, 1 - latRatio * latRatio));
+  const latScale = Math.sqrt(Math.max(0, 1 - latRatio * latRatio));
+  const muEffL = muLeft * latScale;
+  const muEffR = muRight * latScale;
+  const muEffDrive = isSplitMu
+    ? (() => {
+        const lo = Math.min(muEffL, muEffR);
+        const hi = Math.max(muEffL, muEffR);
+        if (diffLockActive) return 0.5 * (muEffL + muEffR);
+        if (ch && inp.escEnabled) {
+          return Math.min(0.5 * (hi + lo), lo + 0.5 * TYRE_COMPLIANCE_MODEL.asrSplitMuTransferFactor * (hi - lo));
+        }
+        return lo; // Öppen differential: det spinnande hjulet på is begränsar båda sidor till 2 · min(F_L, F_R)!
+      })()
+    : muMean * latScale;
   const kDrive = p.driveLoadPerAx ?? 0;
-  const tractionLong = muEff * baseDrive * G;
-  const cAcc = (muEff * kDrive * G) / m;
+  const tractionLong = muEffDrive * baseDrive * G;
+  const cAcc = (muEffDrive * kDrive * G) / m;
   const tractionDrive = dir === 1 ? (cAcc < 0.9 ? Math.max(0, (tractionLong - cAcc * (resist + Math.max(0, gradeF))) / (1 - cAcc)) : tractionLong) : tractionLong;
-  const cBrk = (muEff * kDrive * G) / m;
+  const cBrk = (muEffDrive * kDrive * G) / m;
   const tractionRetarder = Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (tractionLong - cBrk * (resist + brakeF)) / (1 + cBrk)) : tractionLong;
 
   // Motorns dragkraft + ASR (antispinn som begränsar effekten när drivhjulen annars skulle spinna)
@@ -507,6 +554,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   let asrActive = false;
   let drive = throttleIn * Math.min(powerForce, tractionDrive);
   let wheelspin = throttleIn > 0 && powerForce * throttleIn > tractionDrive + 1e-3;
+  // Om ASR är påslaget på Split-μ utan mekanisk diffspärr arbetar ASR-bromsdiffen aktivt så snart mer än 2·F_låg tas ut
+  if (ch && inp.escEnabled && !diffLockActive && isSplitMu && throttleIn > 0) {
+    const openDiffLimit = Math.min(muEffL, muEffR) * baseDrive * G;
+    if (drive > openDiffLimit + 50) asrActive = true;
+  }
   if (ch && inp.escEnabled && wheelspin && tractionDrive > 1) {
     asrActive = true;
     wheelspin = false;
@@ -622,6 +674,18 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     const extYawM = inp.externalYawTorque_Nm ?? 0;
 
     const wl0 = computeWheelLoads(roll, rollRate, ay0);
+    let steeringFeel_Nm = 0;
+
+    // Girmoment från asymmetrisk bromsning på Split-μ (högfriktionssidan drar bakåt hårdare → vrider nosen mot högfriktionssidan)
+    const meanTrack_m = 0.5 * (ch.frontTrack_m + ch.rearTrack_m);
+    const totalServiceScale = brakeF > 1e-6 ? appliedServiceBrakeF / brakeF : 0;
+    const splitBrakeDiff_N = isSplitMu && speed > 0.15 ? (brkLeft_N - brkRight_N) * totalServiceScale : 0;
+    const mSplitBrake = speed > 0.15 ? Math.sign(v) * splitBrakeDiff_N * (meanTrack_m * 0.5) : 0;
+    // Asymmetrisk drivkraft på Split-μ när mekanisk diffspärr tvingar lika hjulhastighet
+    const mSplitDrive =
+      isSplitMu && diffLockActive && drive > 1
+        ? -dir * drive * ((muLeft - muRight) / Math.max(0.1, muLeft + muRight)) * (ch.rearTrack_m * 0.35)
+        : 0;
 
     // 2-DOF dynamisk sidodynamik för körfart framåt ≥ 1,5 m/s; mjuk övergång till ren kinematik vid krypfart/backning
     if (nv >= 1.5) {
@@ -634,13 +698,17 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       const gDrive = loadTransferGripFactor(wl0.dr.left_kg, wl0.dr.right_kg);
       const gTag = wl0.tg ? loadTransferGripFactor(wl0.tg.left_kg, wl0.tg.right_kg) : 1;
 
-      const capF = p.mu * gFront * nFront * G;
+      // Sidokapacitet per axel viktas med vänster/höger normalkraftandel ∈ [0, 1] och respektive hjulspårs friktion
+      const shareFL = nFront > 1e-6 ? clamp(wl0.fl.left_kg / nFront, 0, 1) : 0.5;
+      const capF = (muLeft * shareFL + muRight * (1 - shareFL)) * nFront * gFront * G;
       // Under RSP-ingrepp bromsas ytterframhjulet hårt → mättar framaxelns friktionscirkel och begränsar sidokraften (kontrollerad understyrning)
       const fxFrontEff = rspActive ? Math.min(capF * 0.96, Math.max(fxFront, capF * (0.65 + 0.3 * rspIntensity) * airCap)) : fxFront;
       const fyFMax = Math.sqrt(Math.max(0, capF * capF - Math.min(capF, Math.abs(fxFrontEff)) ** 2));
-      const capD = p.mu * gDrive * nDrive * G;
+      const shareDL = nDrive > 1e-6 ? clamp(wl0.dr.left_kg / nDrive, 0, 1) : 0.5;
+      const capD = (muLeft * shareDL + muRight * (1 - shareDL)) * nDrive * gDrive * G;
       const fyDMax = Math.sqrt(Math.max(0, capD * capD - Math.min(capD, Math.abs(fxDrive)) ** 2));
-      const capT = p.mu * gTag * nTag * G;
+      const shareTL = wl0.tg && nTag > 1e-6 ? clamp(wl0.tg.left_kg / nTag, 0, 1) : 0.5;
+      const capT = (muLeft * shareTL + muRight * (1 - shareTL)) * nTag * gTag * G;
       const fyTMax = Math.sqrt(Math.max(0, capT * capT - Math.min(capT, Math.abs(fxTag)) ** 2));
       const fyRMax = fyDMax + fyTMax;
 
@@ -658,7 +726,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
 
       // Referensgirhastighet för ESC (selektiv hjulbroms skapar ett korrigerande girmoment M_ESC)
       const kusRef = Math.max(0, (nFront * G) / Math.max(1, caFront) - ((nDrive + nTag) * G) / Math.max(1, caRear));
-      const maxEscMoment = 0.45 * p.mu * m * G * (ch.rearTrack_m / 2);
+      const maxEscMoment = 0.45 * muMean * m * G * (ch.rearTrack_m / 2);
 
       for (let k = 0; k < subSteps; k++) {
         const vx = Math.max(1.5, nv);
@@ -668,8 +736,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         const fyF = fyFMax > 1 ? fyFMax * Math.tanh((caFront * alphaF) / fyFMax) : 0;
         const fyR = fyRMax > 1 ? fyRMax * Math.tanh((caRear * alphaR) / fyRMax) : 0;
 
-        // Boggiskrubb bromsar girningen om fordonet har ostyrda fleraxlade bakboggier
-        const mScrub = ch.scrubArm_kgm > 0 ? -Math.tanh(r * 4) * p.mu * G * ch.scrubArm_kgm : 0;
+        // Boggiskrubb + ev. låst differentialspärr (ger understyrande girmotstånd i snäva svängar på fast underlag)
+        const mScrub = ch.scrubArm_kgm > 0 ? -Math.tanh(r * 4) * muMean * G * ch.scrubArm_kgm : 0;
+        const mDiffLock = diffLockActive ? -Math.tanh(r * 5) * 0.22 * muMean * nDrive * G * (ch.rearTrack_m * 0.5) : 0;
 
         // ESC antisladd & RSP ytterhjulsbromsning: korrigerar girfel och öppnar kurvradien innan tippgränsen
         let mEsc = 0;
@@ -690,7 +759,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         const cosD = Math.cos(steer);
         const ayStep = (fyF * cosD + fyR + extLatF) / m;
         const vyDot = ayStep - vx * r;
-        const rDot = (aEff * fyF * cosD - bEff * fyR + mScrub + mEsc + extYawM) / Math.max(2000, ch.izz_kgm2);
+        const rDot =
+          (aEff * fyF * cosD - bEff * fyR + mScrub + mDiffLock + mSplitBrake + mSplitDrive + mEsc + extYawM) /
+          Math.max(2000, ch.izz_kgm2);
 
         vy = clamp(vy + vyDot * h, -12, 12);
         r = clamp(r + rDot * h, -2.5, 2.5);
@@ -698,6 +769,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         yawAcc = rDot;
         lastSatF = fyFMax > 1 ? Math.abs(fyF) / fyFMax : 0;
         lastSatR = fyRMax > 1 ? Math.abs(fyR) / fyRMax : 0;
+        const satAngle = caFront > 1 ? fyFMax / caFront : 0.09;
+        steeringFeel_Nm = computeSteeringFeelTorque(fyF, alphaF, satAngle).handwheelTorque_Nm;
       }
 
       if (lastSatF > 0.88 || lastSatR > 0.88) {
@@ -864,6 +937,10 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         lowAirWarn,
         springBrakeActive,
         compressorOn,
+        diffLockActive,
+        steeringFeel_Nm,
+        muLeft,
+        muRight,
       },
     };
   }
@@ -1025,6 +1102,10 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       lowAirWarn,
       springBrakeActive,
       compressorOn,
+      diffLockActive,
+      steeringFeel_Nm: 0,
+      muLeft,
+      muRight,
     },
   };
 }

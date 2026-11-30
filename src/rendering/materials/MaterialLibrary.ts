@@ -21,9 +21,12 @@ export interface LightSignalState {
   readonly brakeLights?: boolean | number;
   /** Vita backljus (boolean eller 0..1+) */
   readonly reverseLights?: boolean | number;
+  /** Vänster resp. höger körriktningsvisare / varningsblinkers (boolean eller 0..1+) */
+  readonly turnLeft?: boolean | number;
+  readonly turnRight?: boolean | number;
 }
 
-export type LampKind = 'headlight' | 'position' | 'brake' | 'reverse';
+export type LampKind = 'headlight' | 'position' | 'brake' | 'reverse' | 'turn';
 
 function resolveEmissive(signal: boolean | number | undefined): number {
   if (signal === undefined || signal === false) return 0.0;
@@ -39,11 +42,15 @@ export class MaterialLibrary {
   public readonly tyreRubber: THREE.MeshStandardMaterial;
   public readonly brushedAluminum: THREE.MeshStandardMaterial;
   public readonly cabGlass: THREE.MeshPhysicalMaterial;
+  public readonly brakeDisc: THREE.MeshStandardMaterial;
+  public readonly iceSheet: THREE.MeshPhysicalMaterial;
 
   public readonly headlight: THREE.MeshStandardMaterial;
   public readonly positionLight: THREE.MeshStandardMaterial;
   public readonly brakeLight: THREE.MeshStandardMaterial;
   public readonly reverseLight: THREE.MeshStandardMaterial;
+  public readonly turnSignalLeft: THREE.MeshStandardMaterial;
+  public readonly turnSignalRight: THREE.MeshStandardMaterial;
 
   private readonly ownedMaterials = new Set<THREE.Material>();
   private readonly ownedTextures = new Set<THREE.Texture>();
@@ -131,6 +138,35 @@ export class MaterialLibrary {
     this.positionLight = this.createLampMaterial('position');
     this.brakeLight = this.createLampMaterial('brake');
     this.reverseLight = this.createLampMaterial('reverse');
+    this.turnSignalLeft = this.createLampMaterial('turn');
+    this.turnSignalRight = this.createLampMaterial('turn');
+
+    // Ventilerad gjutjärnsbromsskiva (får fysikalisk HDR-glöd över 330 °C vid bromsfading)
+    this.brakeDisc = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x6e737b,
+        metalness: 0.84,
+        roughness: 0.34,
+        envMapIntensity: 1.05,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
+        toneMapped: false,
+      }),
+    );
+
+    // Spegelblank blåvit blankis (utan dyr transmission-pass) för Split-μ-provbanan
+    this.iceSheet = this.track(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xcbe3f6,
+        metalness: 0.08,
+        roughness: 0.06,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        reflectivity: 0.92,
+        envMapIntensity: 1.75,
+        transmission: 0,
+      }),
+    );
   }
 
   private track<T extends THREE.Material>(mat: T): T {
@@ -151,6 +187,7 @@ export class MaterialLibrary {
       position: { color: 0xffa020, emissive: 0xff8c12 },
       brake: { color: 0xb81414, emissive: 0xff1e18 },
       reverse: { color: 0xf5f7fa, emissive: 0xffffff },
+      turn: { color: 0xff9810, emissive: 0xff8400 },
     };
     const p = palette[kind];
     const mat = new THREE.MeshStandardMaterial({
@@ -171,6 +208,24 @@ export class MaterialLibrary {
     if (signals.positionLights !== undefined) this.positionLight.emissiveIntensity = resolveEmissive(signals.positionLights);
     if (signals.brakeLights !== undefined) this.brakeLight.emissiveIntensity = resolveEmissive(signals.brakeLights);
     if (signals.reverseLights !== undefined) this.reverseLight.emissiveIntensity = resolveEmissive(signals.reverseLights);
+    if (signals.turnLeft !== undefined) this.turnSignalLeft.emissiveIntensity = resolveEmissive(signals.turnLeft);
+    if (signals.turnRight !== undefined) this.turnSignalRight.emissiveIntensity = resolveEmissive(signals.turnRight);
+  }
+
+  /**
+   * Uppdatera bromsskivornas termiska svartkroppsglöd utifrån skivtemperatur [°C].
+   * Kalla/varma skivor (≤ 330 °C) har 0.0 emissive; vid kraftig överhettning (330–760 °C) skiftar glöden från
+   * djupt körsbärsröd till lysande orangeröd med HDR-intensitet > 1.1 som triggar selektiv bloom.
+   */
+  setBrakeDiscTemperature(temp_C: number): void {
+    if (this.isDisposed) return;
+    if (!(temp_C > 330)) {
+      this.brakeDisc.emissiveIntensity = 0.0;
+      return;
+    }
+    const t = Math.min(1, (temp_C - 330) / 430);
+    this.brakeDisc.emissive.setRGB(0.62 + 0.38 * t, 0.04 + 0.32 * t * t, 0.01 + 0.05 * t * t);
+    this.brakeDisc.emissiveIntensity = Math.pow(t, 1.35) * 2.35;
   }
 
   get materialCount(): number {

@@ -344,7 +344,7 @@ const KEYS: [string, string][] = [
   ['L', 'Visa lastsäkring i 3D (grön ✔ = förstängd, gul = friktion, röd ! = kräver säkring, blå = surrad, blå band = spännband)'],
   ['K', 'Provsväng 0,5 g – osäkrat gods glider i sidled'],
   ['N', 'Tid på dygnet: dag, kväll, natt'],
-  ['P', 'Provkör på gården: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms, A/D styr, C byt körkamera, R backväxel (eller börja om efter vältning), Esc avsluta'],
+  ['P', 'Provkör på gården: W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), A/D styr, Q/Z/M manuell I-Shift, E ESC/RSP, G diffspärr (≤ 30 km/h), X skåpgenomsikt, L stödaxel, C körkamera, R backväxel/omstart, Esc avsluta'],
   ['V', 'Byt väglag: torrt, vått, snö, is (påverkar grepp, stoppsträcka, kurvgräns och vädret)'],
   ['F11', 'Helskärm'],
   ['Esc', 'Avmarkera / meny'],

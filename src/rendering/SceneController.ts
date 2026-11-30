@@ -34,6 +34,7 @@ export interface SimulationSnapshot {
   readonly bodyRollRad?: number;
   readonly wheels?: readonly WheelPoseSnapshot[];
   readonly lights?: LightSignalState;
+  readonly brakeTemp_C?: number;
   readonly camera?: {
     readonly position: { readonly x: number; readonly y: number; readonly z: number };
     readonly target: { readonly x: number; readonly y: number; readonly z: number };
@@ -145,6 +146,9 @@ export class SceneController {
 
     if (snapshot.lights) {
       this.materials.setLightSignals(snapshot.lights);
+    }
+    if (snapshot.brakeTemp_C !== undefined) {
+      this.materials.setBrakeDiscTemperature(snapshot.brakeTemp_C);
     }
 
     if (snapshot.camera) {
