@@ -145,6 +145,22 @@ export const sfx = {
     const k = Math.max(0.2, Math.min(1, intensity));
     tone(78, 0.14, 'sine', 0.16 * k, 0, 38);
   },
+  /** I-Shift pneumatisk växlingsimpuls (split/range-luftventil + mekaniskt klonk) */
+  gearShift: (skipShift = false) => {
+    hiss(0.085, 0.036, 2500);
+    tone(118, 0.055, 'triangle', 0.068, 0.015, 64);
+    if (skipShift) tone(142, 0.045, 'triangle', 0.052, 0.065, 78);
+  },
+  /** Dovt VBG-kopplingsklonk när dragstången slår över mellan drag och påskjutning */
+  couplingClunk: () => {
+    tone(82, 0.11, 'triangle', 0.11, 0, 36);
+    hiss(0.06, 0.025, 620);
+  },
+  /** Pneumatisk dolly-/vändkransspärr till/från */
+  dollyLock: (locked: boolean) => {
+    hiss(0.18, 0.045, locked ? 2900 : 2100);
+    tone(locked ? 210 : 165, 0.07, 'triangle', 0.08, 0.03, locked ? 310 : 110);
+  },
   /** Plastkon fälls på provbanan */
   cone: () => tone(360, 0.09, 'triangle', 0.09, 0, 170),
   /** Pall lyfts */
@@ -207,6 +223,10 @@ export interface DriveAudioState {
   lowAirWarn?: boolean;
   /** Vindstyrka utomhus [m/s] för vindbrus mot skåp och hytt */
   windSpeed_ms?: number;
+  /** Aktuellt turboladdtryck (0…1), VEB+-nivå (0…1) och växel för I-Shift-ljud & turbo-dump */
+  turboBoost?: number;
+  retarderLevel?: number;
+  gear?: number;
 }
 
 export interface DriveAudio {
@@ -240,6 +260,9 @@ export function createDriveAudio(): DriveAudio {
   let lastAbsPulse = 0;
   let lastAirWarn = 0;
   let wasBrakingFast = false;
+  let lastGear: number | null = null;
+  let peakBoostHeld = 0;
+  let lastDumpAt = 0;
 
   const ensureStart = () => {
     if (started || disposed) return;
@@ -359,14 +382,38 @@ export function createDriveAudio(): DriveAudio {
       engFilter.frequency.setTargetAtTime(175 + s.throttle * 340 + (rpm / 2200) * 180, now, 0.07);
       engGain.gain.setTargetAtTime(0.065 + s.throttle * 0.065 + Math.min(0.03, spd * 0.002), now, 0.08);
 
-      // Turbo-vissling när motorn laddar hårt
-      const boost = s.throttle > 0.25 && rpm > 1050 ? s.throttle * Math.min(1, (rpm - 1000) / 900) : 0;
-      turboOsc.frequency.setTargetAtTime(1250 + (rpm / 2200) * 1450, now, 0.09);
-      turboGain.gain.setTargetAtTime(boost > 0 ? 0.008 * boost : 0.0001, now, 0.12);
+      // I-Shift växlingsklonk när växellådan byter steg under rullning
+      if (s.gear !== undefined) {
+        if (lastGear !== null && s.gear !== lastGear && spd > 0.6) {
+          sfx.gearShift(Math.abs(s.gear - lastGear) >= 2);
+        }
+        lastGear = s.gear;
+      }
 
-      // Hjälpbroms (VEB+)
-      retOsc.frequency.setTargetAtTime(fBase * 1.45, now, 0.05);
-      retGain.gain.setTargetAtTime(s.retarderActive ? 0.11 : 0.0001, now, 0.06);
+      // Turbo-vissling när motorn laddar + mjuk avlastningssuck vid gassläpp från högt laddtryck
+      const boost =
+        s.turboBoost !== undefined
+          ? s.throttle > 0.08
+            ? s.turboBoost
+            : s.turboBoost * 0.4
+          : s.throttle > 0.25 && rpm > 1050
+            ? s.throttle * Math.min(1, (rpm - 1000) / 900)
+            : 0;
+      if (boost > peakBoostHeld) peakBoostHeld = boost;
+      if (s.throttle < 0.08 && peakBoostHeld > 0.68 && now - lastDumpAt > 0.8) {
+        lastDumpAt = now;
+        peakBoostHeld = 0;
+        hiss(0.19, 0.028, 1950);
+      } else if (s.throttle < 0.08) {
+        peakBoostHeld *= 0.92;
+      }
+      turboOsc.frequency.setTargetAtTime(1220 + (rpm / 2200) * 1350 + boost * 320, now, 0.08);
+      turboGain.gain.setTargetAtTime(boost > 0.08 ? 0.0095 * boost : 0.0001, now, 0.1);
+
+      // Hjälpbroms (VEB+, steg 1–3 ger gradvis råare dekompressionsbromston)
+      const retLvl = s.retarderLevel !== undefined ? (s.retarderActive ? Math.max(0.25, s.retarderLevel) : 0) : s.retarderActive ? 1 : 0;
+      retOsc.frequency.setTargetAtTime(fBase * (1.28 + 0.22 * retLvl), now, 0.05);
+      retGain.gain.setTargetAtTime(retLvl > 0.02 ? 0.045 + 0.075 * retLvl : 0.0001, now, 0.06);
 
       // Sladd / hjulspinn
       const slipOn = (s.skidding && spd > 1.2) || s.wheelspin;

@@ -398,6 +398,11 @@ export interface DashboardTelemetry {
   lowAir: boolean;
   hydroplaning: boolean;
   blowout?: boolean;
+  vebStage?: number;
+  cruiseKmh?: number | null;
+  dollyLocked?: boolean;
+  hillHold?: boolean;
+  turboBoost?: number;
 }
 
 export interface DashboardDisplay {
@@ -446,7 +451,7 @@ export function createDashboardDisplay(): DashboardDisplay {
     g.fillText(`${Math.round(Math.abs(t.speedKmh))}`, sx, sy + 10);
     g.fillStyle = '#7d9ab8';
     g.font = `600 13px system-ui, sans-serif`;
-    g.fillText('km/h', sx, sy + 28);
+    g.fillText(t.cruiseKmh != null ? `CC ${Math.round(t.cruiseKmh)}` : t.hillHold ? 'HILL-HOLD' : 'km/h', sx, sy + 28);
 
     // --- Höger: Varvräknare (0–2 500 rpm) med grönt eko-/momentband + blått VEB+-band ---
     const rx = 420;
@@ -497,23 +502,30 @@ export function createDashboardDisplay(): DashboardDisplay {
     g.fillStyle = t.brakeTempC > 320 ? '#f87171' : '#94a3b8';
     g.fillText(`${Math.round(t.brakeTempC)}°C`, 298, 58);
 
-    // Lufttrycksstapel (bar)
+    // Lufttrycks- & turboladdstaplar
     g.fillStyle = '#7d9ab8';
-    g.font = `600 12px system-ui, sans-serif`;
+    g.font = `600 11px system-ui, sans-serif`;
     g.textAlign = 'left';
-    g.fillText(`LUFT ${t.airBar.toFixed(1)} bar`, 174, 88);
+    g.fillText(`LUFT ${t.airBar.toFixed(1)}b`, 174, 86);
+    g.textAlign = 'right';
+    g.fillText(`TURBO ${((t.turboBoost ?? 0) * 2.4).toFixed(1)}b`, 338, 86);
     g.fillStyle = '#182b3f';
-    g.fillRect(174, 94, 164, 10);
-    const airW = Math.max(0, Math.min(1, t.airBar / 11)) * 164;
+    g.fillRect(174, 92, 80, 9);
+    g.fillRect(258, 92, 80, 9);
+    const airW = Math.max(0, Math.min(1, t.airBar / 11)) * 80;
     g.fillStyle = t.lowAir ? '#ef4444' : t.airBar < 7.5 ? '#f59e0b' : '#22c55e';
-    g.fillRect(174, 94, airW, 10);
+    g.fillRect(174, 92, airW, 9);
+    const boostW = Math.max(0, Math.min(1, t.turboBoost ?? 0)) * 80;
+    g.fillStyle = '#38bdf8';
+    g.fillRect(258, 92, boostW, 9);
 
     // Varnings- och statuslampor längst ned i mitten
+    const vebLbl = t.vebStage && t.vebStage > 0 ? `V${t.vebStage}` : 'VEB';
     const badges: [string, boolean, string][] = [
-      ['VEB', t.retarder, '#38bdf8'],
+      [vebLbl, Boolean(t.retarder || (t.vebStage && t.vebStage > 0)), '#38bdf8'],
       ['ABS', t.abs, '#f59e0b'],
       ['ESC', t.esc, '#f59e0b'],
-      ['DIFF', t.diffLock, '#eab308'],
+      [t.dollyLocked ? 'DOL' : 'DIFF', Boolean(t.dollyLocked || t.diffLock), t.dollyLocked ? '#22c55e' : '#eab308'],
       [t.blowout ? 'PUNK' : 'H₂O', Boolean(t.blowout || t.hydroplaning), t.blowout ? '#ef4444' : '#38bdf8'],
       ['AIR!', t.lowAir, '#ef4444'],
     ];

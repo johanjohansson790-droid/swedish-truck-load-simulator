@@ -352,7 +352,7 @@ const KEYS: [string, string][] = [
   ['T', 'Bakgavellyft (vid kaj): infälld → kajhöjd → marknivå'],
   ['Y', 'Truckläge vid kajen (körbar 3D-motviktstruck / el-pallyft): W/S kör, A/D bakhjulsstyrning, R/F gaffelhöjd, Mellanslag lyft/ställ ned, Tab byt truck, C kamera, Esc/Y avsluta'],
   ['Ctrl+P', 'Öppna utskrivbart grafiskt A4-lastblad (SVG-ritning, LDM, axeltryck, lastsäkring, ekipage)'],
-  ['P', 'Provkör på gården (12 körprov): W/↑ gas, S/↓/mellanslag broms, B hjälpbroms (VEB+), H släpsträckbroms, A/D styr, Q/Z/M manuell I-Shift, E ESC/RSP, G diffspärr (≤ 30 km/h), X skåpgenomsikt, L stödaxel, C körkamera, R backväxel/omstart, Esc avsluta'],
+  ['P', 'Provkör på gården (12 körprov): W/S gas/broms (Skift/Mellanslag = 100 %), A/D hastighetsadaptiv styrning (K back-ratthållning), N musratt (högerklick centrerar), USB-ratt/Gamepad plug-and-play, B 3-stegs VEB+ (0–3 / håll för max), F farthållare + utförsfarthållare (+/− ±5 km/h), U dollyspärr (< 15 km/h på fullsläp), J 3D-spårlinjer, V dubbla backspeglar, H släpsträckbroms, Q/Z/M I-Shift & R1/R2 backväxlar, E ESC/RSP, G diffspärr, X genomsikt, L stödaxel, C körkamera (inkl. Sidoruta back), R back/omstart, Esc avsluta'],
   ['V', 'Byt väglag: torrt, vått, snö, is (påverkar grepp, stoppsträcka, kurvgräns och vädret)'],
   ['F11', 'Helskärm'],
   ['Esc', 'Avmarkera / meny'],

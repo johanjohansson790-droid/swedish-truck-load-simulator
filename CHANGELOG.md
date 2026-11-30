@@ -1,5 +1,29 @@
 # Versionshistorik
 
+## 1.1.0 – 2026-11-30
+
+**"Körkänsla, Släpfysik & Smarta Förarkontroller"** — ett genomgripande lyft för själva körningen av tung lastbil och släp: hastighetsadaptiv Volvo Dynamic Steering (VDS)-känsla med back-ratthållning, steglös musstyrning, fullt Web Gamepad / USB-ratt-stöd, farthållare med automatisk utförsfarthållare, 3-stegs VEB+-spak, kopplingskryp & Backstartshjälp (*Hill-Hold*), prediktiva 3D-spårlinjer på asfalten, pneumatisk dollyspärr vid backning av 24/25,25 m fullsläp, dubbla konvexa backspeglar med vidvinkel, sidorutebackvy samt fördjupad däck-, I-Shift-, turbo- och kopplingsfysik.
+
+**Smarta, adaptiva förarkontroller & assistenter** (`src/physics/driverControls.ts`, `src/ui/three/Scene3D.tsx`, `src/ui/styles/app.css`)
+
+* **Hastighetsadaptiv styrning med Volvo VDS-karaktär & Back-ratthållning (`K`):** Ger fullt `40°` hjulutslag upp till `~26 km/h` (kaj, gårdsmanövrering, 24 m-rondell) men begränsar mjukt till fysikaliskt optimal däckmättnadsvinkel (`~16°–25°`) i landsvägsfart så att tangentbordsstyrning aldrig vrider framhjulen 25° förbi greppgränsen (gör motstyrning i älgtest och slalom omedelbar!). I backväxel under `9 km/h` håller ratten mjukt kvar vald styrvinkel när tangenten släpps så föraren slipper "pump-knacka" under släpbackning.
+* **Progressiva pedaler, Kopplingskryp (`Idle Creep` + `Auto-Hold`) & Backstartshjälp (`Hill-Hold`, 2,5 s):** Mjuk initial S-ramp på gas/broms för finmanövrering vid kaj (`Skift` eller `Mellanslag` ger omedelbar `100 %` panikbroms), äkta kopplingskryp (`~3,8 km/h`) som armeras efter första gasimpuls och låser igen med `Auto-Hold` efter `0,85 s` broms vid stillastående, samt automatisk `2,5 s` Backstartshjälp i motlut (`≥ 1,8 %`) tills drivmomentet bär ekipaget uppför.
+* **Steglös Musstyrning (`Musratt [N]`) & Web Gamepad / USB-ratt & pedaler (`navigator.getGamepads()`):** Horisontell musrörelse med visuell gradbåge längst ned i bild (högerklick centrerar ratten till `0°`) samt plug-and-play-stöd för både handkontroller (Xbox/DualSense med dödzon och kurva $\gamma = 1{,}45$) och USB-rattar med pedaler (Logitech G29/G920/Thrustmaster med linjär styrrespons).
+* **Farthållare & Utförsfarthållare (`I-Cruise [F]`, `+/−` ±5 km/h) samt 3-stegs VEB+-spak (`B` steg `0–3` / håll för max):** PI-reglerar gasen uppför och kopplar automatiskt in VEB+ steg `1 → 2 → 3` (och mjuk EBS-släpsträckning) vid överfart i nedförsbackar som *Hallandsåsen −8 %* utan att värma hjulbromsarna! Dessutom automatisk bromsblandning där lätt fotbroms först nyttjar VEB+.
+* **Prediktiva 3D-spårlinjer på asfalten (`Spår [J]`) & Pneumatisk Dollyspärr (`[U]`):** Realtidsberäknade 3D-spårband (`14,4 m` framåt/bakåt, noll heap-allokeringar) som visar bilens framsvep och släpets/bakstammens kommande bana (skiftar från grönt till varningsrött vid hinder eller knäckrisk!), plus pneumatisk vändkransspärr (`< 15 km/h`) som låser bakre leden $\psi_2 \to 0^\circ$ på 24/25,25 m fullsläp under backning och kopplas ur automatiskt i högre fart.
+
+**Fördjupad lastbils-, växellåds- & släpfysik** (`src/physics/drive.ts`, `src/physics/trailer.ts`)
+
+* **Däckens relaxationslängd ($\sigma_\alpha = 0{,}55\text{ m}$) & mjuk C¹-lågfartsövergång (`1,0–2,4 m/s`):** Första ordningens stomrelaxation på fram-, bak-, dolly- och släpaxlar samt kontinuerlig Hermite-blandning mellan Ackermann-kinematik och 2-DOF slipvinkeldynamik (eliminerar ryck kring `5,4 km/h`).
+* **Last- & lutningsadaptiv `I-Shift` med växelhopp (`Skip-Shift`), `R1`/`R2` backväxlar & Turboladdtryck (`turboBoost`):** Lätt lastade bilar startar i `D2`/`D3` och hoppar över 2 växlar åt gången när momentreserven räcker, medan tunga 60–64 t tåg i motlut startar i `D1` och drar varje växel. Två backväxlar (`R1` krypback `≤ 9 km/h` för kajprecision, `R2` högback `≤ 16,6 km/h` för gårdsbackning via `Q`/`Z`) samt organisk turboladdtrycksdynamik ($\tau_{\text{spool}} \approx 0{,}32\text{ s}$).
+* **Dynamisk vertikal dragkrokslast (`hitchVertForce_N`) & kopplingsklonk (`couplingClunk`):** Centralaxelsläps stela dragstång överför nigningslast nedåt på dragbilens krok vid inbromsning (ökar boggilasten och avlastar framaxeln), medan fullsläps ledade dragstång ger `0 N`. Detekterar även dragstångens genomgång genom kopplingsglappet mellan drag och påskjutning.
+
+**Sikt, speglar, kameror & Web Audio** (`src/ui/three/Scene3D.tsx`, `src/ui/three/textures.ts`, `src/ui/sound.ts`)
+
+* **Dubbla live-backspeglar (`V`: Vänster + Höger spegel med automatisk konvex vidvinkel):** Visar nu både vänster och höger sida av ekipaget med mjuk FOV-breddning (`38° → 50°`) och utåtvinkling vid släpknäck/backning, samt smart varannan-bildrute-rendering på lägre grafiknivåer.
+* **5 körkameror inkl. *Sidoruta back* (`window`) & blick-i-kurva:** Föraren kan luta ut huvudet genom vänster sidoruta rakt bakåt längs skåp och släp, hyttkameran vrider mjukt blicken in i kurvor och följekameran ramar in släpets bakkant vid backning.
+* **Syntetiserat I-Shift-, turbo-, VEB+- och kopplingsljud + utökat 3D-instrumentkluster:** Tryckluftsklonk vid växling, laddtrycksvissling med avlastningspys, stegvis VEB+-ton och dovt VBG-kopplingsklonk i `sound.ts`, samt live visning av `R1`/`R2`, `CC`, `TURBO bar`, `VEB 1–3` och `DOL` på 3D-instrumentbrädan i hytten.
+
 ## 1.0.0 – 2026-11-30
 
 **"Proffsutgåvan"** — ett stort lyft för både professionell lastplanering och interaktiv 3D-simulation i fyra samordnade pelare: **tvådelad ekipagelastning (dragbil + lastbart typsläp vid Kajport B) med flakmeter (`LDM`), EUR-pallplatser och utskrivbart grafiskt A4-lastblad (`Ctrl+P` / PDF)**, **rullande cylindriskt gods & klossnings-/vaggfysik enligt TSFS 2017:25 8 §**, **körbar 3D-motviktstruck & el-pallyft vid lastkajen (`Truckläge [Y]`)**, samt **12:e automatiska körprovet (*Släpbackning Kajport B*) och uppdrag 22–24**.

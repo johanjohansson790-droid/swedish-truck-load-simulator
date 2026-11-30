@@ -48,11 +48,15 @@ export const DRIVE_TEST = {
   maxSteer: (40 * Math.PI) / 180,
   /** Hur fort ratten vrids [rad/s hjulvinkel] (servostyrning: ~0,3 s för ±10° undanmanöver) */
   steerRate: 1.05,
-  /** Högsta fart framåt [m/s] (90 km/h) och bakåt [m/s] */
+  /** Högsta fart framåt [m/s] (90 km/h), backväxel R1 [m/s] (9 km/h) och högback R2 [m/s] (~16,6 km/h) */
   vMax: 25,
   vReverse: 2.5,
-  /** Total utväxling per växel 1–12 (I-Shift 12-steg × bakaxel ~2,64, uppskattat typvärde) */
+  vReverseHigh: 4.6,
+  /** Total utväxling per växel 1–12 (I-Shift 12-steg × bakaxel ~2,64, uppskattat typvärde) samt backväxlar R1/R2 */
   gearRatios: [39.4, 31.0, 24.1, 18.9, 14.8, 11.7, 9.2, 7.2, 5.6, 4.4, 3.4, 2.64] as readonly number[],
+  reverseRatios: [35.2, 12.8] as readonly number[],
+  /** Däckets relaxationslängd σ_α [m] för 315/70 R22.5 lastbilsdäck (bygger upp sidokraft över ~0,55 m rullsträcka) */
+  tyreRelaxationLength_m: 0.55,
   /** Antagen drivhjulsradie [m] (315/70 R22,5 = 0,506 m) */
   wheelRadius_m: 0.506,
   /** Färdbromsens termiska kapacitet [J/K] (~180 kg skivor/trummor × 460 J/(kg·K), uppskattat) */
@@ -152,10 +156,15 @@ export interface DriveState {
   /** Dynamisk nigningsvinkel [rad] (>0 = nos dyker vid inbromsning) */
   pitch?: number;
   pitchRate?: number;
-  /** Aktuell växel (1–12 framåt, −1 back) och motorvarvtal [rpm] */
+  /** Aktuell växel (1–12 framåt, −1 = R1 lågback, −2 = R2 högback) och motorvarvtal [rpm] */
   gear?: number;
   rpm?: number;
   shiftTimer?: number;
+  /** Turboladdtrycksnivå 0…1 (spoolar upp under last med τ ≈ 0,32 s) */
+  turboBoost?: number;
+  /** Däckens effektiva (relaxerade) slipvinklar fram och bak [rad] */
+  alphaFrontEff?: number;
+  alphaRearEff?: number;
   /** Färdbromstemperatur [°C] */
   brakeTemp_C?: number;
   /** Slitbane-/stomtemperatur i däcken [°C] (standard 45 °C i optimalt fönster om utelämnad) */
@@ -173,10 +182,11 @@ export interface DriveInput {
   brake: number;
   /** −1 (höger) … 1 (vänster) */
   steer: number;
-  /** Backväxel */
+  /** Backväxel samt valbar högback (1 = R1 kryp/kaj ≤ 9 km/h, 2 = R2 gårdsback ≤ 16,6 km/h) */
   reverse: boolean;
-  /** Hjälpbroms (motorbroms) */
-  retarder?: boolean;
+  reverseGear?: 1 | 2;
+  /** Hjälpbroms (motorbroms VEB+): boolean eller steglös spaknivå 0…1 (steg 1=0,35, 2=0,70, 3=1,0) */
+  retarder?: boolean | number;
   /** Ackumulerad tyngdpunktsförflyttning från förskjutet osäkrat gods [m] (+x bakåt, +y vänster) */
   cogShiftX_m?: number;
   cogShiftY_m?: number;
@@ -204,6 +214,8 @@ export interface DriveInput {
   /** Skenbar lateral släpmassa vid dragkroken [kg] och krokens avstånd bakom tyngdpunkten [m] (för exakt 2×2-massmatris utan fördröjningsoscillation) */
   externalLatMass_kg?: number;
   externalHitchArm_m?: number;
+  /** Dynamisk vertikal kraft nedåt på dragkroken [N] (t.ex. nigningslast från inbromsande centralaxelsläp) */
+  externalHitchVertForce_N?: number;
   /** Aktivera realistiskt 2-krets tryckluftsbromssystem (svälltid, luftförbrukning, kompressor och fjäderbroms < 4,5 bar) */
   usePneumatics?: boolean;
   /** Om släp är tillkopplat (ökar luftförbrukningen vid bromsansättning med 35 %) */
@@ -314,9 +326,11 @@ export interface DriveOutput {
   frontHydroplaning: boolean;
   rearHydroplaning: boolean;
   hydroplaningSpeed_kmh: number | null;
-  /** Utnyttjat motorvridmoment [Nm] och effekt [kW] ur varvtalskurvan i detta steg */
+  /** Utnyttjat motorvridmoment [Nm], effekt [kW], turboladdtryck (0…1) och aktiv VEB+-nivå (0…1) i detta steg */
   engineTorque_Nm: number;
   enginePower_kW: number;
+  turboBoost: number;
+  retarderLevel: number;
   /** Eventuell aktiv däckpunktering och det asymmetriska girmoment den ger på chassit [Nm] */
   blowout: BlowoutWheel;
   blowoutYawTorque_Nm: number;
@@ -399,26 +413,48 @@ function retarderPowerAtRpm(base_kW: number | null | undefined, curve: { rpm: nu
   return base_kW;
 }
 
-/** Uppdatera 12-stegs växellåda (I-Shift-modell, automat eller manuell) givet fart, gas och VEB+. */
+const smoothstep = (e0: number, e1: number, x: number) => {
+  const t = clamp((x - e0) / Math.max(1e-6, e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * Uppdatera 12-stegs växellåda (I-Shift-modell med last-/lutningsadaptivt växelhopp Skip-Shift,
+ * 3-stegs VEB+ Brake Program samt två backväxlar R1/R2).
+ */
 function stepGearbox(
   prevGear: number,
   prevShiftTimer: number,
   v: number,
   throttle: number,
-  retarder: boolean,
+  retarderLevel: number,
   reverse: boolean,
   dt: number,
   manualGear?: number | null,
+  mLong = 24_000,
+  ratedPower_kW = 330,
+  gradeRad = 0,
+  reverseGear: 1 | 2 = 1,
 ): { gear: number; rpm: number; shiftTimer: number; torqueCut: number } {
   const spd = Math.abs(v);
   if (reverse) {
-    const rpm = 650 + Math.min(1, spd / DRIVE_TEST.vReverse) * 850 + throttle * 150;
-    return { gear: -1, rpm, shiftTimer: 0, torqueCut: 1 };
+    const revIdx = reverseGear === 2 || manualGear === -2 ? 1 : 0;
+    const revGear = revIdx === 1 ? -2 : -1;
+    const wheelRpmRev = (spd / (2 * Math.PI * DRIVE_TEST.wheelRadius_m)) * 60;
+    const revRatio = DRIVE_TEST.reverseRatios[revIdx]!;
+    const rpm = clamp(Math.max(650, wheelRpmRev * revRatio) + (spd < 1.0 ? throttle * 220 : throttle * 95), 650, 2150);
+    return { gear: revGear, rpm, shiftTimer: 0, torqueCut: 1 };
   }
   const ratios = DRIVE_TEST.gearRatios;
+  const optStartGear =
+    mLong <= 19_500 && gradeRad <= 0.012 ? 3 : mLong <= 29_000 && gradeRad <= 0.022 ? 2 : 1;
   let gear = clamp(Math.round(prevGear >= 1 ? prevGear : 1), 1, ratios.length);
+  if (manualGear == null && spd < 0.45 && prevGear <= 1 && throttle > 0.12) {
+    gear = optStartGear;
+  }
   let shiftTimer = Math.max(0, prevShiftTimer - dt);
   const wheelRpm = (spd / (2 * Math.PI * DRIVE_TEST.wheelRadius_m)) * 60;
+  const retarderOn = retarderLevel >= 0.25;
 
   if (manualGear != null && manualGear >= 1) {
     let want = clamp(Math.round(manualGear), 1, ratios.length);
@@ -429,15 +465,15 @@ function stepGearbox(
       shiftTimer = 0.14;
     }
     const rpm = clamp(Math.max(650, wheelRpm * ratios[gear - 1]!) + (spd < 1.2 ? throttle * 260 : 0), 650, 2450);
-    const torqueCut = shiftTimer > 0 && !retarder ? 0.25 : 1;
+    const torqueCut = shiftTimer > 0 && !retarderOn ? 0.25 : 1;
     return { gear, rpm, shiftTimer, torqueCut };
   }
 
   let rpm = Math.max(650, wheelRpm * ratios[gear - 1]!);
 
   if (shiftTimer <= 0) {
-    if (retarder && spd > 2) {
-      // I-Shift Brake Program: växlar ned för högt motorvarvtal (~2 100–2 300 rpm) för stark VEB+
+    if (retarderLevel >= 0.55 && spd > 2) {
+      // I-Shift Brake Program (VEB+ steg 2–3): växlar ned för högt motorvarvtal (~2 100–2 300 rpm) för full VEB+-effekt
       if (gear > 1 && wheelRpm * ratios[gear - 2]! <= 2320 && rpm < 1850) {
         gear -= 1;
         shiftTimer = 0.16;
@@ -445,20 +481,39 @@ function stepGearbox(
         gear += 1;
         shiftTimer = 0.14;
       }
-    } else {
-      const upRpm = throttle > 0.5 ? 1720 : 1380;
+    } else if (!retarderOn) {
+      const upRpm = throttle > 0.5 ? 1700 : 1360;
       const downRpm = throttle > 0.5 ? 1020 : 880;
       if (gear < ratios.length && rpm > upRpm) {
-        gear += 1;
-        shiftTimer = 0.22;
-      } else if (gear > 1 && (spd < 0.8 || (rpm < downRpm && wheelRpm * ratios[gear - 2]! < 1680))) {
-        gear = spd < 0.8 ? 1 : gear - 1;
+        // Last- och lutningsadaptivt växelhopp (Skip-Shift): hoppa 2 växlar vid lätt last när momentreserven räcker!
+        let step = 1;
+        if (gear + 2 <= ratios.length && gradeRad <= 0.035) {
+          const rpmSkip = wheelRpm * ratios[gear + 1]!;
+          const engSkip = engineTorqueAtRpm(ratedPower_kW, Math.max(980, rpmSkip));
+          const fWheelSkip = (engSkip.torque_Nm * DRIVE_TEST.eta * ratios[gear + 1]!) / DRIVE_TEST.wheelRadius_m;
+          const fLoad = Math.max(
+            500,
+            mLong * G * (Math.sin(gradeRad) + DRIVE_TEST.crr * Math.cos(gradeRad)) +
+              0.5 * DRIVE_TEST.rho * DRIVE_TEST.cd * 9.5 * spd * spd,
+          );
+          if (rpmSkip >= 1000 && fWheelSkip >= fLoad * 1.42) {
+            step = 2;
+          }
+        }
+        gear += step;
+        shiftTimer = step > 1 ? 0.22 : 0.20;
+      } else if (
+        gear > 1 &&
+        !(throttle > 0.1 && spd < 2.6 && gear <= optStartGear) &&
+        (spd < 0.8 || (rpm < downRpm && wheelRpm * ratios[gear - 2]! < 1680))
+      ) {
+        gear = spd < 0.8 ? (throttle > 0.12 ? optStartGear : 1) : gear - 1;
         shiftTimer = spd < 0.8 ? 0 : 0.18;
       }
     }
   }
   rpm = clamp(Math.max(650, wheelRpm * ratios[gear - 1]!) + (spd < 1.2 ? throttle * 260 : 0), 650, 2450);
-  const torqueCut = shiftTimer > 0 && !retarder ? 0.2 : 1;
+  const torqueCut = shiftTimer > 0 && !retarderOn ? 0.2 : 1;
   return { gear, rpm, shiftTimer, torqueCut };
 }
 
@@ -489,13 +544,33 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const gradeF = m * G * sinG; // > 0 uppför (bromsar framåtrörelse), < 0 nedför (driver på framåt)
   let throttleIn = clamp(inp.throttle, 0, 1);
   let brakeIn = clamp(inp.brake, 0, 1);
+  const retarderLevel = typeof inp.retarder === 'number' ? clamp(inp.retarder, 0, 1) : inp.retarder ? 1 : 0;
+  const mLong = m + Math.max(0, inp.externalMass_kg ?? 0);
 
   // Växellåda + termisk broms (aktiv i 4-DOF-läget; utan `chassis` behålls exakt enkel modell)
   const prevTemp = s.brakeTemp_C ?? 40;
   const fade = ch ? brakeFadeFactor(prevTemp) : 1;
   const gb = ch
-    ? stepGearbox(s.gear ?? 1, s.shiftTimer ?? 0, v, throttleIn, !!inp.retarder, inp.reverse, dt, inp.manualGear)
-    : { gear: inp.reverse ? -1 : 1, rpm: 650 + Math.min(1, speed / 25) * 1100, shiftTimer: 0, torqueCut: 1 };
+    ? stepGearbox(
+        s.gear ?? 1,
+        s.shiftTimer ?? 0,
+        v,
+        throttleIn,
+        retarderLevel,
+        inp.reverse,
+        dt,
+        inp.manualGear,
+        mLong,
+        p.power_kW,
+        gradeRad,
+        inp.reverseGear ?? 1,
+      )
+    : {
+        gear: inp.reverse ? (inp.reverseGear === 2 ? -2 : -1) : 1,
+        rpm: 650 + Math.min(1, speed / 25) * 1100,
+        shiftTimer: 0,
+        torqueCut: 1,
+      };
 
   // Eventuell tyngdpunktsförskjutning från glidande/skvalpande gods + backlutningens statiska lastförflyttning
   const cogShiftX = inp.cogShiftX_m ?? 0;
@@ -680,7 +755,6 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         return lo; // Öppen differential: det spinnande hjulet på is begränsar båda sidor till 2 · min(F_L, F_R)!
       })()
     : muMean * latScale;
-  const mLong = m + Math.max(0, inp.externalMass_kg ?? 0);
   const kDrive = p.driveLoadPerAx ?? 0;
   const tractionLong = muEffDrive * baseDrive * G;
   const cAcc = (muEffDrive * kDrive * G) / mLong;
@@ -688,16 +762,26 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const cBrk = (muEffDrive * kDrive * G) / mLong;
   const tractionRetarder = Math.abs(1 + cBrk) > 1e-6 ? Math.max(0, (tractionLong - cBrk * (resist + brakeF)) / (1 + cBrk)) : tractionLong;
 
-  // Motorns dragkraft ur varvtalsberoende momentkurva (härledd ur p.power_kW) + ASR
+  // Turboladdtrycksdynamik (τ_spool ≈ 0,32 s under last, snabb avlastning τ ≈ 0,18 s vid gassläpp)
+  const prevBoost = s.turboBoost ?? (speed > 3.0 && throttleIn > 0.5 ? 1.0 : 0.25);
+  const boostTarget =
+    throttleIn > 0.05 && gb.torqueCut > 0.5
+      ? clamp(throttleIn * (0.45 + 0.55 * clamp((gb.rpm - 650) / 550, 0, 1)), 0, 1)
+      : 0.05;
+  const tauBoost = boostTarget > prevBoost ? 0.32 : 0.18;
+  const turboBoost = ch ? clamp(prevBoost + ((boostTarget - prevBoost) / tauBoost) * Math.min(dt, 0.32), 0, 1) : 1;
+  const boostTorqueScale = ch ? 0.76 + 0.24 * turboBoost : 1;
+
+  // Motorns dragkraft ur varvtalsberoende momentkurva (härledd ur p.power_kW) + turboladdtryck + ASR
   const rawPowerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
   // Under ~2,2 m/s slirar I-Shift-kopplingen runt 1 050 rpm så bilen har fullt startvridmoment i backe
   const effEngRpm = speed < 2.2 && throttleIn > 0.05 ? Math.max(gb.rpm, 1050) : gb.rpm;
   const eng = engineTorqueAtRpm(p.power_kW, effEngRpm);
-  const gearRatio = gb.gear > 0 ? q.gearRatios[Math.max(0, gb.gear - 1)]! : q.gearRatios[0]!;
-  const wheelTorqueForce = (eng.torque_Nm * q.eta * gearRatio) / q.wheelRadius_m;
+  const gearRatio = gb.gear > 0 ? q.gearRatios[Math.max(0, gb.gear - 1)]! : q.reverseRatios[gb.gear === -2 ? 1 : 0]!;
+  const wheelTorqueForce = (eng.torque_Nm * boostTorqueScale * q.eta * gearRatio) / q.wheelRadius_m;
   const powerForce = ch ? Math.min(rawPowerForce * 1.08, wheelTorqueForce) * gb.torqueCut : rawPowerForce;
-  const engineTorque_Nm = ch ? eng.torque_Nm * throttleIn * gb.torqueCut : eng.torque_Nm * throttleIn;
-  const enginePower_kW = ch ? eng.power_kW * throttleIn * gb.torqueCut : p.power_kW * throttleIn;
+  const engineTorque_Nm = ch ? eng.torque_Nm * boostTorqueScale * throttleIn * gb.torqueCut : eng.torque_Nm * throttleIn;
+  const enginePower_kW = ch ? eng.power_kW * boostTorqueScale * throttleIn * gb.torqueCut : p.power_kW * throttleIn;
   let asrActive = false;
   let drive = throttleIn * Math.min(powerForce, tractionDrive);
   let wheelspin = throttleIn > 0 && powerForce * throttleIn > tractionDrive + 1e-3;
@@ -712,9 +796,10 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     drive = tractionDrive * 0.94;
   }
 
-  // Hjälpbroms (VEB+): varvtalsberoende i 4-DOF, annars fast engineBrake_kW
+  // Hjälpbroms (VEB+, 3-stegs 0…1): varvtalsberoende i 4-DOF, annars fast engineBrake_kW
   const ebk = ch ? retarderPowerAtRpm(p.engineBrake_kW, ch.engineBrakeCurve, gb.rpm) : (p.engineBrake_kW ?? 0);
-  const retarderF = inp.retarder && ebk > 0 && v > 0.5 ? Math.min((ebk * 1000) / Math.max(speed, 1), tractionRetarder) : 0;
+  const retarderF =
+    retarderLevel > 0 && ebk > 0 && v > 0.5 ? Math.min((ebk * retarderLevel * 1000) / Math.max(speed, 1), tractionRetarder) : 0;
   const totalBrakeF = Math.min(brakeF + retarderF, availBrakeA * m);
   const appliedServiceBrakeF = Math.max(0, totalBrakeF - retarderF);
 
@@ -749,13 +834,20 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       nv = 0;
     }
   }
-  nv = clamp(nv, -q.vReverse, q.vMax);
+  const revSpeedCap = gb.gear === -2 ? q.vReverseHigh : q.vReverse;
+  nv = clamp(nv, -revSpeedCap, q.vMax);
   const ax = dt > 1e-6 ? (nv - v) / dt : 0;
 
-  // Dynamiska axellaster ur längsaccelerationen
-  const dynFront_kg = baseFront !== undefined ? Math.max(0, baseFront + (p.frontLoadPerAx ?? 0) * ax) : null;
-  const dynDrive_kg = Math.max(0, baseDrive + kDrive * ax);
-  const dynRearNonDriven_kg = baseTag !== undefined ? Math.max(0, baseTag + (p.rearNonDrivenLoadPerAx ?? 0) * ax) : null;
+  // Dynamiska axellaster ur längsaccelerationen + eventuell dynamisk vertikal dragkrokslast (centralaxelsläps bromsnigning!)
+  const hitchVertKg = ch && inp.externalHitchVertForce_N ? clamp(inp.externalHitchVertForce_N / G, -2500, 3500) : 0;
+  const hitchOverhang_m = ch ? Math.max(0, (inp.externalHitchArm_m ?? ch.b_m) - ch.b_m) : 0;
+  const hitchFrontDeltaKg = -hitchVertKg * (hitchOverhang_m / Math.max(1.5, p.wheelbase));
+  const hitchRearDeltaKg = hitchVertKg - hitchFrontDeltaKg;
+  const dynFront_kg =
+    baseFront !== undefined ? Math.max(0, baseFront + (p.frontLoadPerAx ?? 0) * ax + hitchFrontDeltaKg) : null;
+  const dynDrive_kg = Math.max(0, baseDrive + kDrive * ax + hitchRearDeltaKg * driveShareOfRear);
+  const dynRearNonDriven_kg =
+    baseTag !== undefined ? Math.max(0, baseTag + (p.rearNonDrivenLoadPerAx ?? 0) * ax + hitchRearDeltaKg * (1 - driveShareOfRear)) : null;
 
   // ==================== GREN A: FULL 4-DOF CHASSI- & DÄCKDYNAMIK ====================
   if (ch) {
@@ -857,8 +949,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         ? -dir * drive * ((muLeft - muRight) / Math.max(0.1, muLeft + muRight)) * (ch.rearTrack_m * 0.35)
         : 0;
 
-    // 2-DOF dynamisk sidodynamik för körfart framåt ≥ 1,5 m/s; mjuk övergång till ren kinematik vid krypfart/backning
-    if (nv >= 1.5) {
+    let alphaFrontEff = s.alphaFrontEff;
+    let alphaRearEff = s.alphaRearEff;
+
+    // 2-DOF dynamisk sidodynamik med däckrelaxationslängd (σ_α ≈ 0,55 m) och sömlös Hermite-övergång 1,0–2,4 m/s
+    if (nv >= 1.0) {
       const subSteps = 2;
       const h = dt / subSteps;
       let lastSatF = 0;
@@ -906,8 +1001,16 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       for (let k = 0; k < subSteps; k++) {
         const vx = Math.max(1.5, nv);
         const effSteer = steer + blowoutEff.steerDeflection_rad;
-        const alphaF = effSteer - Math.atan2(vy + aEff * r, vx);
-        const alphaR = rearSteerEff - Math.atan2(vy - bEff * r, vx);
+        const alphaFRaw = effSteer - Math.atan2(vy + aEff * r, vx);
+        const alphaRRaw = rearSteerEff - Math.atan2(vy - bEff * r, vx);
+
+        // Första ordningens däckrelaxation: stommen bygger upp sidokraft över σ_α ≈ 0,55 m rullsträcka
+        const tauAlpha = q.tyreRelaxationLength_m / Math.max(2.0, vx);
+        const blendAlpha = h > 0 ? 1 - Math.exp(-h / Math.max(0.008, tauAlpha)) : 1;
+        alphaFrontEff = alphaFrontEff === undefined ? alphaFRaw : alphaFrontEff + (alphaFRaw - alphaFrontEff) * blendAlpha;
+        alphaRearEff = alphaRearEff === undefined ? alphaRRaw : alphaRearEff + (alphaRRaw - alphaRearEff) * blendAlpha;
+        const alphaF = alphaFrontEff;
+        const alphaR = alphaRearEff;
 
         const fyF = fyFMax > 1 ? fyFMax * Math.tanh((caFront * alphaF) / fyFMax) : 0;
         const fyR = fyRMax > 1 ? fyRMax * Math.tanh((caRear * alphaR) / fyRMax) : 0;
@@ -962,6 +1065,20 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
           blowoutEff.steeringPull_Nm;
       }
 
+      // Mjuk C¹-övergång mellan Ackermann-kinematik (1,0 m/s) och full 2-DOF-dynamik (2,4 m/s)
+      if (nv < 2.4) {
+        const wDyn = smoothstep(1.0, 2.4, nv);
+        const rKin = yawKin(nv);
+        const vyKin = bEff * rKin;
+        const ayKin = nv * rKin;
+        const prevR = s.yawRate ?? rKin;
+        r = wDyn * r + (1 - wDyn) * rKin;
+        vy = wDyn * vy + (1 - wDyn) * vyKin;
+        ay = wDyn * ay + (1 - wDyn) * ayKin;
+        yawAcc = dt > 1e-6 ? clamp((r - prevR) / dt, -4, 4) : yawAcc * wDyn;
+        steeringFeel_Nm *= wDyn;
+      }
+
       if (lastSatF > 0.88 || lastSatR > 0.88 || hydroplaning) {
         skidding = true;
         skidMode = lastSatR > lastSatF + 0.03 ? 'oversteer' : 'understeer';
@@ -976,6 +1093,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       yawAcc = dt > 1e-6 ? clamp((r - prevR) / dt, -4, 4) : 0;
       ay = nv * r;
       vy = bEff * r;
+      alphaFrontEff = 0;
+      alphaRearEff = 0;
       frontLatLimit_mps2 = lim;
       rearLatLimit_mps2 = lim;
     }
@@ -1065,6 +1184,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       gear: gb.gear,
       rpm: gb.rpm,
       shiftTimer: gb.shiftTimer,
+      turboBoost,
+      alphaFrontEff,
+      alphaRearEff,
       brakeTemp_C,
       tyreTemp_C: nextTyreTemp_C,
       airPressure_bar,
@@ -1155,6 +1277,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         hydroplaningSpeed_kmh,
         engineTorque_Nm,
         enginePower_kW,
+        turboBoost,
+        retarderLevel,
         blowout: blowoutWheel,
         blowoutYawTorque_Nm: blowoutEff.yawTorque_Nm,
       },
@@ -1329,6 +1453,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       hydroplaningSpeed_kmh: null,
       engineTorque_Nm,
       enginePower_kW,
+      turboBoost,
+      retarderLevel,
       blowout: blowoutWheel,
       blowoutYawTorque_Nm: 0,
     },

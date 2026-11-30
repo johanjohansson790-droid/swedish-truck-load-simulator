@@ -56,7 +56,24 @@ import {
   type TrailerState,
 } from '../../physics/trailer';
 import { DRIVE_DEFAULTS, motionProfile, sampleAt, type DriveParams, type MotionSample } from '../../physics/longitudinal';
-import { forwardVector, stepDrive, type DriveCarParams, type DriveOutput, type DriveState, type LiveAxleWheels } from '../../physics/drive';
+import {
+  DRIVE_TEST,
+  forwardVector,
+  stepDrive,
+  type DriveCarParams,
+  type DriveOutput,
+  type DriveState,
+  type LiveAxleWheels,
+} from '../../physics/drive';
+import {
+  initDriverControlState,
+  initGamepadEdgeTracker,
+  pollGamepadInput,
+  predictVehicleTrajectory,
+  stepDriverControls,
+  type InputSourceKind,
+  type VebStage,
+} from '../../physics/driverControls';
 import {
   BLOWOUT_ZONE,
   DOWNHILL_FADE_ZONE,
@@ -258,9 +275,17 @@ export const VIEWS: [View, string, string][] = [
   ['sida', 'Sida', '3'],
   ['ovan', 'Ovanifrån', '4'],
 ];
-type DriveCam = 'chase' | 'cab' | 'wheel' | 'top';
-const DRIVE_CAMS: DriveCam[] = ['chase', 'cab', 'wheel', 'top'];
-const DRIVE_CAM_LABEL: Record<DriveCam, string> = { chase: 'Följekamera', cab: 'Hyttvy', wheel: 'Hjulvy', top: 'Ovanifrån' };
+type DriveCam = 'chase' | 'cab' | 'window' | 'wheel' | 'top';
+const DRIVE_CAMS: DriveCam[] = ['chase', 'cab', 'window', 'wheel', 'top'];
+const DRIVE_CAM_LABEL: Record<DriveCam, string> = {
+  chase: 'Följekamera',
+  cab: 'Hyttvy',
+  window: 'Sidoruta back',
+  wheel: 'Hjulvy',
+  top: 'Ovanifrån',
+};
+type MirrorMode = 'auto' | 'both' | 'left' | 'off';
+type TrajectoryMode = 'auto' | 'on' | 'off';
 
 const COL = { good: 0x3fb950, bad: 0xf85149, sel: 0xf0b45a, path: 0x58a6ff };
 const SNAP_TOUCH = 0.12;
@@ -427,9 +452,11 @@ interface Three {
   bars: THREE.Group;
   /** Provkörning pågår */
   driving?: boolean;
-  /** Live-backspegel aktiv (visas i Hyttvy, backväxel eller med tillkopplat släp) */
+  /** Live-backspeglar (vänster & höger, aktiva i Hyttvy, Sidorutavy, backväxel eller med tillkopplat släp) */
   mirrorActive?: boolean;
+  mirrorRightActive?: boolean;
   mirrorCam: THREE.PerspectiveCamera;
+  mirrorRightCam: THREE.PerspectiveCamera;
   setTimeOfDay: (tod: TimeOfDay) => void;
   /** Uppdatera himmel/dimma i LightingRig efter väglag (clear / rain / snow / ice) */
   setWeather: (road: RoadSurface) => void;
@@ -557,6 +584,24 @@ export default function Scene3D(props: Scene3DProps) {
     blowout: BlowoutWheel;
     blowoutYawTorque_Nm: number;
     stretchBrakeActive: boolean;
+    turboBoost: number;
+    vebStage: VebStage;
+    retarderLevel: number;
+    cruiseEnabled: boolean;
+    cruiseTarget_kmh: number;
+    downhillCruiseBraking: boolean;
+    hillHoldActive: boolean;
+    dollyLocked: boolean;
+    dollyLockedActive: boolean;
+    mirrorRightVisible: boolean;
+    mirrorWideAngle: boolean;
+    mouseSteerActive: boolean;
+    mouseSteerNorm: number;
+    steerDeg: number;
+    reverseHoldSteer: boolean;
+    trajectoryVisible: boolean;
+    activeInputSource: InputSourceKind;
+    gamepadLabel: string | null;
     trailer: {
       id: Exclude<TrailerPresetId, 'none'>;
       isFullTrailer: boolean;
@@ -612,9 +657,76 @@ export default function Scene3D(props: Scene3DProps) {
   const [manualGear, setManualGear] = useState<number | null>(null);
   const manualGearRef = useRef<number | null>(null);
   const liveGearRef = useRef<number>(1);
+  const reverseGearRef = useRef<1 | 2>(1);
+  const [vebStage, setVebStage] = useState<VebStage>(0);
+  const vebStageRef = useRef<VebStage>(0);
+  const [cruiseEnabled, setCruiseEnabled] = useState(false);
+  const cruiseEnabledRef = useRef(false);
+  const [cruiseTargetKmh, setCruiseTargetKmh] = useState(60);
+  const cruiseTargetRef = useRef(60);
+  const [dollyLock, setDollyLock] = useState(false);
+  const dollyLockRef = useRef(false);
+  const [mirrorMode, setMirrorMode] = useState<MirrorMode>('auto');
+  const mirrorModeRef = useRef<MirrorMode>('auto');
+  const [trajMode, setTrajMode] = useState<TrajectoryMode>('auto');
+  const trajModeRef = useRef<TrajectoryMode>('auto');
+  const [mouseSteer, setMouseSteer] = useState(false);
+  const mouseSteerRef = useRef(false);
+  const mouseSteerValRef = useRef(0);
+  const [reverseHoldSteer, setReverseHoldSteer] = useState(true);
+  const reverseHoldSteerRef = useRef(true);
   const [trackRecords, setTrackRecords] = useState<TrackRecords>(() => readJson<TrackRecords>(KEYS.trackRecords, {}));
   const trackRecordsRef = useRef<TrackRecords>(trackRecords);
   trackRecordsRef.current = trackRecords;
+  const cycleVebStage = () => {
+    const next = (((vebStageRef.current + 1) % 4) as VebStage);
+    vebStageRef.current = next;
+    setVebStage(next);
+  };
+  const toggleCruise = (currentSpeedKmh?: number) => {
+    const next = !cruiseEnabledRef.current;
+    if (next && currentSpeedKmh !== undefined && currentSpeedKmh >= 18) {
+      const snapped = Math.max(15, Math.min(90, Math.round(currentSpeedKmh / 5) * 5));
+      cruiseTargetRef.current = snapped;
+      setCruiseTargetKmh(snapped);
+    }
+    cruiseEnabledRef.current = next;
+    setCruiseEnabled(next);
+  };
+  const adjustCruiseKmh = (delta: number) => {
+    const next = Math.max(15, Math.min(90, cruiseTargetRef.current + delta));
+    cruiseTargetRef.current = next;
+    setCruiseTargetKmh(next);
+  };
+  const toggleDollyLock = () => {
+    const next = !dollyLockRef.current;
+    dollyLockRef.current = next;
+    setDollyLock(next);
+    sfx.dollyLock(next);
+  };
+  const cycleMirrorMode = () => {
+    const order: MirrorMode[] = ['auto', 'both', 'left', 'off'];
+    const next = order[(order.indexOf(mirrorModeRef.current) + 1) % order.length]!;
+    mirrorModeRef.current = next;
+    setMirrorMode(next);
+  };
+  const cycleTrajMode = () => {
+    const order: TrajectoryMode[] = ['auto', 'on', 'off'];
+    const next = order[(order.indexOf(trajModeRef.current) + 1) % order.length]!;
+    trajModeRef.current = next;
+    setTrajMode(next);
+  };
+  const toggleMouseSteer = () => {
+    const next = !mouseSteerRef.current;
+    mouseSteerRef.current = next;
+    mouseSteerValRef.current = 0;
+    setMouseSteer(next);
+  };
+  const toggleReverseHoldSteer = () => {
+    const next = !reverseHoldSteerRef.current;
+    reverseHoldSteerRef.current = next;
+    setReverseHoldSteer(next);
+  };
   const toggleXrayBox = () => {
     xrayBoxRef.current = !xrayBoxRef.current;
     setXrayBox(xrayBoxRef.current);
@@ -868,7 +980,7 @@ export default function Scene3D(props: Scene3DProps) {
       mat.depthWrite = false;
       const origBeforeRender = reflector.onBeforeRender.bind(reflector);
       reflector.onBeforeRender = (r, sc, c, g, m, grp) => {
-        if (sc.overrideMaterial || c === mirrorCam) return;
+        if (sc.overrideMaterial || c === mirrorCam || c === mirrorRightCam) return;
         origBeforeRender(r, sc, c, g, m, grp);
       };
       scene.add(reflector);
@@ -964,7 +1076,7 @@ export default function Scene3D(props: Scene3DProps) {
           gfxProfile.quality,
         )
       : null;
-    // Live vänster backspegel (horisontellt spegelvänd som en verklig konvex backspegel, aktiv i Hyttvy, backning och med släp)
+    // Live vänster & höger konvexa backspeglar (horisontellt spegelvända, aktiva i Hyttvy, Sidorutavy, backning och med släp)
     const mirrorCam = new THREE.PerspectiveCamera(38, 224 / 122, 0.3, 220);
     const mirrorRT = new THREE.WebGLRenderTarget(352, 192, { type: THREE.HalfFloatType });
     const mirrorScene = new THREE.Scene();
@@ -976,16 +1088,45 @@ export default function Scene3D(props: Scene3DProps) {
     mirrorQuad.scale.x = -1;
     mirrorScene.add(mirrorQuad);
 
+    const mirrorRightCam = new THREE.PerspectiveCamera(38, 224 / 122, 0.3, 220);
+    const mirrorRightRT = new THREE.WebGLRenderTarget(352, 192, { type: THREE.HalfFloatType });
+    const mirrorRightScene = new THREE.Scene();
+    const mirrorRightQuad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      new THREE.MeshBasicMaterial({ map: mirrorRightRT.texture, side: THREE.DoubleSide }),
+    );
+    mirrorRightQuad.scale.x = -1;
+    mirrorRightScene.add(mirrorRightQuad);
+    let mirrorParity = 0;
+    let mirrorPrimedL = false;
+    let mirrorPrimedR = false;
+
     const render = () => {
       if (brakeLight) brakeLight.intensity = truck.rearLamp.emissiveIntensity > 1 ? (todNow === 'day' ? 1.2 : 4.5) : 0;
       const showMirror = Boolean(three.current?.mirrorActive) && mount.clientWidth >= 700 && mount.clientHeight >= 420;
-      if (showMirror) {
+      const showMirrorR = Boolean(three.current?.mirrorRightActive) && mount.clientWidth >= 960 && mount.clientHeight >= 420;
+      if (!showMirror) mirrorPrimedL = false;
+      if (!showMirrorR) mirrorPrimedR = false;
+      if (showMirror || showMirrorR) {
+        mirrorParity = (mirrorParity + 1) & 1;
+        const bothActive = showMirror && showMirrorR;
+        const doLeft = showMirror && (hq || !bothActive || !mirrorPrimedL || mirrorParity === 0);
+        const doRight = showMirrorR && (hq || !bothActive || !mirrorPrimedR || mirrorParity === 1);
         const wasCabVis = truck.cabInterior.visible;
         truck.cabInterior.visible = false;
         const prevRt = renderer.getRenderTarget();
-        renderer.setRenderTarget(mirrorRT);
-        renderer.clear();
-        renderer.render(scene, mirrorCam);
+        if (doLeft) {
+          renderer.setRenderTarget(mirrorRT);
+          renderer.clear();
+          renderer.render(scene, mirrorCam);
+          mirrorPrimedL = true;
+        }
+        if (doRight) {
+          renderer.setRenderTarget(mirrorRightRT);
+          renderer.clear();
+          renderer.render(scene, mirrorRightCam);
+          mirrorPrimedR = true;
+        }
         renderer.setRenderTarget(prevRt);
         truck.cabInterior.visible = wasCabVis;
       }
@@ -1006,23 +1147,31 @@ export default function Scene3D(props: Scene3DProps) {
         camera.layers.enable(0);
       } else renderer.render(scene, camera);
 
-      if (showMirror) {
+      if (showMirror || showMirrorR) {
         const cw = mount.clientWidth;
         const ch = mount.clientHeight;
         const mw = 224;
         const mh = 122;
-        const mx = 14;
-        // På dator ligger backspegeln nere till vänster (helt fritt från provbaneraden upptill); på pekskärm ovanför reglagen
         const my = touchUiRef.current ? Math.max(16, ch - 204 - mh) : 16;
         const prevTm = renderer.toneMapping;
         const prevAutoClear = renderer.autoClear;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.autoClear = false;
         renderer.setScissorTest(true);
-        renderer.setViewport(mx, my, mw, mh);
-        renderer.setScissor(mx, my, mw, mh);
-        renderer.clearDepth();
-        renderer.render(mirrorScene, mirrorOrtho);
+        if (showMirror) {
+          const mxL = 14;
+          renderer.setViewport(mxL, my, mw, mh);
+          renderer.setScissor(mxL, my, mw, mh);
+          renderer.clearDepth();
+          renderer.render(mirrorScene, mirrorOrtho);
+        }
+        if (showMirrorR) {
+          const mxR = touchUiRef.current ? 248 : Math.max(248, cw - 338 - mw);
+          renderer.setViewport(mxR, my, mw, mh);
+          renderer.setScissor(mxR, my, mw, mh);
+          renderer.clearDepth();
+          renderer.render(mirrorRightScene, mirrorOrtho);
+        }
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, cw, ch);
         renderer.autoClear = prevAutoClear;
@@ -1267,7 +1416,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, mirrorCam, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, wetRough: null, weather: null, setTimeOfDay, setWeather, updateHeadBeam, follow, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, mirrorCam, mirrorRightCam, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, wetRough: null, weather: null, setTimeOfDay, setWeather, updateHeadBeam, follow, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -1649,6 +1798,9 @@ export default function Scene3D(props: Scene3DProps) {
       mirrorRT.dispose();
       mirrorQuad.geometry.dispose();
       (mirrorQuad.material as THREE.Material).dispose();
+      mirrorRightRT.dispose();
+      mirrorRightQuad.geometry.dispose();
+      (mirrorRightQuad.material as THREE.Material).dispose();
       reflector?.dispose();
       three.current?.wetRough?.dispose();
       three.current?.snow?.dispose();
@@ -1973,6 +2125,31 @@ export default function Scene3D(props: Scene3DProps) {
     manualGearRef.current = null;
     setManualGear(null);
     liveGearRef.current = 1;
+    reverseGearRef.current = 1;
+    vebStageRef.current = 0;
+    setVebStage(0);
+    cruiseEnabledRef.current = false;
+    setCruiseEnabled(false);
+    cruiseTargetRef.current = 60;
+    setCruiseTargetKmh(60);
+    dollyLockRef.current = false;
+    setDollyLock(false);
+    mirrorModeRef.current = 'auto';
+    setMirrorMode('auto');
+    trajModeRef.current = 'auto';
+    setTrajMode('auto');
+    mouseSteerRef.current = false;
+    mouseSteerValRef.current = 0;
+    setMouseSteer(false);
+    reverseHoldSteerRef.current = true;
+    setReverseHoldSteer(true);
+    let ctrlState = initDriverControlState();
+    const gpTracker = initGamepadEdgeTracker();
+    let lastClunkAudio = 0;
+    let bKeyDownAt = 0;
+    let centerSteerFlag = false;
+    let cabLookYaw = 0;
+    let lastSteeringFeel_Nm = 0;
     setActiveTrack('dock');
     pendingTrackRef.current = null;
     const initTr: TrailerPresetId = td.defaultTrailer ?? 'none';
@@ -2021,6 +2198,28 @@ export default function Scene3D(props: Scene3DProps) {
     // Däckspår vid sladd: två märken per läge, högst 240 stycken i en ringbuffert.
     const skidGroup = new THREE.Group();
     t.scene.add(skidGroup);
+
+    // Prediktiva 3D-spårband på asfalten (noll allokeringar per bildruta; visar framsvep & släpets/bakstammens bana!)
+    const TRAJ_STEPS = 24;
+    const makeTrajRibbon = (hex: number, opacity: number) => {
+      const arr = new Float32Array((TRAJ_STEPS + 1) * 3);
+      const geoL = new THREE.BufferGeometry();
+      geoL.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+      const matL = new THREE.LineBasicMaterial({ color: hex, transparent: true, opacity, depthWrite: false });
+      const ln = new THREE.Line(geoL, matL);
+      ln.frustumCulled = false;
+      ln.raycast = () => undefined;
+      return { arr, geoL, matL, ln };
+    };
+    const trajRearL = makeTrajRibbon(0x3fb950, 0.9);
+    const trajRearR = makeTrajRibbon(0x3fb950, 0.9);
+    const trajRearMid = makeTrajRibbon(0xf0b45a, 0.55);
+    const trajFrontL = makeTrajRibbon(0x58a6ff, 0.62);
+    const trajFrontR = makeTrajRibbon(0x58a6ff, 0.62);
+    const trajGroup = new THREE.Group();
+    trajGroup.add(trajRearL.ln, trajRearR.ln, trajRearMid.ln, trajFrontL.ln, trajFrontR.ln);
+    trajGroup.visible = false;
+    t.scene.add(trajGroup);
     const skidGeo = new THREE.PlaneGeometry(0.45, 0.34);
     skidGeo.rotateX(-Math.PI / 2);
     const onSnow = (propsRef.current.road ?? 'dry') === 'snow';
@@ -2222,6 +2421,11 @@ export default function Scene3D(props: Scene3DProps) {
       const obs = [...t.yard.obstacles, { x0: t.dock.area.x0 + 0.05, x1: t.dock.area.x1, z0: t.dock.area.z0, z1: t.dock.area.z1 }];
       return pts.some(([x, z]) => x < -175 || x > 115 || Math.abs(z) > 142 || obs.some((o) => x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1));
     };
+    const pointHitsObstacle = (x: number, z: number) => {
+      if (x < -175 || x > 115 || Math.abs(z) > 142) return true;
+      if (x > t.dock.area.x0 + 0.05 && x < t.dock.area.x1 && z > t.dock.area.z0 && z < t.dock.area.z1) return true;
+      return t.yard.obstacles.some((o) => x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1);
+    };
     // Kontrollera fällbara koner och vägbulor längs banan
     const checkCones = (s: DriveState) => {
       const [fx, fz] = forwardVector(s.heading);
@@ -2302,6 +2506,12 @@ export default function Scene3D(props: Scene3DProps) {
               : basePreset;
       st = makeStart(preset);
       reverse = id === 'reverse_dock' || id === 'trailer_dock';
+      reverseGearRef.current = 1;
+      cruiseEnabledRef.current = false;
+      setCruiseEnabled(false);
+      vebStageRef.current = 0;
+      setVebStage(0);
+      ctrlState = initDriverControlState();
       tipped = false;
       blowoutRef.current = 'none';
       setBlowoutWheel('none');
@@ -2382,22 +2592,106 @@ export default function Scene3D(props: Scene3DProps) {
         if (k === 'r' && !e.repeat) {
           if (tipped) {
             applyTrackPreset(currentTrackId);
-          } else if (Math.abs(st.v) < 0.3) reverse = !reverse;
+          } else if (Math.abs(st.v) < 0.3) {
+            reverse = !reverse;
+            ctrlState = { ...ctrlState, creepArmed: false };
+            if (reverse && cruiseEnabledRef.current) {
+              cruiseEnabledRef.current = false;
+              setCruiseEnabled(false);
+            }
+          }
         }
+        if (k === 'b' && !e.repeat) bKeyDownAt = performance.now();
         if (k === 'c' && !e.repeat) cycleDriveCam();
         if (k === 'x' && !e.repeat) toggleXrayBox();
         if (k === 'l' && !e.repeat) doToggleTagLift();
         if (k === 'e' && !e.repeat) toggleEsc();
         if (k === 'g' && !e.repeat) toggleDiffLock();
         if (k === 'm' && !e.repeat) toggleManualMode();
-        if (k === 'q' && !e.repeat) shiftManualGear(1);
-        if (k === 'z' && !e.repeat) shiftManualGear(-1);
+        if (k === 'q' && !e.repeat) {
+          if (reverse) {
+            reverseGearRef.current = 2;
+            sfx.gearShift();
+          } else {
+            shiftManualGear(1);
+          }
+        }
+        if (k === 'z' && !e.repeat) {
+          if (reverse) {
+            reverseGearRef.current = 1;
+            sfx.gearShift();
+          } else {
+            shiftManualGear(-1);
+          }
+        }
+        if (k === 'f' && !e.repeat) toggleCruise(Math.abs(st.v) * 3.6);
+        if ((k === '+' || k === '=') && !e.repeat) adjustCruiseKmh(5);
+        if (k === '-' && !e.repeat) adjustCruiseKmh(-5);
+        if (k === 'u' && !e.repeat) toggleDollyLock();
+        if (k === 'j' && !e.repeat) cycleTrajMode();
+        if (k === 'v' && !e.repeat) cycleMirrorMode();
+        if (k === 'n' && !e.repeat) toggleMouseSteer();
+        if (k === 'k' && !e.repeat) toggleReverseHoldSteer();
         keys.add(k);
-      } else keys.delete(k);
-      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd', 'r', 'b', 'h', 'c', 'x', 'l', 'e', 'g', 'm', 'q', 'z'].includes(k)) {
+      } else {
+        if (k === 'b' && keys.has('b') && performance.now() - bKeyDownAt < 250) {
+          cycleVebStage();
+        }
+        keys.delete(k);
+      }
+      if (
+        [
+          'arrowup',
+          'arrowdown',
+          'arrowleft',
+          'arrowright',
+          ' ',
+          'shift',
+          'w',
+          'a',
+          's',
+          'd',
+          'r',
+          'b',
+          'h',
+          'c',
+          'x',
+          'l',
+          'e',
+          'g',
+          'm',
+          'q',
+          'z',
+          'f',
+          'u',
+          'j',
+          'v',
+          'n',
+          'k',
+          '+',
+          '=',
+          '-',
+        ].includes(k)
+      ) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }
+    };
+    const onMouseMoveDrive = (e: PointerEvent) => {
+      if (!mouseSteerRef.current) return;
+      const rect = t.renderer.domElement.getBoundingClientRect();
+      const rel = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      mouseSteerValRef.current = Math.abs(rel) < 0.025 ? 0 : Math.max(-1, Math.min(1, -rel * 1.25));
+    };
+    const onMouseDownDrive = (e: MouseEvent) => {
+      if (mouseSteerRef.current && e.button === 2) {
+        e.preventDefault();
+        mouseSteerValRef.current = 0;
+        centerSteerFlag = true;
+      }
+    };
+    const onContextMenuDrive = (e: MouseEvent) => {
+      if (mouseSteerRef.current) e.preventDefault();
     };
     const clearKeys = () => keys.clear();
     const onVisChange = () => {
@@ -2405,6 +2699,9 @@ export default function Scene3D(props: Scene3DProps) {
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKey, true);
+    window.addEventListener('pointermove', onMouseMoveDrive, { passive: true });
+    window.addEventListener('mousedown', onMouseDownDrive);
+    window.addEventListener('contextmenu', onContextMenuDrive);
     window.addEventListener('blur', clearKeys);
     document.addEventListener('visibilitychange', onVisChange);
     let raf = 0;
@@ -2439,21 +2736,99 @@ export default function Scene3D(props: Scene3DProps) {
           applyTrackPreset(currentTrackId);
         } else if (Math.abs(st.v) < 0.3) {
           reverse = !reverse;
+          ctrlState = { ...ctrlState, creepArmed: false };
+          if (reverse && cruiseEnabledRef.current) {
+            cruiseEnabledRef.current = false;
+            setCruiseEnabled(false);
+          }
         }
       }
       if (tc.toggleTagLift) {
         tc.toggleTagLift = false;
         doToggleTagLift();
       }
+      const gp = pollGamepadInput(gpTracker);
+      if (gp) {
+        if (gp.edges.toggleReverse) {
+          if (tipped) applyTrackPreset(currentTrackId);
+          else if (Math.abs(st.v) < 0.3) {
+            reverse = !reverse;
+            ctrlState = { ...ctrlState, creepArmed: false };
+          }
+        }
+        if (gp.edges.shiftUp) {
+          if (reverse) {
+            reverseGearRef.current = 2;
+            sfx.gearShift();
+          } else shiftManualGear(1);
+        }
+        if (gp.edges.shiftDown) {
+          if (reverse) {
+            reverseGearRef.current = 1;
+            sfx.gearShift();
+          } else shiftManualGear(-1);
+        }
+        if (gp.edges.cycleVeb) cycleVebStage();
+        if (gp.edges.toggleCruise) toggleCruise(Math.abs(st.v) * 3.6);
+        if (gp.edges.toggleDollyLock) toggleDollyLock();
+        if (gp.edges.cycleCam) cycleDriveCam();
+      }
       const keySteer = (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0);
-      const touchSteer = tc.steerAnalog !== null ? tc.steerAnalog : (tc.left ? 1 : 0) - (tc.right ? 1 : 0);
-      const stretchBrakeActive = activeTrailerId !== 'none' && (has('h') || tc.stretchBrake);
+      const touchDigitalSteer = (tc.left ? 1 : 0) - (tc.right ? 1 : 0);
+      const bMomentary = has('b') && now - bKeyDownAt >= 250;
+      const panicModifier = has('shift', ' ');
+      const ctrlRes = stepDriverControls(
+        ctrlState,
+        {
+          keySteer,
+          keyThrottle: !tipped && has('w', 'arrowup'),
+          keyBrake: has('s', 'arrowdown', ' '),
+          panicModifier,
+          mouseSteerActive: mouseSteerRef.current,
+          mouseSteerNorm: mouseSteerValRef.current,
+          touchSteerAnalog: tc.steerAnalog,
+          touchSteerDigital: touchDigitalSteer,
+          touchThrottle: !tipped && tc.throttle,
+          touchBrake: tc.brake,
+          touchRetarderHold: tc.retarder || bMomentary,
+          gamepad: gp,
+          vebStage: vebStageRef.current,
+          centerSteerNow: centerSteerFlag,
+          reverse,
+          v_ms: st.v,
+          currentSteer_rad: st.steer,
+          wheelbase_m: curParams.wheelbase,
+          gradePct: gradePctRef.current,
+          steeringFeel_Nm: lastSteeringFeel_Nm,
+          springBrakeActive: Boolean(st.airPressure_bar !== undefined && st.airPressure_bar < PNEUMATIC_MODEL.springBrakeStart_bar),
+        },
+        {
+          reverseHoldSteer: reverseHoldSteerRef.current,
+          idleCreep: true,
+          hillHold: true,
+          autoBrakeBlending: true,
+          cruiseEnabled: cruiseEnabledRef.current,
+          cruiseTarget_kmh: cruiseTargetRef.current,
+        },
+        dt,
+      );
+      ctrlState = ctrlRes.state;
+      const ctrlOut = ctrlRes.out;
+      centerSteerFlag = false;
+      if (ctrlOut.cruiseCanceledByBrake && cruiseEnabledRef.current) {
+        cruiseEnabledRef.current = false;
+        setCruiseEnabled(false);
+      }
+      const manualStretch = has('h') || tc.stretchBrake || Boolean(gp?.stretchBrake);
+      const stretchBrakeCmd = activeTrailerId !== 'none' ? (manualStretch ? 1 : ctrlOut.autoStretchBrake) : 0;
+      const stretchBrakeActive = stretchBrakeCmd > 0.02;
       const baseInp = {
-        throttle: !tipped && (has('w', 'arrowup') || tc.throttle) ? 1 : 0,
-        brake: has('s', 'arrowdown', ' ') || tc.brake ? 1 : 0,
-        steer: keySteer !== 0 ? keySteer : touchSteer,
+        throttle: tipped ? 0 : ctrlOut.throttle,
+        brake: has(' ') ? 1 : ctrlOut.brake,
+        steer: ctrlOut.steer,
         reverse,
-        retarder: has('b') || tc.retarder,
+        reverseGear: reverseGearRef.current,
+        retarder: ctrlOut.retarderLevel,
         escEnabled: escEnabledRef.current,
         gradePct: gradePctRef.current,
       };
@@ -2588,6 +2963,7 @@ export default function Scene3D(props: Scene3DProps) {
             externalHoldForce_N: trailerOut ? trailerOut.hitchHoldForce_N : 0,
             externalLatMass_kg: trailerOut ? trailerOut.hitchLatMass_kg : 0,
             externalHitchArm_m: g.rearEnd - off,
+            externalHitchVertForce_N: trailerOut ? trailerOut.hitchVertForce_N : 0,
             externalLatForce_N: (trailerOut ? trailerOut.hitchLatForceNonInertial_N : 0) + wTruck.latForce_N,
             externalYawTorque_Nm: (trailerOut ? trailerOut.hitchYawTorqueNonInertial_Nm : 0) + wTruck.yawTorque_Nm,
           },
@@ -2649,7 +3025,8 @@ export default function Scene3D(props: Scene3DProps) {
               yawAcc: out.yawAcc,
               hitchBehindCog_m: g.rearEnd - off,
               brakeInput: Math.max(baseInp.brake, out.rspActive ? 0.5 : 0),
-              stretchBrakeInput: stretchBrakeActive ? 1 : 0,
+              stretchBrakeInput: stretchBrakeCmd,
+              dollyLocked: dollyLockRef.current,
               mu: sampleSurfaceMu(trAxX, trAxZ),
               gradePct: gradePctRef.current,
               escEnabled: escEnabledRef.current,
@@ -2667,6 +3044,10 @@ export default function Scene3D(props: Scene3DProps) {
           );
           trailerState = tStep.state;
           trailerOut = tStep.out;
+          if (trailerOut.couplingClunk && now - lastClunkAudio > 380) {
+            lastClunkAudio = now;
+            sfx.couplingClunk();
+          }
         }
 
         // Stega realtids-lastfysiken i skåpet och Housners vätskeskvalp (tvåvägskopplade tillbaka in i chassit!)
@@ -2871,7 +3252,8 @@ export default function Scene3D(props: Scene3DProps) {
         t.matLib.setTrailerBrakeDiscTemperature(20);
       }
 
-      // Kontinuerligt Web Audio-körljud med faktiskt motorvarvtal från växellådan + ABS/ESC-pulsering
+      lastSteeringFeel_Nm = out.steeringFeel_Nm;
+      // Kontinuerligt Web Audio-körljud med faktiskt motorvarvtal, I-Shift-klonk, turboladdtryck & 3-stegs VEB+
       const rdNow = propsRef.current.road ?? 'dry';
       driveAudio.update({
         speed_ms: st.v,
@@ -2886,6 +3268,9 @@ export default function Scene3D(props: Scene3DProps) {
         absEscPulse: out.absActive || out.escActive || out.rspActive,
         lowAirWarn: out.lowAirWarn,
         windSpeed_ms: lastWindSpeed_ms,
+        turboBoost: out.turboBoost,
+        retarderLevel: out.retarderLevel,
+        gear: out.gear,
       });
 
       // Automatisk bromssträckemätare (registrerar stoppsträckan vid full inbromsning från ≥ 15 km/h)
@@ -3203,10 +3588,89 @@ export default function Scene3D(props: Scene3DProps) {
         sAttrs.aColor!.needsUpdate = true;
       }
 
-      // Körkamera (C växlar): följekamera, 1:a-persons hyttvy (med hyttfjädring & ratt), hjulvy eller ovanifrån
+      // Körkamera (C växlar): följekamera, 1:a-persons hyttvy (med blick-i-kurva), sidorutebackvy, hjulvy eller ovanifrån
       const rp = t.truck.rig.position;
       const camMode = driveCamRef.current;
       const k = 1 - Math.exp(-dt * 3.5);
+
+      // Prediktiva 3D-spårband på asfalten (J växlar Auto / På / Av)
+      const tMode = trajModeRef.current;
+      const showTrajectory =
+        tMode === 'on' || (tMode === 'auto' && (reverse || currentTrackId === 'swept_turn' || currentTrackId === 'circle'));
+      trajGroup.visible = showTrajectory;
+      if (showTrajectory) {
+        const trSpecTraj = activeTrailerId !== 'none' ? resolveTrailerSpec(activeTrailerId) : null;
+        const traj = predictVehicleTrajectory({
+          frontAxleX: rp.x,
+          frontAxleZ: rp.z,
+          heading_rad: st.heading,
+          wheelbase_m: curParams.wheelbase,
+          frontOverhang_m: g.frontOverhang,
+          truckRearEnd_m: g.rearEnd,
+          truckWidth_m: g.extWidth,
+          steer_rad: st.steer,
+          reverse,
+          steps: TRAJ_STEPS,
+          stepLength_m: 0.6,
+          trailer:
+            trSpecTraj && trailerState && trailerModel
+              ? {
+                  kind: trSpecTraj.kind ?? 'center_axle',
+                  hitchBehindRearAxle_m: Math.max(0.4, g.rearEnd - curParams.wheelbase),
+                  hitchToAxle_m: trSpecTraj.hitchToAxle_m,
+                  dollyHitchToAxle_m: trSpecTraj.dollyHitchToAxle_m,
+                  turntableToRearAxle_m: trSpecTraj.turntableToRearAxle_m,
+                  rearEndFromPivot_m: trailerModel.isFullTrailer
+                    ? trailerModel.rearEnd - trailerModel.dollyOffsetX
+                    : trailerModel.rearEnd,
+                  extWidth_m: trailerModel.extWidth,
+                  dollyHeading_rad: trailerState.dollyHeading ?? trailerState.heading,
+                  trailerHeading_rad: trailerState.heading,
+                  dollyLocked: Boolean(trailerOut?.dollyLockedActive || (dollyLockRef.current && Math.abs(st.v) < 4.2)),
+                }
+              : null,
+        });
+        let hitsAny = traj.willJackknife;
+        for (let i = 0; i <= TRAJ_STEPS; i++) {
+          const rl = traj.rearLeft[i]!;
+          const rr = traj.rearRight[i]!;
+          const rm = traj.rearCenter[i]!;
+          const fl = traj.frontLeft[i]!;
+          const fr = traj.frontRight[i]!;
+          trajRearL.arr[i * 3] = rl.x;
+          trajRearL.arr[i * 3 + 1] = 0.028;
+          trajRearL.arr[i * 3 + 2] = rl.z;
+          trajRearR.arr[i * 3] = rr.x;
+          trajRearR.arr[i * 3 + 1] = 0.028;
+          trajRearR.arr[i * 3 + 2] = rr.z;
+          trajRearMid.arr[i * 3] = rm.x;
+          trajRearMid.arr[i * 3 + 1] = 0.026;
+          trajRearMid.arr[i * 3 + 2] = rm.z;
+          trajFrontL.arr[i * 3] = fl.x;
+          trajFrontL.arr[i * 3 + 1] = 0.024;
+          trajFrontL.arr[i * 3 + 2] = fl.z;
+          trajFrontR.arr[i * 3] = fr.x;
+          trajFrontR.arr[i * 3 + 1] = 0.024;
+          trajFrontR.arr[i * 3 + 2] = fr.z;
+          if (!hitsAny && i >= 2 && (pointHitsObstacle(rl.x, rl.z) || pointHitsObstacle(rr.x, rr.z))) {
+            hitsAny = true;
+          }
+        }
+        const rearHex = hitsAny ? 0xf85149 : 0x3fb950;
+        trajRearL.matL.color.setHex(rearHex);
+        trajRearR.matL.color.setHex(rearHex);
+        trajRearL.geoL.attributes.position!.needsUpdate = true;
+        trajRearR.geoL.attributes.position!.needsUpdate = true;
+        trajRearMid.geoL.attributes.position!.needsUpdate = true;
+        const showFrontSweep = !reverse && Math.abs(st.steer) > 0.035;
+        trajFrontL.ln.visible = showFrontSweep;
+        trajFrontR.ln.visible = showFrontSweep;
+        if (showFrontSweep) {
+          trajFrontL.geoL.attributes.position!.needsUpdate = true;
+          trajFrontR.geoL.attributes.position!.needsUpdate = true;
+        }
+      }
+
       // 4-punkts hyttfjädring (luftfjädrad hytt över ramen, ~1,5 Hz + vertikal ramacceleration från suspension.ts & ISO 8608)
       const cabDt = Math.min(0.03, dt);
       const speedMicro = Math.min(1, Math.max(0, (Math.abs(st.v) - 0.8) / 10));
@@ -3222,29 +3686,67 @@ export default function Scene3D(props: Scene3DProps) {
       t.truck.cabInterior.visible = camMode === 'cab';
       t.truck.steeringWheel.rotation.x = st.steer * 13.5;
 
-      // Live vänster backspegel: uppdatera kamerans världsläge längs skåpets/släpets vänstersida
-      const wantMirror = camMode === 'cab' || reverse || activeTrailerId !== 'none';
+      // Dubbla konvexa live-backspeglar (vänster & höger) med automatisk vidvinkel vid backning / skarp släpvinkel
+      const mMode = mirrorModeRef.current;
+      const autoMirrors = camMode === 'cab' || camMode === 'window' || reverse || activeTrailerId !== 'none';
+      const wantMirror = mMode === 'off' ? false : mMode === 'both' || mMode === 'left' ? true : autoMirrors;
+      const wantMirrorRight = mMode === 'off' || mMode === 'left' ? false : mMode === 'both' ? true : autoMirrors;
       t.mirrorActive = wantMirror;
+      t.mirrorRightActive = wantMirrorRight;
       t.truck.rig.updateMatrixWorld(true);
+      const absPsiMirror = Math.abs(trailerOut?.articulationDeg ?? 0);
+      const mirrorWideAngle = reverse || absPsiMirror > 8;
+      const desiredMirrorFov = 38 + Math.min(12, absPsiMirror * 0.28 + (reverse ? 4 : 0));
+      const psiBend = trailerOut?.articulationRad ?? 0;
       if (wantMirror) {
-        const mEye = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang + 0.18, 2.52, g.extWidth / 2 + 0.33));
-        const mAim = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + 11, 1.25, g.extWidth / 2 - 0.22));
-        t.mirrorCam.position.copy(mEye);
-        t.mirrorCam.lookAt(mAim);
+        const panL = Math.max(0, Math.min(2.2, -Math.sin(psiBend) * 2.6));
+        const mEyeL = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang + 0.18, 2.52, g.extWidth / 2 + 0.33));
+        const mAimL = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + 11, 1.25, g.extWidth / 2 - 0.22 + panL));
+        t.mirrorCam.position.copy(mEyeL);
+        t.mirrorCam.lookAt(mAimL);
+        if (Math.abs(t.mirrorCam.fov - desiredMirrorFov) > 0.2) {
+          t.mirrorCam.fov += (desiredMirrorFov - t.mirrorCam.fov) * Math.min(1, dt * 6);
+          t.mirrorCam.updateProjectionMatrix();
+        }
+      }
+      if (wantMirrorRight) {
+        const panR = Math.max(0, Math.min(2.2, Math.sin(psiBend) * 2.6));
+        const mEyeR = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang + 0.18, 2.52, -(g.extWidth / 2 + 0.33)));
+        const mAimR = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + 11, 1.25, -(g.extWidth / 2 - 0.22 + panR)));
+        t.mirrorRightCam.position.copy(mEyeR);
+        t.mirrorRightCam.lookAt(mAimR);
+        if (Math.abs(t.mirrorRightCam.fov - desiredMirrorFov) > 0.2) {
+          t.mirrorRightCam.fov += (desiredMirrorFov - t.mirrorRightCam.fov) * Math.min(1, dt * 6);
+          t.mirrorRightCam.updateProjectionMatrix();
+        }
       }
 
       let targetFov = 40;
       if (camMode === 'cab') {
         t.truck.cabInterior.rotation.set(-cabRoll * 0.45, 0, cabPitch * 0.45);
+        // Mjuk blick-i-kurva (upp till ~±9° med rattutslaget så föraren ser runt rondeller och gathörn)
+        cabLookYaw += (st.steer * 5.8 - cabLookYaw) * Math.min(1, dt * 5.5);
         const eye = t.truck.body.localToWorld(
           new THREE.Vector3(-g.frontOverhang - 0.1, 2.44 - cabPitch * 0.12, 0.52 - cabRoll * 0.14),
         );
         const aim = t.truck.body.localToWorld(
-          new THREE.Vector3(-g.frontOverhang - 26, 1.85 - cabPitch * 16, 0.52 - cabRoll * 2.2),
+          new THREE.Vector3(-g.frontOverhang - 26, 1.85 - cabPitch * 16, 0.52 - cabRoll * 2.2 + cabLookYaw),
         );
         camPos.copy(eye);
         camTgt.copy(aim);
         targetFov = 56;
+      } else if (camMode === 'window') {
+        // Sidoruta-backvy: föraren lutar ut huvudet genom vänster sidoruta och ser rakt bakåt längs skåp och släp!
+        const panOut = trailerOut ? Math.max(-1.2, Math.min(3.2, -Math.sin(trailerOut.articulationRad) * 3.8)) : 0;
+        const eye = t.truck.body.localToWorld(
+          new THREE.Vector3(-g.frontOverhang + 0.56, 2.38 - cabPitch * 0.1, g.extWidth / 2 + 0.28),
+        );
+        const aim = t.truck.body.localToWorld(
+          new THREE.Vector3(g.rearEnd + (activeTrailerId !== 'none' ? 15 : 8), 1.28, g.extWidth / 2 - 0.08 + panOut),
+        );
+        camPos.lerp(eye, Math.min(1, dt * 10));
+        camTgt.lerp(aim, Math.min(1, dt * 10));
+        targetFov = 50;
       } else if (camMode === 'wheel') {
         const ch = Math.cos(st.heading);
         const sh = Math.sin(st.heading);
@@ -3267,9 +3769,19 @@ export default function Scene3D(props: Scene3DProps) {
         const isFullTr = trailerModel?.isFullTrailer ?? false;
         const isBk4Tr = (trailerModel?.rearAxles ?? 2) >= 3;
         const behind = g.rearEnd + (isBk4Tr ? 24.5 : isFullTr ? 22 : activeTrailerId !== 'none' ? 16.5 : 10);
-        const chaseY = isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.2;
+        const chaseY = (isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.2) + (reverse && activeTrailerId !== 'none' ? 1.1 : 0);
         const desired = new THREE.Vector3(rp.x - fx * behind * (st.v < -0.1 ? -0.6 : 1), chaseY, rp.z - fz * behind * (st.v < -0.1 ? -0.6 : 1));
-        const look = new THREE.Vector3(rp.x + fx * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6), 1.6, rp.z + fz * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6));
+        let lookX = rp.x + fx * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
+        let lookZ = rp.z + fz * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
+        if (reverse && trailerState && trailerModel) {
+          const [trFxC, trFzC] = forwardVector(trailerState.heading);
+          const pivXC = trailerModel.isFullTrailer ? (trailerState.turntableX ?? trailerState.hitchX) : trailerState.hitchX;
+          const pivZC = trailerModel.isFullTrailer ? (trailerState.turntableZ ?? trailerState.hitchZ) : trailerState.hitchZ;
+          const armC = trailerModel.isFullTrailer ? trailerModel.rearEnd - trailerModel.dollyOffsetX : trailerModel.rearEnd;
+          lookX = lookX * 0.62 + (pivXC - armC * trFxC) * 0.38;
+          lookZ = lookZ * 0.62 + (pivZC - armC * trFzC) * 0.38;
+        }
+        const look = new THREE.Vector3(lookX, 1.6, lookZ);
         camPos.lerp(desired, k);
         camTgt.lerp(look, k);
         targetFov = 40 + Math.min(7, (Math.abs(st.v) / 25) * 7);
@@ -3288,7 +3800,7 @@ export default function Scene3D(props: Scene3DProps) {
           t.truck.dashboard.update({
             speedKmh: Math.abs(st.v) * 3.6,
             rpm: out.rpm,
-            gearLabel: out.gear < 0 ? 'R' : `${manualGearRef.current !== null ? 'M' : 'D'}${out.gear}`,
+            gearLabel: out.gear < 0 ? `R${Math.abs(out.gear)}` : `${manualGearRef.current !== null ? 'M' : 'D'}${out.gear}`,
             airBar: out.airPressure_bar,
             brakeTempC: out.brakeTemp_C,
             torqueNm: out.engineTorque_Nm,
@@ -3299,6 +3811,11 @@ export default function Scene3D(props: Scene3DProps) {
             lowAir: out.lowAirWarn || out.springBrakeActive,
             hydroplaning: out.hydroplaning,
             blowout: blowoutRef.current !== 'none',
+            vebStage: vebStageRef.current,
+            cruiseKmh: cruiseEnabledRef.current ? cruiseTargetRef.current : null,
+            dollyLocked: Boolean(trailerOut?.dollyLockedActive),
+            hillHold: ctrlOut.hillHoldActive,
+            turboBoost: out.turboBoost,
           });
         }
         const activeTest = dTests.active
@@ -3402,6 +3919,24 @@ export default function Scene3D(props: Scene3DProps) {
           blowout: out.blowout,
           blowoutYawTorque_Nm: out.blowoutYawTorque_Nm,
           stretchBrakeActive,
+          turboBoost: out.turboBoost,
+          vebStage: vebStageRef.current,
+          retarderLevel: out.retarderLevel,
+          cruiseEnabled: cruiseEnabledRef.current,
+          cruiseTarget_kmh: cruiseTargetRef.current,
+          downhillCruiseBraking: ctrlOut.downhillCruiseBraking,
+          hillHoldActive: ctrlOut.hillHoldActive,
+          dollyLocked: dollyLockRef.current,
+          dollyLockedActive: Boolean(trailerOut?.dollyLockedActive),
+          mirrorRightVisible: wantMirrorRight,
+          mirrorWideAngle,
+          mouseSteerActive: mouseSteerRef.current,
+          mouseSteerNorm: mouseSteerValRef.current,
+          steerDeg: (st.steer * 180) / Math.PI,
+          reverseHoldSteer: reverseHoldSteerRef.current,
+          trajectoryVisible: showTrajectory,
+          activeInputSource: ctrlOut.activeSource,
+          gamepadLabel: gp ? gp.label : null,
           trailer:
             activeTrailerId !== 'none'
               ? {
@@ -3470,6 +4005,20 @@ export default function Scene3D(props: Scene3DProps) {
       setTrailerLoadPreset('balanced');
       manualGearRef.current = null;
       setManualGear(null);
+      reverseGearRef.current = 1;
+      vebStageRef.current = 0;
+      setVebStage(0);
+      cruiseEnabledRef.current = false;
+      setCruiseEnabled(false);
+      dollyLockRef.current = false;
+      setDollyLock(false);
+      mirrorModeRef.current = 'auto';
+      setMirrorMode('auto');
+      trajModeRef.current = 'auto';
+      setTrajMode('auto');
+      mouseSteerRef.current = false;
+      mouseSteerValRef.current = 0;
+      setMouseSteer(false);
       setTrailerId('none');
       pendingTrailerRef.current = null;
       windIdRef.current = 'calm';
@@ -3478,11 +4027,19 @@ export default function Scene3D(props: Scene3DProps) {
       pendingTrackRef.current = null;
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
+      window.removeEventListener('pointermove', onMouseMoveDrive);
+      window.removeEventListener('mousedown', onMouseDownDrive);
+      window.removeEventListener('contextmenu', onContextMenuDrive);
       window.removeEventListener('blur', clearKeys);
       document.removeEventListener('visibilitychange', onVisChange);
       setTestHud(null);
       t.driving = false;
       t.mirrorActive = false;
+      t.mirrorRightActive = false;
+      t.mirrorCam.fov = 38;
+      t.mirrorCam.updateProjectionMatrix();
+      t.mirrorRightCam.fov = 38;
+      t.mirrorRightCam.updateProjectionMatrix();
       t.truck.cabInterior.visible = false;
       t.truck.cabInterior.rotation.set(0, 0, 0);
       t.truck.steeringWheel.rotation.set(0, 0, 0);
@@ -3514,6 +4071,11 @@ export default function Scene3D(props: Scene3DProps) {
       t.scene.remove(skidGroup);
       skidGeo.dispose();
       skidMat.dispose();
+      t.scene.remove(trajGroup);
+      for (const rb of [trajRearL, trajRearR, trajRearMid, trajFrontL, trajFrontR]) {
+        rb.geoL.dispose();
+        rb.matL.dispose();
+      }
       t.scene.remove(smokePoints);
       smokeGeo.dispose();
       smokeMat.dispose();
@@ -4857,6 +5419,24 @@ export default function Scene3D(props: Scene3DProps) {
             >
               ESC {escEnabled ? 'PÅ' : 'AV'} <kbd>E</kbd>
             </button>
+            {(trailerId === 'full32' || trailerId === 'full38') && (
+              <button
+                type="button"
+                className={`btn ghost small ${dollyLock ? 'sel' : ''}`}
+                onClick={toggleDollyLock}
+                title="Pneumatisk dolly-/vändkransspärr (< 15 km/h) – låser bakre leden ψ₂ så 24/25,25 m fullsläp backar stabilt som ett 1-ledssläp! (U)"
+              >
+                Dollyspärr {dollyLock ? 'LÅST' : 'FRI'} <kbd>U</kbd>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`btn ghost small ${cruiseEnabled ? 'sel' : ''}`}
+              onClick={() => toggleCruise(Math.abs(testHud.v) * 3.6)}
+              title="Farthållare & utförsfarthållare (I-Cruise + automatisk VEB+-broms i nedförsbackar) – F på/av, +/− ändrar ±5 km/h"
+            >
+              CC {cruiseEnabled ? `${cruiseTargetKmh} km/h` : 'AV'} <kbd>F</kbd>
+            </button>
           </div>
           {testHud.activeTest ? (
             <div className="track-banner active" role="status">
@@ -4879,6 +5459,28 @@ export default function Scene3D(props: Scene3DProps) {
           {testHud.mirrorVisible && (
             <div className={`mirror-frame ${touchUi ? 'mirror-touch' : ''}`} aria-hidden="true">
               <span>VÄNSTER BACKSPEGEL</span>
+              {testHud.mirrorWideAngle && <em>VIDVINKEL</em>}
+            </div>
+          )}
+          {testHud.mirrorRightVisible && (
+            <div className={`mirror-frame mirror-right ${touchUi ? 'mirror-touch' : ''}`} aria-hidden="true">
+              <span>HÖGER BACKSPEGEL</span>
+              {testHud.mirrorWideAngle && <em>VIDVINKEL</em>}
+            </div>
+          )}
+          {testHud.mouseSteerActive && (
+            <div className="mouse-steer-hud" role="status" aria-label="Musratt aktiv">
+              <div className="ms-top">
+                <span>🖱 Musratt (N · högerklick centrerar)</span>
+                <strong>{Math.round(-testHud.steerDeg)}°</strong>
+              </div>
+              <div className="ms-track">
+                <i className="ms-mid" />
+                <b
+                  className="ms-knob"
+                  style={{ left: `${Math.max(4, Math.min(96, 50 - (testHud.steerDeg / ((DRIVE_TEST.maxSteer * 180) / Math.PI)) * 46))}%` }}
+                />
+              </div>
             </div>
           )}
           <div className={`test-hud num ${touchUi ? 'touch-top' : ''}`} aria-live="off">
@@ -4886,18 +5488,26 @@ export default function Scene3D(props: Scene3DProps) {
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="th-speed">
                   <strong>{Math.round(Math.abs(testHud.v) * 3.6)}</strong> km/h{' '}
-                  <span className={`th-gear ${manualGear !== null ? 'man' : ''}`} title="Växelläge (M: Auto/Manuell, Q: växla upp, Z: växla ned)">
-                    {testHud.gear < 0 ? 'R' : `${manualGear !== null ? 'M' : 'D'}${testHud.gear}`}
+                  <span
+                    className={`th-gear ${manualGear !== null ? 'man' : ''}`}
+                    title="Växelläge (M: Auto/Manuell, Q/Z: växla upp/ned framåt eller R2/R1 i back)"
+                  >
+                    {testHud.gear < 0 ? `R${Math.abs(testHud.gear)}` : `${manualGear !== null ? 'M' : 'D'}${testHud.gear}`}
                   </span>
-                  {testHud.retarderActive && <span className="th-veb">VEB+</span>}
+                  {(testHud.retarderActive || testHud.vebStage > 0) && (
+                    <span className="th-veb">
+                      {testHud.downhillCruiseBraking ? 'VEB+ AUTO' : testHud.vebStage > 0 ? `VEB ${testHud.vebStage}` : 'VEB+'}
+                    </span>
+                  )}
+                  {testHud.cruiseEnabled && <span className="th-cc">CC {testHud.cruiseTarget_kmh}</span>}
                   {testHud.gradePct !== 0 && (
                     <span className="th-grade">{testHud.gradePct > 0 ? `+${testHud.gradePct}%` : `${testHud.gradePct}%`}</span>
                   )}
                 </div>
-                <div className="th-rpm" title="Motorvarvtal och aktuellt motorvridmoment (grönt fält 950–1 450 rpm)">
+                <div className="th-rpm" title="Motorvarvtal, aktuellt vridmoment och turboladdtryck (grönt fält 950–1 450 rpm)">
                   <i style={{ width: `${rpmPct}%`, background: rpmCol }} />
                   <span>
-                    {Math.round(testHud.rpm)} rpm · {Math.round(testHud.engineTorque_Nm)} Nm
+                    {Math.round(testHud.rpm)} rpm · {Math.round(testHud.engineTorque_Nm)} Nm · {(testHud.turboBoost * 2.4).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} bar
                   </span>
                 </div>
                 <div className="th-lamps" aria-label="Elektroniska stödsystem">
@@ -4955,6 +5565,21 @@ export default function Scene3D(props: Scene3DProps) {
                       STRÄCK
                     </span>
                   )}
+                  {testHud.hillHoldActive && (
+                    <span className="th-lamp on ok" title="Backstartshjälp (Hill-Hold) håller bromstrycket i motlut tills gas ges!">
+                      HILL-HOLD
+                    </span>
+                  )}
+                  {testHud.dollyLockedActive && (
+                    <span className="th-lamp on ok" title="Pneumatisk vändkransspärr aktiv (< 15 km/h) – ψ₂ låst för stabil fullsläpsbackning!">
+                      DOLLY LÅST
+                    </span>
+                  )}
+                  {testHud.gamepadLabel && (
+                    <span className="th-lamp on info" title="Ansluten Web Gamepad / USB-ratt & pedaler">
+                      🎮 {testHud.gamepadLabel.toUpperCase()}
+                    </span>
+                  )}
                   {testHud.sloshCount > 0 && (
                     <span
                       className={`th-lamp ${testHud.sloshIntensity >= 0.6 ? 'on bad' : testHud.sloshIntensity >= 0.28 ? 'on warn' : 'on info'}`}
@@ -4965,19 +5590,84 @@ export default function Scene3D(props: Scene3DProps) {
                   )}
                 </div>
                 <div className="th-btns">
-                  <button className="btn ghost small th-cam" onClick={cycleDriveCam} title="Byt körkamera (C)">
+                  <button className="btn ghost small th-cam" onClick={cycleDriveCam} title="Byt körkamera inkl. Sidoruta back (C)">
                     {DRIVE_CAM_LABEL[driveCam]} <kbd>C</kbd>
                   </button>
+                  <button
+                    className={`btn ghost small th-cam ${mirrorMode !== 'off' ? 'sel' : ''}`}
+                    onClick={cycleMirrorMode}
+                    title="Backspeglar: Auto (båda vid släp/back/hytt) → Alltid båda → Vänster → Av (V)"
+                  >
+                    Speglar: {mirrorMode === 'auto' ? 'Auto' : mirrorMode === 'both' ? 'Båda' : mirrorMode === 'left' ? 'Vänster' : 'Av'}{' '}
+                    <kbd>V</kbd>
+                  </button>
+                  <button
+                    className={`btn ghost small th-cam ${testHud.trajectoryVisible ? 'sel' : ''}`}
+                    onClick={cycleTrajMode}
+                    title="Prediktiva 3D-spårlinjer på asfalten för bil & släp: Auto → På → Av (J)"
+                  >
+                    Spår: {trajMode === 'auto' ? 'Auto' : trajMode === 'on' ? 'På' : 'Av'} <kbd>J</kbd>
+                  </button>
+                  <button
+                    className={`btn ghost small th-cam ${vebStage > 0 || testHud.retarderActive ? 'sel' : ''}`}
+                    onClick={cycleVebStage}
+                    title="3-stegs VEB+-spak: klicka/tryck B för steg 0→1→2→3, eller håll inne B för 100 % motorbroms!"
+                  >
+                    VEB+ {vebStage > 0 ? `${vebStage}/3` : 'Av'} <kbd>B</kbd>
+                  </button>
+                  <button
+                    className={`btn ghost small th-cam ${cruiseEnabled ? 'sel' : ''}`}
+                    onClick={() => toggleCruise(Math.abs(testHud.v) * 3.6)}
+                    title="Farthållare & utförsfarthållare (F på/av, +/− ändrar ±5 km/h)"
+                  >
+                    CC {cruiseEnabled ? `${cruiseTargetKmh}` : 'Av'} <kbd>F</kbd>
+                  </button>
+                  {!touchUi && (
+                    <button
+                      className={`btn ghost small th-cam ${mouseSteer ? 'sel' : ''}`}
+                      onClick={toggleMouseSteer}
+                      title="Steglös musstyrning (Musratt) – högerklick centrerar ratten till 0° (N)"
+                    >
+                      Musratt <kbd>N</kbd>
+                    </button>
+                  )}
+                  {!touchUi && (
+                    <button
+                      className={`btn ghost small th-cam ${reverseHoldSteer ? 'sel' : ''}`}
+                      onClick={toggleReverseHoldSteer}
+                      title="Back-ratthållning för tangentbord: håller styrvinkeln lugnt under 9 km/h i back så du slipper pump-knacka! (K)"
+                    >
+                      Backratt: {reverseHoldSteer ? 'Håll' : 'Auto'} <kbd>K</kbd>
+                    </button>
+                  )}
                   <button className={`btn ghost small th-cam ${xrayBox ? 'sel' : ''}`} onClick={toggleXrayBox} title="Genomskinliga skåpväggar för att se lasten röra sig (X)">
                     Skåp {xrayBox ? 'genomsikt' : 'tätt'} <kbd>X</kbd>
                   </button>
-                  <button className="btn ghost small th-cam" onClick={() => shiftManualGear(-1)} title="Växla ned (Z) – bra för stark VEB+ i nedförsbacke">
+                  <button
+                    className="btn ghost small th-cam"
+                    onClick={() => {
+                      if (testHud.reverse) {
+                        reverseGearRef.current = 1;
+                        sfx.gearShift();
+                      } else shiftManualGear(-1);
+                    }}
+                    title="Växla ned framåt eller välj R1 krypback (Z)"
+                  >
                     −<kbd>Z</kbd>
                   </button>
                   <button className={`btn ghost small th-cam ${manualGear !== null ? 'sel' : ''}`} onClick={toggleManualMode} title="Växla mellan automat och manuell I-Shift (M)">
                     {manualGear !== null ? 'Man' : 'Auto'}<kbd>M</kbd>
                   </button>
-                  <button className="btn ghost small th-cam" onClick={() => shiftManualGear(1)} title="Växla upp (Q)">
+                  <button
+                    className="btn ghost small th-cam"
+                    onClick={() => {
+                      if (testHud.reverse) {
+                        reverseGearRef.current = 2;
+                        sfx.gearShift();
+                      } else shiftManualGear(1);
+                    }}
+                    title="Växla upp framåt eller välj R2 högback 16 km/h (Q)"
+                  >
                     +<kbd>Q</kbd>
                   </button>
                   <button
@@ -4987,6 +5677,16 @@ export default function Scene3D(props: Scene3DProps) {
                   >
                     Diff<kbd>G</kbd>
                   </button>
+                  {(trailerId === 'full32' || trailerId === 'full38') && (
+                    <button
+                      type="button"
+                      className={`btn ghost small th-cam ${dollyLock ? 'sel' : ''}`}
+                      onClick={toggleDollyLock}
+                      title="Pneumatisk dolly-/vändkransspärr (< 15 km/h) – låser vändkransen vid backning av 24/25,25 m fullsläp (U)"
+                    >
+                      Dolly {dollyLock ? 'låst' : 'fri'}<kbd>U</kbd>
+                    </button>
+                  )}
                   {trailerId !== 'none' && (
                     <button
                       type="button"
@@ -5360,7 +6060,9 @@ export default function Scene3D(props: Scene3DProps) {
               )}
             </div>
             <div className="small muted">
-              {touchUi ? 'Välj provmoment & släp upptill · dra i rattreglaget' : 'W/S gas/broms · B VEB+ · H sträckbroms · Q/Z/M växel · E ESC · C kamera · X genomsikt · L stödaxel · R back · Esc'}
+              {touchUi
+                ? 'Välj provmoment & släp upptill · dra i rattreglaget'
+                : 'W/S gas/broms (Skift=100%) · B VEB+ 0–3 · F farthållare · U dollyspärr · J spår · V speglar · N musratt · Q/Z R2/R1/växel · C kamera · R back'}
             </div>
           </div>
           {touchUi && (
