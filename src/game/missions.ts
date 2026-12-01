@@ -624,7 +624,7 @@ export const MISSIONS: Mission[] = [
       'Förutsättning: träpall på räfflat aluminium med intyg (μ = 0,4), kod L-skåp, STF 500 daN och högst 4 spännband. ' +
       'Balansera bort stödlasten på dragkroken (≥ 5 % marginal på alla axlar och ≤ 20 mm sidbalans), säkra lasten och kör sedan Hallandsåsen −8 % (P) med VEB+ motorbroms (B) och släpsträckbroms (H) utan att överhetta bromsarna!',
     summary: '6 × 1 000 kg + 6 × 600 kg + 1 000 kg stödlast från 18 t centralaxelsläp (~41 t tågvikt) – balansera, säkra (≤ 4 band) och bemästra Hallandsåsen −8 %.',
-    tip: 'Stödlasten på 1 000 kg bakom boggin avlastar framaxeln A1 och tynger boggin – till skillnad från solobil bör du ställa de 6 tunga 1 000 kg-pallen mot framstammen (rad 1–2) och de 6 lättare 600 kg-pallarna bakom (rad 3–4), helt symmetriskt i bredd (4 band totalt). I provkörningen (P): växla ned (Q) och håll VEB+ motorbroms (B) + ev. släpsträckbroms (H) så bromstemperaturen håller sig under 450 °C!',
+    tip: 'Stödlasten på 1 000 kg bakom boggin avlastar framaxeln A1 och tynger boggin – till skillnad från solobil bör du ställa de 6 tunga 1 000 kg-pallen mot framstammen (rad 1–2) och de 6 lättare 600 kg-pallarna bakom (rad 3–4), helt symmetriskt i bredd (4 band totalt). I provkörningen (P): växla ned (Z) och håll VEB+ motorbroms (B) + ev. släpsträckbroms (H) så bromstemperaturen håller sig under 450 °C!',
     vehicleId: 'CMO123',
     roadClass: 'BK1',
     lifted: [],
@@ -694,11 +694,11 @@ export const MISSIONS: Mission[] = [
     difficulty: 'Medel',
     road: 'dry',
     briefing:
-      '4 stående kraftpappersrullar à 1 150 kg (Ø 1,2 m, stopp 1) till tryckeriet – lossas med motviktstruck genom CMO123:s öppningsbara vänstersida – ' +
+      '4 stående kraftpappersrullar à 1 150 kg (Ø 1,10 m, stopp 1) till tryckeriet – lossas med motviktstruck genom CMO123:s öppningsbara vänstersida – ' +
       'och 6 terminalpallar à 800 kg (stopp 2) som lossas bakifrån vid huvudterminalen (totalt 9 400 kg). ' +
       'Lasta allt utan överlast vid avgång och efter stopp 1, så att alla 4 pappersrullar kan tas ut från vänster sida utan att flytta stopp 2. Tips: testa gärna körbara Truckläget (Y)!',
     summary: '4 × 1 150 kg stående pappersrullar (lossas från vänster sida) + 6 × 800 kg terminalpallar – testa även Truckläge (Y)!',
-    tip: 'Pappersrullarna är 1,2×1,2 m: ställ dem längst fram i två par (rad 1–2) eller längs vänster sida så att motviktstrucken når alla 4 genom vänster sidovägg utan att stopp 2 blockerar. Håll koll på Lossningsfliken (D) så framaxeln inte slår över efter stopp 1!',
+    tip: 'Pappersrullarna är 1,1×1,1 m: ställ dem längst fram i två par (rad 1–2) eller längs vänster sida så att motviktstrucken når alla 4 genom vänster sidovägg utan att stopp 2 blockerar. Håll koll på Lossningsfliken (D) så framaxeln inte slår över efter stopp 1!',
     vehicleId: 'CMO123',
     roadClass: 'BK1',
     lifted: [],
@@ -775,7 +775,7 @@ function securingObjectives(m: Mission, ms: MissionSecuring, loadedCount: number
     for (const d of DIRS) {
       if (r.status[d] === 'needs' && !covered) {
         open.set(d, (open.get(d) ?? 0) + 1);
-        if (r.rolls) rollingNeeds++;
+        if (r.rolls[d]) rollingNeeds++;
       }
     }
     if (DIRS.some((d) => r.tips[d]) && !covered) tipping++;

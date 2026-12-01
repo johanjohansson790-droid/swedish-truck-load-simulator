@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { newId } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
-import { isRolling, itemRollThreshold, minWedgeHeight_mm } from '../../physics/rolling';
+import { isRolling, itemRollThreshold, minWedgeHeight_mm, rollDirection } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree, nudge, rotate } from './cargoActions';
 
@@ -39,8 +39,9 @@ export function SelectionBar({
   const [msg, setMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const rolling = isRolling(item);
+  const rollReqG = rolling && rollDirection(item) === 'lateral' ? 0.5 : 0.8;
   const rollTh = rolling ? itemRollThreshold(item) : null;
-  const reqMm = rolling ? minWedgeHeight_mm(item.cylinderRadius_m ?? item.height / 2, 0.8) : 0;
+  const reqMm = rolling ? minWedgeHeight_mm(item.cylinderRadius_m ?? item.height / 2, rollReqG) : 0;
 
   const move = (du: number, dv: number) => {
     const p = nudge(item, du, dv, items, vehicle);
@@ -71,7 +72,7 @@ export function SelectionBar({
           {rolling
             ? rollTh === null
               ? ' · klosshöjd okänd'
-              : ` · c_rull ${rollTh.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g (${rollTh >= 0.8 ? '✓' : `krav ≥ ${reqMm} mm`})`
+              : ` · c_rull ${rollTh.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g (${rollTh >= rollReqG - 1e-9 ? '✓' : `krav ≥ ${reqMm} mm för ${rollReqG.toLocaleString('sv-SE')} g`})`
             : ''}{' '}
           · {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
           {item.rotated ? ' · roterad' : ''}

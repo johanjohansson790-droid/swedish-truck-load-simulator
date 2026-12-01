@@ -127,7 +127,9 @@ const clampShare = (s: number) => Math.max(0.01, Math.min(0.99, s));
  * och boggifördelning ur lastade mätningar (både fast andel och lastberoende tabellmodell som CMO123).
  */
 export function calibrate(v: VehicleProfile, measurements: Measurement[]): CalibrationReport {
-  const ms = measurements.filter((m) => m.vehicleId === v.id);
+  const ms = measurements.filter(
+    (m) => m.vehicleId === v.id && Object.values(m.axleReadings).some((val) => typeof val === 'number' && Number.isFinite(val)),
+  );
   const suggestions: Suggestion[] = [];
 
   // --- Tomvikt per axel ---
@@ -241,7 +243,9 @@ export function calibrate(v: VehicleProfile, measurements: Measurement[]): Calib
   if (emptyCount >= 1 && loadedCount >= 3) reliability = 'hög';
   else if (emptyCount >= 1 && loadedCount >= 1) reliability = 'medel';
   else if (ms.length >= 1) reliability = 'låg';
-  const allWithin = comparisons.every((c) => c.axles.every((a) => a.withinUncertainty));
+  const measuredComps = comparisons.filter((c) => c.axles.some((a) => a.measured !== null));
+  const allWithin =
+    measuredComps.length > 0 && measuredComps.every((c) => c.axles.every((a) => a.measured === null || a.withinUncertainty));
   if (reliability === 'hög' && !allWithin) reliability = 'medel';
   const reliabilityText =
     reliability === 'ingen'

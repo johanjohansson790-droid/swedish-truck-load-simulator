@@ -894,8 +894,14 @@ export function stepTrailer(
     const gripFac = Math.max(0.76, 1 - 0.18 * asym * asym);
 
     // --- LED 1: Främre 2-axlig dolly kring dragkroken ---
+    const prevPsi2Early = wrapAngle(prev.heading - prevDollyHeading);
+    const canLockDolly = Boolean(trk.dollyLocked) && Math.abs(trk.v) < 4.2 && Math.abs(prevPsi2Early) <= (15 * Math.PI) / 180;
+    const lEffKin = canLockDolly
+      ? (frontShare * ld * ld + (1 - frontShare) * (ld + lw) * (ld + lw)) /
+        Math.max(0.5, frontShare * ld + (1 - frontShare) * (ld + lw))
+      : ld;
     let rDDot = 0;
-    const rDKin = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vDLatHitch / ld, -2.5, 2.5) : 0;
+    const rDKin = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vDLatHitch / lEffKin, -2.5, 2.5) : 0;
     if (vDLong >= 1.0) {
       const capD = muEff * gripFac * frontLoad_kg * G;
       const brakeFD = brakeF * frontShare;
@@ -951,9 +957,8 @@ export function stepTrailer(
     const aTtLatD = aDLatHitch - ld * rDDot;
 
     // --- LED 2: Släpskåp med bakre 2- eller 3-axlig boggi/trippelboggi kring vändkransen ---
-    const prevPsi2 = wrapAngle(prev.heading - prevDollyHeading);
+    const prevPsi2 = prevPsi2Early;
     psi2 = wrapAngle(prev.heading - dollyHeading);
-    const canLockDolly = Boolean(trk.dollyLocked) && Math.abs(trk.v) < 4.2 && Math.abs(prevPsi2) <= (15 * Math.PI) / 180;
     const cosP2 = Math.cos(psi2);
     const sinP2 = Math.sin(psi2);
     vTLong = vTtLongD * cosP2 + vTtLatD * sinP2;

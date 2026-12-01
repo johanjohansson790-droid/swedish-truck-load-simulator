@@ -47,8 +47,17 @@ export function hudItems(a: Analysis): HudItem[] {
     }
     out.push({ key: ax.id, label: ax.id, value: ax.load, gov: governing(legalAx, techAx) });
   }
-  for (const g of ev?.checks.filter((c) => c.id.startsWith('legal.group.')) ?? [])
-    out.push({ key: g.id, label: 'Boggi', value: g.value.nominal, gov: governing(g, ck(`tech.group.${g.id.slice('legal.group.'.length)}`)) });
+  for (const g of ev?.checks.filter((c) => c.id.startsWith('legal.group.')) ?? []) {
+    const gid = g.id.slice('legal.group.'.length).toLowerCase();
+    const glbl = g.label.toLowerCase();
+    const groupLabel =
+      gid.includes('dolly') || glbl.includes('dolly')
+        ? 'Dolly'
+        : gid.includes('triple') || glbl.includes('trippel')
+          ? 'Trippel'
+          : 'Boggi';
+    out.push({ key: g.id, label: groupLabel, value: g.value.nominal, gov: governing(g, ck(`tech.group.${g.id.slice('legal.group.'.length)}`)) });
+  }
   const gross = ev?.checks.filter((c) => c.category !== 'advisory' && c.id.includes('gross')) ?? [];
   if (gross.length) {
     const known = gross.filter((c) => c.limit !== null);

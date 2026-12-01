@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
-import { isRolling, itemRollThreshold, minWedgeHeight_mm } from '../../physics/rolling';
+import { isRolling, itemRollThreshold, minWedgeHeight_mm, rollDirection } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree } from './cargoActions';
 
@@ -129,8 +129,9 @@ export function DockSelection({
   onClose: () => void;
 }) {
   const rolling = isRolling(item);
+  const rollReqG = rolling && rollDirection(item) === 'lateral' ? 0.5 : 0.8;
   const rollTh = rolling ? itemRollThreshold(item) : null;
-  const reqMm = rolling ? minWedgeHeight_mm(item.cylinderRadius_m ?? item.height / 2, 0.8) : 0;
+  const reqMm = rolling ? minWedgeHeight_mm(item.cylinderRadius_m ?? item.height / 2, rollReqG) : 0;
   return (
     <div className="selbar" aria-label={`Valt på kajen: ${item.name}`}>
       <div className="selhead">
@@ -140,7 +141,7 @@ export function DockSelection({
           {rolling &&
             (rollTh === null
               ? ' · klosshöjd okänd'
-              : ` · kloss/vagga ${rollTh.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g (krav 0,80 g)`)}
+              : ` · kloss/vagga ${rollTh.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g (krav ${rollReqG.toLocaleString('sv-SE', { minimumFractionDigits: 2 })} g)`)}
         </span>
         <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">
           ✕
@@ -155,7 +156,7 @@ export function DockSelection({
           Längst fram <kbd>F</kbd>
         </button>
         {rolling && onPatch && (
-          <div className="seg wedge-row" role="group" aria-label="Klossning / stålvagga (TSFS 8 §)" title={`Minsta kloss för 0,8 g: ${reqMm} mm`}>
+          <div className="seg wedge-row" role="group" aria-label="Klossning / stålvagga (TSFS 8 §)" title={`Minsta kloss för ${rollReqG.toLocaleString('sv-SE')} g: ${reqMm} mm`}>
             {[
               { lbl: '0 mm', w: 0, c: 0 },
               { lbl: '100 mm', w: 100, c: 0 },

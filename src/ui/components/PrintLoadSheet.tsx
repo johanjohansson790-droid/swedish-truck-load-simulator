@@ -3,7 +3,7 @@ import { deckUtilization } from '../../cargo/ldm';
 import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
 import { footprint, isCylinderKind, type CargoItem } from '../../cargo/types';
 import type { LashingPlan } from '../../physics/lashing';
-import { rollingChecks } from '../../physics/rolling';
+import { itemRollThreshold, rollDirection, rollingChecks } from '../../physics/rolling';
 import { DIRS, type Dir, type SecuringResult } from '../../physics/securing';
 import type { CheckStatus } from '../../regulations/evaluate';
 import type { EkipageAnalysis } from '../../trailerUnit';
@@ -63,19 +63,25 @@ function DeckPlanSvg({
 }) {
   const space = cargoSpaceOf(vehicle);
   const loaded = items.filter((i) => i.loaded);
-  const padL = 46;
-  const padR = 26;
+  const csX0 = vehicle.cargoSpace.front_mm / 1000;
+  const realAxles = vehicle.axles.filter((a) => !a.coupling);
+  const minAxU = Math.min(0, ...realAxles.map((a) => a.position_mm / 1000 - csX0));
+  const maxAxU = Math.max(space.length, ...realAxles.map((a) => a.position_mm / 1000 - csX0));
+  const totalSpanM = Math.max(2, maxAxU - minAxU);
+  const padL = 56;
+  const padR = 36;
   const padT = 30;
-  const padB = 40;
+  const padB = 42;
   const viewW = 760;
   const drawW = viewW - padL - padR;
-  const scale = Math.min(drawW / Math.max(2, space.length), 78);
+  const scale = Math.min(drawW / totalSpanM, 74);
+  const spanPx = totalSpanM * scale;
+  const startX = padL + (drawW - spanPx) / 2;
+  const ox = startX - minAxU * scale;
   const deckW = space.length * scale;
   const deckH = space.width * scale;
   const viewH = Math.ceil(padT + deckH + padB);
-  const ox = padL + (drawW - deckW) / 2;
   const oy = padT;
-  const csX0 = vehicle.cargoSpace.front_mm / 1000;
 
   const ticks: number[] = [];
   for (let m = 0; m <= Math.floor(space.length + 1e-6); m++) ticks.push(m);
@@ -118,16 +124,30 @@ function DeckPlanSvg({
           );
         })}
 
-        {/* Axellägen under flaket */}
+        {/* Chassilinje framför framstammen om framaxeln A1 sitter framför skåpet */}
+        {minAxU < -0.02 && (
+          <rect
+            x={startX}
+            y={oy + deckH * 0.24}
+            width={Math.max(0, ox - startX)}
+            height={deckH * 0.52}
+            fill="#f1f5f9"
+            stroke="#94a3b8"
+            strokeWidth={1}
+            strokeDasharray="3 2"
+          />
+        )}
+
+        {/* Axellägen under chassit och flaket (inkl. A1 framför framstammen!) */}
         {analysis.axles.map((ax) => {
           const vp = vehicle.axles.find((a) => a.id === ax.id);
           if (!vp || vp.coupling) return null;
           const axU = vp.position_mm / 1000 - csX0;
           const x = ox + axU * scale;
-          if (x < padL - 25 || x > viewW - 10) return null;
+          if (x < 12 || x > viewW - 12) return null;
           return (
             <g key={ax.id}>
-              <line x1={x} y1={oy - 4} x2={x} y2={oy + deckH + 4} stroke="#0ea5e9" strokeWidth={1.2} strokeDasharray="4 2" opacity={0.75} />
+              <line x1={x} y1={oy - 4} x2={x} y2={oy + deckH + 4} stroke="#0ea5e9" strokeWidth={1.2} strokeDasharray="4 2" opacity={0.8} />
               <text x={x} y={oy + deckH + 30} textAnchor="middle" fontSize={9.5} fontWeight={700} fill={ax.lifted ? '#94a3b8' : '#0369a1'}>
                 {ax.id}: {ax.lifted ? 'lyft' : t2(ax.load)}
               </text>
@@ -154,8 +174,11 @@ function DeckPlanSvg({
                   : it.w > 0.01
                     ? '#ede9fe'
                     : '#f1f5f9';
-          const wedgeOk = (it.cradleAngle_deg ?? 0) > 0 || (it.wedgeHeight_mm ?? 0) > 0;
-          const wedgeUnk = it.wedgeHeight_mm === null;
+          const rollDir = rollDirection(it);
+          const reqG = rollDir === 'longitudinal' ? 0.8 : 0.5;
+          const rollThr = itemRollThreshold(it);
+          const wedgeOk = rollDir === 'none' || (rollThr !== null && rollThr >= reqG - 1e-9);
+          const wedgeUnk = rollDir !== 'none' && rollThr === null;
           return (
             <g key={it.id}>
               {it.kind === 'ROLL_ST' ? (
@@ -182,10 +205,10 @@ function DeckPlanSvg({
               )}
               {cyl && it.kind !== 'ROLL_ST' && (
                 <line
-                  x1={x + w / 2}
-                  y1={y + 2}
-                  x2={x + w / 2}
-                  y2={y + h - 2}
+                  x1={rollDir === 'lateral' ? x + 2 : x + w / 2}
+                  y1={rollDir === 'lateral' ? y + h / 2 : y + 2}
+                  x2={rollDir === 'lateral' ? x + w - 2 : x + w / 2}
+                  y2={rollDir === 'lateral' ? y + h / 2 : y + h - 2}
                   stroke={wedgeOk ? '#15803d' : wedgeUnk ? '#b45309' : '#dc2626'}
                   strokeWidth={1.5}
                   strokeDasharray="2 2"

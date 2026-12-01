@@ -1279,11 +1279,19 @@ td > kbd { margin-left: 0; }
     size: A4 portrait;
     margin: 10mm;
   }
+  html,
   body,
-  html {
+  #root,
+  .game3d {
     background: #ffffff !important;
-    overflow: visible !important;
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    display: block !important;
   }
   .game3d > :not(.print-modal-backdrop),
   .no-print {
@@ -1291,6 +1299,9 @@ td > kbd { margin-left: 0; }
   }
   .print-modal-backdrop {
     position: static !important;
+    inset: auto !important;
+    height: auto !important;
+    display: block !important;
     background: #ffffff !important;
     padding: 0 !important;
     overflow: visible !important;

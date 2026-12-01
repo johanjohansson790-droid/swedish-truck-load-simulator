@@ -47,8 +47,9 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
       }}
     />
   );
-  const bogie = vehicle.groups[1];
-  const [ga, gb] = bogie.axleIds;
+  const bogieIdx = vehicle.groups.findIndex((g) => g.axleIds.length >= 2);
+  const bogie = bogieIdx >= 0 ? vehicle.groups[bogieIdx] : null;
+  const [ga, gb] = bogie ? bogie.axleIds : [undefined, undefined];
 
   return (
     <div className="col">
@@ -233,48 +234,52 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
             </tbody>
           </table>
         </div>
-        <h3>Boggifördelning ({bogie.label})</h3>
-        <div className="grid3">
-          {bogie.share.kind === 'table' && bogie.share.points?.length ? (
-            <label className="field">
-              <span>Lastberoende boggikurva ({ga} andel)</span>
-              <input
-                type="text"
-                readOnly
-                value={bogie.share.points
-                  .map((pt) => `${Math.round(pt.groupLoad_kg / 1000)} t → ${Math.round((pt.shares[ga!] ?? 0) * 100)} %`)
-                  .join(' · ')}
-                title="Lastberoende styrtabell (kalibreras via Kalibrering nedan)"
-              />
-            </label>
-          ) : (
-            <label className="field">
-              <span>Andel {ga} av lasttillskott</span>
-              {numIn(bogie.share.shares?.[ga!] ?? 0.5, (v) =>
-                v !== null &&
-                patch(
-                  (p) => {
-                    const s = Math.min(1, Math.max(0, v));
-                    p.groups[1].share = { kind: 'fixed', shares: { [ga!]: s, [gb!]: Math.round((1 - s) * 1e6) / 1e6 } };
-                  },
-                  'groups.bogie.share',
-                ),
+        {bogie && ga && gb && (
+          <>
+            <h3>Boggifördelning ({bogie.label})</h3>
+            <div className="grid3">
+              {bogie.share.kind === 'table' && bogie.share.points?.length ? (
+                <label className="field">
+                  <span>Lastberoende boggikurva ({ga} andel)</span>
+                  <input
+                    type="text"
+                    readOnly
+                    value={bogie.share.points
+                      .map((pt) => `${Math.round(pt.groupLoad_kg / 1000)} t → ${Math.round((pt.shares[ga] ?? 0) * 100)} %`)
+                      .join(' · ')}
+                    title="Lastberoende styrtabell (kalibreras via Kalibrering nedan)"
+                  />
+                </label>
+              ) : (
+                <label className="field">
+                  <span>Andel {ga} av lasttillskott</span>
+                  {numIn(bogie.share.shares?.[ga] ?? 0.5, (v) =>
+                    v !== null &&
+                    patch(
+                      (p) => {
+                        const s = Math.min(1, Math.max(0, v));
+                        p.groups[bogieIdx]!.share = { kind: 'fixed', shares: { [ga]: s, [gb]: Math.round((1 - s) * 1e6) / 1e6 } };
+                      },
+                      'groups.bogie.share',
+                    ),
+                  )}
+                </label>
               )}
-            </label>
-          )}
-          <label className="field">
-            <span>Osäkerhet ± (andel)</span>
-            {numIn(bogie.shareUncertainty, (v) => v !== null && patch((p) => (p.groups[1].shareUncertainty = Math.min(0.5, Math.max(0, v)))))}
-          </label>
-          <label className="field">
-            <span>Tekn. max boggi (kg)</span>
-            {numIn(bogie.technicalMax_kg, (v) => patch((p) => (p.groups[1].technicalMax_kg = v), 'groups.bogie.technicalMax_kg'), true)}
-          </label>
-        </div>
-        <p className="small muted">
-          Boggins inbördes fördelning kan inte bestämmas med statisk jämvikt. Värdet ovan är en modellparameter som ska
-          kalibreras med vågmätningar; osäkerheten redovisas som band i resultaten.
-        </p>
+              <label className="field">
+                <span>Osäkerhet ± (andel)</span>
+                {numIn(bogie.shareUncertainty, (v) => v !== null && patch((p) => (p.groups[bogieIdx]!.shareUncertainty = Math.min(0.5, Math.max(0, v)))))}
+              </label>
+              <label className="field">
+                <span>Tekn. max boggi (kg)</span>
+                {numIn(bogie.technicalMax_kg, (v) => patch((p) => (p.groups[bogieIdx]!.technicalMax_kg = v), 'groups.bogie.technicalMax_kg'), true)}
+              </label>
+            </div>
+            <p className="small muted">
+              Boggins inbördes fördelning kan inte bestämmas med statisk jämvikt. Värdet ovan är en modellparameter som ska
+              kalibreras med vågmätningar; osäkerheten redovisas som band i resultaten.
+            </p>
+          </>
+        )}
         <h3>Vikter och lastutrymme</h3>
         <div className="grid4">
           <label className="field">

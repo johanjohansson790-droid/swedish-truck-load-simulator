@@ -119,6 +119,8 @@ export interface DriverControlState {
   creepArmed: boolean;
   /** Integraltillstånd i farthållarens PI-regulator */
   cruiseIntegral: number;
+  /** Om steglös pekskärmsratt hölls aktiv i föregående steg (centrerar direkt vid släpp) */
+  wasTouchAnalog?: boolean;
   /** Senast aktiva inmatningskälla */
   activeSource: InputSourceKind;
 }
@@ -160,16 +162,17 @@ const wrapAngle = (a: number) => {
   return r;
 };
 
-export function initDriverControlState(): DriverControlState {
+export function initDriverControlState(armHillHold = false): DriverControlState {
   return {
     steerNorm: 0,
     keySteerHold_s: 0,
     throttleRamp: 0,
     brakeRamp: 0,
-    hillHoldTimer_s: 0,
+    hillHoldTimer_s: armHillHold ? 2.5 : 0,
     stoppedWithBrake_s: 0,
     creepArmed: false,
     cruiseIntegral: 0,
+    wasTouchAnalog: false,
     activeSource: 'keyboard',
   };
 }
@@ -222,15 +225,23 @@ export function stepDriverControls(
   let steerNorm = prev.steerNorm;
   let keySteerHold_s = prev.keySteerHold_s;
 
+  let wasTouchAnalog = Boolean(prev.wasTouchAnalog);
   if (inp.centerSteerNow) {
     steerNorm = 0;
     keySteerHold_s = 0;
+    wasTouchAnalog = false;
   } else if (inp.touchSteerAnalog !== null) {
     // Steglös pekskärmsslider skalas mjukt med fartauktoriteten i hög fart
     steerNorm = clamp(inp.touchSteerAnalog, -1, 1) * authority;
     keySteerHold_s = 0;
-  } else if (gp && (activeSource === 'gamepad' || Math.abs(gp.steer) > 0.04)) {
-    // USB-ratt använder direkt vinkel, handkontroll får mjuk fartadaptiv skalning över 40 km/h
+    wasTouchAnalog = true;
+  } else if (wasTouchAnalog && inp.keySteer === 0 && inp.touchSteerDigital === 0) {
+    // När pekskärmens rattreglage släpps centrerar hjulen direkt tillsammans med reglageknoppen (fastnar aldrig i back!)
+    steerNorm = 0;
+    keySteerHold_s = 0;
+    wasTouchAnalog = false;
+  } else if (gp && inp.keySteer === 0 && inp.touchSteerDigital === 0 && (activeSource === 'gamepad' || Math.abs(gp.steer) > 0.04)) {
+    // USB-ratt använder direkt vinkel, handkontroll får mjuk fartadaptiv skalning över 40 km/h (blockerar aldrig A/D!)
     const gpAuth = gp.isWheel ? 1.0 : clamp(authority * 1.18, 0.42, 1.0);
     steerNorm = clamp(gp.steer, -1, 1) * gpAuth;
     keySteerHold_s = 0;
@@ -294,8 +305,9 @@ export function stepDriverControls(
     if (inp.panicModifier) {
       brakeRamp = 1;
     } else {
-      // Mjuk initial inbromsning (0 → 0,35 på ~0,20 s) så man kan finbromsa vid kaj utan tvärstopp, sedan full broms
-      const rate = brakeRamp < 0.35 ? 1.75 : 3.8;
+      // Mjuk finbromsning i gårdsfart (< 15 km/h), snabbare ramp i landsvägsfart så S ger kort bromssträcka vid nödstopp
+      const hwyBrakeBoost = 1 + 2.2 * smoothstep(4.0, 11.0, speed);
+      const rate = (brakeRamp < 0.35 ? 1.85 : 4.2) * hwyBrakeBoost;
       brakeRamp = Math.min(1, brakeRamp + rate * h);
     }
   } else {
@@ -304,6 +316,7 @@ export function stepDriverControls(
 
   const rawThrottle = clamp(Math.max(throttleRamp, gp ? gp.throttle : 0), 0, 1);
   const rawBrake = clamp(Math.max(brakeRamp, gp ? gp.brake : 0), 0, 1);
+  const manualVeb = inp.touchRetarderHold ? 1.0 : VEB_STAGE_FRACTIONS[inp.vebStage];
 
   // --- 4. Farthållare & Utförsfarthållare (I-Cruise + Downhill Cruise) ---
   let cruiseIntegral = prev.cruiseIntegral;
@@ -320,7 +333,10 @@ export function stepDriverControls(
   } else if (cruiseAllowed) {
     const targetKmh = clamp(cfg.cruiseTarget_kmh, 15, 90);
     const errKmh = targetKmh - speedKmh;
-    if (errKmh >= -1.0) {
+    if (manualVeb > 0 && rawThrottle < 0.02) {
+      // Manuell VEB+-spak eller hållen B-tangent bryter alltid farthållarens gaspådrag direkt!
+      cruiseIntegral = 0;
+    } else if (errKmh >= -1.0) {
       // PI-gaspådrag i motlut och på plan väg
       cruiseIntegral = clamp(cruiseIntegral + errKmh * 0.035 * h, -0.1, 0.75);
       cruiseThrottle = clamp(errKmh * 0.14 + cruiseIntegral, 0, 1);
@@ -353,8 +369,9 @@ export function stepDriverControls(
 
   if (speed < 0.08 && rawBrake > 0.15) {
     stoppedWithBrake_s = Math.min(5, stoppedWithBrake_s + h);
-    if (stoppedWithBrake_s >= 0.85) {
-      // Auto-Hold aktiveras efter ~0,85 s stillastående med fotbroms – bilen står tryggt vid kaj tills gas ges!
+    const autoHoldDelay = inp.reverse ? 0.28 : 0.65;
+    if (stoppedWithBrake_s >= autoHoldDelay) {
+      // Auto-Hold aktiveras snabbt vid kajstopp (0,28 s i back / 0,65 s framåt) så bilen inte kryper in i stoppbalken!
       creepArmed = false;
     }
   } else {
@@ -387,7 +404,6 @@ export function stepDriverControls(
   // Kopplingskryp (Idle Creep ~3,8 km/h = 1,05 m/s) när kopplingen är armerad och både gas/broms släppts
   let creepThrottle = 0;
   let creepActive = false;
-  const manualVeb = inp.touchRetarderHold ? 1.0 : VEB_STAGE_FRACTIONS[inp.vebStage];
   if (
     cfg.idleCreep &&
     creepArmed &&
@@ -406,17 +422,16 @@ export function stepDriverControls(
     }
   }
 
-  // --- 6. 3-stegs VEB+ & Automatisk bromsblandning ---
+  // --- 6. 3-stegs VEB+ & Automatisk bromsblandning (C¹-kontinuerlig utan bromshopp) ---
   let blendedServiceBrake = rawBrake;
   let blendedVeb = Math.max(manualVeb, cruiseVebLevel);
   if (cfg.autoBrakeBlending && !inp.reverse && speed > 3.0 && rawBrake > 0.01 && !inp.panicModifier) {
     // Första delen av bromspedalen nyttjar VEB+ proportionellt så hjulbromsarna hålls svala i utförslut
     const blendVeb = clamp(rawBrake * 2.2, 0, 1.0);
     blendedVeb = Math.max(blendedVeb, blendVeb);
-    // Avlasta skivbromsen mjukt vid ren smygbromsning (< 22 % pedal) när VEB+ bär retardation
-    if (rawBrake < 0.22) {
-      blendedServiceBrake = rawBrake * 0.55;
-    }
+    // Mjuk, stegfri övergång 0,55 → 1,0 mellan 8 % och 32 % pedalväg (inget diskontinuerligt bromshopp!)
+    const relief = 0.55 + 0.45 * smoothstep(0.08, 0.32, rawBrake);
+    blendedServiceBrake = rawBrake * relief;
   }
 
   const finalBrake = clamp(Math.max(blendedServiceBrake, hillHoldBrake), 0, 1);
@@ -432,6 +447,7 @@ export function stepDriverControls(
       stoppedWithBrake_s,
       creepArmed,
       cruiseIntegral,
+      wasTouchAnalog,
       activeSource,
     },
     out: {
@@ -713,10 +729,13 @@ export function predictVehicleTrajectory(inp: TrajectoryInput): PredictedTraject
       if (tr.kind === 'full_trailer' && tr.dollyHitchToAxle_m !== undefined && tr.turntableToRearAxle_m !== undefined) {
         const ld = Math.max(1.2, tr.dollyHitchToAxle_m);
         const lw = Math.max(2.5, tr.turntableToRearAxle_m);
+        const psi2Pre = wrapAngle(thTrailer - thDolly);
+        const lockEngaged = tr.dollyLocked && Math.abs(psi2Pre) <= (15 * Math.PI) / 180;
+        const lEff = lockEngaged ? (0.48 * ld * ld + 0.52 * (ld + lw) * (ld + lw)) / (0.48 * ld + 0.52 * (ld + lw)) : ld;
         const psi1 = wrapAngle(thDolly - th);
         const vDLong = vHLong * Math.cos(psi1) + vHLat * Math.sin(psi1);
         const vDLat = -vHLong * Math.sin(psi1) + vHLat * Math.cos(psi1);
-        const dThDolly = vDLat / ld;
+        const dThDolly = vDLat / lEff;
         thDolly = wrapAngle(thDolly + dThDolly);
         const psi1After = wrapAngle(thDolly - th);
         if (Math.abs(psi1After) >= TRAILER_MODEL.maxArticulation_rad * 0.96) {
@@ -724,9 +743,9 @@ export function predictVehicleTrajectory(inp: TrajectoryInput): PredictedTraject
           thDolly = wrapAngle(th + Math.sign(psi1After) * TRAILER_MODEL.maxArticulation_rad * 0.96);
         }
 
-        if (tr.dollyLocked && Math.abs(wrapAngle(thTrailer - thDolly)) < (12 * Math.PI) / 180) {
-          // Pneumatisk vändkransspärr låser ψ₂ → 0 så släpskåpet följer dollyn stelt vid backning!
-          thTrailer = wrapAngle(thDolly + wrapAngle(thTrailer - thDolly) * 0.65);
+        if (lockEngaged) {
+          // Pneumatisk vändkransspärr (≤ 15°, samma gräns som trailer.ts) låser ψ₂ → 0 kring stel ekvivalent axelarm lEff!
+          thTrailer = wrapAngle(thDolly + psi2Pre * 0.65);
         } else {
           // Vändkransen sitter i dollyns axelcentrum (vTtLat_dolly = 0 eftersom vDLat − ld·(vDLat/ld) = 0!)
           const psi2 = wrapAngle(thTrailer - thDolly);

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { analyze } from '../analysis';
+import { canPlace } from '../cargo/collision';
 import { deckUtilization } from '../cargo/ldm';
 import { formatLoadReport } from '../report';
 import { analyzeEkipage, LOADABLE_TRAILERS, type LoadableTrailerId } from '../trailerUnit';
@@ -15,7 +16,7 @@ import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/a
 import { weigh, type Weighing } from '../game/weighing';
 import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
-import { BUILTIN_PROFILES, cloneProfile, migrateProfile } from '../vehicles/registry';
+import { BUILTIN_PROFILES, cloneProfile, MANUAL_SOURCE, migrateProfile } from '../vehicles/registry';
 import type { VehicleProfile } from '../vehicles/types';
 import { bestPlacement } from '../placement';
 import { CalibrationPanel } from './components/CalibrationPanel';
@@ -77,7 +78,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -177,8 +178,9 @@ export function App() {
     return !done;
   });
   const [hadPrevious] = useState(() => readJson<Scenario | null>(KEYS.current, null) !== null);
-  const freeScenario = () => (switchedToCmo ? null : readJson<Scenario | null>(KEYS.current, null)) ?? defaultScenarioCMO123();
-  const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(freeScenario()));
+  const freeScenario = (consumeMigration = false) =>
+    (consumeMigration && switchedToCmo ? null : readJson<Scenario | null>(KEYS.current, null)) ?? defaultScenarioCMO123();
+  const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(freeScenario(true)));
   const [game, setGame] = useState<Game>({ kind: 'free' });
   const [menu, setMenu] = useState<Menu>('start');
   const [records, setRecords] = useState<Record<string, MissionRecord>>(() => readJson(KEYS.missions, {}));
@@ -285,16 +287,20 @@ export function App() {
   // Öppningar som pallarna får föras in/ut genom. Uppdrag: alltid bakifrån vid kajen.
   const space = useMemo(() => cargoSpaceOf(vehicle), [vehicle]);
 
-  useEffect(() => {
-    setPreviewUnloadStop(null);
-  }, [scenario.items, depart, testDrive]);
-
   const effUnit: 'truck' | 'trailer' = scenario.trailerId ? activeUnit : 'truck';
   const trailerItemsRaw: CargoItem[] = useMemo(() => scenario.trailerItems ?? [], [scenario.trailerItems]);
 
+  useEffect(() => {
+    setPreviewUnloadStop(null);
+  }, [scenario.items, trailerItemsRaw, effUnit, depart, testDrive]);
+  useEffect(() => {
+    setBrakeTest(null);
+    setCurveTest(null);
+  }, [effUnit]);
+
   const items: CargoItem[] = useMemo(() => {
     if (preview && effUnit === 'truck') return scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
-    if (previewUnloadStop !== null) {
+    if (effUnit === 'truck' && previewUnloadStop !== null) {
       return scenario.items.map((i) => (i.loaded && i.stop !== null && i.stop <= previewUnloadStop ? { ...i, loaded: false } : i));
     }
     return scenario.items;
@@ -304,8 +310,11 @@ export function App() {
     if (preview && effUnit === 'trailer') {
       return trailerItemsRaw.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
     }
+    if (effUnit === 'trailer' && previewUnloadStop !== null) {
+      return trailerItemsRaw.map((i) => (i.loaded && i.stop !== null && i.stop <= previewUnloadStop ? { ...i, loaded: false } : i));
+    }
     return trailerItemsRaw;
-  }, [trailerItemsRaw, preview, effUnit]);
+  }, [trailerItemsRaw, preview, effUnit, previewUnloadStop]);
 
   const missionExtras = useMemo(() => (mission ? missionExtraLoads(mission, vehicle) : []), [mission, vehicle]);
 
@@ -383,6 +392,13 @@ export function App() {
     [scenario.roadClass, scenario.liftedAxles, missionExtras, ekipage],
   );
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
+  const activeUnload = useMemo(
+    () =>
+      effUnit === 'truck'
+        ? unload
+        : unloadingPlan(activeVehicle, activeDeferredItems, { roadClass: scenario.roadClass, lifted: [] }),
+    [effUnit, unload, activeVehicle, activeDeferredItems, scenario.roadClass],
+  );
   const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const mState = useMemo(() => {
     if (!mission) return null;
@@ -534,7 +550,8 @@ export function App() {
     const gross = baseAn.gross.nominal;
     const axleMap = Object.fromEntries(baseAn.axles.map((a) => [a.id, a.load]));
     const curve = dyn?.engineBrakeCurve ?? null;
-    const point = curve && dynAdj.rpm !== null ? curve.find((p) => p.rpm === dynAdj.rpm) : null;
+    const manualEngineBrake = vehicle.provenance['powertrain.engineBrake_kW']?.source === MANUAL_SOURCE;
+    const point = !manualEngineBrake && curve && dynAdj.rpm !== null ? curve.find((p) => p.rpm === dynAdj.rpm) : null;
     const retard = point ? point.kW : (vehicle.powertrain?.engineBrake_kW ?? null);
     const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
     const hold = [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: downhillAuxBrakeHold(vehicle, deferredItems, heavyOpts, retard, slopePct, roadMu) }));
@@ -683,29 +700,29 @@ export function App() {
     return [25, 50, 100, 200].map((R) => curveLimit(R, { roadMu, rolloverAy: roll, cargoAy: cargoAy?.ay ?? null }));
   }, [rollover, roadMu, cargoAy, rollEst]);
   const brakeTestRun = () => {
-    const newU = Object.fromEntries(slideForward(scenario.items, space, securing, lashed));
-    const moving = Object.entries(newU).filter(([id, u]) => Math.abs((scenario.items.find((i) => i.id === id)?.u ?? u) - u) > 0.01).length;
+    const newU = Object.fromEntries(slideForward(activeItemsRaw, activeSpace, activeSecuring, activeLashed));
+    const moving = Object.entries(newU).filter(([id, u]) => Math.abs((activeItemsRaw.find((i) => i.id === id)?.u ?? u) - u) > 0.01).length;
     setCurveTest(null);
     setBrakeTest({ id: Date.now(), newU });
     setNotice(
       moving
-        ? `Provbromsning 0,8 g: ${moving} pall${moving > 1 ? 'ar' : ''} glider fram – de behöver lastsäkring framåt.`
-        : `Provbromsning 0,8 g: inga pallar glider (förstängda${lashed.size ? ', surrade' : ''} eller tillräcklig friktion).`,
+        ? `Provbromsning 0,8 g${effUnit === 'trailer' ? ' (släp)' : ''}: ${moving} pall${moving > 1 ? 'ar' : ''} glider fram – de behöver lastsäkring framåt.`
+        : `Provbromsning 0,8 g${effUnit === 'trailer' ? ' (släp)' : ''}: inga pallar glider (förstängda${activeLashed.size ? ', surrade' : ''} eller tillräcklig friktion).`,
       moving ? 'warn' : 'ok',
     );
   };
   /** Provsväng 0,5 g: kurvan väljs så att tröghetskraften trycker godset åt den sida där flest kollin saknar stöd. */
   const curveTestRun = (forced?: 'left' | 'right') => {
-    const side: 'left' | 'right' = forced ?? (securing.needs.right > securing.needs.left ? 'right' : 'left');
-    const newV = Object.fromEntries(slideSideways(scenario.items, space, securing, side, lashed));
-    const moving = Object.entries(newV).filter(([id, v]) => Math.abs((scenario.items.find((i) => i.id === id)?.v ?? v) - v) > 0.01).length;
+    const side: 'left' | 'right' = forced ?? (activeSecuring.needs.right > activeSecuring.needs.left ? 'right' : 'left');
+    const newV = Object.fromEntries(slideSideways(activeItemsRaw, activeSpace, activeSecuring, side, activeLashed));
+    const moving = Object.entries(newV).filter(([id, v]) => Math.abs((activeItemsRaw.find((i) => i.id === id)?.v ?? v) - v) > 0.01).length;
     setBrakeTest(null);
     setCurveTest({ id: Date.now(), side, newV });
     const turn = side === 'left' ? 'högerkurva' : 'vänsterkurva';
     setNotice(
       moving
-        ? `Provsväng 0,5 g (${turn}): ${moving} pall${moving > 1 ? 'ar' : ''} glider åt ${side === 'left' ? 'vänster' : 'höger'} – de behöver lastsäkring i sidled.`
-        : `Provsväng 0,5 g (${turn}): inga pallar glider.`,
+        ? `Provsväng 0,5 g (${turn}${effUnit === 'trailer' ? ' · släp' : ''}): ${moving} pall${moving > 1 ? 'ar' : ''} glider åt ${side === 'left' ? 'vänster' : 'höger'} – de behöver lastsäkring i sidled.`
+        : `Provsväng 0,5 g (${turn}${effUnit === 'trailer' ? ' · släp' : ''}): inga pallar glider.`,
       moving ? 'warn' : 'ok',
     );
   };
@@ -940,30 +957,77 @@ export function App() {
     if (effUnit !== 'truck') setActiveUnit('truck');
     const secs = seconds;
     // Kontrollvägning: verkligheten är ett stickprov inom fordonsdatans osäkerhet (nytt frö varje försök).
-    const w = weigh(vehicle, scenario.items, heavyOpts, (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
-    const weighedOk = !!w && w.over.length === 0;
+    const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+    const w = weigh(vehicle, scenario.items, heavyOpts, seed);
+    const wTrailer = ekipage
+      ? weigh(ekipage.trailerProfile, trailerItemsRaw, { roadClass: scenario.roadClass, lifted: [] }, (seed ^ 0x9e3779b9) >>> 0)
+      : null;
+    const mergeWeighings = (w1: Weighing, w2: Weighing): Weighing => ({
+      ...w1,
+      axles: [...w1.axles, ...w2.axles.filter((a) => !w2.evaluation.checks.every((c) => c.id !== `legal.axle.${a.id}`)).map((a) => ({ ...a, id: `Släp ${a.id}` }))],
+      over: [...w1.over, ...w2.over.map((c) => ({ ...c, label: `Släp: ${c.label}` }))],
+      fee: {
+        ...w1.fee,
+        total: w1.fee.total + w2.fee.total,
+        axleBased: w1.fee.axleBased + w2.fee.axleBased,
+        grossBased: w1.fee.grossBased + w2.fee.grossBased,
+        basis: w1.fee.total + w2.fee.total > 0 ? (w1.fee.basis ?? w2.fee.basis) : null,
+        axleLines: [...w1.fee.axleLines, ...w2.fee.axleLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
+        grossLines: [...w1.fee.grossLines, ...w2.fee.grossLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
+        unknown: [...w1.fee.unknown, ...w2.fee.unknown],
+      },
+    });
+    const mergedWeighing: Weighing | null = w && wTrailer ? mergeWeighings(w, wTrailer) : w;
+    const weighedOk = !!mergedWeighing && mergedWeighing.over.length === 0;
     const score: Score = weighedOk
       ? scoreMission(mission, { passed: true, margin: mState.margin, seconds: secs, moves: game.moves, hints: game.hints })
       : { total: 0, stars: 0, parts: [{ label: 'Överlast vid kontrollvägningen', points: 0 }] };
-    setGame({ ...game, ended: true, elapsed: secs * 1000, runningSince: null, score, weighing: w });
+    setGame({ ...game, ended: true, elapsed: secs * 1000, runningSince: null, score, weighing: mergedWeighing });
     if (weighedOk) {
       const rec = recordResult(records, mission.id, score);
       setRecords(rec);
       writeJson(KEYS.missions, rec);
     }
     dispatch({ type: 'select', id: null });
-    setDepart({ readings: w ? w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })) : null, gross: w?.gross.kg ?? null });
+    const departGross =
+      w && wTrailer && ekipage
+        ? w.gross.kg + wTrailer.gross.kg - Math.max(0, ekipage.couplingLoad_kg)
+        : (w?.gross.kg ?? null);
+    setDepart({ readings: w ? w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })) : null, gross: departGross });
   };
   /** Fritt läge: kör till vågen (simulerad vägning med samma osäkerhetsmodell). */
   const weighFree = () => {
-    if (!scenario.items.some((i) => i.loaded)) return setNotice('Lasta något på dragbilen först.');
+    if (!scenario.items.some((i) => i.loaded) && !trailerItemsRaw.some((i) => i.loaded))
+      return setNotice('Lasta något på fordonet först.');
     setForkliftMode('off');
     if (effUnit !== 'truck') setActiveUnit('truck');
-    const w = weigh(vehicle, scenario.items, heavyOpts, (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0);
+    const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
+    const w = weigh(vehicle, scenario.items, heavyOpts, seed);
     if (!w) return setNotice('Lastfallet kan inte vägas (fysikaliskt orimligt).');
+    const wTrailer = ekipage
+      ? weigh(ekipage.trailerProfile, trailerItemsRaw, { roadClass: scenario.roadClass, lifted: [] }, (seed ^ 0x9e3779b9) >>> 0)
+      : null;
+    const mergedWeighing: Weighing = wTrailer
+      ? {
+          ...w,
+          axles: [...w.axles, ...wTrailer.axles.filter((a) => !wTrailer.evaluation.checks.every((c) => c.id !== `legal.axle.${a.id}`)).map((a) => ({ ...a, id: `Släp ${a.id}` }))],
+          over: [...w.over, ...wTrailer.over.map((c) => ({ ...c, label: `Släp: ${c.label}` }))],
+          fee: {
+            ...w.fee,
+            total: w.fee.total + wTrailer.fee.total,
+            axleBased: w.fee.axleBased + wTrailer.fee.axleBased,
+            grossBased: w.fee.grossBased + wTrailer.fee.grossBased,
+            basis: w.fee.total + wTrailer.fee.total > 0 ? (w.fee.basis ?? wTrailer.fee.basis) : null,
+            axleLines: [...w.fee.axleLines, ...wTrailer.fee.axleLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
+            grossLines: [...w.fee.grossLines, ...wTrailer.fee.grossLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
+            unknown: [...w.fee.unknown, ...wTrailer.fee.unknown],
+          },
+        }
+      : w;
     dispatch({ type: 'select', id: null });
-    setFreeWeighing(w);
-    setDepart({ readings: w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })), gross: w.gross.kg });
+    setFreeWeighing(mergedWeighing);
+    const departGross = wTrailer && ekipage ? w.gross.kg + wTrailer.gross.kg - Math.max(0, ekipage.couplingLoad_kg) : w.gross.kg;
+    setDepart({ readings: w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })), gross: departGross });
   };
   const onDepartDone = () => {
     const w = game.kind === 'mission' ? game.weighing : freeWeighing;
@@ -1009,6 +1073,9 @@ export function App() {
   };
 
   const updateVehicle = (p: VehicleProfile) => {
+    if (p.powertrain?.engineBrake_kW !== vehicle.powertrain?.engineBrake_kW) {
+      setDynAdj((d) => (d.rpm === null ? d : { ...d, rpm: null }));
+    }
     const next = vehicles.map((v) => (v.id === p.id ? p : v));
     setVehicles(next);
     const builtinIds = new Set(BUILTIN_PROFILES.map((b) => b.id));
@@ -1112,7 +1179,9 @@ export function App() {
       const field = isField(e.target);
       if (ctrl && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        setPrintOpen((o) => !o);
+        if (ks.depart) return;
+        if (ks.printOpen) window.print();
+        else setPrintOpen(true);
         return;
       }
       if (e.key === 'Escape' && ks.printOpen) {
@@ -1225,12 +1294,13 @@ export function App() {
           key={`${quality}-${activeVehicle.id}`}
           quality={quality}
           vehicle={activeVehicle}
-          items={effUnit === 'truck' && previewUnloadStop !== null ? items : activeItemsRaw}
+          items={previewUnloadStop !== null ? activeItems : activeItemsRaw}
           preview={preview}
           selectedId={hist.selectedId}
           analysis={activeAnalysis}
           roadClass={scenario.roadClass}
           lifted={activeLifted}
+          extraLoads={effUnit === 'truck' ? heavyOpts.extraLoads : undefined}
           access={activeAccessSides}
           depart={depart}
           securing={showSecuring ? activeSecuring : null}
@@ -1238,8 +1308,8 @@ export function App() {
           showLashing3d={showSecuring}
           bar={activeSecuring.bar ? { u: activeSecuring.bar.u, count: effSec.barCount } : null}
           lashed={activeLashed}
-          brakeTest={effUnit === 'truck' ? brakeTest : null}
-          curveTest={effUnit === 'truck' ? curveTest : null}
+          brakeTest={brakeTest}
+          curveTest={curveTest}
           road={road}
           keysEnabled={menu === null && !depart && !testDrive && forkliftMode === 'off' && !printOpen}
           testDrive={testDrive}
@@ -1266,7 +1336,16 @@ export function App() {
           onCommit={(id, u, v) => {
             setPreview(null);
             const it = activeItemsRaw.find((i) => i.id === id);
-            if (it && (it.u !== u || it.v !== v || !it.loaded)) update(id, { u, v, loaded: true });
+            if (!it) return;
+            if (previewUnloadStop !== null) {
+              const others = activeItemsRaw.filter((x) => x.id !== id);
+              if (!canPlace(it, u, v, others, activeSpace, it.rotated)) {
+                sfx.error();
+                setNotice('Platsen upptas vid avgång av gods från ett tidigare stopp – klicka "Återgå till Avgång" för att flytta bägge.', 'warn');
+                return;
+              }
+            }
+            if (it.u !== u || it.v !== v || !it.loaded) update(id, { u, v, loaded: true });
           }}
           onUnload={(id) => {
             setPreview(null);
@@ -1514,7 +1593,7 @@ export function App() {
                           a.href = url;
                           a.download = `${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}_besked.txt`;
                           a.click();
-                          URL.revokeObjectURL(url);
+                          setTimeout(() => URL.revokeObjectURL(url), 1000);
                         },
                       },
                       ...(saved.length ? [{ label: 'Radera', heading: true } as MenuItem] : []),
@@ -1686,7 +1765,12 @@ export function App() {
               moves={game.moves}
               hints={game.hints}
               risk={risk}
-              coach={coachTip(mission, mState, scenario.items.filter((i) => i.loaded).length)}
+              coach={coachTip(
+                mission,
+                mState,
+                scenario.items.filter((i) => i.loaded).length +
+                  (scenario.trailerId ? trailerItemsRaw.filter((i) => i.loaded).length : 0),
+              )}
               busy={game.ended}
               onFinish={finishMission}
               onRestart={() => startMission(mission.id)}
@@ -1714,12 +1798,12 @@ export function App() {
                 ).map(([id, label, icon]) => {
                   const badge =
                     id === 'status'
-                      ? statusColor(overallStatus(analysis.evaluation).status)
-                      : id === 'sakring' && securing.items.length && Object.values(securing.walls).some((w) => w.ok === false)
+                      ? statusColor(overallStatus(activeAnalysis.evaluation).status)
+                      : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.walls).some((w) => w.ok === false)
                         ? statusColor('over')
-                        : id === 'sakring' && securing.items.length && Object.values(securing.needs).some((n) => n > 0) && !(effSec.lashOn && lashing.total > 0)
+                        : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.needs).some((n) => n > 0) && !(effSec.lashOn && activeLashing.total > 0)
                           ? statusColor('near')
-                        : id === 'lossning' && unload && unload.problems.length
+                        : id === 'lossning' && activeUnload && activeUnload.problems.length
                           ? statusColor('over')
                           : null;
                   return (
@@ -1819,13 +1903,18 @@ export function App() {
                 )}
                 {sideTab === 'lossning' && (
                   <div className="panel">
-                    <h2>Lossningsförlopp</h2>
+                    <h2>Lossningsförlopp{effUnit === 'trailer' ? ' – släp' : ''}</h2>
                     <UnloadingPanel
-                      vehicle={vehicle}
-                      plan={unload}
+                      vehicle={activeVehicle}
+                      plan={activeUnload}
                       previewStop={previewUnloadStop}
                       onPreviewStop={setPreviewUnloadStop}
-                      onAutoStops={() => setItems(stopsByRowFromRear(scenario.items), 'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.')}
+                      onAutoStops={() =>
+                        setItems(
+                          stopsByRowFromRear(activeItemsRaw),
+                          'Stopp numrerade rad för rad: raden närmast bakdörren är stopp 1.',
+                        )
+                      }
                     />
                   </div>
                 )}
@@ -1979,14 +2068,15 @@ export function App() {
         </Overlay>
       )}
       {menu === 'opt' && (
-        <Overlay title="Lastplaner" wide onClose={() => setMenu(null)}>
+        <Overlay title={effUnit === 'trailer' ? 'Lastplaner (släp)' : 'Lastplaner'} wide onClose={() => setMenu(null)}>
           <OptimizerPanel
-            vehicle={vehicle}
-            items={scenario.items}
+            vehicle={activeVehicle}
+            items={activeItemsRaw}
             roadClass={scenario.roadClass}
-            lifted={scenario.liftedAxles}
+            lifted={activeLifted}
+            extraLoads={effUnit === 'truck' ? heavyOpts.extraLoads : undefined}
             onApply={(it) => {
-              dispatch({ type: 'setItems', items: it });
+              setItems(it, effUnit === 'trailer' ? 'Lastplan använd på släpet.' : 'Lastplan använd på dragbilen.');
               setMenu(null);
             }}
           />

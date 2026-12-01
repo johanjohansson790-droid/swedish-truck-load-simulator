@@ -2,14 +2,16 @@ import { useState } from 'react';
 import type { RoadClass } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
 import { optimize, type Plan } from '../../optimizer/optimize';
+import type { PointLoad } from '../../physics/types';
 import type { VehicleProfile } from '../../vehicles/types';
 import { kgs, mms, pct, statusText } from './format';
 
-export function OptimizerPanel({ vehicle, items, roadClass, lifted, onApply }: {
+export function OptimizerPanel({ vehicle, items, roadClass, lifted, extraLoads, onApply }: {
   vehicle: VehicleProfile;
   items: CargoItem[];
   roadClass: RoadClass;
   lifted: string[];
+  extraLoads?: PointLoad[];
   onApply: (items: CargoItem[]) => void;
 }) {
   const [res, setRes] = useState<{ plans: Plan[]; message: string } | null>(null);
@@ -17,7 +19,7 @@ export function OptimizerPanel({ vehicle, items, roadClass, lifted, onApply }: {
   const run = () => {
     setBusy(true);
     setTimeout(() => {
-      setRes(optimize({ vehicle, items, roadClass, lifted }));
+      setRes(optimize({ vehicle, items, roadClass, lifted, extraLoads }));
       setBusy(false);
     }, 10);
   };

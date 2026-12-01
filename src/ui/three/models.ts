@@ -235,6 +235,7 @@ export interface TruckModel {
   wipers: THREE.Object3D[];
   /** Live-uppdaterad digital 3D-instrumentpanel i hyttvyn */
   dashboard: DashboardDisplay | null;
+  dashboardMat?: THREE.MeshStandardMaterial | null;
   /** Underhängd skjut-/parallellogram-bakgavellyft (stowed / level / ground) */
   tailLift: TailLiftRig;
 }
@@ -306,7 +307,13 @@ function wheel(
   return g;
 }
 
-export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, matLib?: MaterialLibrary): TruckModel {
+export function buildTruck(
+  v: VehicleProfile,
+  geo: TruckGeometry,
+  cache: Cache,
+  matLib?: MaterialLibrary,
+  opts?: { companion?: boolean },
+): TruckModel {
   const { W, L, front, floorY, rearEnd, frontOverhang: fo, extWidth: EW, boxTop, cabBack } = geo;
   const rig = new THREE.Group();
   const body = new THREE.Group();
@@ -375,7 +382,8 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, 
   const cabW = Math.min(2.5, EW - 0.05);
   const cabBottom = 1.0;
   const cabTop = Math.min(3.3, boxTop - 0.5);
-  const plateMat = cache.m(`plate|${v.registration}`, () => new THREE.MeshStandardMaterial({ map: plateTexture(v.registration), roughness: 0.45, metalness: 0.1 }));
+  const plateTex = cache.texture(`plate|${v.registration}`, () => plateTexture(v.registration));
+  const plateMat = cache.m(`plate|${v.registration}`, () => new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.45, metalness: 0.1 }));
 
   if (isTrailer) {
     // --- Släpvagnsram, dragstång / A-dragstång, kopplingsögla, stödben och tryckluftsslangar ---
@@ -749,69 +757,66 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, 
   const last = geo.wheels.at(-1)!;
   for (const s of [-1, 1]) body.add(mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false));
 
-  // --- 1:a-persons förarplats (visas i Hyttvy under provkörning) ---
+  // --- 1:a-persons förarplats (visas i Hyttvy under provkörning – ej för släp eller Kajport B-motpart) ---
   const cabInterior = new THREE.Group();
   cabInterior.visible = false;
-  const dashMat = cache.std(0x161a20, { roughness: 0.78, metalness: 0.12 });
-  const rimLeather = cache.std(0x111418, { roughness: 0.55, metalness: 0.18 });
-  const dashScreen = cache.std(0x0b1624, { emissive: 0x1f6feb, emissiveIntensity: 0.55, roughness: 0.25 });
-  const dashboard = typeof document !== 'undefined' ? createDashboardDisplay() : null;
-  if (dashboard) cache.tex.set('liveCabDashboard', dashboard.texture);
-  const liveDashMat = dashboard
-    ? cache.m(
-        'liveDashScreenMat',
-        () =>
-          new THREE.MeshStandardMaterial({
-            map: dashboard.texture,
-            emissive: 0xffffff,
-            emissiveMap: dashboard.texture,
-            emissiveIntensity: 0.95,
-            roughness: 0.22,
-          }),
-      )
-    : dashScreen;
-  const eyeX = -fo - 0.1;
-  // Instrumentbräda + kombiinstrumentkåpa + live-display + A-stolpar + övre solskyddsram
-  cabInterior.add(mesh(cache.box(0.36, 0.18, cabW - 0.16), dashMat, eyeX - 0.66, 2.0, 0, false));
-  cabInterior.add(mesh(cache.box(0.22, 0.14, 0.48), dashMat, eyeX - 0.6, 2.12, 0.52, false));
-  const clusterPlane = mesh(cache.plane(0.41, 0.128), liveDashMat, eyeX - 0.488, 2.11, 0.52, false);
-  clusterPlane.rotation.y = Math.PI / 2;
-  clusterPlane.rotation.x = -0.14;
-  cabInterior.add(clusterPlane);
-  // Sidodisplay / infotainmentskärm till höger om ratten
-  const sideDisp = mesh(cache.box(0.03, 0.14, 0.24), dashScreen, eyeX - 0.56, 2.12, 0.12, false);
-  sideDisp.rotation.y = 0.28;
-  cabInterior.add(sideDisp);
-  // A-stolpar och vindruteram
-  for (const s of [-1, 1]) {
-    const pillar = mesh(cache.box(0.09, 0.92, 0.085), dashMat, eyeX - 0.62, 2.44, s * 1.12, false);
-    pillar.rotation.z = -0.14;
-    cabInterior.add(pillar);
-  }
-  cabInterior.add(mesh(cache.box(0.18, 0.07, 2.32), dashMat, eyeX - 0.58, 2.86, 0, false));
-  // Rattstång och ratt (roterar kring lokal X med rattutslaget!)
-  const wheelMount = new THREE.Group();
-  wheelMount.position.set(eyeX - 0.48, 2.09, 0.52);
-  wheelMount.rotation.z = 0.52;
-  cabInterior.add(wheelMount);
-  wheelMount.add(mesh(cache.cyl(0.038, 0.24, 12).clone().rotateZ(Math.PI / 2), dashMat, -0.11, 0, 0, false));
   const steeringWheel = new THREE.Group();
-  const torusGeo = cache.get('steerTorus', () => {
-    const tg = new THREE.TorusGeometry(0.215, 0.02, 12, 36);
-    tg.rotateY(Math.PI / 2);
-    return tg;
-  });
-  steeringWheel.add(mesh(torusGeo, rimLeather, 0, 0, 0, false));
-  // Gul 12-slagsmarkering överst på rattkransen
-  steeringWheel.add(mesh(cache.box(0.044, 0.026, 0.03), cache.std(0xf0b429, { roughness: 0.45 }), 0, 0.215, 0, false));
-  // Rattnav + 3 ekrar + diagonal kromlist
-  steeringWheel.add(mesh(cache.cyl(0.068, 0.042, 18).clone().rotateZ(Math.PI / 2), dashMat, 0, 0, 0, false));
-  steeringWheel.add(mesh(cache.box(0.046, 0.012, 0.11), chrome, 0.004, 0, 0, false));
-  steeringWheel.add(mesh(cache.box(0.022, 0.036, 0.4), dashMat, 0, -0.015, 0, false));
-  steeringWheel.add(mesh(cache.box(0.022, 0.19, 0.038), dashMat, 0, -0.105, 0, false));
-  wheelMount.add(steeringWheel);
-  noPick(cabInterior);
-  body.add(cabInterior);
+  const dashboard = !isTrailer && !opts?.companion && typeof document !== 'undefined' ? createDashboardDisplay() : null;
+  const liveDashMat = dashboard
+    ? new THREE.MeshStandardMaterial({
+        map: dashboard.texture,
+        emissive: 0xffffff,
+        emissiveMap: dashboard.texture,
+        emissiveIntensity: 0.95,
+        roughness: 0.22,
+      })
+    : null;
+  if (!isTrailer) {
+    const dashMat = cache.std(0x161a20, { roughness: 0.78, metalness: 0.12 });
+    const rimLeather = cache.std(0x111418, { roughness: 0.55, metalness: 0.18 });
+    const dashScreen = cache.std(0x0b1624, { emissive: 0x1f6feb, emissiveIntensity: 0.55, roughness: 0.25 });
+    const eyeX = -fo - 0.1;
+    // Instrumentbräda + kombiinstrumentkåpa + live-display + A-stolpar + övre solskyddsram
+    cabInterior.add(mesh(cache.box(0.36, 0.18, cabW - 0.16), dashMat, eyeX - 0.66, 2.0, 0, false));
+    cabInterior.add(mesh(cache.box(0.22, 0.14, 0.48), dashMat, eyeX - 0.6, 2.12, 0.52, false));
+    const clusterPlane = mesh(cache.plane(0.41, 0.128), liveDashMat ?? dashScreen, eyeX - 0.488, 2.11, 0.52, false);
+    clusterPlane.rotation.y = Math.PI / 2;
+    clusterPlane.rotation.x = -0.14;
+    cabInterior.add(clusterPlane);
+    // Sidodisplay / infotainmentskärm till höger om ratten
+    const sideDisp = mesh(cache.box(0.03, 0.14, 0.24), dashScreen, eyeX - 0.56, 2.12, 0.12, false);
+    sideDisp.rotation.y = 0.28;
+    cabInterior.add(sideDisp);
+    // A-stolpar och vindruteram
+    for (const s of [-1, 1]) {
+      const pillar = mesh(cache.box(0.09, 0.92, 0.085), dashMat, eyeX - 0.62, 2.44, s * 1.12, false);
+      pillar.rotation.z = -0.14;
+      cabInterior.add(pillar);
+    }
+    cabInterior.add(mesh(cache.box(0.18, 0.07, 2.32), dashMat, eyeX - 0.58, 2.86, 0, false));
+    // Rattstång och ratt (roterar kring lokal X med rattutslaget!)
+    const wheelMount = new THREE.Group();
+    wheelMount.position.set(eyeX - 0.48, 2.09, 0.52);
+    wheelMount.rotation.z = 0.52;
+    cabInterior.add(wheelMount);
+    wheelMount.add(mesh(cache.cyl(0.038, 0.24, 12).clone().rotateZ(Math.PI / 2), dashMat, -0.11, 0, 0, false));
+    const torusGeo = cache.get('steerTorus', () => {
+      const tg = new THREE.TorusGeometry(0.215, 0.02, 12, 36);
+      tg.rotateY(Math.PI / 2);
+      return tg;
+    });
+    steeringWheel.add(mesh(torusGeo, rimLeather, 0, 0, 0, false));
+    // Gul 12-slagsmarkering överst på rattkransen
+    steeringWheel.add(mesh(cache.box(0.044, 0.026, 0.03), cache.std(0xf0b429, { roughness: 0.45 }), 0, 0.215, 0, false));
+    // Rattnav + 3 ekrar + diagonal kromlist
+    steeringWheel.add(mesh(cache.cyl(0.068, 0.042, 18).clone().rotateZ(Math.PI / 2), dashMat, 0, 0, 0, false));
+    steeringWheel.add(mesh(cache.box(0.046, 0.012, 0.11), chrome, 0.004, 0, 0, false));
+    steeringWheel.add(mesh(cache.box(0.022, 0.036, 0.4), dashMat, 0, -0.015, 0, false));
+    steeringWheel.add(mesh(cache.box(0.022, 0.19, 0.038), dashMat, 0, -0.105, 0, false));
+    wheelMount.add(steeringWheel);
+    noPick(cabInterior);
+    body.add(cabInterior);
+  }
 
   // --- Underhängd skjut-/parallellogram-bakgavellyft (Zepro-stil) under bakre överhänget ---
   // Skjuts in under chassit vid transport och kajlastning (krockar aldrig med 270°-bakdörrar),
@@ -853,6 +858,7 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, 
   }
   liftPlatformPivot.add(liftLeaf);
   liftPlatformPivot.userData.leaf = liftLeaf;
+  if (isTrailer) liftSlider.visible = false;
   noPick(liftSlider);
   body.add(liftSlider);
   const tailLift: TailLiftRig = {
@@ -879,10 +885,22 @@ export function buildTruck(v: VehicleProfile, geo: TruckGeometry, cache: Cache, 
     steeringWheel,
     wipers,
     dashboard,
+    dashboardMat: liveDashMat,
     tailLift,
   };
   setTailLift(model, 0, 0);
   return model;
+}
+
+/** Frigör icke-cachade geometrier, strålkastarkäglor och digital 3D-instrumentpanel för en lastbilsmodell. */
+export function disposeTruckModel(model: TruckModel, cache: Cache): void {
+  model.rig.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.geometry && !cache.hasGeo(m.geometry)) m.geometry.dispose();
+  });
+  model.headBeam.dispose();
+  if (model.dashboardMat) model.dashboardMat.dispose();
+  if (model.dashboard) model.dashboard.texture.dispose();
 }
 
 /**
@@ -1309,10 +1327,14 @@ export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
       return g;
     }
 
-    // Liggande cylindriskt gods (ROLL_LY, COIL, DRUM) – kan rulla längs rollAxis ('u' → x, 'v' → z)
-    const axis = it.rollAxis ?? 'u';
-    const R = Math.min(it.cylinderRadius_m ?? it.height / 2, (axis === 'u' ? len : wid) / 2) - 0.01;
-    const cylLen = (axis === 'u' ? wid : len) - 0.03;
+    // Liggande cylindriskt gods (ROLL_LY, COIL, DRUM):
+    // rollAxis anger CYLINDERAXELNS riktning i grundorienteringen:
+    //  - 'v' (standard) = cylinderaxeln tvärs flaket (Z) → rullar framåt/bakåt längs u (X)
+    //  - 'u' = cylinderaxeln längs flaket (X) → rullar i sidled längs v (Z)
+    const axis = it.rollAxis && it.rollAxis !== 'none' ? it.rollAxis : 'v';
+    const rollsAlongX = axis === 'v';
+    const R = Math.min(it.cylinderRadius_m ?? it.height / 2, (rollsAlongX ? len : wid) / 2) - 0.01;
+    const cylLen = (rollsAlongX ? wid : len) - 0.03;
     const rollPivot = new THREE.Group();
     rollPivot.position.set(0, R, 0);
     g.add(rollPivot);
@@ -1320,9 +1342,9 @@ export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
     g.userData.rollAxis = axis;
 
     const cylGroup = new THREE.Group();
-    // Standard CylinderGeometry står längs Y: för rullning längs x (u) läggs cylinderaxeln längs Z (rotation.x = π/2);
-    // för rullning längs z (v) läggs cylinderaxeln längs X (rotation.z = π/2).
-    if (axis === 'u') cylGroup.rotation.x = Math.PI / 2;
+    // Standard CylinderGeometry står längs Y: för cylinderaxel längs Z (rollsAlongX) roteras π/2 kring X;
+    // för cylinderaxel längs X (!rollsAlongX) roteras π/2 kring Z.
+    if (rollsAlongX) cylGroup.rotation.x = Math.PI / 2;
     else cylGroup.rotation.z = Math.PI / 2;
     rollPivot.add(cylGroup);
 
@@ -1376,10 +1398,10 @@ export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
       const span = Math.min(R * 0.78, R * Math.sin((cradleDeg * Math.PI) / 180) + 0.06);
       const beamLen = cylLen * 0.92;
       for (const s of [-1, 1]) {
-        const bx = axis === 'u' ? s * span : 0;
-        const bz = axis === 'u' ? 0 : s * span;
+        const bx = rollsAlongX ? s * span : 0;
+        const bz = rollsAlongX ? 0 : s * span;
         const b = mesh(
-          cache.box(axis === 'u' ? 0.12 : beamLen, hC, axis === 'u' ? beamLen : 0.12),
+          cache.box(rollsAlongX ? 0.12 : beamLen, hC, rollsAlongX ? beamLen : 0.12),
           cradleMat,
           bx,
           hC / 2,
@@ -1392,11 +1414,11 @@ export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
       // Tvärbalkar som låser stålvaggan i golvet
       for (const s of [-1, 1]) {
         const tie = mesh(
-          cache.box(axis === 'u' ? span * 2.15 : 0.09, 0.055, axis === 'u' ? 0.09 : span * 2.15),
+          cache.box(rollsAlongX ? span * 2.15 : 0.09, 0.055, rollsAlongX ? 0.09 : span * 2.15),
           cradleMat,
-          axis === 'u' ? 0 : s * (beamLen * 0.42),
+          rollsAlongX ? 0 : s * (beamLen * 0.42),
           0.028,
-          axis === 'u' ? s * (beamLen * 0.42) : 0,
+          rollsAlongX ? s * (beamLen * 0.42) : 0,
           false,
         );
         noPick(tie);
@@ -1409,10 +1431,10 @@ export function buildPallet(it: CargoItem, cache: Cache): THREE.Group {
       const wDepth = Math.min(0.28, hW * 1.45);
       for (const s of [-1, 1]) {
         for (const k of [-0.32, 0.32]) {
-          const cx = axis === 'u' ? s * (dxTouch + wDepth * 0.35) : k * cylLen;
-          const cz = axis === 'u' ? k * cylLen : s * (dxTouch + wDepth * 0.35);
+          const cx = rollsAlongX ? s * (dxTouch + wDepth * 0.35) : k * cylLen;
+          const cz = rollsAlongX ? k * cylLen : s * (dxTouch + wDepth * 0.35);
           const wMesh = mesh(
-            cache.box(axis === 'u' ? wDepth : 0.22, hW, axis === 'u' ? 0.22 : wDepth),
+            cache.box(rollsAlongX ? wDepth : 0.22, hW, rollsAlongX ? 0.22 : wDepth),
             wMat,
             cx,
             hW / 2,

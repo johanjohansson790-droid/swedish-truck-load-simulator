@@ -99,6 +99,7 @@ import { footprint, type CargoItem } from '../../cargo/types';
 import { canReachPlace, canTakeOut, corridor, openSides, type AccessSide } from '../../game/access';
 import type { SecuringResult } from '../../physics/securing';
 import type { LashingPlan } from '../../physics/lashing';
+import type { PointLoad } from '../../physics/types';
 import { ROAD, type RoadSurface } from '../../physics/road';
 import { G } from '../../physics/units';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -113,6 +114,7 @@ import {
   buildTrailer,
   buildTruck,
   buildYard,
+  disposeTruckModel,
   Cache,
   palletKey,
   setDoors,
@@ -262,6 +264,8 @@ export interface Scene3DProps {
   /** Övrig enhet i tvådelat ekipage som står parkerad bredvid vid Kajport B (z = +5,2 m) */
   companion?: CompanionUnitView | null;
   onSelectUnit?: (unit: 'truck' | 'trailer') => void;
+  /** Ytterligare punktlaster (t.ex. vertikal stödlast S på dragkopplingen) för 3D-golvets kapacitetszoner */
+  extraLoads?: PointLoad[];
   /** Körbar 3D-motviktstruck / el-pallyft vid lastkajen (Truckläge [Y]) */
   forkliftMode?: 'off' | ForkliftKind;
   onForkliftMode?: (mode: 'off' | ForkliftKind) => void;
@@ -470,6 +474,7 @@ interface Three {
   /** Planspegel för våt asfalt och is (bara Ultra) */
   reflector: Reflector | null;
   wetRough: THREE.Texture | null;
+  companionRig?: THREE.Object3D | null;
   render: () => void;
   kick: () => void;
   anim: {
@@ -519,6 +524,7 @@ export default function Scene3D(props: Scene3DProps) {
     brake: false,
     togglePickup: false,
     cycleCam: false,
+    resetTipped: false,
   });
   const [departRunning, setDepartRunning] = useState(false);
   const [testHud, setTestHud] = useState<{
@@ -651,6 +657,8 @@ export default function Scene3D(props: Scene3DProps) {
   const [activeTrack, setActiveTrack] = useState<TrackId>('dock');
   const pendingTrackRef = useRef<TrackId | null>(null);
   const [trailerId, setTrailerId] = useState<TrailerPresetId>('none');
+  const trailerIdRef = useRef<TrailerPresetId>('none');
+  trailerIdRef.current = trailerId;
   const pendingTrailerRef = useRef<TrailerPresetId | null>(null);
   const [windId, setWindId] = useState<WindPresetId>('calm');
   const windIdRef = useRef<WindPresetId>('calm');
@@ -658,6 +666,7 @@ export default function Scene3D(props: Scene3DProps) {
   const manualGearRef = useRef<number | null>(null);
   const liveGearRef = useRef<number>(1);
   const reverseGearRef = useRef<1 | 2>(1);
+  const isReverseRef = useRef(false);
   const [vebStage, setVebStage] = useState<VebStage>(0);
   const vebStageRef = useRef<VebStage>(0);
   const [cruiseEnabled, setCruiseEnabled] = useState(false);
@@ -673,17 +682,23 @@ export default function Scene3D(props: Scene3DProps) {
   const [mouseSteer, setMouseSteer] = useState(false);
   const mouseSteerRef = useRef(false);
   const mouseSteerValRef = useRef(0);
+  const mouseCenterClientXRef = useRef<number | null>(null);
   const [reverseHoldSteer, setReverseHoldSteer] = useState(true);
   const reverseHoldSteerRef = useRef(true);
   const [trackRecords, setTrackRecords] = useState<TrackRecords>(() => readJson<TrackRecords>(KEYS.trackRecords, {}));
   const trackRecordsRef = useRef<TrackRecords>(trackRecords);
   trackRecordsRef.current = trackRecords;
+  const isTrailerVehicle =
+    vehicle.category === 'full_trailer' ||
+    vehicle.category === 'center_axle_trailer' ||
+    vehicle.category === 'semi_trailer';
   const cycleVebStage = () => {
     const next = (((vebStageRef.current + 1) % 4) as VebStage);
     vebStageRef.current = next;
     setVebStage(next);
   };
   const toggleCruise = (currentSpeedKmh?: number) => {
+    if (!cruiseEnabledRef.current && isReverseRef.current) return;
     const next = !cruiseEnabledRef.current;
     if (next && currentSpeedKmh !== undefined && currentSpeedKmh >= 18) {
       const snapped = Math.max(15, Math.min(90, Math.round(currentSpeedKmh / 5) * 5));
@@ -699,6 +714,7 @@ export default function Scene3D(props: Scene3DProps) {
     setCruiseTargetKmh(next);
   };
   const toggleDollyLock = () => {
+    if (trailerIdRef.current !== 'full32' && trailerIdRef.current !== 'full38') return;
     const next = !dollyLockRef.current;
     dollyLockRef.current = next;
     setDollyLock(next);
@@ -720,6 +736,7 @@ export default function Scene3D(props: Scene3DProps) {
     const next = !mouseSteerRef.current;
     mouseSteerRef.current = next;
     mouseSteerValRef.current = 0;
+    mouseCenterClientXRef.current = null;
     setMouseSteer(next);
   };
   const toggleReverseHoldSteer = () => {
@@ -769,6 +786,7 @@ export default function Scene3D(props: Scene3DProps) {
     sfx.place();
   };
   const cycleTailLift = () => {
+    if (isTrailerVehicle) return;
     setTailLiftMode((prev) => {
       const next: 'stowed' | 'level' | 'ground' = prev === 'stowed' ? 'level' : prev === 'level' ? 'ground' : 'stowed';
       tailLiftTargetRef.current =
@@ -783,7 +801,12 @@ export default function Scene3D(props: Scene3DProps) {
     pendingTrackRef.current = id;
   };
   const selectTrailer = (id: TrailerPresetId) => {
+    trailerIdRef.current = id;
     setTrailerId(id);
+    if (id !== 'full32' && id !== 'full38' && dollyLockRef.current) {
+      dollyLockRef.current = false;
+      setDollyLock(false);
+    }
     pendingTrailerRef.current = id;
   };
   const selectWind = (id: WindPresetId) => {
@@ -809,7 +832,7 @@ export default function Scene3D(props: Scene3DProps) {
   const [touchUi, setTouchUi] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches);
   const touchUiRef = useRef(touchUi);
   touchUiRef.current = touchUi;
-  const [touchPressed, setTouchPressed] = useState({ left: false, right: false, throttle: false, brake: false, retarder: false, stretchBrake: false });
+  const [touchPressed, setTouchPressed] = useState({ left: false, right: false, throttle: false, brake: false, panicBrake: false, retarder: false, stretchBrake: false });
   const [analogSteer, setAnalogSteer] = useState(0);
   const sliderPtrIdRef = useRef<number | null>(null);
   const touchCtrlRef = useRef({
@@ -817,6 +840,7 @@ export default function Scene3D(props: Scene3DProps) {
     right: false,
     throttle: false,
     brake: false,
+    panicBrake: false,
     retarder: false,
     stretchBrake: false,
     toggleReverse: false,
@@ -1277,7 +1301,8 @@ export default function Scene3D(props: Scene3DProps) {
       // Underhängd bakgavellyft: mjuk sekvens (vid sänkning skjut ut först; vid infällning lyft upp först)
       const tlCur = (truck.tailLift.slider.userData.animState as { deploy: number; drop: number } | undefined) ?? { deploy: 0, drop: 0 };
       truck.tailLift.slider.userData.animState = tlCur;
-      const forceStow = Boolean(three.current?.driving || (anim.seq && !anim.seq.done));
+      const inForklift = Boolean(propsRef.current.forkliftMode && propsRef.current.forkliftMode !== 'off');
+      const forceStow = Boolean(three.current?.driving || (anim.seq && !anim.seq.done) || dragRef.current || inForklift || isTrailerVehicle);
       const tlGoal = forceStow ? { deploy: 0, drop: 0 } : tailLiftTargetRef.current;
       const stepRate = 1.65 * dt;
       if (tlGoal.deploy > tlCur.deploy) {
@@ -1290,6 +1315,10 @@ export default function Scene3D(props: Scene3DProps) {
         tlCur.deploy = Math.max(tlGoal.deploy, tlCur.deploy - stepRate);
       }
       setTailLift(truck, tlCur.deploy, tlCur.drop);
+      if (!three.current?.driving && !(anim.seq && !anim.seq.done)) {
+        truck.rig.position.x = -tlCur.deploy * 1.68;
+        dock.lip.rotation.z = tlCur.deploy * 1.25;
+      }
       if (Math.abs(tlCur.deploy - tlGoal.deploy) + Math.abs(tlCur.drop - tlGoal.drop) > 1e-3) active = true;
 
       // Avfärd och vägning
@@ -1516,7 +1545,7 @@ export default function Scene3D(props: Scene3DProps) {
 
     const onDown = (e: PointerEvent) => {
       const P = propsRef.current;
-      if (P.testDrive) return;
+      if (P.testDrive || (P.forkliftMode && P.forkliftMode !== 'off')) return;
       if (P.depart) {
         if (anim.seq && !anim.seq.done) finishSequence();
         return;
@@ -1525,6 +1554,14 @@ export default function Scene3D(props: Scene3DProps) {
       pointer(e);
       const obj = pick();
       if (!obj) {
+        const compRig = three.current?.companionRig;
+        if (compRig && P.companion && P.onSelectUnit) {
+          const compHits = raycaster.intersectObject(compRig, true);
+          if (compHits.length > 0) {
+            P.onSelectUnit(P.companion.targetUnit);
+            return;
+          }
+        }
         lastTap.current = null;
         return;
       }
@@ -1553,6 +1590,10 @@ export default function Scene3D(props: Scene3DProps) {
       const p = hitPlane();
       if (!p) return;
       controls.enabled = false;
+      tailLiftTargetRef.current = { deploy: 0, drop: 0 };
+      setTailLiftMode('stowed');
+      truck.rig.position.x = 0;
+      dock.lip.rotation.z = 0;
       renderer.domElement.setPointerCapture(e.pointerId);
       renderer.domElement.style.cursor = 'grabbing';
       // Målmarkeringen följer pekaren (pallen står kvar tills pallyften hämtar den) – ingen greppförskjutning.
@@ -1576,7 +1617,7 @@ export default function Scene3D(props: Scene3DProps) {
       sfx.lift();
       try {
         const others = P.items.map((i) => (i.id === id ? { ...i, loaded: false } : i));
-        showZones(it, capacityProfile(P.vehicle, others, { roadClass: P.roadClass, lifted: P.lifted }));
+        showZones(it, capacityProfile(P.vehicle, others, { roadClass: P.roadClass, lifted: P.lifted, extraLoads: P.extraLoads }));
       } catch {
         zones.clear();
       }
@@ -1584,6 +1625,8 @@ export default function Scene3D(props: Scene3DProps) {
     };
 
     const onMove = (e: PointerEvent) => {
+      const P0 = propsRef.current;
+      if (P0.forkliftMode && P0.forkliftMode !== 'off') return;
       const d = dragRef.current;
       if (d && e.pointerId !== d.pointerId) return;
       pointer(e);
@@ -1683,12 +1726,17 @@ export default function Scene3D(props: Scene3DProps) {
     };
 
     const onUp = (e: PointerEvent) => {
+      const P = propsRef.current;
+      if (P.forkliftMode && P.forkliftMode !== 'off') {
+        dragRef.current = null;
+        controls.enabled = false;
+        return;
+      }
       const d = dragRef.current;
       if (d && e.pointerId !== d.pointerId) return;
       dragRef.current = null;
-      controls.enabled = true;
+      controls.enabled = !P.testDrive;
       renderer.domElement.style.cursor = '';
-      const P = propsRef.current;
       clearDragVisuals();
       if (!d) return;
       const t = three.current!;
@@ -1788,6 +1836,8 @@ export default function Scene3D(props: Scene3DProps) {
       el.removeEventListener('pointerleave', onLeave);
       controls.dispose();
       lightingRig.dispose();
+      disposeTruckModel(truck, cache);
+      yard.display.map?.dispose?.();
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
         m.geometry?.dispose?.();
@@ -1844,8 +1894,15 @@ export default function Scene3D(props: Scene3DProps) {
   // ---------- Tangentbord: 1–4 vyer, Q/E rotera, +/− zooma; under vägning hoppar Enter/Esc/Mellanslag till slutet ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tg = e.target;
-      if (tg instanceof HTMLInputElement || tg instanceof HTMLSelectElement || tg instanceof HTMLTextAreaElement) return;
+      const tg = e.target as HTMLElement | null;
+      if (
+        tg instanceof HTMLInputElement ||
+        tg instanceof HTMLSelectElement ||
+        tg instanceof HTMLTextAreaElement ||
+        tg?.isContentEditable ||
+        Boolean(document.querySelector('.modal-backdrop, .print-modal-backdrop'))
+      )
+        return;
       const t = three.current as (Three & { finish?: () => void }) | null;
       if (propsRef.current.depart && t?.anim.seq && !t.anim.seq.done && (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ')) {
         e.preventDefault();
@@ -1854,13 +1911,14 @@ export default function Scene3D(props: Scene3DProps) {
         return;
       }
       if (!propsRef.current.keysEnabled || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (propsRef.current.forkliftMode && propsRef.current.forkliftMode !== 'off') return;
       const v = VIEWS.find((x) => x[2] === e.key);
       if (v) setCamera(v[0]);
       else if (e.key === 'q' || e.key === 'Q') orbit(15);
       else if (e.key === 'e' || e.key === 'E') orbit(-15);
       else if (e.key === '+' || e.key === '=') zoom(0.85);
       else if (e.key === '-') zoom(1 / 0.85);
-      else if ((e.key === 't' || e.key === 'T') && !propsRef.current.testDrive && !propsRef.current.depart) cycleTailLift();
+      else if ((e.key === 't' || e.key === 'T') && !propsRef.current.testDrive && !propsRef.current.depart && !isTrailerVehicle) cycleTailLift();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -2022,11 +2080,18 @@ export default function Scene3D(props: Scene3DProps) {
     const mountTrailer = (id: TrailerPresetId, resetTruckIfNearDock = true) => {
       disposeTrailer();
       activeTrailerId = id;
+      trailerIdRef.current = id;
+      if (id !== 'full32' && id !== 'full38' && dollyLockRef.current) {
+        dollyLockRef.current = false;
+        setDollyLock(false);
+      }
       if (id === 'none') return;
       const spec = resolveTrailerSpec(id);
-      // Vid kajen står dragbilen backad mot betongkajen – flytta fram på öppen gård så släpet står fritt!
-      if (resetTruckIfNearDock && st.x > -12 && Math.abs(st.z) < 8) {
-        st = makeStart({ id: 'dock', label: '', short: '', frontX: -14, frontZ: 0, heading: 0, startV: 0, hint: '' });
+      const isFullMount = id === 'full32' || id === 'full38';
+      const safeFrontX = isFullMount ? -19 : -14;
+      // Vid kajen står dragbilen backad mot betongkajen – flytta fram på öppen gård så hela 24/25,25 m-släpet står helt fritt från kajen!
+      if (resetTruckIfNearDock && st.x > safeFrontX + 1 && Math.abs(st.z) < 8) {
+        st = makeStart({ id: 'dock', label: '', short: '', frontX: safeFrontX, frontZ: 0, heading: 0, startV: 0, hint: '' });
       }
       trailerModel = buildTrailer(spec, t.cache, t.matLib);
       setTrailerCargoVisual(trailerModel, trailerLoadRef.current);
@@ -2040,11 +2105,12 @@ export default function Scene3D(props: Scene3DProps) {
       if (trailerModel.boxRig) trailerModel.boxRig.rotation.y = 0;
     };
 
-    // Spara pallarnas ursprungspositioner så de alltid återställs vid R, banbyte eller avslut
+    // Spara pallarnas ursprungspositioner kanoniskt från items/localOf (fungerar även om Scene3D monterades om direkt in i Provkörning!)
     const origPalletPos = new Map<string, { x: number; y: number; z: number }>();
-    for (const ci of cargoDyn.items) {
-      const pal = t.pallets.get(ci.id);
-      if (pal) origPalletPos.set(ci.id, { x: pal.position.x, y: pal.position.y, z: pal.position.z });
+    for (const it of propsRef.current.items) {
+      if (!it.loaded) continue;
+      const lp = localOf(it);
+      origPalletPos.set(it.id, { x: lp.x, y: lp.y, z: lp.z });
     }
     const resetPalletsAndCones = () => {
       cargoDyn = makeCargoDyn();
@@ -2416,8 +2482,22 @@ export default function Scene3D(props: Scene3DProps) {
         for (const lz of [-g.extWidth / 2, g.extWidth / 2]) pts.push([ox + lx * c + lz * sn, oz - lx * sn + lz * c]);
       return pts;
     };
-    const hits = (s: DriveState) => {
-      const pts = corners(s);
+    const trailerCorners = (trSt: TrailerState | null) => {
+      if (!trSt || !trailerModel) return [] as [number, number][];
+      const refX = trailerModel.isFullTrailer ? (trSt.turntableX ?? trSt.hitchX) : trSt.hitchX;
+      const refZ = trailerModel.isFullTrailer ? (trSt.turntableZ ?? trSt.hitchZ) : trSt.hitchZ;
+      const minLx = trailerModel.isFullTrailer ? -1.1 : 1.0;
+      const maxLx = trailerModel.isFullTrailer ? trailerModel.rearEnd - trailerModel.dollyOffsetX : trailerModel.rearEnd;
+      const tc = Math.cos(trSt.heading);
+      const tsn = Math.sin(trSt.heading);
+      const hw = trailerModel.extWidth / 2;
+      const pts: [number, number][] = [];
+      for (const lx of [minLx, maxLx])
+        for (const lz of [-hw, hw]) pts.push([refX + lx * tc + lz * tsn, refZ - lx * tsn + lz * tc]);
+      return pts;
+    };
+    const hits = (s: DriveState, trSt: TrailerState | null = null) => {
+      const pts = [...corners(s), ...trailerCorners(trSt)];
       const obs = [...t.yard.obstacles, { x0: t.dock.area.x0 + 0.05, x1: t.dock.area.x1, z0: t.dock.area.z0, z1: t.dock.area.z1 }];
       return pts.some(([x, z]) => x < -175 || x > 115 || Math.abs(z) > 142 || obs.some((o) => x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1));
     };
@@ -2494,24 +2574,28 @@ export default function Scene3D(props: Scene3DProps) {
       const nextGrade = basePreset.defaultGradePct ?? 0;
       gradePctRef.current = nextGrade;
       setGradePct(nextGrade);
-      // Med tillkopplat släp flyttas startläget på Kaj, Bromsprov och Backficka fram så ekipaget står fritt
+      // Med tillkopplat släp flyttas startläget på Kaj, Bromsprov och Backficka fram så hela 24/25,25 m-ekipaget står fritt utanför betongkajen!
       const isBk4 = activeTrailerId === 'full38';
+      const isFullPreset = activeTrailerId === 'full32' || activeTrailerId === 'full38';
       const preset: TrackStartPreset =
         activeTrailerId !== 'none' && id === 'dock'
-          ? { ...basePreset, frontX: isBk4 ? -17 : -14, frontZ: 0 }
+          ? { ...basePreset, frontX: isFullPreset ? -19 : -14, frontZ: 0 }
           : activeTrailerId !== 'none' && id === 'brake'
-            ? { ...basePreset, frontX: isBk4 ? -14 : -11, frontZ: 0 }
+            ? { ...basePreset, frontX: isFullPreset ? -16.5 : -11, frontZ: 0 }
             : activeTrailerId !== 'none' && id === 'reverse_dock'
               ? { ...basePreset, frontX: isBk4 ? -27 : -24, frontZ: -14.2 }
               : basePreset;
       st = makeStart(preset);
       reverse = id === 'reverse_dock' || id === 'trailer_dock';
+      isReverseRef.current = reverse;
       reverseGearRef.current = 1;
+      manualGearRef.current = null;
+      setManualGear(null);
       cruiseEnabledRef.current = false;
       setCruiseEnabled(false);
       vebStageRef.current = 0;
       setVebStage(0);
-      ctrlState = initDriverControlState();
+      ctrlState = initDriverControlState(!reverse && preset.startV === 0 && nextGrade >= 1.8);
       tipped = false;
       blowoutRef.current = 'none';
       setBlowoutWheel('none');
@@ -2582,6 +2666,17 @@ export default function Scene3D(props: Scene3DProps) {
     };
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
+      const tg = e.target as HTMLElement | null;
+      const inModalOrField =
+        tg instanceof HTMLInputElement ||
+        tg instanceof HTMLSelectElement ||
+        tg instanceof HTMLTextAreaElement ||
+        Boolean(tg?.isContentEditable) ||
+        Boolean(document.querySelector('.modal-backdrop, .print-modal-backdrop'));
+      if (inModalOrField) {
+        if (e.type === 'keyup') keys.delete(k);
+        return;
+      }
       if (e.type === 'keydown') {
         if (k === 'escape') {
           e.preventDefault();
@@ -2594,6 +2689,7 @@ export default function Scene3D(props: Scene3DProps) {
             applyTrackPreset(currentTrackId);
           } else if (Math.abs(st.v) < 0.3) {
             reverse = !reverse;
+            isReverseRef.current = reverse;
             ctrlState = { ...ctrlState, creepArmed: false };
             if (reverse && cruiseEnabledRef.current) {
               cruiseEnabledRef.current = false;
@@ -2611,7 +2707,6 @@ export default function Scene3D(props: Scene3DProps) {
         if (k === 'q' && !e.repeat) {
           if (reverse) {
             reverseGearRef.current = 2;
-            sfx.gearShift();
           } else {
             shiftManualGear(1);
           }
@@ -2619,7 +2714,6 @@ export default function Scene3D(props: Scene3DProps) {
         if (k === 'z' && !e.repeat) {
           if (reverse) {
             reverseGearRef.current = 1;
-            sfx.gearShift();
           } else {
             shiftManualGear(-1);
           }
@@ -2634,7 +2728,7 @@ export default function Scene3D(props: Scene3DProps) {
         if (k === 'k' && !e.repeat) toggleReverseHoldSteer();
         keys.add(k);
       } else {
-        if (k === 'b' && keys.has('b') && performance.now() - bKeyDownAt < 250) {
+        if (k === 'b' && keys.has('b') && performance.now() - bKeyDownAt < 220) {
           cycleVebStage();
         }
         keys.delete(k);
@@ -2679,13 +2773,21 @@ export default function Scene3D(props: Scene3DProps) {
     };
     const onMouseMoveDrive = (e: PointerEvent) => {
       if (!mouseSteerRef.current) return;
+      // Uppdatera endast när pekaren befinner sig direkt över 3D-canvasen så besök på HUD-knappar aldrig vrider ratten fullt!
+      if (e.target !== t.renderer.domElement) return;
       const rect = t.renderer.domElement.getBoundingClientRect();
-      const rel = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-      mouseSteerValRef.current = Math.abs(rel) < 0.025 ? 0 : Math.max(-1, Math.min(1, -rel * 1.25));
+      if (mouseCenterClientXRef.current === null) {
+        mouseCenterClientXRef.current = rect.left + rect.width * 0.5;
+      }
+      const span = Math.max(120, Math.min(280, rect.width * 0.32));
+      const rel = (e.clientX - mouseCenterClientXRef.current) / span;
+      mouseSteerValRef.current = Math.abs(rel) < 0.03 ? 0 : Math.max(-1, Math.min(1, -rel));
     };
     const onMouseDownDrive = (e: MouseEvent) => {
       if (mouseSteerRef.current && e.button === 2) {
         e.preventDefault();
+        // Nollställ styrningens mittpunkt till exakt aktuell musposition så 1 px rörelse aldrig snäpper tillbaka ratten!
+        mouseCenterClientXRef.current = e.clientX;
         mouseSteerValRef.current = 0;
         centerSteerFlag = true;
       }
@@ -2736,6 +2838,7 @@ export default function Scene3D(props: Scene3DProps) {
           applyTrackPreset(currentTrackId);
         } else if (Math.abs(st.v) < 0.3) {
           reverse = !reverse;
+          isReverseRef.current = reverse;
           ctrlState = { ...ctrlState, creepArmed: false };
           if (reverse && cruiseEnabledRef.current) {
             cruiseEnabledRef.current = false;
@@ -2753,19 +2856,22 @@ export default function Scene3D(props: Scene3DProps) {
           if (tipped) applyTrackPreset(currentTrackId);
           else if (Math.abs(st.v) < 0.3) {
             reverse = !reverse;
+            isReverseRef.current = reverse;
             ctrlState = { ...ctrlState, creepArmed: false };
+            if (reverse && cruiseEnabledRef.current) {
+              cruiseEnabledRef.current = false;
+              setCruiseEnabled(false);
+            }
           }
         }
         if (gp.edges.shiftUp) {
           if (reverse) {
             reverseGearRef.current = 2;
-            sfx.gearShift();
           } else shiftManualGear(1);
         }
         if (gp.edges.shiftDown) {
           if (reverse) {
             reverseGearRef.current = 1;
-            sfx.gearShift();
           } else shiftManualGear(-1);
         }
         if (gp.edges.cycleVeb) cycleVebStage();
@@ -2775,8 +2881,8 @@ export default function Scene3D(props: Scene3DProps) {
       }
       const keySteer = (has('a', 'arrowleft') ? 1 : 0) - (has('d', 'arrowright') ? 1 : 0);
       const touchDigitalSteer = (tc.left ? 1 : 0) - (tc.right ? 1 : 0);
-      const bMomentary = has('b') && now - bKeyDownAt >= 250;
-      const panicModifier = has('shift', ' ');
+      const bMomentary = has('b') && now - bKeyDownAt >= 90;
+      const panicModifier = has('shift', ' ') || tc.panicBrake;
       const ctrlRes = stepDriverControls(
         ctrlState,
         {
@@ -2789,7 +2895,7 @@ export default function Scene3D(props: Scene3DProps) {
           touchSteerAnalog: tc.steerAnalog,
           touchSteerDigital: touchDigitalSteer,
           touchThrottle: !tipped && tc.throttle,
-          touchBrake: tc.brake,
+          touchBrake: tc.brake || tc.panicBrake,
           touchRetarderHold: tc.retarder || bMomentary,
           gamepad: gp,
           vebStage: vebStageRef.current,
@@ -2973,7 +3079,7 @@ export default function Scene3D(props: Scene3DProps) {
         pendingRollImp = 0;
         pendingPitchImp = 0;
 
-        if (hits(r.state) && !hits(st)) {
+        if (hits(r.state, trailerState) && !hits(st, trailerState)) {
           st = { ...st, v: 0, vy: 0, yawRate: 0 };
           fire('collision');
           break;
@@ -3042,6 +3148,11 @@ export default function Scene3D(props: Scene3DProps) {
             trSpec,
             subDt,
           );
+          if (hits(st, tStep.state) && !hits(st, trailerState)) {
+            st = { ...st, v: 0, vy: 0, yawRate: 0 };
+            fire('collision');
+            break;
+          }
           trailerState = tStep.state;
           trailerOut = tStep.out;
           if (trailerOut.couplingClunk && now - lastClunkAudio > 380) {
@@ -3120,6 +3231,7 @@ export default function Scene3D(props: Scene3DProps) {
             gradePct: gradePctRef.current,
             hasTrailer: activeTrailerId !== 'none',
             articulationDeg: trailerOut?.articulationDeg ?? 0,
+            turntableArticulationDeg: trailerOut?.turntableArticulationDeg ?? 0,
           },
           subDt,
         );
@@ -3149,7 +3261,7 @@ export default function Scene3D(props: Scene3DProps) {
           tipped = true;
           st = { ...st, v: 0, vy: 0, yawRate: 0 };
           fire('tipped');
-          sfx.error();
+          if (!propsRef.current.onDriveEvent) sfx.error();
         }
       }
       if (maxStepImpact > 2400 && now - lastImpactAudio > 200) {
@@ -3169,8 +3281,11 @@ export default function Scene3D(props: Scene3DProps) {
         const rollPiv = pal.userData.rollPivot as THREE.Object3D | undefined;
         if (rollPiv) {
           const axis = pal.userData.rollAxis as 'u' | 'v' | undefined;
-          if (axis === 'v') rollPiv.rotation.x = ci.rollAngleRad;
-          else rollPiv.rotation.z = -ci.rollAngleRad;
+          if (axis === 'u') {
+            rollPiv.rotation.set(itemRotatedById.get(ci.id) ? ci.rollAngleRad : -ci.rollAngleRad, 0, 0);
+          } else {
+            rollPiv.rotation.set(0, 0, -ci.rollAngleRad);
+          }
         }
       }
       for (const ts of slosh.tanks) {
@@ -3694,12 +3809,24 @@ export default function Scene3D(props: Scene3DProps) {
       t.mirrorActive = wantMirror;
       t.mirrorRightActive = wantMirrorRight;
       t.truck.rig.updateMatrixWorld(true);
-      const absPsiMirror = Math.abs(trailerOut?.articulationDeg ?? 0);
+      const wrapMirrorAng = (a: number) => {
+        let r = a;
+        while (r > Math.PI) r -= 2 * Math.PI;
+        while (r < -Math.PI) r += 2 * Math.PI;
+        return r;
+      };
+      const boxBendRad = trailerState ? wrapMirrorAng(trailerState.heading - st.heading) : 0;
+      const psi1Rad = trailerOut?.articulationRad ?? 0;
+      const psiBend = Math.abs(boxBendRad) > Math.abs(psi1Rad) ? boxBendRad : psi1Rad;
+      const absPsiMirror = Math.max(
+        Math.abs(trailerOut?.articulationDeg ?? 0),
+        Math.abs(trailerOut?.turntableArticulationDeg ?? 0),
+        Math.abs((boxBendRad * 180) / Math.PI),
+      );
       const mirrorWideAngle = reverse || absPsiMirror > 8;
-      const desiredMirrorFov = 38 + Math.min(12, absPsiMirror * 0.28 + (reverse ? 4 : 0));
-      const psiBend = trailerOut?.articulationRad ?? 0;
+      const desiredMirrorFov = 38 + Math.min(14, absPsiMirror * 0.28 + (reverse ? 4 : 0));
       if (wantMirror) {
-        const panL = Math.max(0, Math.min(2.2, -Math.sin(psiBend) * 2.6));
+        const panL = Math.max(0, Math.min(2.6, -Math.sin(psiBend) * 2.8));
         const mEyeL = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang + 0.18, 2.52, g.extWidth / 2 + 0.33));
         const mAimL = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + 11, 1.25, g.extWidth / 2 - 0.22 + panL));
         t.mirrorCam.position.copy(mEyeL);
@@ -3710,7 +3837,7 @@ export default function Scene3D(props: Scene3DProps) {
         }
       }
       if (wantMirrorRight) {
-        const panR = Math.max(0, Math.min(2.2, Math.sin(psiBend) * 2.6));
+        const panR = Math.max(0, Math.min(2.6, Math.sin(psiBend) * 2.8));
         const mEyeR = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang + 0.18, 2.52, -(g.extWidth / 2 + 0.33)));
         const mAimR = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + 11, 1.25, -(g.extWidth / 2 - 0.22 + panR)));
         t.mirrorRightCam.position.copy(mEyeR);
@@ -3736,8 +3863,8 @@ export default function Scene3D(props: Scene3DProps) {
         camTgt.copy(aim);
         targetFov = 56;
       } else if (camMode === 'window') {
-        // Sidoruta-backvy: föraren lutar ut huvudet genom vänster sidoruta och ser rakt bakåt längs skåp och släp!
-        const panOut = trailerOut ? Math.max(-1.2, Math.min(3.2, -Math.sin(trailerOut.articulationRad) * 3.8)) : 0;
+        // Sidoruta-backvy: föraren lutar ut huvudet genom vänster sidoruta och ser rakt bakåt längs skåp och hela släpet!
+        const panOut = trailerOut ? Math.max(-1.2, Math.min(3.6, -Math.sin(psiBend) * 4.0)) : 0;
         const eye = t.truck.body.localToWorld(
           new THREE.Vector3(-g.frontOverhang + 0.56, 2.38 - cabPitch * 0.1, g.extWidth / 2 + 0.28),
         );
@@ -3769,17 +3896,31 @@ export default function Scene3D(props: Scene3DProps) {
         const isFullTr = trailerModel?.isFullTrailer ?? false;
         const isBk4Tr = (trailerModel?.rearAxles ?? 2) >= 3;
         const behind = g.rearEnd + (isBk4Tr ? 24.5 : isFullTr ? 22 : activeTrailerId !== 'none' ? 16.5 : 10);
-        const chaseY = (isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.2) + (reverse && activeTrailerId !== 'none' ? 1.1 : 0);
-        const desired = new THREE.Vector3(rp.x - fx * behind * (st.v < -0.1 ? -0.6 : 1), chaseY, rp.z - fz * behind * (st.v < -0.1 ? -0.6 : 1));
-        let lookX = rp.x + fx * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
-        let lookZ = rp.z + fz * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
-        if (reverse && trailerState && trailerModel) {
-          const [trFxC, trFzC] = forwardVector(trailerState.heading);
-          const pivXC = trailerModel.isFullTrailer ? (trailerState.turntableX ?? trailerState.hitchX) : trailerState.hitchX;
-          const pivZC = trailerModel.isFullTrailer ? (trailerState.turntableZ ?? trailerState.hitchZ) : trailerState.hitchZ;
-          const armC = trailerModel.isFullTrailer ? trailerModel.rearEnd - trailerModel.dollyOffsetX : trailerModel.rearEnd;
-          lookX = lookX * 0.62 + (pivXC - armC * trFxC) * 0.38;
-          lookZ = lookZ * 0.62 + (pivZC - armC * trFzC) * 0.38;
+        const chaseY = isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.2;
+        let desired: THREE.Vector3;
+        let lookX: number;
+        let lookZ: number;
+        if (reverse) {
+          // Stabil back-följekamera knuten till vald backväxel (aldrig 180°-kast vid stillastående!):
+          // snett ovanför förarsidan med fri sikt över hytten mot bakstam/släp och lastficka.
+          const lxSide = Math.sin(st.heading) * 3.4;
+          const lzSide = Math.cos(st.heading) * 3.4;
+          desired = new THREE.Vector3(rp.x + fx * (behind * 0.52) + lxSide, chaseY + 3.4, rp.z + fz * (behind * 0.52) + lzSide);
+          if (trailerState && trailerModel) {
+            const [trFxC, trFzC] = forwardVector(trailerState.heading);
+            const pivXC = trailerModel.isFullTrailer ? (trailerState.turntableX ?? trailerState.hitchX) : trailerState.hitchX;
+            const pivZC = trailerModel.isFullTrailer ? (trailerState.turntableZ ?? trailerState.hitchZ) : trailerState.hitchZ;
+            const armC = trailerModel.isFullTrailer ? trailerModel.rearEnd - trailerModel.dollyOffsetX : trailerModel.rearEnd;
+            lookX = rp.x * 0.35 + (pivXC - armC * trFxC) * 0.65;
+            lookZ = rp.z * 0.35 + (pivZC - armC * trFzC) * 0.65;
+          } else {
+            lookX = rp.x - fx * g.rearEnd;
+            lookZ = rp.z - fz * g.rearEnd;
+          }
+        } else {
+          desired = new THREE.Vector3(rp.x - fx * behind, chaseY, rp.z - fz * behind);
+          lookX = rp.x + fx * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
+          lookZ = rp.z + fz * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
         }
         const look = new THREE.Vector3(lookX, 1.6, lookZ);
         camPos.lerp(desired, k);
@@ -3852,7 +3993,9 @@ export default function Scene3D(props: Scene3DProps) {
                                   ? `PUNKTERING HÖGER FRAM (HF)! ${Math.max(0, Math.min(100, Math.round(((BLOWOUT_ZONE.startX - frontHudX) / (BLOWOUT_ZONE.startX - BLOWOUT_ZONE.finishX)) * 100)))} % av korridoren – styr emot åt vänster (A)!`
                                   : a.kind === 'downhill_fade'
                                     ? `${Math.max(0, Math.min(100, Math.round(((DOWNHILL_FADE_ZONE.startX - frontHudX) / (DOWNHILL_FADE_ZONE.startX - DOWNHILL_FADE_ZONE.finishX)) * 100)))} % av Hallandsåsen −8 % · broms ${Math.round(Math.max(out.brakeTemp_C, trailerOut?.brakeTemp_C ?? 0))} °C · luft ${out.airPressure_bar.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} bar${frontHudX <= DOWNHILL_FADE_ZONE.finishX ? ' – STANNA NU I STOPPZONEN!' : ' – håll VEB+ (B)!'}`
-                                    : `${a.slalomSwitches} sidbyten – växla höger/vänster om konerna!`;
+                                    : a.kind === 'trailer_dock'
+                                      ? `Backa in släpet rakt i Släpficka B3 (${a.t.toLocaleString('sv-SE', { maximumFractionDigits: 0 })} s) · ledvinkel ${Math.round(Math.max(Math.abs(trailerOut?.articulationDeg ?? 0), Math.abs(trailerOut?.turntableArticulationDeg ?? 0)))}°/65°!`
+                                      : `${a.slalomSwitches} sidbyten – växla höger/vänster om konerna!`;
               return { title, progress };
             })()
           : null;
@@ -3944,7 +4087,10 @@ export default function Scene3D(props: Scene3DProps) {
                   isFullTrailer: trailerModel?.isFullTrailer ?? false,
                   rearAxles: trailerModel?.rearAxles ?? 2,
                   loadPreset: trailerLoadRef.current,
-                  axleLoads: computeTrailerAxleLoads(resolveTrailerSpec(activeTrailerId), trailerLoadRef.current),
+                  axleLoads:
+                    td.loadedTrailerSpec && td.loadedTrailerSpec.id === activeTrailerId
+                      ? computeTrailerAxleLoads(td.loadedTrailerSpec, 'balanced')
+                      : computeTrailerAxleLoads(TRAILER_PRESETS[activeTrailerId], trailerLoadRef.current),
                   combinationMass_kg:
                     curParams.mass_kg +
                     resolveTrailerSpec(activeTrailerId).mass_kg -
@@ -3981,8 +4127,8 @@ export default function Scene3D(props: Scene3DProps) {
       for (const ax of t.truck.axles) {
         ax.group.position.y = ax.R + (propsRef.current.lifted.includes(ax.id) ? 0.22 : 0);
       }
-      touchCtrlRef.current = { left: false, right: false, throttle: false, brake: false, retarder: false, stretchBrake: false, toggleReverse: false, toggleTagLift: false, steerAnalog: null };
-      setTouchPressed({ left: false, right: false, throttle: false, brake: false, retarder: false, stretchBrake: false });
+      touchCtrlRef.current = { left: false, right: false, throttle: false, brake: false, panicBrake: false, retarder: false, stretchBrake: false, toggleReverse: false, toggleTagLift: false, steerAnalog: null };
+      setTouchPressed({ left: false, right: false, throttle: false, brake: false, panicBrake: false, retarder: false, stretchBrake: false });
       setAnalogSteer(0);
       xrayBoxRef.current = false;
       applyPanelMat(false);
@@ -4006,6 +4152,7 @@ export default function Scene3D(props: Scene3DProps) {
       manualGearRef.current = null;
       setManualGear(null);
       reverseGearRef.current = 1;
+      isReverseRef.current = false;
       vebStageRef.current = 0;
       setVebStage(0);
       cruiseEnabledRef.current = false;
@@ -4018,7 +4165,9 @@ export default function Scene3D(props: Scene3DProps) {
       setTrajMode('auto');
       mouseSteerRef.current = false;
       mouseSteerValRef.current = 0;
+      mouseCenterClientXRef.current = null;
       setMouseSteer(false);
+      trailerIdRef.current = 'none';
       setTrailerId('none');
       pendingTrailerRef.current = null;
       windIdRef.current = 'calm';
@@ -4096,9 +4245,12 @@ export default function Scene3D(props: Scene3DProps) {
   useEffect(() => {
     const t = three.current;
     const comp = props.companion;
-    if (!t || !comp || props.testDrive || props.depart) return;
+    if (!t || !comp || props.testDrive || props.depart) {
+      if (t) t.companionRig = null;
+      return;
+    }
     const compGeo = truckGeometry(comp.vehicle);
-    const compModel = buildTruck(comp.vehicle, compGeo, t.cache, t.matLib);
+    const compModel = buildTruck(comp.vehicle, compGeo, t.cache, t.matLib, { companion: true });
     setDoors(compModel, 1);
     // Justera så motpartens bakstam ligger exakt dikt mot Kajport B (x = dock.x0 - 0,08, z = +5,2 m)
     const offsetX = t.dock.x0 - 0.08 - compGeo.rearEnd;
@@ -4108,9 +4260,14 @@ export default function Scene3D(props: Scene3DProps) {
       p.mesh.material = p.ghost;
       p.mesh.castShadow = false;
     }
+    const builtPalletGeos: THREE.BufferGeometry[] = [];
     for (const it of comp.items) {
       if (!it.loaded) continue;
       const pm = buildPallet(it, t.cache);
+      pm.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry && !t.cache.hasGeo(m.geometry)) builtPalletGeos.push(m.geometry);
+      });
       const f = footprint(it);
       pm.position.set(
         compGeo.front + (f.u0 + f.u1) / 2,
@@ -4123,7 +4280,7 @@ export default function Scene3D(props: Scene3DProps) {
     // Flytande skylt ovanför motparten (Kajport B / Kajport A)
     const tagSprite = spriteFrom(
       t.cache,
-      `comp|${comp.vehicle.id}|${comp.label}|${comp.items.filter((i) => i.loaded).length}`,
+      `comp|${comp.vehicle.id}|${comp.label}|${comp.items.filter((i) => i.loaded).length}|${Math.round(comp.items.filter((i) => i.loaded).reduce((s, i) => s + i.mass, 0))}`,
       () =>
         labelCanvas(
           [
@@ -4142,12 +4299,16 @@ export default function Scene3D(props: Scene3DProps) {
     tagSprite.scale.set(3.4, 1.7, 1);
     tagSprite.position.set(offsetX + compGeo.front + compGeo.L / 2, compGeo.boxTop + 1.4, 5.2);
     overlay(tagSprite);
+    t.companionRig = compModel.rig;
     t.scene.add(compModel.rig);
     t.scene.add(tagSprite);
     t.kick();
     return () => {
+      if (t.companionRig === compModel.rig) t.companionRig = null;
       t.scene.remove(compModel.rig);
       t.scene.remove(tagSprite);
+      disposeTruckModel(compModel, t.cache);
+      for (const g of builtPalletGeos) g.dispose();
       t.kick();
     };
   }, [props.companion, props.testDrive, props.depart, vehicle.id]);
@@ -4178,23 +4339,37 @@ export default function Scene3D(props: Scene3DProps) {
       feedbackUntil = performance.now() + 3400;
     };
 
-    const groundAt = (x: number, z: number): number => {
-      // På lastkajens betongplan
-      if (x >= t.dock.x0 - 0.25 && x <= t.dock.area.x1 + 0.2 && z >= t.dock.area.z0 - 0.15 && z <= t.dock.area.z1 + 0.15) {
-        return g.floorY;
-      }
-      // Inne i lastbilens/släpets skåp
-      if (x >= g.front - 0.2 && x <= g.rearEnd + 0.3 && Math.abs(z) <= g.W / 2 + 0.15) {
-        return g.floorY;
-      }
-      // Södra betongrampen ner till gårdsplanens asfalt (z ∈ [−8,6, −6,5], x ∈ [x0 + 3,2, x0 + 11,7])
-      const rampX0 = t.dock.x0 + 3.2;
-      const rampLen = 8.5;
-      if (z >= t.dock.area.z0 - 2.35 && z < t.dock.area.z0 && x >= rampX0 - 0.4 && x <= rampX0 + rampLen + 0.6) {
+    const rampX0 = t.dock.x0 + 3.2;
+    const rampLen = 8.5;
+    const inRampZone = (x: number, z: number) =>
+      z >= t.dock.area.z0 - 2.35 && z < t.dock.area.z0 + 0.35 && x >= rampX0 - 0.6 && x <= rampX0 + rampLen + 0.9;
+
+    const groundAt = (x: number, z: number, curY: number): number => {
+      // Södra betongrampen mellan gårdsplanen (x = rampX0, y = 0) och lastkajen (x = rampX0 + rampLen, y = floorY)
+      if (inRampZone(x, z)) {
         const frac = Math.max(0, Math.min(1, (x - rampX0) / rampLen));
-        return g.floorY * frac;
+        // Tillåt bara övergång vid kajänden om man är nära kajhöjd, eller vid markänden om man är nära marknivå/mitt på rampen
+        if (Math.abs(g.floorY * frac - curY) <= 0.55) {
+          return g.floorY * frac;
+        }
+      }
+      // På lastkajens betongplan eller inne i skåpet – ENDAST om trucken redan befinner sig på kajhöjd (ingen +1,25 m teleportering från gården!)
+      if (curY >= g.floorY - 0.42) {
+        if (x >= t.dock.x0 - 0.25 && x <= t.dock.area.x1 + 0.2 && z >= t.dock.area.z0 - 0.15 && z <= t.dock.area.z1 + 0.15) {
+          return g.floorY;
+        }
+        if (x >= g.front - 0.2 && x <= g.rearEnd + 0.3 && Math.abs(z) <= g.W / 2 + 0.15) {
+          return g.floorY;
+        }
       }
       return 0;
+    };
+
+    const resetTippedForklift = () => {
+      clearCarriedPreview();
+      flSt = { ...flSt, v: 0, pitchRad: 0, tippedForward: false, forkHeight_m: spec.minForkY_m + 0.04 };
+      sfx.air();
+      showMsg('Trucken rätades upp och sänkte gafflarna – buret kolli återställdes tryggt.');
     };
 
     const setCarriedVisibility = (id: string, visible: boolean) => {
@@ -4205,6 +4380,10 @@ export default function Scene3D(props: Scene3DProps) {
     const clearCarriedPreview = () => {
       if (carriedPreview) {
         flModel.carriedAnchor.remove(carriedPreview);
+        carriedPreview.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.geometry && !t.cache.hasGeo(m.geometry)) m.geometry.dispose();
+        });
         carriedPreview = null;
       }
       if (carriedItem) {
@@ -4215,13 +4394,20 @@ export default function Scene3D(props: Scene3DProps) {
     };
 
     const togglePickupDrop = () => {
+      if (flSt.tippedForward) {
+        sfx.error();
+        showMsg('Trucken har tippat framåt – tryck U (eller "Räta upp truck") först!');
+        return;
+      }
       const curItems = propsRef.current.items;
       const fw = forkLoadWorldPos(flSt);
+      const rawAllowed = propsRef.current.access ?? openSides(vehicle);
+      const allowedSides: AccessSide[] = rawAllowed.length ? rawAllowed : ['rear'];
       if (!carriedItem) {
-        // Leta närmaste nåbara kolli på kajen eller i skåpet
+        // Leta närmaste nåbara kolli på kajen (exakt samma slot(idx) som 3D-scenen!) eller i skåpet
         let best: { it: CargoItem; dist: number; worldY: number } | null = null;
-        let dockIdx = 0;
-        for (const it of curItems) {
+        for (let idx = 0; idx < curItems.length; idx++) {
+          const it = curItems[idx]!;
           let ix: number;
           let iy: number;
           let iz: number;
@@ -4231,7 +4417,7 @@ export default function Scene3D(props: Scene3DProps) {
             iy = g.floorY + it.w;
             iz = g.W / 2 - (f.v0 + f.v1) / 2;
           } else {
-            const sl = t.dock.slot(dockIdx++);
+            const sl = t.dock.slot(idx);
             ix = sl.x;
             iy = sl.y;
             iz = sl.z;
@@ -4247,12 +4433,16 @@ export default function Scene3D(props: Scene3DProps) {
           showMsg('Inget kolli inom räckhåll – kör närmare med gafflarna i rätt höjd (R/F).');
           return;
         }
-        if (best.it.loaded && propsRef.current.access) {
-          const sides = openSides(vehicle);
-          const check = canTakeOut(best.it, curItems, space, sides.length ? sides : ['rear']);
+        if (best.it.fixed) {
+          sfx.error();
+          showMsg(`${best.it.name} är fastlåst i uppdraget och får inte flyttas.`);
+          return;
+        }
+        if (best.it.loaded) {
+          const check = canTakeOut(best.it, curItems, space, allowedSides);
           if (!check.ok) {
             sfx.error();
-            showMsg(`${best.it.name} blockeras av ${check.blockedBy[0]?.name ?? 'annat kolli'}.`);
+            showMsg(`${best.it.name} blockeras av ${check.blockedBy[0]?.name ?? 'annat kolli'} (åtkomst: ${allowedSides.join('/')}).`);
             return;
           }
         }
@@ -4275,16 +4465,25 @@ export default function Scene3D(props: Scene3DProps) {
           Math.abs(fw.z) <= g.W / 2 + 0.25 &&
           fw.y >= g.floorY - 0.55;
         if (overDeck) {
+          // Om trucken står nere på gårdsplanen (y < floorY − 0,4 m) kan den bara lasta in genom en öppen sida (t.ex. vänster sida)!
+          if (flSt.y < g.floorY - 0.4) {
+            const fromLeft = flSt.z > 0;
+            const sideNeeded: AccessSide = fromLeft ? 'left' : 'right';
+            if (!allowedSides.includes(sideNeeded)) {
+              sfx.error();
+              showMsg(`Sidan (${sideNeeded === 'left' ? 'vänster' : 'höger'}) är stängd i detta uppdrag – lasta bakifrån via kajen!`);
+              return;
+            }
+          }
           const rawU = fw.x - g.front - lu / 2;
           const rawV = g.W / 2 - fw.z - lv / 2;
           const clamped = clampToSpace(it, snapCm(rawU), snapCm(rawV), space);
           const others = curItems.filter((x) => x.id !== it.id);
           const fits = canPlace(it, clamped.u, clamped.v, others, space, it.rotated);
-          const sides = openSides(vehicle);
-          const reach = !propsRef.current.access || canReachPlace(it, clamped.u, clamped.v, others, space, sides.length ? sides : ['rear'], it.rotated).ok;
+          const reach = canReachPlace(it, clamped.u, clamped.v, others, space, allowedSides, it.rotated).ok;
           if (!fits || !reach) {
             sfx.error();
-            showMsg(!fits ? 'Kollision eller utanför flaket – flytta trucken en bit.' : 'Vägen in är blockerad från öppningarna.');
+            showMsg(!fits ? 'Kollision eller utanför flaket – flytta trucken en bit.' : 'Vägen in är blockerad från tillåtna öppningar.');
             return;
           }
           clearCarriedPreview();
@@ -4295,7 +4494,8 @@ export default function Scene3D(props: Scene3DProps) {
           fw.x >= t.dock.x0 - 0.35 &&
           fw.x <= t.dock.area.x1 + 0.4 &&
           fw.z >= t.dock.area.z0 - 0.4 &&
-          fw.z <= t.dock.area.z1 + 0.4
+          fw.z <= t.dock.area.z1 + 0.4 &&
+          fw.y >= g.floorY - 0.35
         ) {
           clearCarriedPreview();
           propsRef.current.onForkliftCommit?.(it.id, { loaded: false });
@@ -4311,11 +4511,28 @@ export default function Scene3D(props: Scene3DProps) {
     const held = new Set<string>();
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
+      const tg = e.target as HTMLElement | null;
+      const inModalOrField =
+        tg instanceof HTMLInputElement ||
+        tg instanceof HTMLSelectElement ||
+        tg instanceof HTMLTextAreaElement ||
+        Boolean(tg?.isContentEditable) ||
+        Boolean(document.querySelector('.modal-backdrop, .print-modal-backdrop'));
+      if (inModalOrField) {
+        if (e.type === 'keyup') held.delete(k);
+        return;
+      }
       if (e.type === 'keydown') {
         if (k === 'escape' || k === 'y') {
           e.preventDefault();
           e.stopPropagation();
           propsRef.current.onForkliftMode?.('off');
+          return;
+        }
+        if (k === 'u' && !e.repeat && flSt.tippedForward) {
+          e.preventDefault();
+          e.stopPropagation();
+          resetTippedForklift();
           return;
         }
         if (k === ' ') {
@@ -4361,6 +4578,10 @@ export default function Scene3D(props: Scene3DProps) {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
       lastT = now;
 
+      if (flTouchRef.current.resetTipped) {
+        flTouchRef.current.resetTipped = false;
+        resetTippedForklift();
+      }
       if (flTouchRef.current.togglePickup) {
         flTouchRef.current.togglePickup = false;
         togglePickupDrop();
@@ -4381,6 +4602,9 @@ export default function Scene3D(props: Scene3DProps) {
       const lift = (held.has('r') ? 1 : 0) - (held.has('f') ? 1 : 0) + flTouchRef.current.lift;
       const brake = held.has('shift') || flTouchRef.current.brake;
 
+      const prevX = flSt.x;
+      const prevZ = flSt.z;
+      const prevY = flSt.y;
       const out = stepForklift(
         flSt,
         {
@@ -4390,11 +4614,29 @@ export default function Scene3D(props: Scene3DProps) {
           brake,
           carriedMass_kg: carriedItem?.mass ?? 0,
           carriedCogH_m: carriedItem?.cogHeight ?? 0.6,
-          groundY_m: groundAt(flSt.x, flSt.z),
+          groundY_m: groundAt(flSt.x, flSt.z, flSt.y),
         },
         dt,
       );
       flSt = out.state;
+      // Förhindra att trucken kör rakt genom solida kajväggen/lastbilschassit på marknivå eller faller 1,25 m ut över kajkanten
+      const nextGround = groundAt(flSt.x, flSt.z, prevY);
+      if (prevY < 0.35 && !inRampZone(flSt.x, flSt.z)) {
+        const hitDockWall =
+          flSt.x > t.dock.x0 - 0.55 && flSt.x < t.dock.area.x1 + 0.4 && flSt.z > t.dock.area.z0 - 0.45 && flSt.z < t.dock.area.z1 + 0.45;
+        const hitTruckChassis =
+          flSt.x > -g.frontOverhang - 0.45 && flSt.x < g.rearEnd + 0.35 && Math.abs(flSt.z) < g.extWidth / 2 + 0.55;
+        if (hitDockWall || hitTruckChassis) {
+          flSt = { ...flSt, x: prevX, z: prevZ, y: prevY, v: 0 };
+        } else {
+          flSt = { ...flSt, y: nextGround };
+        }
+      } else if (prevY >= g.floorY - 0.35 && nextGround < g.floorY - 0.45 && !inRampZone(flSt.x, flSt.z)) {
+        // Stoppa vid kajkanten / skåpets sidokant så trucken inte stupar ut i luften utanför rampen!
+        flSt = { ...flSt, x: prevX, z: prevZ, y: prevY, v: 0 };
+      } else {
+        flSt = { ...flSt, y: nextGround };
+      }
       // Begränsa inom gårdsområdet kring kaj och lastbil
       flSt.x = Math.max(-18, Math.min(t.dock.area.x1 - 0.8, flSt.x));
       flSt.z = Math.max(-14, Math.min(12, flSt.z));
@@ -4458,14 +4700,27 @@ export default function Scene3D(props: Scene3DProps) {
     return () => {
       cancelAnimationFrame(raf);
       clearCarriedPreview();
+      flTouchRef.current = {
+        throttle: 0,
+        steer: 0,
+        lift: 0,
+        brake: false,
+        togglePickup: false,
+        cycleCam: false,
+        resetTipped: false,
+      };
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
       window.removeEventListener('blur', clearHeld);
       t.scene.remove(flModel.rig);
+      flModel.rig.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry && !t.cache.hasGeo(m.geometry)) m.geometry.dispose();
+      });
       flModel.beaconMat.dispose();
-      t.controls.enabled = true;
+      t.controls.enabled = !propsRef.current.testDrive;
       setForkliftHud(null);
-      setCamera('snett');
+      if (!propsRef.current.testDrive) setCamera('snett');
       t.kick();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4540,8 +4795,11 @@ export default function Scene3D(props: Scene3DProps) {
       t.anim.seq = null;
       setDepartRunning(false);
       setDriveHud(null);
+      // Om scenen redan är i Provkörning (t.ex. ommonterad direkt från Släpfliken i Kajport B), rör INTE dörrar, skyltar eller kamera!
+      if (t.driving || propsRef.current.testDrive) return;
       t.labels.visible = true;
       t.truck.rig.position.x = 0;
+      t.follow(rearEnd - 2, 0);
       t.truck.rearLamp.emissiveIntensity = 0.35;
       for (const a of t.truck.axles) for (const sp of a.spinners) sp.rotation.z = 0;
       setDoors(t.truck, 1);
@@ -4562,7 +4820,8 @@ export default function Scene3D(props: Scene3DProps) {
       const p = prev.get(it.id);
       return p && (p.loaded !== it.loaded || Math.abs(p.u - it.u) > 1e-6 || Math.abs(p.v - it.v) > 1e-6 || p.rotated !== it.rotated);
     });
-    const animate = changed.length > 0 && changed.length <= 3;
+    const inForkliftNow = Boolean(propsRef.current.forkliftMode && propsRef.current.forkliftMode !== 'off');
+    const animate = !t.driving && !propsRef.current.testDrive && !inForkliftNow && changed.length > 0 && changed.length <= 3;
     const ids = new Set(items.map((i) => i.id));
     for (const [id, g] of t.pallets)
       if (!ids.has(id)) {
@@ -4633,7 +4892,7 @@ export default function Scene3D(props: Scene3DProps) {
       g.rotation.y = rot1;
     });
     committed.current = new Map(items.map((i) => [i.id, { loaded: i.loaded, u: i.u, v: i.v, rotated: i.rotated }]));
-    t.kick();
+    if (!t.driving && !propsRef.current.testDrive) t.kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, vehicle]);
 
@@ -4733,7 +4992,7 @@ export default function Scene3D(props: Scene3DProps) {
         window.setTimeout(() => sfx.air(), 350);
       }
     }
-    t.kick();
+    if (!t.driving && !propsRef.current.testDrive) t.kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysis, vehicle]);
 
@@ -4912,6 +5171,11 @@ export default function Scene3D(props: Scene3DProps) {
     const start = performance.now();
     let raf = 0;
     const step = (now: number) => {
+      if (t.driving || propsRef.current.depart) {
+        t.anim.tRoll = baseRoll;
+        for (const m of moves) m.g.position.z = m.z0;
+        return;
+      }
       const s = (now - start) / 1000;
       const f = s < 0.6 ? (s / 0.6) ** 2 : s < 1.8 ? 1 : s < 2.6 ? 1 - ((s - 1.8) / 0.8) ** 2 : 0;
       for (const m of moves) m.g.position.z = m.z0 + (m.z1 - m.z0) * f;
@@ -5097,6 +5361,10 @@ export default function Scene3D(props: Scene3DProps) {
     const start = performance.now();
     let raf = 0;
     const step = (now: number) => {
+      if (t.driving || propsRef.current.depart) {
+        for (const m of moves) m.g.position.x = m.x0;
+        return;
+      }
       const s = (now - start) / 1000;
       // 0–0,6 s glider (accelererar), håller 1,2 s, tillbaka på 0,8 s
       const f = s < 0.6 ? (s / 0.6) ** 2 : s < 1.8 ? 1 : s < 2.6 ? 1 - ((s - 1.8) / 0.8) ** 2 : 0;
@@ -5152,7 +5420,7 @@ export default function Scene3D(props: Scene3DProps) {
       <button className="btn" onClick={() => orbit(-15)} title="Rotera höger (E)" aria-label="Rotera kameran höger">
         ⟳<kbd>E</kbd>
       </button>
-      {!props.testDrive && !props.depart && (
+      {!props.testDrive && !props.depart && !isTrailerVehicle && (!props.forkliftMode || props.forkliftMode === 'off') && (
         <button
           className={`btn ${tailLiftMode !== 'stowed' ? 'sel' : ''}`}
           onClick={cycleTailLift}
@@ -5177,7 +5445,7 @@ export default function Scene3D(props: Scene3DProps) {
         const gy = Math.max(-1.05, Math.min(1.05, -testHud.ax / lim));
         const dotColor = testHud.gripUsage >= 0.9 || testHud.skidding ? '#f85149' : testHud.gripUsage >= 0.7 ? '#d29922' : '#3fb950';
         const rollR = props.testDrive.params.rolloverAy ? Math.min(1, props.testDrive.params.rolloverAy / lim) * 34 : null;
-        const bindHold = (key: 'left' | 'right' | 'throttle' | 'brake' | 'retarder' | 'stretchBrake') => ({
+        const bindHold = (key: 'left' | 'right' | 'throttle' | 'brake' | 'panicBrake' | 'retarder' | 'stretchBrake') => ({
           onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
             e.preventDefault();
             e.stopPropagation();
@@ -5283,17 +5551,23 @@ export default function Scene3D(props: Scene3DProps) {
               <>
                 <div className="tb-sep" />
                 <div className="tb-group" role="group" aria-label="Släpets lastfördelning">
-                  {(['balanced', 'front', 'rear', 'high'] as TrailerLoadPreset[]).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      className={`btn ghost small ${trailerLoadPreset === p ? 'sel' : ''}`}
-                      onClick={() => selectTrailerLoadPreset(p)}
-                      title={`${TRAILER_LOAD_PRESETS[p].label}: ${TRAILER_LOAD_PRESETS[p].note} (tryck X för genomsikt i släpskåpet)`}
-                    >
-                      {TRAILER_LOAD_PRESETS[p].short}
-                    </button>
-                  ))}
+                  {props.testDrive.loadedTrailerSpec?.id === trailerId ? (
+                    <span className="btn ghost small sel" title="Släpet använder din verkliga lastfördelning från Kajport B!">
+                      Kajport B-last
+                    </span>
+                  ) : (
+                    (['balanced', 'front', 'rear', 'high'] as TrailerLoadPreset[]).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        className={`btn ghost small ${trailerLoadPreset === p ? 'sel' : ''}`}
+                        onClick={() => selectTrailerLoadPreset(p)}
+                        title={`${TRAILER_LOAD_PRESETS[p].label}: ${TRAILER_LOAD_PRESETS[p].note} (tryck X för genomsikt i släpskåpet)`}
+                      >
+                        {TRAILER_LOAD_PRESETS[p].short}
+                      </button>
+                    ))
+                  )}
                 </div>
               </>
             )}
@@ -5631,15 +5905,13 @@ export default function Scene3D(props: Scene3DProps) {
                       Musratt <kbd>N</kbd>
                     </button>
                   )}
-                  {!touchUi && (
-                    <button
-                      className={`btn ghost small th-cam ${reverseHoldSteer ? 'sel' : ''}`}
-                      onClick={toggleReverseHoldSteer}
-                      title="Back-ratthållning för tangentbord: håller styrvinkeln lugnt under 9 km/h i back så du slipper pump-knacka! (K)"
-                    >
-                      Backratt: {reverseHoldSteer ? 'Håll' : 'Auto'} <kbd>K</kbd>
-                    </button>
-                  )}
+                  <button
+                    className={`btn ghost small th-cam ${reverseHoldSteer ? 'sel' : ''}`}
+                    onClick={toggleReverseHoldSteer}
+                    title="Back-ratthållning: håller styrvinkeln lugnt under 9 km/h i back så du slipper pump-knacka! (K)"
+                  >
+                    Backratt: {reverseHoldSteer ? 'Håll' : 'Auto'} {!touchUi && <kbd>K</kbd>}
+                  </button>
                   <button className={`btn ghost small th-cam ${xrayBox ? 'sel' : ''}`} onClick={toggleXrayBox} title="Genomskinliga skåpväggar för att se lasten röra sig (X)">
                     Skåp {xrayBox ? 'genomsikt' : 'tätt'} <kbd>X</kbd>
                   </button>
@@ -5648,7 +5920,6 @@ export default function Scene3D(props: Scene3DProps) {
                     onClick={() => {
                       if (testHud.reverse) {
                         reverseGearRef.current = 1;
-                        sfx.gearShift();
                       } else shiftManualGear(-1);
                     }}
                     title="Växla ned framåt eller välj R1 krypback (Z)"
@@ -5663,7 +5934,6 @@ export default function Scene3D(props: Scene3DProps) {
                     onClick={() => {
                       if (testHud.reverse) {
                         reverseGearRef.current = 2;
-                        sfx.gearShift();
                       } else shiftManualGear(1);
                     }}
                     title="Växla upp framåt eller välj R2 högback 16 km/h (Q)"
@@ -5687,6 +5957,14 @@ export default function Scene3D(props: Scene3DProps) {
                       Dolly {dollyLock ? 'låst' : 'fri'}<kbd>U</kbd>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className={`td-btn td-exit ${touchPressed.panicBrake ? 'pressed' : ''}`}
+                    aria-label="100 procent nödbroms"
+                    {...bindHold('panicBrake')}
+                  >
+                    100 % Nödbroms
+                  </button>
                   {trailerId !== 'none' && (
                     <button
                       type="button"
@@ -6038,7 +6316,13 @@ export default function Scene3D(props: Scene3DProps) {
               {!testHud.tipped && testHud.wheelLift && <div className="bad">Hjul lyfter från marken!</div>}
               {!testHud.tipped && testHud.trailer?.wheelLift && <div className="bad">Släpets innerhjul lyfter!</div>}
               {testHud.trailer?.jackknife && <div className="bad">Släpknäck! Dragstången tar emot – kör framåt!</div>}
-              {!testHud.trailer?.jackknife && testHud.trailer?.jackknifeWarn && <div className="warn">Varning: skarp ledvinkel ({Math.round(Math.abs(testHud.trailer.articulationDeg))}°)!</div>}
+              {!testHud.trailer?.jackknife && testHud.trailer?.jackknifeWarn && (
+                <div className="warn">
+                  Varning: skarp ledvinkel (
+                  {Math.round(Math.max(Math.abs(testHud.trailer.articulationDeg), Math.abs(testHud.trailer.turntableArticulationDeg)))}
+                  °)!
+                </div>
+              )}
               {testHud.trailer?.skidding && <div className="warn">Släpet sladdar ut i sidled!</div>}
               {testHud.trailer && testHud.trailer.brakeFade < 0.99 && (
                 <div className="warn">Släpets bromsar överhettade ({Math.round(testHud.trailer.brakeTemp_C)} °C) – minska farten!</div>
@@ -6148,6 +6432,24 @@ export default function Scene3D(props: Scene3DProps) {
               </div>
               <div className="td-cluster td-right">
                 <div className="td-aux td-aux-right">
+                  {cruiseEnabled && (
+                    <>
+                      <button type="button" className="td-btn" onClick={() => adjustCruiseKmh(-5)} aria-label="Sänk farthållare 5 km/h">
+                        CC −5
+                      </button>
+                      <button type="button" className="td-btn" onClick={() => adjustCruiseKmh(5)} aria-label="Höj farthållare 5 km/h">
+                        CC +5
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className={`td-btn td-exit ${touchPressed.panicBrake ? 'pressed' : ''}`}
+                    aria-label="100 procent nödbroms"
+                    {...bindHold('panicBrake')}
+                  >
+                    100 % Nödbroms
+                  </button>
                   {trailerId !== 'none' && (
                     <button
                       type="button"
@@ -6190,6 +6492,18 @@ export default function Scene3D(props: Scene3DProps) {
           <div className="fl-head">
             <strong>{FORKLIFT_SPECS[forkliftHud.kind].label}</strong>
             <div className="row">
+              {forkliftHud.tippedForward && (
+                <button
+                  type="button"
+                  className="btn primary small"
+                  onClick={() => {
+                    flTouchRef.current.resetTipped = true;
+                  }}
+                  title="Räta upp den tippade motviktstrucken (U)"
+                >
+                  ↺ Räta upp truck <kbd>U</kbd>
+                </button>
+              )}
               <button
                 type="button"
                 className="btn small"
@@ -6250,6 +6564,7 @@ export default function Scene3D(props: Scene3DProps) {
                   className="btn"
                   onPointerDown={() => (flTouchRef.current.steer = 1)}
                   onPointerUp={() => (flTouchRef.current.steer = 0)}
+                  onPointerCancel={() => (flTouchRef.current.steer = 0)}
                   onPointerLeave={() => (flTouchRef.current.steer = 0)}
                 >
                   ◀ Vänster
@@ -6259,6 +6574,7 @@ export default function Scene3D(props: Scene3DProps) {
                   className="btn"
                   onPointerDown={() => (flTouchRef.current.steer = -1)}
                   onPointerUp={() => (flTouchRef.current.steer = 0)}
+                  onPointerCancel={() => (flTouchRef.current.steer = 0)}
                   onPointerLeave={() => (flTouchRef.current.steer = 0)}
                 >
                   Höger ▶
@@ -6268,6 +6584,7 @@ export default function Scene3D(props: Scene3DProps) {
                   className="btn"
                   onPointerDown={() => (flTouchRef.current.lift = 1)}
                   onPointerUp={() => (flTouchRef.current.lift = 0)}
+                  onPointerCancel={() => (flTouchRef.current.lift = 0)}
                   onPointerLeave={() => (flTouchRef.current.lift = 0)}
                 >
                   ▲ Lyft
@@ -6277,6 +6594,7 @@ export default function Scene3D(props: Scene3DProps) {
                   className="btn"
                   onPointerDown={() => (flTouchRef.current.lift = -1)}
                   onPointerUp={() => (flTouchRef.current.lift = 0)}
+                  onPointerCancel={() => (flTouchRef.current.lift = 0)}
                   onPointerLeave={() => (flTouchRef.current.lift = 0)}
                 >
                   ▼ Sänk
@@ -6288,9 +6606,20 @@ export default function Scene3D(props: Scene3DProps) {
                 </button>
                 <button
                   type="button"
+                  className="btn danger"
+                  onPointerDown={() => (flTouchRef.current.brake = true)}
+                  onPointerUp={() => (flTouchRef.current.brake = false)}
+                  onPointerCancel={() => (flTouchRef.current.brake = false)}
+                  onPointerLeave={() => (flTouchRef.current.brake = false)}
+                >
+                  Broms
+                </button>
+                <button
+                  type="button"
                   className="btn"
                   onPointerDown={() => (flTouchRef.current.throttle = -1)}
                   onPointerUp={() => (flTouchRef.current.throttle = 0)}
+                  onPointerCancel={() => (flTouchRef.current.throttle = 0)}
                   onPointerLeave={() => (flTouchRef.current.throttle = 0)}
                 >
                   Backa
@@ -6300,6 +6629,7 @@ export default function Scene3D(props: Scene3DProps) {
                   className="btn"
                   onPointerDown={() => (flTouchRef.current.throttle = 1)}
                   onPointerUp={() => (flTouchRef.current.throttle = 0)}
+                  onPointerCancel={() => (flTouchRef.current.throttle = 0)}
                   onPointerLeave={() => (flTouchRef.current.throttle = 0)}
                 >
                   Kör fram

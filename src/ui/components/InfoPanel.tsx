@@ -10,8 +10,8 @@ export function InfoPanel() {
         <ul className="small">
           <li>
             <strong>Fordonsuppgifter (CMO123 &amp; EAO533):</strong> vikter, tekniska gränser, kopplingsdata, axelavstånd och
-            mått är hämtade från Transportstyrelsen (2026-11-27/28). För CMO123 (Volvo FH 460 LNG 6×2) finns även vågmätta
-            axellaster och lastberoende boggikurva; för EAO533 (Scania G 370 B6x2*4NA) saknas uppmätta tomvikter per axel.
+            mått är hämtade från Transportstyrelsen (2026-11-27/28). För CMO123 (Volvo FM 62TR LNG 6×2) finns även vågmätta
+            axellaster och lastberoende boggikurva; för EAO533 (Scania R520 V8 6×2*4) saknas uppmätta tomvikter per axel.
             Uppgifter som inte verifierats märks med tydlig status och visas som osäkerhetsband eller "kan inte fastställas".
           </li>
           <li>

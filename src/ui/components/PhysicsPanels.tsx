@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { analyzeWithCouplingLoad, type Analysis } from '../../analysis';
+import { analyze, analyzeWithCouplingLoad, type Analysis } from '../../analysis';
 import type { RoadClass } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
 import { FRAME_TORSION_MODEL, type Rollover, type TorsionalRollover, type WheelLoad } from '../../physics/stability';
@@ -1577,12 +1577,17 @@ export function CombinationPanel({
   const preset = TRAILER_PRESETS[presetKey] ?? TRAILER_PRESETS['full-4']!;
   const isCart = preset.kind === 'center_axle_trailer';
   const customCouplingM = couplingPosStr.trim() === '' ? null : Number(couplingPosStr);
+  // Om ett centralaxelsläp redan är kopplat vid Kajport B innehåller `analysis` redan dess stödlast S – utgå från ren solobil i vad-händer-om-kalkylatorn så stödlast aldrig dubbelräknas!
+  const soloTruckAnalysis =
+    enabled && ekipage && Math.abs(ekipage.couplingLoad_kg) > 0.5
+      ? analyze(vehicle, items, { roadClass, lifted, samples: 0 })
+      : analysis;
   const couplingTransfer =
     enabled && isCart && vertKg > 0
       ? analyzeWithCouplingLoad(vehicle, items, { roadClass, lifted }, vertKg, customCouplingM)
       : null;
 
-  const effectiveAnalysis = couplingTransfer ? couplingTransfer.coupled : analysis;
+  const effectiveAnalysis = couplingTransfer ? couplingTransfer.coupled : soloTruckAnalysis;
   const truckLoads = Object.fromEntries(effectiveAnalysis.axles.map((a) => [a.id, a.load]));
   const res = enabled
     ? evaluateCombination({
@@ -1590,7 +1595,7 @@ export function CombinationPanel({
         roadClass,
         lifted,
         truckAxleLoads_kg: truckLoads,
-        truckGross_kg: analysis.gross.nominal,
+        truckGross_kg: soloTruckAnalysis.gross.nominal,
         trailer: {
           kind: preset.kind,
           gross_kg: Math.max(0, grossKg),

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { canPlace } from '../../cargo/collision';
 import { cargoSpaceOf, makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
-import { isRolling, itemRollThreshold, minWedgeHeight_mm } from '../../physics/rolling';
+import { isRolling, itemRollThreshold, minWedgeHeight_mm, rollDirection } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree, rotate } from './cargoActions';
 import { kgs } from './format';
@@ -206,7 +206,17 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
             />
             <Num label="Längd (mm)" value={sel.length} factor={1000} step={10} min={1} onChange={(v) => tryPatch({ length: Math.max(0.01, v) })} />
             <Num label="Bredd (mm)" value={sel.width} factor={1000} step={10} min={1} onChange={(v) => tryPatch({ width: Math.max(0.01, v) })} />
-            <Num label="Höjd (mm)" value={sel.height} factor={1000} step={10} min={1} onChange={(v) => onUpdate(sel.id, { height: Math.max(0.01, v), cogHeight: Math.min(sel.cogHeight, v) })} />
+            <Num
+              label="Höjd (mm)"
+              value={sel.height}
+              factor={1000}
+              step={10}
+              min={50}
+              onChange={(v) => {
+                const nextH = Math.max(0.05, v);
+                onUpdate(sel.id, { height: nextH, cogHeight: Math.max(0, Math.min(sel.cogHeight, nextH)) });
+              }}
+            />
             <Num label="TP-höjd över underkant (mm)" value={sel.cogHeight} factor={1000} step={10} min={0} onChange={(v) => onUpdate(sel.id, { cogHeight: Math.min(Math.max(0, v), sel.height) })} />
             <Num label="TP-förskjutning längs (mm)" value={sel.cogOffsetU} factor={1000} step={10} onChange={(v) => onUpdate(sel.id, { cogOffsetU: v })} />
             <Num label="TP-förskjutning sida (mm)" value={sel.cogOffsetV} factor={1000} step={10} onChange={(v) => onUpdate(sel.id, { cogOffsetV: v })} />
@@ -238,8 +248,9 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
             </div>
           )}
           {isRolling(sel) && (() => {
+            const reqG = rollDirection(sel) === 'lateral' ? 0.5 : 0.8;
             const th = itemRollThreshold(sel);
-            const req = minWedgeHeight_mm(sel.cylinderRadius_m ?? sel.height / 2, 0.8);
+            const req = minWedgeHeight_mm(sel.cylinderRadius_m ?? sel.height / 2, reqG);
             return (
               <div className="row" style={{ marginTop: 8, alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                 <span className="small muted">
@@ -247,7 +258,7 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
                   <strong>
                     {th === null ? 'klosshöjd okänd' : `tröskel ${th.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g`}
                   </strong>{' '}
-                  (krav ≥ {req} mm för 0,8 g)
+                  (krav ≥ {req} mm för {reqG.toLocaleString('sv-SE')} g)
                 </span>
                 {[
                   { lbl: '0 mm', w: 0, c: 0 },

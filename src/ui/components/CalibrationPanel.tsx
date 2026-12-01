@@ -27,6 +27,7 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [desc, setDesc] = useState('');
   const [readings, setReadings] = useState<Record<string, string>>({});
+  const [formErr, setFormErr] = useState<string | null>(null);
   const mine = measurements.filter((m) => m.vehicleId === vehicle.id);
   const report = useMemo(() => calibrate(vehicle, mine), [vehicle, mine]);
 
@@ -35,8 +36,13 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
     for (const a of vehicle.axles) {
       const t = readings[a.id];
       const v = t === undefined || t.trim() === '' ? null : parseFloat(t.replace(',', '.'));
-      r[a.id] = v !== null && Number.isFinite(v) ? v : null;
+      r[a.id] = v !== null && Number.isFinite(v) && v >= 0 ? v : null;
     }
+    if (!Object.values(r).some((v) => v !== null)) {
+      setFormErr('Ange minst ett giltigt axelvärde (kg) innan mätningen sparas.');
+      return;
+    }
+    setFormErr(null);
     onAddMeasurement({
       id: newId('m'),
       vehicleId: vehicle.id,
@@ -113,6 +119,7 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
           Utan last = tomviktsmätning. Lyftstatus för stödaxeln tas från huvudvyn. Lastens vikter och positioner måste vara
           kända för att mätningen ska kunna kalibrera boggifördelningen.
         </p>
+        {formErr && <div className="notice err small">{formErr}</div>}
         <button className="btn primary" onClick={save}>
           Spara mätning
         </button>

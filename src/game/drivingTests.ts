@@ -226,7 +226,7 @@ export const TRACK_PRESETS: TrackStartPreset[] = [
     heading: 0,
     startV: 16.67, // 60 km/h rullande ingång i −8 % nedförslutning
     defaultGradePct: DOWNHILL_FADE_ZONE.defaultGradePct,
-    hint: '200 m nedför −8 %! Växla ned (Q) och håll VEB+ motorbroms (B) + ev. släpsträckbroms (H) i stället för att nöta fotbromsen – stanna kontrollerat i stoppzonen efter mål utan bromsfading (< 450 °C) eller tryckfall (< 5 bar)!',
+    hint: '200 m nedför −8 %! Växla ned (Z) och håll VEB+ motorbroms (B) + ev. släpsträckbroms (H) i stället för att nöta fotbromsen – stanna kontrollerat i stoppzonen efter mål utan bromsfading (< 450 °C) eller tryckfall (< 5 bar)!',
   },
   {
     id: 'trailer_dock',
@@ -293,6 +293,8 @@ export interface TrackTelemetrySample {
   hasTrailer?: boolean;
   /** Absolut ledvinkel mellan dragbil och släp [°] (för fällknivskontroll i Körprov #12) */
   articulationDeg?: number;
+  /** Absolut ledvinkel i vändkransen ψ₂ på 2-leds fullsläp [°] (för fällknivskontroll i Körprov #12) */
+  turntableArticulationDeg?: number;
 }
 
 interface ActiveRun {
@@ -1088,7 +1090,7 @@ export function stepDrivingTests(
   // ---- 12. SLÄPBACKNING KAJPORT B / SLÄPFICKA B3 (z = −31 m, x = +2..+18 m) ----
   if (active.kind === 'trailer_dock') {
     if (s.hasTrailer) active.hadTrailer = true;
-    const art = Math.abs(s.articulationDeg ?? 0);
+    const art = Math.max(Math.abs(s.articulationDeg ?? 0), Math.abs(s.turntableArticulationDeg ?? 0));
     active.maxArticulation_deg = Math.max(active.maxArticulation_deg, art);
     if (rearX < -18 || Math.abs(rearZ - TRAILER_DOCK_ZONE.centerZ) > 12.5) {
       return { state: { active: null, lastResult: prev.lastResult, cooldown: 1.5 }, completed: null };
