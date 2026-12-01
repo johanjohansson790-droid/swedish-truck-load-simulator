@@ -353,6 +353,34 @@ export function BodyEquipPanel({
               />
               <span>Låst i sidoskenor (ger formbundet stöd framåt/bakåt i Lastsäkring)</span>
             </label>
+
+            {twCfg.lockedInRails && (
+              <label className="field">
+                <span>Märkt låskapacitet (daN, enligt väggens typskylt)</span>
+                <input
+                  type="number"
+                  min={100}
+                  max={5000}
+                  step={50}
+                  placeholder={`okänd (typvärde ${THERMO_WALL_MODEL.blockingCapacity_daN} daN)`}
+                  value={twCfg.ratedCapacity_daN ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    const parsed = raw === '' ? null : Math.max(0, Number(raw));
+                    onThermoWallChange(
+                      { ...twCfg, ratedCapacity_daN: parsed !== null && Number.isFinite(parsed) && parsed > 0 ? parsed : null },
+                      false,
+                    );
+                  }}
+                  aria-label="Mellanväggens märkta kapacitet i daN"
+                />
+                <span className="small muted">
+                  {twCfg.ratedCapacity_daN && twCfg.ratedCapacity_daN > 0
+                    ? `Prövas skarpt mot märkt ${twCfg.ratedCapacity_daN.toLocaleString('sv-SE')} daN (kan godkännas i Lastsäkring).`
+                    : `Utan märkt uppgift prövas lasten mot uppskattat typvärde (${THERMO_WALL_MODEL.blockingCapacity_daN} daN) och blir "kan inte fastställas" under gräns.`}
+                </span>
+              </label>
+            )}
           </div>
         )}
       </div>

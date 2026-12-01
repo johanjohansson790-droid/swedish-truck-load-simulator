@@ -321,6 +321,8 @@ export function securingAnalysis(
     bar?: BarOption | null;
     /** Fastlåst 2-zons mellanvägg (span längs u) som ger förstängning framåt/bakåt upp till sin egen kapacitet */
     dividerSpan?: { u0: number; u1: number } | null;
+    /** Märkt låskapacitet för mellanväggen [daN], null/utelämnad = okänd (prövas mot uppskattat typvärde 800 daN) */
+    dividerCapacity_daN?: number | null;
     /** Höjd på aktivt bomplan (Plan 2) [m] – gods på Plan 2 förstängs mot väggarnas övre del */
     deckHeight_m?: number | null;
   } = {},
@@ -438,11 +440,12 @@ export function securingAnalysis(
       barriers.push({ kind: 'deck', dir: d, mass: massOf(onDeck), load_N: l, capacity_N: cap, ok: judge(l, cap), capacityEstimated: false, share: deckShare });
     }
     if (onDivider.length) {
-      // Mellanväggens kapacitet är ett uppskattat typvärde: över taket = klarar inte, inom taket = kan inte fastställas
-      const cap = THERMO_WALL_MODEL.blockingCapacity_daN * 10;
+      // Om användaren angett märkt kapacitet [daN] kan lasten godkännas/underkännas skarpt; annars uppskattat typvärde
+      const hasRated = o.dividerCapacity_daN != null && Number.isFinite(o.dividerCapacity_daN) && o.dividerCapacity_daN > 0;
+      const cap = (hasRated ? o.dividerCapacity_daN! : THERMO_WALL_MODEL.blockingCapacity_daN) * 10;
       const l = forceOf(onDivider, d);
-      const ok = l <= 1e-9 ? true : l > cap + 1e-6 ? false : null;
-      barriers.push({ kind: 'divider', dir: d, mass: massOf(onDivider), load_N: l, capacity_N: cap, ok, capacityEstimated: true, share: null });
+      const ok = hasRated ? judge(l, cap) : l <= 1e-9 ? true : l > cap + 1e-6 ? false : null;
+      barriers.push({ kind: 'divider', dir: d, mass: massOf(onDivider), load_N: l, capacity_N: cap, ok, capacityEstimated: !hasRated, share: null });
     }
   }
   return {

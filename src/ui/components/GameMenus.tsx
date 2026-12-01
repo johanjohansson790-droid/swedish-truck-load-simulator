@@ -218,11 +218,11 @@ export function ResultDialog({ mission, score, record, seconds, moves, margin, w
       </div>
       <div className="row result-actions">
         {!failed && hasNext && (
-          <button className="btn primary" onClick={onNext} autoFocus>
+          <button className="btn primary" onClick={onNext}>
             Nästa uppdrag ▶
           </button>
         )}
-        <button className={`btn ${failed || !hasNext ? 'primary' : ''}`} onClick={onRetry} autoFocus={failed || !hasNext}>
+        <button className={`btn ${failed || !hasNext ? 'primary' : ''}`} onClick={onRetry}>
           ↺ Försök igen
         </button>
         {failed && hasNext && (
@@ -256,7 +256,13 @@ export function WeighingReport({ weighing: w }: { weighing: Weighing }) {
       kg: a.lifted ? null : a.kg,
       limit: a.lifted ? null : governingLimit(checks, `legal.axle.${a.id}`, `tech.axle.${a.id}`),
     })),
-    ...w.groups.map((g) => ({ key: g.id, label: `Boggi ${g.label}`, calc: g.calculated, kg: g.kg, limit: governingLimit(checks, `legal.group.${g.id}`, `tech.group.${g.id}`) })),
+    ...w.groups.map((g) => ({
+      key: g.id,
+      label: g.label.startsWith('Släp ') ? g.label : `Boggi ${g.label}`,
+      calc: g.calculated,
+      kg: g.kg,
+      limit: governingLimit(checks, `legal.group.${g.id}`, `tech.group.${g.id}`),
+    })),
     { key: 'gross', label: 'Brutto', calc: w.gross.calculated, kg: w.gross.kg, limit: grossLimit },
   ];
   const ok = w.over.length === 0;
@@ -335,9 +341,11 @@ const KEYS: [string, string][] = [
   ['Vänster musknapp i tomrum', 'Rotera kameran'],
   ['Höger musknapp', 'Panorera'],
   ['Mushjul', 'Zooma'],
-  ['1 2 3 4', 'Kamera: översikt, från kajen, sida, ovanifrån'],
+  ['1 2 3 4', 'Kamera vid kaj: översikt, från kajen, sida, ovanifrån (anpassas automatiskt efter fordonslängd)'],
+  ['0 / Home', 'Centrera och anpassa kameran (vid kaj, i Provkörning och i Truckläge; dubbelklick i körvy centrerar också)'],
   ['Q / E', 'Rotera kameran 15°'],
   ['+ / −', 'Zooma'],
+  ['Dra / mushjul i kör- & truckläge', 'Fri kamerarotation (även huvudvridning i Hyttvy & Sidoruta) samt zoom – kan konfigureras under Kamerainställningar'],
   ['Piltangenter', 'Finjustera vald pall 1 cm (Skift: 10 cm)'],
   ['R', 'Rotera vald pall'],
   ['Delete', 'Lossa vald pall till kajen'],

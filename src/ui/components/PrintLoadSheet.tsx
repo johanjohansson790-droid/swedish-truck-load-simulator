@@ -280,7 +280,16 @@ function DeckPlanSvg({
               <circle cx={cx} cy={cy} r={6} fill="#f59e0b" stroke="#0f172a" strokeWidth={1.5} />
               <line x1={cx - 10} y1={cy} x2={cx + 10} y2={cy} stroke="#0f172a" strokeWidth={1.2} />
               <line x1={cx} y1={cy - 10} x2={cx} y2={cy + 10} stroke="#0f172a" strokeWidth={1.2} />
-              <text x={cx + 9} y={cy - 6} fontSize={9} fontWeight={700} fill="#92400e">
+              <text
+                x={cx + 9}
+                y={cy - 10}
+                fontSize={9}
+                fontWeight={800}
+                fill="#92400e"
+                stroke="#ffffff"
+                strokeWidth={3}
+                paintOrder="stroke"
+              >
                 TP
               </text>
             </g>

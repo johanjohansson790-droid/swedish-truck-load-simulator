@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { PlacementOptions } from '../../cargo/collision';
 import { makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
 import { isRolling, itemRollThreshold, minWedgeHeight_mm, rollDirection } from '../../physics/rolling';
@@ -28,12 +29,14 @@ const KIND_NAMES: Partial<Record<CargoKind, [string, string, string]>> = {
 };
 
 /** Kajens kontroller: ställ fram nya kollin, lasta allt som står på kajen, töm flaket. */
-export function DockBar({ vehicle, items, onSetItems, accept }: {
+export function DockBar({ vehicle, items, onSetItems, accept, placeOpts }: {
   vehicle: VehicleProfile;
   items: CargoItem[];
   onSetItems: (items: CargoItem[], message: string) => void;
   /** Extra villkor för en plats (åtkomstregeln: pallyften måste komma fram) */
   accept?: (item: CargoItem, items: CargoItem[], u: number, v: number) => boolean;
+  /** Påbyggnadsbegränsningar (dubbla lastplan / 2-zons mellanvägg) */
+  placeOpts?: PlacementOptions;
 }) {
   const [kind, setKind] = useState<CargoKind>('EUR');
   const [mass, setMass] = useState(700);
@@ -59,7 +62,7 @@ export function DockBar({ vehicle, items, onSetItems, accept }: {
     let next = [...items];
     let placed = 0;
     for (const it of onDock) {
-      const pos = findFree(it, next, vehicle, accept ? (u, v) => accept(it, next, u, v) : undefined);
+      const pos = findFree(it, next, vehicle, accept ? (u, v) => accept(it, next, u, v) : undefined, placeOpts);
       if (!pos) continue;
       next = next.map((x) => (x.id === it.id ? { ...x, ...pos, loaded: true } : x));
       placed++;

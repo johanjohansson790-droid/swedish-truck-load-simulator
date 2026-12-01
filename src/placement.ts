@@ -4,7 +4,9 @@
  * (juridiska och kända tekniska). Vid lika marginal föredras fler kontaktytor (kompakt last) och läge längre fram.
  */
 import { canPlace, snapCm } from './cargo/collision';
+import { doubleDeckBeamLoads, type DoubleDeckConfig } from './cargo/doubleDeck';
 import { cargoSpaceOf, itemsToLoads, type RoadClass } from './cargo/scenario';
+import { clampThermoWallU, thermoWallLoad, thermoWallSpan, type ThermoWallConfig } from './cargo/thermoWall';
 import { footprint, type CargoItem } from './cargo/types';
 import { fastEvaluate, isAllowed, minAxleMargin } from './fastEval';
 import type { PointLoad } from './physics/types';
@@ -27,7 +29,13 @@ export function bestPlacement(
   v: VehicleProfile,
   items: CargoItem[],
   itemId: string,
-  o: { roadClass: RoadClass; lifted: string[]; extraLoads?: PointLoad[] },
+  o: {
+    roadClass: RoadClass;
+    lifted: string[];
+    extraLoads?: PointLoad[];
+    doubleDeck?: DoubleDeckConfig | null;
+    thermoWall?: ThermoWallConfig | null;
+  },
   /** Extra villkor för ett läge, t.ex. att kollit kan föras in genom en öppning (spelets åtkomstregel) */
   accept?: (u: number, v: number, rotated: boolean) => boolean,
 ): Placement | null {
@@ -36,6 +44,15 @@ export function bestPlacement(
   const space = cargoSpaceOf(v);
   const unit = profileToRigidUnit(v);
   const others = items.filter((i) => i.loaded && i.id !== itemId);
+  const placeOpts = { doubleDeck: o.doubleDeck, thermoWall: o.thermoWall };
+  const equipLoads: PointLoad[] = [
+    ...(o.extraLoads ?? []),
+    ...doubleDeckBeamLoads(v, o.doubleDeck),
+    ...thermoWallLoad(v, o.thermoWall),
+  ];
+  const wallSpan = o.thermoWall?.enabled
+    ? thermoWallSpan({ ...o.thermoWall, u_m: clampThermoWallU(o.thermoWall.u_m, space.length) })
+    : null;
   let best: (Placement & { contacts: number }) | null = null;
 
   for (const rotated of [false, true]) {
@@ -45,6 +62,11 @@ export function bestPlacement(
     const lv = f0.v1 - f0.v0;
     if (lu > space.length + EPS || lv > space.width + EPS) continue;
     const us = new Set<number>([0, snapCm(space.length - lu)]);
+    if (wallSpan) {
+      // Lägg till kandidatlägen direkt dikt framför och bakom en 2-zons mellanvägg
+      us.add(snapCm(Math.max(0, wallSpan.u0 - lu)));
+      us.add(snapCm(Math.min(space.length - lu, wallSpan.u1)));
+    }
     const vs = new Set<number>([0, snapCm(space.width - lv), snapCm((space.width - lv) / 2)]);
     for (const o2 of others) {
       const g = footprint(o2);
@@ -57,11 +79,11 @@ export function bestPlacement(
     }
     for (const u of us)
       for (const w of vs) {
-        if (!canPlace(probe, u, w, others, space, rotated)) continue;
+        if (!canPlace(probe, u, w, others, space, rotated, placeOpts)) continue;
         if (accept && !accept(u, w, rotated)) continue;
         const placed = { ...probe, u, v: w };
         const baseL = itemsToLoads(v, [...others, placed]);
-        const e = fastEvaluate(v, unit, o.extraLoads?.length ? [...baseL, ...o.extraLoads] : baseL, o);
+        const e = fastEvaluate(v, unit, equipLoads.length ? [...baseL, ...equipLoads] : baseL, o);
         const allowed = isAllowed(e, true);
         const margin = minAxleMargin(e, true);
         // Kontaktytor: väggar och grannar kant i kant (kompakt, lättare att lastsäkra)

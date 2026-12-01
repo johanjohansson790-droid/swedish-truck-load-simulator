@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { canPlace } from '../../cargo/collision';
+import { canPlace, type PlacementOptions } from '../../cargo/collision';
 import { cargoSpaceOf, makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
 import { isRolling, itemRollThreshold, minWedgeHeight_mm, rollDirection } from '../../physics/rolling';
@@ -12,6 +12,7 @@ interface Props {
   vehicle: VehicleProfile;
   items: CargoItem[];
   selectedId: string | null;
+  placeOpts?: PlacementOptions;
   onSelect: (id: string | null) => void;
   onUpdate: (id: string, patch: Partial<CargoItem>) => void;
   onAdd: (item: CargoItem) => void;
@@ -54,7 +55,7 @@ function Num({ label, value, onChange, factor = 1, step = 1, min, disabled }: {
   );
 }
 
-export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onAdd, onRemove, onSetItems }: Props) {
+export function CargoPanel({ vehicle, items, selectedId, placeOpts, onSelect, onUpdate, onAdd, onRemove, onSetItems }: Props) {
   const [kind, setKind] = useState<CargoKind>('EUR');
   const [mass, setMass] = useState(900);
   const [msg, setMsg] = useState<string | null>(null);
@@ -64,8 +65,8 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
   const tryPatch = (patch: Partial<CargoItem>) => {
     if (!sel) return;
     const next = { ...sel, ...patch };
-    if (next.loaded && !canPlace(next, next.u, next.v, items, space, next.rotated) && next.w === 0) {
-      setMsg('Ändringen ger kollision eller hamnar utanför lastutrymmet – den genomfördes ändå inte.');
+    if (next.loaded && !canPlace(next, next.u, next.v, items, space, next.rotated, placeOpts) && next.w === 0) {
+      setMsg('Ändringen ger kollision (eller krockar med mellanvägg/lastutrymme) – den genomfördes inte.');
       return;
     }
     setMsg(null);
@@ -86,7 +87,7 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
       DRUM: 'Kabeltrumma',
     };
     const it = { ...base, id: newId(), name: `${prefix[kind] ?? 'Pall'} ${n}` };
-    const pos = findFree(it, items, vehicle);
+    const pos = findFree(it, items, vehicle, undefined, placeOpts);
     if (!pos) {
       onAdd({ ...it, loaded: false });
       setMsg('Ingen ledig plats – kollit lades till som olastat.');
@@ -145,7 +146,7 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
                 e.stopPropagation();
                 if (i.loaded) onUpdate(i.id, { loaded: false });
                 else {
-                  const pos = canPlace(i, i.u, i.v, items, space) ? { u: i.u, v: i.v } : findFree(i, items, vehicle);
+                  const pos = canPlace(i, i.u, i.v, items, space, undefined, placeOpts) ? { u: i.u, v: i.v } : findFree(i, items, vehicle, undefined, placeOpts);
                   if (pos) onUpdate(i.id, { loaded: true, ...pos });
                   else setMsg(`${i.name} får inte plats.`);
                 }
@@ -164,7 +165,7 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
               <button
                 className="btn"
                 onClick={() => {
-                  const r = rotate(sel, items, vehicle);
+                  const r = rotate(sel, items, vehicle, placeOpts);
                   if (r) onUpdate(sel.id, r);
                   else setMsg('Ingen plats för det roterade kollit.');
                 }}
@@ -176,7 +177,7 @@ export function CargoPanel({ vehicle, items, selectedId, onSelect, onUpdate, onA
                 className="btn"
                 onClick={() => {
                   const c = { ...sel, id: newId(), name: `${sel.name} (kopia)` };
-                  const pos = findFree(c, items, vehicle);
+                  const pos = findFree(c, items, vehicle, undefined, placeOpts);
                   onAdd(pos ? { ...c, ...pos } : { ...c, loaded: false });
                 }}
               >

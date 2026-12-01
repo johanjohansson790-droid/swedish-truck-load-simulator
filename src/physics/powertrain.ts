@@ -197,7 +197,7 @@ export const GEARBOX_FAMILIES: Record<GearboxFamily, GearboxFamilySpec> = {
   },
   overdrive_12: {
     id: 'overdrive_12',
-    label: '12-stegs Överväxel (Opticruise GRSO925R-typ)',
+    label: '12-stegs Överväxel (ATO2612 / GRSO925R-typ)',
     shortLabel: '12-stegs Överväxel',
     forwardRatios: [9.16, 7.33, 5.82, 4.66, 3.72, 3.0, 2.44, 1.96, 1.55, 1.24, 1.0, 0.8],
     crawlerFwdRatio: 13.28,
@@ -365,16 +365,23 @@ function detectArchitecture(engineText: string | null, power_kW: number): {
   return { architecture: 'inline6_diesel', cylinders: 6, displacement_l, fuelKind: 'diesel' };
 }
 
-/** Identifiera växellådsfamilj (direktväxel vs överväxel) ur profilens växellådstext. */
-function detectGearboxFamily(gearboxText: string | null): { family: GearboxFamily; detected: boolean } {
+/** Identifiera växellådsfamilj (direktväxel vs överväxel) ur profilens växellådstext och ev. tågviktsklass. */
+function detectGearboxFamily(
+  gearboxText: string | null,
+  maxTrain_kg: number | null,
+): { family: GearboxFamily; detected: boolean; heavyTrainInferred: boolean } {
   const txt = (gearboxText ?? '').toLowerCase();
   if (/överväxel|overdrive|grso|ato|vt2514b|12tx.*o/.test(txt)) {
-    return { family: 'overdrive_12', detected: true };
+    return { family: 'overdrive_12', detected: true, heavyTrainInferred: false };
   }
   if (/direkt|at2612|at2412|at2812|grs905|grs895/.test(txt)) {
-    return { family: 'direct_12', detected: true };
+    return { family: 'direct_12', detected: true, heavyTrainInferred: false };
   }
-  return { family: 'direct_12', detected: false };
+  // Nordiska 60–65 t dragbilar (t.ex. CMO123 med 65 t tillåten tågvikt) levereras typiskt med 12-stegs överväxellåda (ATO2612-typ)
+  if (maxTrain_kg != null && maxTrain_kg >= 60_000) {
+    return { family: 'overdrive_12', detected: false, heavyTrainInferred: true };
+  }
+  return { family: 'direct_12', detected: false, heavyTrainInferred: false };
 }
 
 /** Kontrollera om ett Drivlinelabb-override innehåller någon aktiv ändring. */
@@ -481,7 +488,7 @@ export function resolvePowertrain(
     : (pt?.engine ?? `${displacement_l.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} l ${cylinders === 8 ? 'V8' : 'Rak-6'}`);
 
   // Växellåda
-  const detGb = detectGearboxFamily(pt?.gearbox ?? null);
+  const detGb = detectGearboxFamily(pt?.gearbox ?? null, vehicle.coupling?.maxTrain_kg ?? null);
   const gearboxFamily: GearboxFamily = override?.gearboxFamily ?? detGb.family;
   const gbSpec = GEARBOX_FAMILIES[gearboxFamily];
   const gearboxLabel = override?.gearboxFamily
@@ -577,13 +584,21 @@ export function resolvePowertrain(
           ? { status: 'estimated', note: 'Vald i Drivlinelabbet.' }
           : detGb.detected
             ? { status: provBase, note: `Utväxlingsstege matchad mot profilens "${pt?.gearbox}".` }
-            : { status: 'estimated', note: 'Typisk 12-stegs direktväxellåda (exakt växellådsmodell saknas i registret).' },
+            : detGb.heavyTrainInferred
+              ? {
+                  status: 'estimated',
+                  note: 'Typisk 12-stegs överväxellåda (ATO2612-typ, uppskattat ur tillåten tågvikt ≥ 60 t; exakt växellådsmodell saknas i registret).',
+                }
+              : { status: 'estimated', note: 'Typisk 12-stegs direktväxellåda (exakt växellådsmodell saknas i registret).' },
       rearAxleRatio:
         override?.rearAxleRatio != null
           ? { status: 'estimated', note: 'Vald i Drivlinelabbet.' }
           : hasProfileRatio
             ? { status: vehicle.provenance['powertrain.rearAxleRatio']?.status ?? provBase, note: vehicle.provenance['powertrain']?.source ?? 'Fordonsprofil.' }
-            : { status: 'estimated', note: `Typisk slutväxel ${gbSpec.defaultRearAxleRatio}:1 (saknas i registret).` },
+            : {
+                status: 'estimated',
+                note: `Typisk slutväxel ${gbSpec.defaultRearAxleRatio.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}:1 (saknas i registret).`,
+              },
       rollingRadius: tyre.provenance,
       bsfcAndThermal: {
         status: 'estimated',

@@ -49,8 +49,10 @@ export interface ThermoWallConfig {
   frontZone: TempZone;
   /** Temperaturzon i bakre utrymmet (u > u_m) */
   rearZone: TempZone;
-  /** Låst i sidoväggarnas skenor (ger förstängningsstöd i securing.ts upp till 800 daN) */
+  /** Låst i sidoväggarnas skenor (ger förstängningsstöd i securing.ts) */
   lockedInRails: boolean;
+  /** Märkt låskapacitet enligt väggens/skenans typskylt [daN], null/utelämnad = okänd (använder typvärde 800 daN) */
+  ratedCapacity_daN?: number | null;
 }
 
 export interface ThermoProblem {

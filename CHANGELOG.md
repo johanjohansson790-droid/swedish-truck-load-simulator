@@ -1,5 +1,30 @@
 # Versionshistorik
 
+## 1.5.0 – 2026-12-01
+
+**"Kamerakontroll, Kamerainställningar & Helhetsgranskning"** — nytt konfigurerbart kamerasystem för lastkaj, provkörning och truckläge, överlappsfri PIP-layout för backspeglar/backkamera/Motor-HUD, märkt låskapacitet för 2-zons mellanvägg samt rättelser av samtliga brister från fullständig kod- och webbläsargranskning. Samtliga 24 uppdrag och 12 körprov är helt oförändrade.
+
+* **Kamerainställningar & fri kamerastyrning (`src/ui/three/cameraConfig.ts`, `Scene3D.tsx`, `App.tsx`):**
+  * Ny ren TS-modul `cameraConfig.ts` med persistent lagring (`stls.camera.v1`) och ny sektion **Kamerainställningar** i *Hjälp och information* (samt snabbknapp `⚙ Kamera` i kaj- och kör-HUD): synfält **FOV (35–65°)**, mjuk **kameradämpning** för OrbitControls, separat **rotations-, zoom- och panoreringskänslighet**, **inverterad vertikal styrning**, **fri kamerarotation & mushjulszoom i Provkörning och Truckläge**, **automatisk återcentrering under färd**, **följekamerans avståndsskala (70–160 %)** samt **Ovanifrån-orientering** (fast kartorientering vs fordonets nos uppåt).
+  * **Adaptiv inramning vid lastkajen (`computeDockCameraPose` & `clampDockTarget`):** kameravinklarna `1`–`4` anpassar nu avståndet efter fordonslängd och fönsterformat så både `CMO123` (7,35 m) och 13,6 m `BK4`-släp ryms helt utan vänsterklippning även i smalare fönster; blickpunkten begränsas inom gården; pågående kameratween avbryts omedelbart vid egen dragning/zoom; **`0` / `Home`** (samt knappen `⌖ 0`) centrerar kameran.
+  * **Kajport B & motpartsfordon (`models.ts`, `Scene3D.tsx`):** Kajport B flyttad bakom det aktiva fordonet (`z = −4,8 m`) med diskret djuptestad skylt, så aktiv dragbil eller 13,6 m släp aldrig skyms i `Översikt (1)` eller `Sida (3)`.
+  * **Provkörning – fri kamera, fri sikt & läsbar Hyttvy (`models.ts`, `Scene3D.tsx`):**
+    * Dra med mus/finger på 3D-ytan för fri kamerarotation (inkl. huvudvridning i *Hyttvy* och *Sidoruta back*), zooma med mushjulet och dubbelklicka eller tryck `0`/`Home` för återcentrering (pausas automatiskt när *Musratt `N`* är aktiv).
+    * *Följekamera* vinklas mjukt ut i fri 3/4-vinkel utanför kajväggen när bilen står backad vid Kajport A och glider in bakom fordonet när man rullar iväg.
+    * *Hyttvy* justerad så både 3D-mätartavlan och den sekundära 3D-telemetriskärmen syns skarpt ovanför rattkransen.
+    * *Hjulvy* breddad för bättre sikt runt hjul, fjädring och koner; återgång från *Älgtest*/*Backe +8 %* snäpper nu direkt tillbaka till Kajport A.
+  * **Truckläge (`Y`):** *Förare*-kameran sidoförskjuten förbi motviktstruckens hydraulcylinder för fri sikt mot gaffelspetsarna, förbättrad *Följe*-kamera, fri musrotation/zoom + `0`-centrering samt borttagen dubbelrendering under nederbörd.
+  * **Överlappsfri PIP-layout (`computePipLayout`):** exakt synkroniserad geometri mellan WebGL-scissor och CSS-ramar för *Vänster backspegel*, *Höger backspegel* och *Back-/VBG-kamera* vid alla skärmbredder (även `1144 px`), samt automatisk lyftning av *Motor-HUD (`6`)* ovanför vänster backspegel.
+* **Kvarstående punkter från granskningen 2026-12-01 (`HANDOFF.md`):**
+  * **Mellanväggens märkta kapacitet (`src/cargo/thermoWall.ts`, `securing.ts`, `BodyEquipPanel.tsx`, `PhysicsPanels.tsx`):** valfri inmatning *Märkt låskapacitet (daN)* för låst 2-zons mellanvägg – med märkt uppgift kan lasten godkännas/underkännas skarpt, utan uppgift gäller fortsatt 800 daN uppskattat typvärde ("kan inte fastställas" under gräns).
+  * **CMO123 standardväxellåda & svenskt decimalkomma (`src/physics/powertrain.ts`):** fordon med tillåten tågvikt `≥ 60 t` utan angiven växellådsmodell i registret (bl.a. CMO123 med 65 t) får nu 12-stegs överväxellåda (`ATO2612`-typ, 11:an direkt, 12:an 0,80, slutväxel `3,08:1`, `status: 'estimated'`); typisk slutväxel formateras med svenskt decimalkomma (`3,08:1` / `2,64:1`).
+  * **Prestanda & offline-cache:** `setPtHistory` uppdaterar endast React-state när *Motor-HUD (`6`)* är öppen; tangenthjälpen återställer `"3 släpaxel"` + kameratips; `vite.config.ts` höjer Workbox `maximumFileSizeToCacheInBytes` till 4 MiB för PWA-offlinecachen.
+* **Rättade funktionella och visuella buggar:**
+  * **Modaler & tangentbord (`Scene3D.tsx`, `App.tsx`):** `.overlay` ingår nu i modalspärren och `Esc` stänger öppna dialoger (*Hjälp*, *Kamerainställningar*) utan att avsluta pågående Provkörning eller Truckläge; `ResultDialog` tar inte längre `autoFocus` så `Enter` vid hopp över vågkörning inte råkar starta nästa uppdrag; `.skip-tip` är nu en klickbar knapp; pallyftsanimationer och lastsäkringsbrickor rensas direkt vid avfärd till våg.
+  * **Släpvägning & påbyggnadsregler (`src/game/weighing.ts`, `cargoActions.ts`, `placement.ts`, `unloading.ts`):** ny `mergeWeighings()` bevarar släpets axlar, axelgrupper och deras gränser i `WeighingReport`; `findFree`, `nudge`, `rotate`, `bestPlacement` och `unloadingPlan` respekterar nu både *Dubbla lastplan* och *2-zons mellanvägg* på dragbil och släp; *Provkörning* använder `resolveTrailerSpec()` för släpets axellaster och bromsrök samt live `curParams.mu`/`rolloverAy` i G-cirkeln.
+  * **UI & CSS (`app.css`, `LiveStrip.tsx`, `VehiclePanel.tsx`, `PrintLoadSheet.tsx`):** rättad `var(--line)` i `BodyEquipPanel`, matchande röd pill-stil för `100 % Nödbroms` i `.test-hud`, höjd z-index för `.hud`/toasts över `.track-stack`, åtgärdat horisontellt spill i högerpanelen (*Säkring*, *Dynamik*, *Lossning*, *Gods*), obruten `"0\u00A0%"` i statusraden, bredare `Däckdimension`-fält och vit kontur bakom `TP` på A4-lastbladet.
+* **Tester:** 1 158 tester i 50 testfiler (+8 nya regressionstester i `tests/v150-camera-and-qa-fixes.test.ts`).
+
 ## 1.4.1 – 2026-12-01
 
 **Granskningsrättelser till v1.2.0–v1.4.0.** Rättar ett fel som gjorde lastsäkringen mildare än verkligheten och tre

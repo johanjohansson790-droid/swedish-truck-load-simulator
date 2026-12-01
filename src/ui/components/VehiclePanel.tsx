@@ -278,7 +278,8 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
                       key={a.tyre?.size ?? ''}
                       defaultValue={a.tyre?.size ?? ''}
                       placeholder="315/70 R22,5"
-                      style={{ minWidth: 118 }}
+                      title={a.tyre?.size ?? ''}
+                      style={{ minWidth: 265 }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                       }}

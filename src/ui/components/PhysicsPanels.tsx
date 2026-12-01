@@ -232,9 +232,11 @@ export function SecuringPanel({
                 <td>Riktning</td>
                 <td className="r">Krav</td>
                 <td className="r" title={`Förstängt, högst ${nf(BLOCKING_MAX_FREE * 100, 0)} cm fritt sammanlagt (16 §)`}>
-                  Förstängda
+                  Först.
                 </td>
-                <td className="r">Friktion</td>
+                <td className="r" title="Hålls av friktionen mot golvet">
+                  Frik.
+                </td>
                 <td className="r">Kräver</td>
                 <td className="r">Vägglast</td>
               </tr>
@@ -351,7 +353,7 @@ export function SecuringPanel({
                     .filter((b) => b.kind === 'divider')
                     .map((b) => daN(b.load_N))
                     .join(' resp. ')}{' '}
-                  ligger under typvärdet men kan inte godkännas utan väggens märkning eller certifikat.{' '}
+                  ligger under typvärdet men kan inte godkännas utan väggens märkning – ange märkt låskapacitet (daN) under Status → 2-zons Mellanvägg.{' '}
                 </>
               )}
               {barrierUnknown.some((b) => b.kind === 'deck') && (

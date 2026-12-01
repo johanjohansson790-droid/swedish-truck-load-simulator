@@ -6,7 +6,9 @@
  * kvar hela rundan.
  */
 import { analyze, type Analysis } from './analysis';
+import type { DoubleDeckConfig } from './cargo/doubleDeck';
 import type { RoadClass } from './cargo/scenario';
+import type { ThermoWallConfig } from './cargo/thermoWall';
 import type { CargoItem } from './cargo/types';
 import type { PointLoad } from './physics/types';
 import { worst, type CheckStatus } from './regulations/evaluate';
@@ -38,13 +40,23 @@ export interface UnloadPlan {
 export function unloadingPlan(
   v: VehicleProfile,
   items: CargoItem[],
-  o: { roadClass: RoadClass; lifted: string[]; extraLoads?: PointLoad[] },
+  o: {
+    roadClass: RoadClass;
+    lifted: string[];
+    extraLoads?: PointLoad[];
+    doubleDeck?: DoubleDeckConfig | null;
+    thermoWall?: ThermoWallConfig | null;
+  },
 ): UnloadPlan | null {
   const loaded = items.filter((i) => i.loaded);
   const stops = [...new Set(loaded.map((i) => i.stop).filter((s): s is number => s !== null))].sort((a, b) => a - b);
   if (stops.length === 0) return null;
   const liftable = v.axles.filter((a) => a.liftable && !o.lifted.includes(a.id)).map((a) => a.id);
-  const extraOpt = o.extraLoads?.length ? { extraLoads: o.extraLoads } : {};
+  const extraOpt = {
+    ...(o.extraLoads?.length ? { extraLoads: o.extraLoads } : {}),
+    ...(o.doubleDeck ? { doubleDeck: o.doubleDeck } : {}),
+    ...(o.thermoWall ? { thermoWall: o.thermoWall } : {}),
+  };
 
   const step = (stop: number | null, label: string, remainingItems: CargoItem[], unloaded: string[]): UnloadStep => {
     const analysis = analyze(v, remainingItems, { roadClass: o.roadClass, lifted: o.lifted, samples: 0, ...extraOpt });

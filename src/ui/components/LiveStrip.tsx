@@ -114,7 +114,7 @@ export function LiveStrip({
         <div className="cv">{techOver ? 'Teknisk överlast' : SHORT[overall]}</div>
         {risk !== null && overall !== 'over' && (
           <div className="cs num" title="Sannolikhet att vågen visar överlast (osäkerhet i fordonsdata och godsvikter)">
-            risk vid vägning {(risk * 100).toLocaleString('sv-SE', { maximumFractionDigits: risk < 0.1 ? 1 : 0 })} %
+            risk vid vägning {(risk * 100).toLocaleString('sv-SE', { maximumFractionDigits: risk < 0.1 ? 1 : 0 })}{'\u00A0'}%
           </div>
         )}
       </div>

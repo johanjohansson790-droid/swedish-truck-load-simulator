@@ -203,11 +203,13 @@ om i testerna. Enligt riktlinjernas avsnitt 6.3 redovisas även den högsta till
 Σ m·(c − μ)·g jämförs med antal balkar × märkt kapacitet. Appen har inga typvärden för spärrbalkar, så utan angiven
 kapacitet blir resultatet "kan inte fastställas".
 
-**Låst 2-zons mellanvägg (v1.3.0, rättad i v1.4.1).** Gods som förstängs mot en mellanvägg som är låst i
-sidoskenorna prövas mot mellanväggens egen kapacitet, inte mot framstammens eller bakdörrarnas provkrav. Kapaciteten
-800 daN är ett uppskattat typvärde (`THERMO_WALL_MODEL`), inte en märkt uppgift. Därför blir en kraft över 800 daN
-"klarar inte" och en kraft under den "kan inte fastställas", aldrig "klarar". Före v1.4.1 jämfördes kraften med
-framstammens provkrav (upp till 5 000 daN), så omkring 8,5 t kunde visas som säkert förstängt mot väggen.
+**Låst 2-zons mellanvägg (v1.3.0, rättad i v1.4.1, märkt kapacitet i v1.5.0).** Gods som förstängs mot en mellanvägg
+som är låst i sidoskenorna prövas mot mellanväggens egen kapacitet, inte mot framstammens eller bakdörrarnas provkrav.
+Utan angiven märkning prövas lasten mot ett uppskattat typvärde på 800 daN (`THERMO_WALL_MODEL`): en kraft över 800 daN
+blir "klarar inte" och en kraft under den "kan inte fastställas", aldrig "klarar". Sedan v1.5.0 kan användaren ange
+väggens **märkta låskapacitet (daN)** i *Påbyggnad & Kaj → 2-zons Mellanvägg* (på samma sätt som spärrbalkens
+kapacitet), och då prövas kraften skarpt mot det märkta värdet så att last mot väggen kan godkännas. Före v1.4.1
+jämfördes kraften med framstammens provkrav (upp till 5 000 daN), så omkring 8,5 t kunde visas som säkert förstängt mot väggen.
 
 **Bomplan, Plan 2 (v1.3.0, rättad i v1.4.1).** Gods på Plan 2 som förstängs mot en vägg räknas med i hela väggens
 kraft. Enligt riktlinjerna avsnitt 6.3 prövas det övre lagret dessutom mot väggens övre del. Med jämnt fördelad

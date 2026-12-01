@@ -13,8 +13,15 @@ import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
 import { coachTip, MISSIONS, missionExtraLoads, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
-import { weigh, type Weighing } from '../game/weighing';
+import { mergeWeighings, weigh, type Weighing } from '../game/weighing';
 import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
+import {
+  DEFAULT_CAMERA_SETTINGS,
+  loadCameraSettings,
+  sanitizeCameraSettings,
+  saveCameraSettings,
+  type CameraSettings,
+} from './three/cameraConfig';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, MANUAL_SOURCE, migrateProfile } from '../vehicles/registry';
 import {
@@ -89,7 +96,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '1.4.1';
+const VERSION = '1.5.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -202,6 +209,19 @@ export function App() {
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(() => readJson<TimeOfDay>('stls.tod.v1', 'day'));
   useEffect(() => void writeJson('stls.tod.v1', timeOfDay), [timeOfDay]);
   const [quality, setQuality] = useState<Quality>(() => readJson<Quality>('stls.quality.v1', isDesktopApp() && gpuInfo().discrete ? 'ultra' : 'high'));
+  const [cameraSettings, setCameraSettings] = useState<CameraSettings>(loadCameraSettings);
+  const updateCameraSettings = (patch: Partial<CameraSettings>) => {
+    setCameraSettings((prev) => {
+      const next = sanitizeCameraSettings({ ...prev, ...patch });
+      saveCameraSettings(next);
+      return next;
+    });
+  };
+  const resetCameraSettings = () => {
+    const fresh = { ...DEFAULT_CAMERA_SETTINGS };
+    saveCameraSettings(fresh);
+    setCameraSettings(fresh);
+  };
   const [sideOpen, setSideOpen] = useState<boolean>(() => readJson('stls.side.v1', typeof window === 'undefined' || window.innerWidth > 1100));
   const [muted, setMutedState] = useState(isMuted());
   const [preview, setPreview] = useState<{ id: string; u: number; v: number; w?: number } | null>(null);
@@ -463,8 +483,13 @@ export function App() {
     () =>
       effUnit === 'truck'
         ? unload
-        : unloadingPlan(activeVehicle, activeDeferredItems, { roadClass: scenario.roadClass, lifted: [] }),
-    [effUnit, unload, activeVehicle, activeDeferredItems, scenario.roadClass],
+        : unloadingPlan(activeVehicle, activeDeferredItems, {
+            roadClass: scenario.roadClass,
+            lifted: [],
+            doubleDeck: trailerDoubleDeck,
+            thermoWall: trailerThermoWall,
+          }),
+    [effUnit, unload, activeVehicle, activeDeferredItems, scenario.roadClass, trailerDoubleDeck, trailerThermoWall],
   );
   const remedy = useMemo(() => shiftRemedy(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const mState = useMemo(() => {
@@ -540,6 +565,10 @@ export function App() {
     () => (trailerThermoWall?.enabled && trailerThermoWall.lockedInRails ? thermoWallSpan(trailerThermoWall) : null),
     [trailerThermoWall],
   );
+  const truckDividerCapacity =
+    truckThermoWall?.enabled && truckThermoWall.lockedInRails ? (truckThermoWall.ratedCapacity_daN ?? null) : null;
+  const trailerDividerCapacity =
+    trailerThermoWall?.enabled && trailerThermoWall.lockedInRails ? (trailerThermoWall.ratedCapacity_daN ?? null) : null;
   const securing = useMemo(
     () =>
       securingAnalysis(deferredItems, space, {
@@ -548,9 +577,10 @@ export function App() {
         payload_kg: payload,
         bar: barOpt,
         dividerSpan: truckDividerSpan,
+        dividerCapacity_daN: truckDividerCapacity,
         deckHeight_m: truckDoubleDeck?.enabled ? truckDoubleDeck.deckHeight_m : null,
       }),
-    [deferredItems, space, mu, effSec.body, payload, barOpt, truckDividerSpan, truckDoubleDeck],
+    [deferredItems, space, mu, effSec.body, payload, barOpt, truckDividerSpan, truckDividerCapacity, truckDoubleDeck],
   );
   const lashing = useMemo(
     () =>
@@ -576,9 +606,10 @@ export function App() {
             payload_kg: activePayload,
             bar: barOpt,
             dividerSpan: trailerDividerSpan,
+            dividerCapacity_daN: trailerDividerCapacity,
             deckHeight_m: trailerDoubleDeck?.enabled ? trailerDoubleDeck.deckHeight_m : null,
           }),
-    [effUnit, securing, activeDeferredItems, activeSpace, mu, effSec.body, activePayload, barOpt, trailerDividerSpan, trailerDoubleDeck],
+    [effUnit, securing, activeDeferredItems, activeSpace, mu, effSec.body, activePayload, barOpt, trailerDividerSpan, trailerDividerCapacity, trailerDoubleDeck],
   );
   const activeLashing = useMemo(
     () =>
@@ -1075,21 +1106,6 @@ export function App() {
     const wTrailer = ekipage
       ? weigh(ekipage.trailerProfile, trailerItemsRaw, { roadClass: scenario.roadClass, lifted: [] }, (seed ^ 0x9e3779b9) >>> 0)
       : null;
-    const mergeWeighings = (w1: Weighing, w2: Weighing): Weighing => ({
-      ...w1,
-      axles: [...w1.axles, ...w2.axles.filter((a) => !w2.evaluation.checks.every((c) => c.id !== `legal.axle.${a.id}`)).map((a) => ({ ...a, id: `Släp ${a.id}` }))],
-      over: [...w1.over, ...w2.over.map((c) => ({ ...c, label: `Släp: ${c.label}` }))],
-      fee: {
-        ...w1.fee,
-        total: w1.fee.total + w2.fee.total,
-        axleBased: w1.fee.axleBased + w2.fee.axleBased,
-        grossBased: w1.fee.grossBased + w2.fee.grossBased,
-        basis: w1.fee.total + w2.fee.total > 0 ? (w1.fee.basis ?? w2.fee.basis) : null,
-        axleLines: [...w1.fee.axleLines, ...w2.fee.axleLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
-        grossLines: [...w1.fee.grossLines, ...w2.fee.grossLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
-        unknown: [...w1.fee.unknown, ...w2.fee.unknown],
-      },
-    });
     const mergedWeighing: Weighing | null = w && wTrailer ? mergeWeighings(w, wTrailer) : w;
     const weighedOk = !!mergedWeighing && mergedWeighing.over.length === 0;
     const score: Score = weighedOk
@@ -1120,23 +1136,7 @@ export function App() {
     const wTrailer = ekipage
       ? weigh(ekipage.trailerProfile, trailerItemsRaw, { roadClass: scenario.roadClass, lifted: [] }, (seed ^ 0x9e3779b9) >>> 0)
       : null;
-    const mergedWeighing: Weighing = wTrailer
-      ? {
-          ...w,
-          axles: [...w.axles, ...wTrailer.axles.filter((a) => !wTrailer.evaluation.checks.every((c) => c.id !== `legal.axle.${a.id}`)).map((a) => ({ ...a, id: `Släp ${a.id}` }))],
-          over: [...w.over, ...wTrailer.over.map((c) => ({ ...c, label: `Släp: ${c.label}` }))],
-          fee: {
-            ...w.fee,
-            total: w.fee.total + wTrailer.fee.total,
-            axleBased: w.fee.axleBased + wTrailer.fee.axleBased,
-            grossBased: w.fee.grossBased + wTrailer.fee.grossBased,
-            basis: w.fee.total + wTrailer.fee.total > 0 ? (w.fee.basis ?? wTrailer.fee.basis) : null,
-            axleLines: [...w.fee.axleLines, ...wTrailer.fee.axleLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
-            grossLines: [...w.fee.grossLines, ...wTrailer.fee.grossLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
-            unknown: [...w.fee.unknown, ...wTrailer.fee.unknown],
-          },
-        }
-      : w;
+    const mergedWeighing: Weighing = wTrailer ? mergeWeighings(w, wTrailer) : w;
     dispatch({ type: 'select', id: null });
     setFreeWeighing(mergedWeighing);
     const departGross = wTrailer && ekipage ? w.gross.kg + wTrailer.gross.kg - Math.max(0, ekipage.couplingLoad_kg) : w.gross.kg;
@@ -1149,10 +1149,19 @@ export function App() {
     setMenu(game.kind === 'mission' ? 'result' : 'weigh');
   };
 
+  const activePlaceOpts = useMemo(
+    () => ({ doubleDeck: activeDoubleDeck, thermoWall: activeThermoWall }),
+    [activeDoubleDeck, activeThermoWall],
+  );
   const bestFor = (it: CargoItem) => {
     const bestOpts =
       effUnit === 'trailer'
-        ? { roadClass: scenario.roadClass, lifted: [] as string[] }
+        ? {
+            roadClass: scenario.roadClass,
+            lifted: [] as string[],
+            doubleDeck: trailerDoubleDeck,
+            thermoWall: trailerThermoWall,
+          }
         : heavyOpts;
     const p = bestPlacement(activeVehicle, activeItemsRaw, it.id, bestOpts, reachFilter(it));
     if (!p) return setNotice(activeAccessSides ? `${it.name} får inte plats – eller pallyften kommer inte fram. Lasta framifrån och bakåt.` : `${it.name} får inte plats på flaket.`);
@@ -1166,7 +1175,7 @@ export function App() {
     );
   };
   const frontFor = (it: CargoItem) => {
-    const pos = findFree(it, activeItemsRaw, activeVehicle, reachFilter(it));
+    const pos = findFree(it, activeItemsRaw, activeVehicle, reachFilter(it), activePlaceOpts);
     if (!pos) {
       sfx.error();
       return setNotice(activeAccessSides ? `${it.name} får inte plats där pallyften kommer fram.` : `${it.name} får inte plats på flaket.`);
@@ -1177,7 +1186,7 @@ export function App() {
   const rotateItem = (id: string) => {
     const it = activeItemsRaw.find((i) => i.id === id);
     if (!it) return;
-    const r = rotate(it, activeItemsRaw, activeVehicle);
+    const r = rotate(it, activeItemsRaw, activeVehicle, activePlaceOpts);
     if (r) update(id, r);
     else {
       sfx.error();
@@ -1238,6 +1247,7 @@ export function App() {
     scenario,
     vehicle: activeVehicle,
     activeItemsRaw,
+    activePlaceOpts,
     effUnit,
     menu,
     mission,
@@ -1263,6 +1273,7 @@ export function App() {
     scenario,
     vehicle: activeVehicle,
     activeItemsRaw,
+    activePlaceOpts,
     effUnit,
     menu,
     mission,
@@ -1286,6 +1297,19 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ks = keyState.current;
+      // Om en modal dialog (t.ex. Hjälp/Kamerainställningar) är öppen ovanpå Provkörning eller Truckläge ska Esc stänga dialogen
+      if (e.key === 'Escape' && ks.printOpen) {
+        e.preventDefault();
+        setPrintOpen(false);
+        return;
+      }
+      if (e.key === 'Escape' && ks.menu && (ks.testDrive || ks.forkliftMode !== 'off')) {
+        if (ks.menu !== 'result') {
+          e.preventDefault();
+          setMenu(null);
+        }
+        return;
+      }
       // Under provkörningen eller Truckläge styr 3D-scenen tangentbordet
       if (ks.testDrive || ks.forkliftMode !== 'off') return;
       const ctrl = e.ctrlKey || e.metaKey;
@@ -1352,7 +1376,7 @@ export function App() {
         const st = e.shiftKey ? 0.1 : 0.01;
         const d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key] as [number, number] | undefined;
         if (!d) return;
-        const p = nudge(it, d[0], d[1], ks.activeItemsRaw, v);
+        const p = nudge(it, d[0], d[1], ks.activeItemsRaw, v, ks.activePlaceOpts);
         if (p) ks.update(it.id, p, false);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && it?.loaded) {
         e.preventDefault();
@@ -1527,6 +1551,8 @@ export function App() {
           keysEnabled={menu === null && !depart && !testDrive && forkliftMode === 'off' && !printOpen}
           testDrive={testDrive}
           timeOfDay={timeOfDay}
+          cameraSettings={cameraSettings}
+          onOpenCameraSettings={() => setMenu('info')}
           companion={companion}
           axleLabMode={!mission && sideOpen && sideTab === 'axlar'}
           chassisLab={mission ? undefined : scenario.chassisLab}
@@ -2267,6 +2293,7 @@ export function App() {
                       vehicle={activeVehicle}
                       items={activeItemsRaw}
                       selectedId={hist.selectedId}
+                      placeOpts={activePlaceOpts}
                       onSelect={(id) => dispatch({ type: 'select', id })}
                       onUpdate={(id, patch) => update(id, patch, false)}
                       onAdd={addActiveItem}
@@ -2358,6 +2385,7 @@ export function App() {
               vehicle={activeVehicle}
               items={activeItemsRaw}
               onSetItems={setItems}
+              placeOpts={activePlaceOpts}
               accept={activeAccessSides ? (it, its, u, v) => canReachPlace(it, u, v, its, activeSpace, activeAccessSides).ok : undefined}
             />
           )}
@@ -2497,6 +2525,129 @@ export function App() {
                 </select>
               </label>
               <GpuNotice />
+            </div>
+            <div className="panel">
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h2 style={{ margin: 0 }}>Kamerainställningar</h2>
+                <button type="button" className="btn small" onClick={resetCameraSettings}>
+                  Återställ standard
+                </button>
+              </div>
+              <div className="cam-settings-grid">
+                <label className="field">
+                  <span>
+                    Synfält (FOV): <strong className="num">{cameraSettings.fovDeg}°</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={35}
+                    max={65}
+                    step={1}
+                    value={cameraSettings.fovDeg}
+                    onChange={(e) => updateCameraSettings({ fovDeg: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Avstånd följekamera: <strong className="num">{Math.round(cameraSettings.chaseDistanceScale * 100)} %</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.7}
+                    max={1.6}
+                    step={0.05}
+                    value={cameraSettings.chaseDistanceScale}
+                    onChange={(e) => updateCameraSettings({ chaseDistanceScale: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Rotationskänslighet: <strong className="num">{cameraSettings.rotateSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.0}
+                    step={0.1}
+                    value={cameraSettings.rotateSpeed}
+                    onChange={(e) => updateCameraSettings({ rotateSpeed: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Zoomkänslighet: <strong className="num">{cameraSettings.zoomSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.0}
+                    step={0.1}
+                    value={cameraSettings.zoomSpeed}
+                    onChange={(e) => updateCameraSettings({ zoomSpeed: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Panoreringskänslighet: <strong className="num">{cameraSettings.panSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.0}
+                    step={0.1}
+                    value={cameraSettings.panSpeed}
+                    onChange={(e) => updateCameraSettings({ panSpeed: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>Ovanifrån-körkamera (orientering)</span>
+                  <select
+                    value={cameraSettings.topCamFollowHeading ? 'heading' : 'north'}
+                    onChange={(e) => updateCameraSettings({ topCamFollowHeading: e.target.value === 'heading' })}
+                  >
+                    <option value="north">Fast kartorientering (Nord upp)</option>
+                    <option value="heading">Fordonets färdriktning upp</option>
+                  </select>
+                </label>
+              </div>
+              <div className="cam-settings-checks">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.damping}
+                    onChange={(e) => updateCameraSettings({ damping: e.target.checked })}
+                  />{' '}
+                  Mjuk kameradämpning vid lastkajen (OrbitControls)
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.driveFreeLook}
+                    onChange={(e) => updateCameraSettings({ driveFreeLook: e.target.checked })}
+                  />{' '}
+                  Fri kamerarotation (dra med mus/finger) &amp; mushjulszoom i Provkörning och Truckläge
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.driveAutoCenter}
+                    disabled={!cameraSettings.driveFreeLook}
+                    onChange={(e) => updateCameraSettings({ driveAutoCenter: e.target.checked })}
+                  />{' '}
+                  Återcentrera fri körkamera mjukt mot färdriktningen under färd
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.invertY}
+                    onChange={(e) => updateCameraSettings({ invertY: e.target.checked })}
+                  />{' '}
+                  Invertera vertikal styrning (upp/ned) vid fri kamerarotation
+                </label>
+              </div>
+              <div className="small muted" style={{ marginTop: 6 }}>
+                Tips: tryck <kbd>0</kbd> eller <kbd>Home</kbd> (eller dubbelklicka i körvyn) för att direkt centrera kameran. När Musratt (<kbd>N</kbd>) är aktiv pausas fri musrotation automatiskt.
+              </div>
             </div>
             <ControlsHelp />
             <InfoPanel />

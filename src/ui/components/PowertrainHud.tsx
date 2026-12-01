@@ -61,11 +61,14 @@ export function PowertrainHud({
   spec,
   telemetry: t,
   history,
+  bottomPx = 16,
   onClose,
 }: {
   spec: ResolvedPowertrainSpec;
   telemetry: PowertrainLiveTelemetry;
   history: readonly PowertrainHudSample[];
+  /** Nederkant i pixlar (lyfts automatiskt över vänster backspegel så ingen överlappning sker) */
+  bottomPx?: number;
   onClose: () => void;
 }) {
   const curve = useMemo(() => computeEngineCurvePoints(spec, 50), [spec]);
@@ -138,7 +141,12 @@ export function PowertrainHud({
   const maxRateAxis = Math.max(55, ...history.map((s) => s.rate));
 
   return (
-    <aside className="pt-hud num" role="region" aria-label="Live motortelemetri">
+    <aside
+      className="pt-hud num"
+      role="region"
+      aria-label="Live motortelemetri"
+      style={{ bottom: bottomPx, maxHeight: `calc(100vh - ${bottomPx + 130}px)` }}
+    >
       <div className="pt-head">
         <div className="pt-title">
           <strong>{spec.engineLabel}</strong>

@@ -57,16 +57,18 @@ describe('Realistiska drivlinor (powertrain.ts – v1.4.0)', () => {
     expect(saw.topGearInGreenAt80).toBe(true);
   });
 
-  it('löser upp CMO123 korrekt: rak 6:a HPDI LNG, däckrullradie ur 315/70 R22,5 och VEB+-kurva', () => {
+  it('löser upp CMO123 korrekt: rak 6:a HPDI LNG, överväxel ATO2612-typ (65 t tågvikt), 315/70 R22,5 och VEB+-kurva', () => {
     const pt = resolvePowertrain(CMO123);
     expect(pt.architecture).toBe('inline6_lng_hpdi');
     expect(pt.cylinders).toBe(6);
     expect(pt.fuelKind).toBe('lng');
     expect(pt.power_kW).toBe(345);
-    expect(pt.gearboxFamily).toBe('direct_12');
-    expect(pt.directGear).toBe(12);
-    expect(gearEfficiency(pt, 12)).toBeCloseTo(0.97, 4);
-    expect(gearEfficiency(pt, 11)).toBeCloseTo(0.955, 4);
+    expect(pt.gearboxFamily).toBe('overdrive_12');
+    expect(pt.directGear).toBe(11);
+    expect(gearEfficiency(pt, 11)).toBeCloseTo(0.97, 4);
+    expect(gearEfficiency(pt, 12)).toBeCloseTo(0.955, 4);
+    expect(pt.provenance.gearbox.status).toBe('estimated');
+    expect(pt.provenance.rearAxleRatio.note).toContain('3,08:1');
 
     // Handräknad däckdiameter för 315/70 R22,5: 22,5*0,0254 + 2*0,315*0,70 = 0,5715 + 0,441 = 1,0125 m
     const tyre = resolveDriveTyreRadius(CMO123);
@@ -96,7 +98,7 @@ describe('Realistiska drivlinor (powertrain.ts – v1.4.0)', () => {
     const exact12 =
       1 +
       (POWERTRAIN_CONSTANTS.wheelInertia_kgm2 +
-        pt.flywheelInertia_kgm2 * pt.totalRatios[11]! * pt.totalRatios[11]! * 0.97) /
+        pt.flywheelInertia_kgm2 * pt.totalRatios[11]! * pt.totalRatios[11]! * gearEfficiency(pt, 12)) /
         (m * pt.rollingRadius_m * pt.rollingRadius_m);
     expect(g12).toBeCloseTo(exact12, 5);
     expect(gC1).toBeGreaterThan(g1);
@@ -125,7 +127,7 @@ describe('Realistiska drivlinor (powertrain.ts – v1.4.0)', () => {
   });
 
   it('torrlamellkopplingen värms kraftigt vid tung start på hög växel men förblir sval på krypväxel C1', () => {
-    const pt = resolvePowertrain(CMO123);
+    const pt = resolvePowertrain(CMO123, { gearboxFamily: 'direct_12' });
     const ratioD4 = pt.totalRatios[3]!; // ~18,7
     const ratioC1 = pt.crawlerFwdTotalRatio; // ~84,6
 

@@ -348,3 +348,55 @@ export function overloadProbability(
   }
   return valid ? over / valid : NaN;
 }
+
+/**
+ * Slå ihop kontrollvägning av dragbil (`w1`) och tillkopplat typsläp (`w2`) så att både
+ * släpets vägda axlar, axelgrupper (boggi/trippel) och deras styrande lag-/teknikgränser
+ * följer med i `WeighingReport` (i stället för att visas som "okänd").
+ */
+export function mergeWeighings(w1: Weighing, w2: Weighing): Weighing {
+  const trailerAxles = w2.axles
+    .filter((a) => w2.evaluation.checks.some((c) => c.id === `legal.axle.${a.id}` || c.id === `tech.axle.${a.id}`))
+    .map((a) => ({ ...a, id: `Släp ${a.id}` }));
+  const trailerGroups = w2.groups.map((g) => ({
+    ...g,
+    id: `Släp ${g.id}`,
+    label: `Släp ${g.label}`,
+  }));
+  const trailerChecks: Check[] = w2.evaluation.checks.map((c) => {
+    if (c.id.startsWith('legal.axle.')) {
+      return { ...c, id: `legal.axle.Släp ${c.id.slice('legal.axle.'.length)}`, label: `Släp: ${c.label}` };
+    }
+    if (c.id.startsWith('tech.axle.')) {
+      return { ...c, id: `tech.axle.Släp ${c.id.slice('tech.axle.'.length)}`, label: `Släp: ${c.label}` };
+    }
+    if (c.id.startsWith('legal.group.')) {
+      return { ...c, id: `legal.group.Släp ${c.id.slice('legal.group.'.length)}`, label: `Släp: ${c.label}` };
+    }
+    if (c.id.startsWith('tech.group.')) {
+      return { ...c, id: `tech.group.Släp ${c.id.slice('tech.group.'.length)}`, label: `Släp: ${c.label}` };
+    }
+    // Byt namn på släpets bruttoviktskontroller så de inte blandas ihop med dragbilens bruttogräns i WeighingReport
+    return { ...c, id: `trailer.${c.id.replace(/gross/gi, 'total')}`, label: `Släp: ${c.label}` };
+  });
+  return {
+    ...w1,
+    axles: [...w1.axles, ...trailerAxles],
+    groups: [...w1.groups, ...trailerGroups],
+    evaluation: {
+      ...w1.evaluation,
+      checks: [...w1.evaluation.checks, ...trailerChecks],
+    },
+    over: [...w1.over, ...w2.over.map((c) => ({ ...c, label: `Släp: ${c.label}` }))],
+    fee: {
+      ...w1.fee,
+      total: w1.fee.total + w2.fee.total,
+      axleBased: w1.fee.axleBased + w2.fee.axleBased,
+      grossBased: w1.fee.grossBased + w2.fee.grossBased,
+      basis: w1.fee.total + w2.fee.total > 0 ? (w1.fee.basis ?? w2.fee.basis) : null,
+      axleLines: [...w1.fee.axleLines, ...w2.fee.axleLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
+      grossLines: [...w1.fee.grossLines, ...w2.fee.grossLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
+      unknown: [...w1.fee.unknown, ...w2.fee.unknown],
+    },
+  };
+}

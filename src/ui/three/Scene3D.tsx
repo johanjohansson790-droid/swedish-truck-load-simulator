@@ -125,6 +125,13 @@ import { hudItems, t1, t2 } from '../components/limits';
 import { PowertrainHud, type PowertrainHudSample, type PowertrainLiveTelemetry } from '../components/PowertrainHud';
 import { createDriveAudio, sfx } from '../sound';
 import {
+  clampDockTarget,
+  computeDockCameraPose,
+  computePipLayout,
+  DEFAULT_CAMERA_SETTINGS,
+  type CameraSettings,
+} from './cameraConfig';
+import {
   buildAxleLabHandles,
   buildDock,
   buildDrivableForklift,
@@ -321,6 +328,10 @@ export interface Scene3DProps {
   ) => void;
   /** Kompakt Axellabb-panel som kan fällas ut live inne i Provkörning */
   renderDriveLab?: (activeTrailerId: TrailerPresetId) => ReactNode;
+  /** Användarens kamerainställningar (FOV, dämpning, känslighet, fri körkamera, följeavstånd m.m.) */
+  cameraSettings?: CameraSettings;
+  /** Öppna inställningsdialogen (t.ex. snabbknapp för kamera) */
+  onOpenCameraSettings?: () => void;
 }
 
 export type View = 'snett' | 'last' | 'sida' | 'ovan';
@@ -426,13 +437,13 @@ function labelCanvas(lines: { text: string; color: string; size: number; weight?
 const spriteLruMap = new WeakMap<Cache, Map<string, THREE.SpriteMaterial>>();
 const MAX_SPRITE_CACHE = 96;
 
-function spriteFrom(cache: Cache, key: string, make: () => HTMLCanvasElement): THREE.Sprite {
+function spriteFrom(cache: Cache, key: string, make: () => HTMLCanvasElement, depthTest = false): THREE.Sprite {
   let lru = spriteLruMap.get(cache);
   if (!lru) {
     lru = new Map();
     spriteLruMap.set(cache, lru);
   }
-  const fullKey = `sprite${key}`;
+  const fullKey = `sprite${depthTest ? 'D' : ''}${key}`;
   let mat = lru.get(fullKey);
   if (mat) {
     lru.delete(fullKey);
@@ -441,7 +452,7 @@ function spriteFrom(cache: Cache, key: string, make: () => HTMLCanvasElement): T
     mat = cache.m(fullKey, () => {
       const t = new THREE.CanvasTexture(make());
       t.colorSpace = THREE.SRGBColorSpace;
-      return new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true });
+      return new THREE.SpriteMaterial({ map: t, depthTest, transparent: true });
     });
     lru.set(fullKey, mat);
     while (lru.size > MAX_SPRITE_CACHE) {
@@ -535,6 +546,10 @@ interface Three {
   reflector: Reflector | null;
   wetRough: THREE.Texture | null;
   companionRig?: THREE.Object3D | null;
+  /** True när körbar motviktstruck/el-pallyft äger sin egen 60 fps-renderloop */
+  forklifting?: boolean;
+  /** Hoppa direkt till slutet av avfärds-/vägningssekvensen */
+  finish?: () => void;
   render: () => void;
   kick: () => void;
   anim: {
@@ -560,12 +575,24 @@ export default function Scene3D(props: Scene3DProps) {
   const { vehicle, items, selectedId, analysis } = props;
   const mountRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>('snett');
+  const viewRef = useRef<View>(view);
+  viewRef.current = view;
+  const camSettingsRef = useRef<CameraSettings>(props.cameraSettings ?? DEFAULT_CAMERA_SETTINGS);
+  camSettingsRef.current = props.cameraSettings ?? DEFAULT_CAMERA_SETTINGS;
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
   const [webglError, setWebglError] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [axleHoverKey, setAxleHoverKey] = useState<string | null>(null);
   const axleHoverRef = useRef<string | null>(null);
   const [driveLabOpen, setDriveLabOpen] = useState(false);
   const [engineHudOpen, setEngineHudOpen] = useState(false);
+  const engineHudOpenRef = useRef(engineHudOpen);
+  engineHudOpenRef.current = engineHudOpen;
+  const ptHistFlushRef = useRef<(() => void) | null>(null);
+  const driveRecenterRef = useRef<(() => void) | null>(null);
   const [ptHistory, setPtHistory] = useState<PowertrainHudSample[]>([]);
   const [tip, setTip] = useState<{ text: string; bad: boolean } | null>(null);
   const axleDragRef = useRef<{
@@ -697,6 +724,9 @@ export default function Scene3D(props: Scene3DProps) {
     parkedTrailerLabel: string | null;
     couplingAlign: CouplingAlignment | null;
     onboardScale: { front_t: number; rear_t: number; trailer_t: number | null; total_t: number };
+    /** Live friktion μ och tippgräns [m/s²] ur aktuella curParams (uppdateras vid väglagsbyte V / stödaxel L) */
+    liveMu: number;
+    liveRolloverAy: number | null;
     powertrain: PowertrainLiveTelemetry;
     trailer: {
       id: Exclude<TrailerPresetId, 'none'>;
@@ -1049,15 +1079,14 @@ export default function Scene3D(props: Scene3DProps) {
   };
 
   const camPose = (v: View, dockX0: number) => {
-    const cx = (front + dockX0 + 6) / 2;
-    const p: Record<View, [number, number, number, number, number, number]> = {
-      snett: [cx - 7, 13.5, 21, cx - 0.5, floorY, 0.6],
-      last: [dockX0 + 9.5, floorY + 3.4, -0.4, front + 2.5, floorY + 0.5, 0],
-      sida: [cx, 4.5, 20, cx, floorY + 0.5, 0],
-      ovan: [cx, 24, 0.01, cx, floorY, 0],
+    const mount = mountRef.current;
+    const aspect = mount && mount.clientHeight > 0 ? mount.clientWidth / mount.clientHeight : 16 / 9;
+    const pose = computeDockCameraPose(v, geo, dockX0, aspect, camSettingsRef.current.fovDeg);
+    return {
+      pos: new THREE.Vector3(pose.pos.x, pose.pos.y, pose.pos.z),
+      target: new THREE.Vector3(pose.target.x, pose.target.y, pose.target.z),
+      maxDistance: pose.maxDistance,
     };
-    const q = p[v];
-    return { pos: new THREE.Vector3(q[0], q[1], q[2]), target: new THREE.Vector3(q[3], q[4], q[5]) };
   };
 
   // ---------- Init (en gång per fordon) ----------
@@ -1088,13 +1117,18 @@ export default function Scene3D(props: Scene3DProps) {
     const lightingRig = new LightingRig(scene, renderer, quality);
     lightingRig.updateShadowTarget(rearEnd - 2, 0);
 
-    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 400);
+    const cs0 = camSettingsRef.current;
+    const camera = new THREE.PerspectiveCamera(cs0.fovDeg, 1, 0.1, 400);
     camera.layers.enable(OVERLAY);
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = false;
+    controls.enableDamping = cs0.damping;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = cs0.rotateSpeed;
+    controls.zoomSpeed = cs0.zoomSpeed;
+    controls.panSpeed = cs0.panSpeed;
     controls.maxPolarAngle = Math.PI / 2 - 0.03;
     controls.minDistance = 3;
-    controls.maxDistance = 55;
+    controls.maxDistance = Math.max(65, Math.round((geo.rearEnd + geo.frontOverhang) * 4.8));
     controls.screenSpacePanning = false;
 
     const matLib = new MaterialLibrary({ tyreBumpMap: cache.texture('tyreTread', tyreTreadTexture) });
@@ -1305,9 +1339,19 @@ export default function Scene3D(props: Scene3DProps) {
 
     const render = () => {
       if (brakeLight) brakeLight.intensity = truck.rearLamp.emissiveIntensity > 1 ? (todNow === 'day' ? 1.2 : 4.5) : 0;
-      const showMirror = Boolean(three.current?.mirrorActive) && mount.clientWidth >= 700 && mount.clientHeight >= 420;
-      const showMirrorR = Boolean(three.current?.mirrorRightActive) && mount.clientWidth >= 960 && mount.clientHeight >= 420;
-      const showBackupCam = Boolean(three.current?.backupCamActive) && mount.clientWidth >= 760 && mount.clientHeight >= 420;
+      const cwNow = mount.clientWidth;
+      const chNow = mount.clientHeight;
+      const pip = computePipLayout(
+        cwNow,
+        chNow,
+        touchUiRef.current,
+        Boolean(three.current?.mirrorActive),
+        Boolean(three.current?.mirrorRightActive),
+        Boolean(three.current?.backupCamActive),
+      );
+      const showMirror = pip.leftMirror !== null;
+      const showMirrorR = pip.rightMirror !== null;
+      const showBackupCam = pip.backupCam !== null;
       if (!showMirror) mirrorPrimedL = false;
       if (!showMirrorR) mirrorPrimedR = false;
       if (showMirror || showMirrorR || showBackupCam) {
@@ -1356,42 +1400,34 @@ export default function Scene3D(props: Scene3DProps) {
       } else renderer.render(scene, camera);
 
       if (showMirror || showMirrorR || showBackupCam) {
-        const cw = mount.clientWidth;
-        const ch = mount.clientHeight;
-        const mw = 224;
-        const mh = 122;
-        const my = touchUiRef.current ? Math.max(16, ch - 204 - mh) : 16;
         const prevTm = renderer.toneMapping;
         const prevAutoClear = renderer.autoClear;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.autoClear = false;
         renderer.setScissorTest(true);
-        if (showMirror) {
-          const mxL = 14;
-          renderer.setViewport(mxL, my, mw, mh);
-          renderer.setScissor(mxL, my, mw, mh);
+        if (pip.leftMirror) {
+          const r = pip.leftMirror;
+          renderer.setViewport(r.x, r.y, r.w, r.h);
+          renderer.setScissor(r.x, r.y, r.w, r.h);
           renderer.clearDepth();
           renderer.render(mirrorScene, mirrorOrtho);
         }
-        if (showMirrorR) {
-          const mxR = touchUiRef.current ? 248 : Math.max(248, cw - 338 - mw);
-          renderer.setViewport(mxR, my, mw, mh);
-          renderer.setScissor(mxR, my, mw, mh);
+        if (pip.rightMirror) {
+          const r = pip.rightMirror;
+          renderer.setViewport(r.x, r.y, r.w, r.h);
+          renderer.setScissor(r.x, r.y, r.w, r.h);
           renderer.clearDepth();
           renderer.render(mirrorRightScene, mirrorOrtho);
         }
-        if (showBackupCam) {
-          const bw = 240;
-          const bh = 136;
-          const bx = Math.round((cw - bw) / 2);
-          const by = touchUiRef.current ? 186 : 16;
-          renderer.setViewport(bx, by, bw, bh);
-          renderer.setScissor(bx, by, bw, bh);
+        if (pip.backupCam) {
+          const r = pip.backupCam;
+          renderer.setViewport(r.x, r.y, r.w, r.h);
+          renderer.setScissor(r.x, r.y, r.w, r.h);
           renderer.clearDepth();
           renderer.render(backupScene, mirrorOrtho);
         }
         renderer.setScissorTest(false);
-        renderer.setViewport(0, 0, cw, ch);
+        renderer.setViewport(0, 0, cwNow, chNow);
         renderer.autoClear = prevAutoClear;
         renderer.toneMapping = prevTm;
       }
@@ -1443,7 +1479,7 @@ export default function Scene3D(props: Scene3DProps) {
         setSideWallFold(truck, swNext);
         if (Math.abs(swNext - swGoal) > 1e-3) active = true;
       }
-      // Kamera
+      // Kamera (förinställd mjuk förflyttning + OrbitControls-dämpning vid kajen)
       if (anim.cam) {
         const t = Math.max(0, Math.min(1, (now - anim.cam.start) / anim.cam.dur));
         if (t > 0) {
@@ -1454,6 +1490,27 @@ export default function Scene3D(props: Scene3DProps) {
         }
         if (t >= 1) anim.cam = null;
         else active = true;
+      } else if (
+        controls.enabled &&
+        controls.enableDamping &&
+        !three.current?.driving &&
+        !three.current?.forklifting
+      ) {
+        const pPrevX = camera.position.x;
+        const pPrevY = camera.position.y;
+        const pPrevZ = camera.position.z;
+        const tPrevX = controls.target.x;
+        const tPrevY = controls.target.y;
+        const tPrevZ = controls.target.z;
+        controls.update();
+        const moved =
+          Math.abs(camera.position.x - pPrevX) +
+          Math.abs(camera.position.y - pPrevY) +
+          Math.abs(camera.position.z - pPrevZ) +
+          Math.abs(controls.target.x - tPrevX) +
+          Math.abs(controls.target.y - tPrevY) +
+          Math.abs(controls.target.z - tPrevZ);
+        if (moved > 1e-4) active = true;
       }
       // Pallyftar
       for (const m of [...anim.moves]) {
@@ -1537,7 +1594,8 @@ export default function Scene3D(props: Scene3DProps) {
         active = runSequence(now) || active;
       }
       if (active && !three.current?.driving) yard.forklift.update(now / 1000);
-      render();
+      // I truckläge ritar truckens egen 60 fps-loop scenen – undvik dubbelrendering under nederbörd
+      if (!three.current?.forklifting) render();
       if (active) raf = requestAnimationFrame(tick);
     };
     const kick = () => {
@@ -1650,14 +1708,46 @@ export default function Scene3D(props: Scene3DProps) {
       postPipeline?.resize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      setViewportSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       render();
     };
     const ro = new ResizeObserver(resize);
     ro.observe(mount);
-    controls.addEventListener('change', render);
+    let clampingTarget = false;
+    controls.addEventListener('start', () => {
+      // Avbryt pågående kameraförflyttning omedelbart när spelaren själv drar eller zoomar
+      anim.cam = null;
+    });
+    controls.addEventListener('change', () => {
+      if (clampingTarget) return;
+      if (!three.current?.driving && !three.current?.forklifting && !(anim.seq && !anim.seq.done) && !anim.cam) {
+        const clamped = clampDockTarget(controls.target, geo, dock.x0);
+        if (
+          Math.abs(clamped.x - controls.target.x) > 1e-4 ||
+          Math.abs(clamped.y - controls.target.y) > 1e-4 ||
+          Math.abs(clamped.z - controls.target.z) > 1e-4
+        ) {
+          const dx = clamped.x - controls.target.x;
+          const dy = clamped.y - controls.target.y;
+          const dz = clamped.z - controls.target.z;
+          clampingTarget = true;
+          controls.target.set(clamped.x, clamped.y, clamped.z);
+          camera.position.x += dx;
+          camera.position.y += dy;
+          camera.position.z += dz;
+          clampingTarget = false;
+        }
+      }
+      if (controls.enableDamping && controls.enabled && !three.current?.driving && !three.current?.forklifting) {
+        kick();
+      } else {
+        render();
+      }
+    });
 
     three.current = { renderer, scene, camera, mirrorCam, mirrorRightCam, backupCam, headLights, workPointLight, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, axleHandles, reflector, wetRough: null, weather: null, setTimeOfDay, setWeather, updateHeadBeam, follow, snow: null, render, kick, anim };
-    const start = camPose('snett', dock.x0);
+    const start = camPose(viewRef.current, dock.x0);
+    controls.maxDistance = start.maxDistance;
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
     controls.update();
@@ -2204,15 +2294,34 @@ export default function Scene3D(props: Scene3DProps) {
 
   const setCamera = (v: View) => {
     setView(v);
+    viewRef.current = v;
+    const t = three.current;
+    if (!t || t.driving || t.forklifting) return;
+    const pose = camPose(v, t.dock.x0);
+    t.controls.maxDistance = pose.maxDistance;
+    t.camera.up.set(0, 1, 0);
+    t.anim.cam = { p0: t.camera.position.clone(), p1: pose.pos, t0: t.controls.target.clone(), t1: pose.target, start: performance.now(), dur: 520 };
+    t.kick();
+  };
+  const snapCamera = (v: View) => {
+    setView(v);
+    viewRef.current = v;
     const t = three.current;
     if (!t) return;
     const pose = camPose(v, t.dock.x0);
-    t.anim.cam = { p0: t.camera.position.clone(), p1: pose.pos, t0: t.controls.target.clone(), t1: pose.target, start: performance.now(), dur: 600 };
-    t.kick();
+    t.anim.cam = null;
+    t.controls.maxDistance = pose.maxDistance;
+    t.camera.up.set(0, 1, 0);
+    t.camera.fov = camSettingsRef.current.fovDeg;
+    t.camera.updateProjectionMatrix();
+    t.camera.position.copy(pose.pos);
+    t.controls.target.copy(pose.target);
+    t.controls.update();
+    t.render();
   };
   const orbit = (deg: number) => {
     const t = three.current;
-    if (!t) return;
+    if (!t || t.driving || t.forklifting) return;
     const off = t.camera.position.clone().sub(t.controls.target);
     off.applyAxisAngle(new THREE.Vector3(0, 1, 0), (deg * Math.PI) / 180);
     t.anim.cam = { p0: t.camera.position.clone(), p1: t.controls.target.clone().add(off), t0: t.controls.target.clone(), t1: t.controls.target.clone(), start: performance.now(), dur: 220 };
@@ -2220,14 +2329,37 @@ export default function Scene3D(props: Scene3DProps) {
   };
   const zoom = (f: number) => {
     const t = three.current;
-    if (!t) return;
+    if (!t || t.driving || t.forklifting) return;
     const off = t.camera.position.clone().sub(t.controls.target).multiplyScalar(f);
     off.setLength(Math.min(t.controls.maxDistance, Math.max(t.controls.minDistance, off.length())));
     t.anim.cam = { p0: t.camera.position.clone(), p1: t.controls.target.clone().add(off), t0: t.controls.target.clone(), t1: t.controls.target.clone(), start: performance.now(), dur: 200 };
     t.kick();
   };
 
-  // ---------- Tangentbord: 1–4 vyer, Q/E rotera, +/− zooma; under vägning hoppar Enter/Esc/Mellanslag till slutet ----------
+  // ---------- Synka användarens kamerainställningar live till OrbitControls & FOV ----------
+  useEffect(() => {
+    const t = three.current;
+    const cs = props.cameraSettings ?? DEFAULT_CAMERA_SETTINGS;
+    if (!t) return;
+    t.controls.enableDamping = cs.damping;
+    t.controls.rotateSpeed = cs.rotateSpeed;
+    t.controls.zoomSpeed = cs.zoomSpeed;
+    t.controls.panSpeed = cs.panSpeed;
+    if (!t.driving && !t.forklifting && !(t.anim.seq && !t.anim.seq.done)) {
+      if (Math.abs(t.camera.fov - cs.fovDeg) > 0.05) {
+        t.camera.fov = cs.fovDeg;
+        t.camera.updateProjectionMatrix();
+      }
+      t.render();
+    }
+  }, [props.cameraSettings, vehicle.id, quality]);
+
+  // ---------- Fyll Motor-HUD-historik direkt när panelen öppnas ----------
+  useEffect(() => {
+    if (engineHudOpen) ptHistFlushRef.current?.();
+  }, [engineHudOpen]);
+
+  // ---------- Tangentbord: 1–4 vyer, 0/Home centrera, Q/E rotera, +/− zooma; under vägning hoppar Enter/Esc/Mellanslag till slutet ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tg = e.target as HTMLElement | null;
@@ -2236,26 +2368,28 @@ export default function Scene3D(props: Scene3DProps) {
         tg instanceof HTMLSelectElement ||
         tg instanceof HTMLTextAreaElement ||
         tg?.isContentEditable ||
-        Boolean(document.querySelector('.modal-backdrop, .print-modal-backdrop'))
+        Boolean(document.querySelector('.overlay, .modal-backdrop, .print-modal-backdrop'))
       )
         return;
-      const t = three.current as (Three & { finish?: () => void }) | null;
+      const t = three.current;
       if (propsRef.current.depart && t?.anim.seq && !t.anim.seq.done && (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ')) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        t.finish?.();
+        if (!e.repeat) t.finish?.();
         return;
       }
       if (!propsRef.current.keysEnabled || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (propsRef.current.testDrive || propsRef.current.depart) return;
       if (propsRef.current.forkliftMode && propsRef.current.forkliftMode !== 'off') return;
       const v = VIEWS.find((x) => x[2] === e.key);
       if (v) setCamera(v[0]);
+      else if (e.key === '0' || e.key === 'Home') setCamera(viewRef.current);
       else if (e.key === 'q' || e.key === 'Q') orbit(15);
       else if (e.key === 'e' || e.key === 'E') orbit(-15);
       else if (e.key === '+' || e.key === '=') zoom(0.85);
       else if (e.key === '-') zoom(1 / 0.85);
-      else if ((e.key === 't' || e.key === 'T') && !propsRef.current.testDrive && !propsRef.current.depart && !isTrailerVehicle) cycleTailLift();
-      else if ((e.key === 'o' || e.key === 'O') && !propsRef.current.testDrive && !propsRef.current.depart && propsRef.current.vehicle.bodyAccess?.left === true) {
+      else if ((e.key === 't' || e.key === 'T') && !isTrailerVehicle) cycleTailLift();
+      else if ((e.key === 'o' || e.key === 'O') && propsRef.current.vehicle.bodyAccess?.left === true) {
         propsRef.current.onToggleSideWall?.();
         sfx.doorSlide();
       }
@@ -2625,6 +2759,7 @@ export default function Scene3D(props: Scene3DProps) {
     t.labels.visible = false;
     t.info.clear();
     t.marker.visible = false;
+    t.anim.cam = null;
     t.driving = true;
     setTailLift(t.truck, 0, 0);
     t.truck.tailLift.slider.userData.animState = { deploy: 0, drop: 0 };
@@ -3076,6 +3211,23 @@ export default function Scene3D(props: Scene3DProps) {
     };
     const camPos = t.camera.position.clone();
     const camTgt = t.controls.target.clone();
+    let freeYaw = 0;
+    let freePitch = 0;
+    let freeZoom = 1.0;
+    let freeDragging = false;
+    let freePtrId: number | null = null;
+    let lastFreeX = 0;
+    let lastFreeY = 0;
+    let prevDriveCamMode: DriveCam = driveCamRef.current;
+    const recenterDriveCam = () => {
+      freeYaw = 0;
+      freePitch = 0;
+      freeZoom = 1.0;
+    };
+    driveRecenterRef.current = recenterDriveCam;
+    ptHistFlushRef.current = () => {
+      setPtHistory(ptHistBuf.slice());
+    };
     const applyTrackPreset = (id: TrackId) => {
       currentTrackId = id;
       // Körprov #12 (Släpbackning Kajport B) kräver ett påkopplat släp – koppla automatiskt om bilen kör solo!
@@ -3189,7 +3341,7 @@ export default function Scene3D(props: Scene3DProps) {
         tg instanceof HTMLSelectElement ||
         tg instanceof HTMLTextAreaElement ||
         Boolean(tg?.isContentEditable) ||
-        Boolean(document.querySelector('.modal-backdrop, .print-modal-backdrop'));
+        Boolean(document.querySelector('.overlay, .modal-backdrop, .print-modal-backdrop'));
       if (inModalOrField) {
         if (e.type === 'keyup') keys.delete(k);
         return;
@@ -3199,6 +3351,12 @@ export default function Scene3D(props: Scene3DProps) {
           e.preventDefault();
           e.stopImmediatePropagation();
           propsRef.current.onDriveEnd?.();
+          return;
+        }
+        if ((k === '0' || k === 'home') && !e.repeat) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          recenterDriveCam();
           return;
         }
         if (k === 'r' && !e.repeat) {
@@ -3338,15 +3496,82 @@ export default function Scene3D(props: Scene3DProps) {
     const onContextMenuDrive = (e: MouseEvent) => {
       if (mouseSteerRef.current) e.preventDefault();
     };
-    const clearKeys = () => keys.clear();
+    // Fri kamerarotation (dra med mus/finger på canvas), mushjulszoom och dubbelklick för återcentrering
+    const canvasEl = t.renderer.domElement;
+    const onDriveCamDown = (e: PointerEvent) => {
+      if (mouseSteerRef.current || !camSettingsRef.current.driveFreeLook) return;
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+      freeDragging = true;
+      freePtrId = e.pointerId;
+      lastFreeX = e.clientX;
+      lastFreeY = e.clientY;
+      try {
+        canvasEl.setPointerCapture(e.pointerId);
+      } catch {
+        /* äldre webbläsare */
+      }
+    };
+    const onDriveCamMove = (e: PointerEvent) => {
+      if (!freeDragging || freePtrId !== e.pointerId) return;
+      if (mouseSteerRef.current || !camSettingsRef.current.driveFreeLook) {
+        freeDragging = false;
+        freePtrId = null;
+        return;
+      }
+      const dx = e.clientX - lastFreeX;
+      const dy = e.clientY - lastFreeY;
+      lastFreeX = e.clientX;
+      lastFreeY = e.clientY;
+      const cs = camSettingsRef.current;
+      const sens = 0.0055 * cs.rotateSpeed;
+      const ySign = cs.invertY ? -1 : 1;
+      const mode = driveCamRef.current;
+      if (mode === 'cab') {
+        freeYaw = Math.max(-1.3, Math.min(1.3, freeYaw - dx * sens));
+        freePitch = Math.max(-0.36, Math.min(0.42, freePitch - dy * sens * ySign));
+      } else if (mode === 'window') {
+        freeYaw = Math.max(-0.95, Math.min(0.95, freeYaw - dx * sens));
+        freePitch = Math.max(-0.32, Math.min(0.32, freePitch - dy * sens * ySign));
+      } else {
+        freeYaw -= dx * sens;
+        if (freeYaw > Math.PI) freeYaw -= 2 * Math.PI;
+        if (freeYaw < -Math.PI) freeYaw += 2 * Math.PI;
+        freePitch = Math.max(-0.28, Math.min(0.85, freePitch + dy * sens * ySign));
+      }
+    };
+    const onDriveCamUp = (e: PointerEvent) => {
+      if (freePtrId !== e.pointerId) return;
+      freeDragging = false;
+      freePtrId = null;
+    };
+    const onDriveCamWheel = (e: WheelEvent) => {
+      if (!camSettingsRef.current.driveFreeLook) return;
+      e.preventDefault();
+      const step = Math.sign(e.deltaY) * 0.08 * camSettingsRef.current.zoomSpeed;
+      freeZoom = Math.max(0.55, Math.min(1.85, freeZoom * (1 + step)));
+    };
+    const onDriveCamDblClick = () => {
+      if (camSettingsRef.current.driveFreeLook) recenterDriveCam();
+    };
+    const clearKeys = () => {
+      keys.clear();
+      freeDragging = false;
+      freePtrId = null;
+    };
     const onVisChange = () => {
-      if (document.hidden) keys.clear();
+      if (document.hidden) clearKeys();
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKey, true);
     window.addEventListener('pointermove', onMouseMoveDrive, { passive: true });
     window.addEventListener('mousedown', onMouseDownDrive);
     window.addEventListener('contextmenu', onContextMenuDrive);
+    canvasEl.addEventListener('pointerdown', onDriveCamDown);
+    canvasEl.addEventListener('pointermove', onDriveCamMove);
+    canvasEl.addEventListener('pointerup', onDriveCamUp);
+    canvasEl.addEventListener('pointercancel', onDriveCamUp);
+    canvasEl.addEventListener('wheel', onDriveCamWheel, { passive: false });
+    canvasEl.addEventListener('dblclick', onDriveCamDblClick);
     window.addEventListener('blur', clearKeys);
     document.addEventListener('visibilitychange', onVisChange);
     let raf = 0;
@@ -4291,10 +4516,10 @@ export default function Scene3D(props: Scene3DProps) {
               }
             }
           }
-          // Varm bromsrök från överhettade släpbromsar (> 240 °C) – använder vändkrans för 2-leds fullsläp
-          if (trailerOut && trailerState && trailerModel && trailerOut.brakeTemp_C >= 240 && Math.random() < 0.75) {
+          // Varm bromsrök från överhettade släpbromsar (> 240 °C) – använder aktiv (inkl. Axellabb) släpgeometri
+          if (trailerOut && trailerState && trailerModel && activeTrailerId !== 'none' && trailerOut.brakeTemp_C >= 240 && Math.random() < 0.75) {
             const [trFx, trFz] = forwardVector(trailerState.heading);
-            const trSpecSmoke = TRAILER_PRESETS[activeTrailerId as Exclude<TrailerPresetId, 'none'>];
+            const trSpecSmoke = resolveTrailerSpec(activeTrailerId);
             const isFullSmoke = trSpecSmoke.kind === 'full_trailer' && trailerState.turntableX !== undefined && trSpecSmoke.turntableToRearAxle_m !== undefined;
             const trAxX = isFullSmoke
               ? trailerState.turntableX! - trSpecSmoke.turntableToRearAxle_m! * trFx
@@ -4513,64 +4738,120 @@ export default function Scene3D(props: Scene3DProps) {
         }
       }
 
-      let targetFov = 40;
+      // Fri kamerarotation & återcentrering under Provkörning
+      const csNow = camSettingsRef.current;
+      const fovDelta = csNow.fovDeg - DEFAULT_CAMERA_SETTINGS.fovDeg;
+      if (camMode !== prevDriveCamMode) {
+        prevDriveCamMode = camMode;
+        freeYaw = 0;
+        freePitch = 0;
+        freeZoom = 1.0;
+        t.camera.up.set(0, 1, 0);
+      }
+      if (!csNow.driveFreeLook) {
+        freeYaw = 0;
+        freePitch = 0;
+        freeZoom = 1.0;
+      } else if (csNow.driveAutoCenter && !freeDragging && Math.abs(st.v) > 1.2) {
+        const decay = Math.exp(-dt * 1.45);
+        freeYaw *= decay;
+        freePitch *= decay;
+        if (Math.abs(freeYaw) < 0.002) freeYaw = 0;
+        if (Math.abs(freePitch) < 0.002) freePitch = 0;
+      }
+
+      let targetFov = csNow.fovDeg;
       if (camMode === 'cab') {
+        t.camera.up.set(0, 1, 0);
         t.truck.cabInterior.rotation.set(-cabRoll * 0.45, 0, cabPitch * 0.45);
-        // Mjuk blick-i-kurva (upp till ~±9° med rattutslaget så föraren ser runt rondeller och gathörn)
+        // Mjuk blick-i-kurva (upp till ~±9° med rattutslaget) + fri huvudvridning med musen
         cabLookYaw += (st.steer * 5.8 - cabLookYaw) * Math.min(1, dt * 5.5);
-        const eye = t.truck.body.localToWorld(
-          new THREE.Vector3(-g.frontOverhang - 0.1, 2.44 - cabPitch * 0.12, 0.52 - cabRoll * 0.14),
-        );
-        const aim = t.truck.body.localToWorld(
-          new THREE.Vector3(-g.frontOverhang - 26, 1.85 - cabPitch * 16, 0.52 - cabRoll * 2.2 + cabLookYaw),
-        );
+        const eyeLocal = new THREE.Vector3(-g.frontOverhang - 0.1, 2.42 - cabPitch * 0.1, 0.52 - cabRoll * 0.12);
+        const baseLookDist = 26;
+        const baseDy = -1.07 - cabPitch * 14;
+        const baseDz = -cabRoll * 2.0 + cabLookYaw;
+        const lookVec = new THREE.Vector3(-baseLookDist, baseDy, baseDz);
+        if (freeYaw !== 0 || freePitch !== 0) {
+          lookVec.applyAxisAngle(new THREE.Vector3(0, 0, 1), -freePitch);
+          lookVec.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+        }
+        const eye = t.truck.body.localToWorld(eyeLocal);
+        const aim = t.truck.body.localToWorld(eyeLocal.clone().add(lookVec));
         camPos.copy(eye);
         camTgt.copy(aim);
-        targetFov = 56;
+        targetFov = Math.max(40, Math.min(78, 58 + fovDelta + (freeZoom - 1) * 16));
       } else if (camMode === 'window') {
+        t.camera.up.set(0, 1, 0);
         // Sidoruta-backvy: föraren lutar ut huvudet genom vänster sidoruta och ser rakt bakåt längs skåp och hela släpet!
         const panOut = trailerOut ? Math.max(-1.2, Math.min(3.6, -Math.sin(psiBend) * 4.0)) : 0;
-        const eye = t.truck.body.localToWorld(
-          new THREE.Vector3(-g.frontOverhang + 0.56, 2.38 - cabPitch * 0.1, g.extWidth / 2 + 0.28),
-        );
-        const aim = t.truck.body.localToWorld(
-          new THREE.Vector3(g.rearEnd + (activeTrailerId !== 'none' ? 15 : 8), 1.28, g.extWidth / 2 - 0.08 + panOut),
-        );
+        const eyeLocal = new THREE.Vector3(-g.frontOverhang + 0.56, 2.38 - cabPitch * 0.1, g.extWidth / 2 + 0.28);
+        const aimLocal = new THREE.Vector3(g.rearEnd + (activeTrailerId !== 'none' ? 15 : 8), 1.28, g.extWidth / 2 - 0.08 + panOut);
+        const dirLocal = aimLocal.sub(eyeLocal);
+        if (freeYaw !== 0 || freePitch !== 0) {
+          dirLocal.applyAxisAngle(new THREE.Vector3(0, 0, 1), freePitch);
+          dirLocal.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+        }
+        const eye = t.truck.body.localToWorld(eyeLocal);
+        const aim = t.truck.body.localToWorld(eyeLocal.clone().add(dirLocal));
         camPos.lerp(eye, Math.min(1, dt * 10));
         camTgt.lerp(aim, Math.min(1, dt * 10));
-        targetFov = 50;
+        targetFov = Math.max(36, Math.min(72, 50 + fovDelta + (freeZoom - 1) * 14));
       } else if (camMode === 'wheel') {
+        t.camera.up.set(0, 1, 0);
+        // Generös hjul- och chassivy (fri från sidoskjol, roterbar och zoombar)
         const ch = Math.cos(st.heading);
         const sh = Math.sin(st.heading);
-        const desired = new THREE.Vector3(rp.x + 2.8 * ch + 5.6 * sh, 1.35, rp.z - 2.8 * sh + 5.6 * ch);
-        const look = new THREE.Vector3(rp.x + 2.6 * ch, 0.85, rp.z - 2.6 * sh);
+        const look = new THREE.Vector3(rp.x + 3.0 * ch, 0.95, rp.z - 3.0 * sh);
+        const distScale = freeZoom * csNow.chaseDistanceScale;
+        const baseOff = new THREE.Vector3(
+          (0.9 * ch + 7.4 * sh) * distScale,
+          1.15 * distScale,
+          (-0.9 * sh + 7.4 * ch) * distScale,
+        );
+        if (freeYaw !== 0 || freePitch !== 0) {
+          baseOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+          const horiz = Math.hypot(baseOff.x, baseOff.z);
+          baseOff.y = Math.max(0.35, Math.min(10, baseOff.y + horiz * Math.sin(freePitch) * 0.85));
+        }
+        const desired = look.clone().add(baseOff);
         camPos.lerp(desired, Math.min(1, dt * 8));
         camTgt.lerp(look, Math.min(1, dt * 8));
-        targetFov = 42;
+        targetFov = Math.max(35, Math.min(68, 44 + fovDelta));
       } else if (camMode === 'top') {
         const isFullTr = trailerModel?.isFullTrailer ?? false;
         const isBk4Tr = (trailerModel?.rearAxles ?? 2) >= 3;
-        const topH = isBk4Tr ? 44 : isFullTr ? 40 : activeTrailerId !== 'none' ? 32 : 25;
+        const topH = (isBk4Tr ? 44 : isFullTr ? 40 : activeTrailerId !== 'none' ? 32 : 26) * freeZoom;
         const topBack = isBk4Tr ? 12.5 : isFullTr ? 11 : activeTrailerId !== 'none' ? 7 : 3;
-        const desired = new THREE.Vector3(rp.x - fx * topBack, topH, rp.z - fz * topBack + 0.01);
         const look = new THREE.Vector3(rp.x - fx * topBack, 1.2, rp.z - fz * topBack);
+        const tiltOff = new THREE.Vector3(0, topH, 0.01);
+        if (freeYaw !== 0) {
+          tiltOff.x = Math.sin(freeYaw) * topH * 0.28;
+          tiltOff.z = Math.cos(freeYaw) * topH * 0.28;
+        }
+        const desired = look.clone().add(tiltOff);
+        if (csNow.topCamFollowHeading && Math.abs(freeYaw) < 0.01) {
+          t.camera.up.set(fx, 0, fz);
+        } else {
+          t.camera.up.set(0, 1, 0);
+        }
         camPos.lerp(desired, k);
         camTgt.lerp(look, k);
-        targetFov = 42;
+        targetFov = Math.max(35, Math.min(68, 42 + fovDelta));
       } else {
+        t.camera.up.set(0, 1, 0);
         const isFullTr = trailerModel?.isFullTrailer ?? false;
         const isBk4Tr = (trailerModel?.rearAxles ?? 2) >= 3;
-        const behind = g.rearEnd + (isBk4Tr ? 24.5 : isFullTr ? 22 : activeTrailerId !== 'none' ? 16.5 : 10);
-        const chaseY = isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.2;
-        let desired: THREE.Vector3;
+        const distScale = csNow.chaseDistanceScale * freeZoom;
+        const behind = (g.rearEnd + (isBk4Tr ? 24.5 : isFullTr ? 22 : activeTrailerId !== 'none' ? 16.5 : 10)) * distScale;
+        const chaseY = (isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.4) * Math.sqrt(distScale);
         let lookX: number;
         let lookZ: number;
+        let baseOff: THREE.Vector3;
         if (reverse) {
           // Stabil back-följekamera knuten till vald backväxel (aldrig 180°-kast vid stillastående!):
           // snett ovanför förarsidan med fri sikt över hytten mot bakstam/släp och lastficka.
-          const lxSide = Math.sin(st.heading) * 3.4;
-          const lzSide = Math.cos(st.heading) * 3.4;
-          desired = new THREE.Vector3(rp.x + fx * (behind * 0.52) + lxSide, chaseY + 3.4, rp.z + fz * (behind * 0.52) + lzSide);
+          const lxSide = Math.sin(st.heading) * 3.4 * distScale;
+          const lzSide = Math.cos(st.heading) * 3.4 * distScale;
           if (trailerState && trailerModel) {
             const [trFxC, trFzC] = forwardVector(trailerState.heading);
             const pivXC = trailerModel.isFullTrailer ? (trailerState.turntableX ?? trailerState.hitchX) : trailerState.hitchX;
@@ -4582,15 +4863,40 @@ export default function Scene3D(props: Scene3DProps) {
             lookX = rp.x - fx * g.rearEnd;
             lookZ = rp.z - fz * g.rearEnd;
           }
+          baseOff = new THREE.Vector3(
+            rp.x + fx * (behind * 0.52) + lxSide - lookX,
+            chaseY + 3.4 - 1.6,
+            rp.z + fz * (behind * 0.52) + lzSide - lookZ,
+          );
         } else {
-          desired = new THREE.Vector3(rp.x - fx * behind, chaseY, rp.z - fz * behind);
           lookX = rp.x + fx * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
           lookZ = rp.z + fz * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
+          baseOff = new THREE.Vector3(rp.x - fx * behind - lookX, chaseY - 1.6, rp.z - fz * behind - lookZ);
+          // När bilen står backad intill lastkajen: vrid automatiskt ut kameran i fri 3/4-vinkel utanför kajväggen/taket,
+          // och glid mjukt in rakt bakom bilen så snart man rullar 8–10 m fram från kajen!
+          if (rp.x > t.dock.x0 - 12 && Math.abs(rp.z) < 8.5) {
+            const dockClear = Math.max(0, Math.min(1, (rp.x - (t.dock.x0 - 12)) / 9));
+            baseOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), -dockClear * 0.88);
+            baseOff.y += dockClear * 2.4;
+          }
+        }
+        if (freeYaw !== 0 || freePitch !== 0) {
+          baseOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+          const horiz = Math.hypot(baseOff.x, baseOff.z);
+          const curPitch = Math.atan2(baseOff.y, Math.max(0.5, horiz));
+          const nextPitch = Math.max(0.08, Math.min(1.22, curPitch + freePitch));
+          const rad = baseOff.length();
+          const newHoriz = Math.cos(nextPitch) * rad;
+          const scaleH = horiz > 1e-4 ? newHoriz / horiz : 1;
+          baseOff.x *= scaleH;
+          baseOff.z *= scaleH;
+          baseOff.y = Math.sin(nextPitch) * rad;
         }
         const look = new THREE.Vector3(lookX, 1.6, lookZ);
+        const desired = look.clone().add(baseOff);
         camPos.lerp(desired, k);
         camTgt.lerp(look, k);
-        targetFov = 40 + Math.min(7, (Math.abs(st.v) / 25) * 7);
+        targetFov = Math.max(35, Math.min(72, csNow.fovDeg + Math.min(7, (Math.abs(st.v) / 25) * 7)));
       }
       t.camera.position.copy(camPos);
       t.controls.target.copy(camTgt);
@@ -4701,7 +5007,8 @@ export default function Scene3D(props: Scene3DProps) {
             rate: out.fuelCutOff ? 0 : primRateNow,
           });
           if (ptHistBuf.length > 100) ptHistBuf.shift();
-          setPtHistory(ptHistBuf.slice());
+          // Uppdatera endast React-state när Motor-HUD [6] är synlig (bufferten fylls ändå i bakgrunden)
+          if (engineHudOpenRef.current) setPtHistory(ptHistBuf.slice());
         }
         const powertrainHudData: PowertrainLiveTelemetry = {
           speed_kmh: Math.abs(st.v) * 3.6,
@@ -4882,6 +5189,8 @@ export default function Scene3D(props: Scene3DProps) {
           parkedTrailerLabel: parkedTrailer ? TRAILER_PRESETS[parkedTrailer.id].label : null,
           couplingAlign: lastCouplingAlign,
           onboardScale,
+          liveMu: curParams.mu,
+          liveRolloverAy: curParams.rolloverAy,
           powertrain: powertrainHudData,
           trailer:
             activeTrailerId !== 'none'
@@ -4893,7 +5202,10 @@ export default function Scene3D(props: Scene3DProps) {
                   axleLoads:
                     td.loadedTrailerSpec && td.loadedTrailerSpec.id === activeTrailerId
                       ? computeTrailerAxleLoads(td.loadedTrailerSpec, 'balanced')
-                      : computeTrailerAxleLoads(TRAILER_PRESETS[activeTrailerId], trailerLoadRef.current),
+                      : computeTrailerAxleLoads(
+                          applyTrailerSpecOverride(TRAILER_PRESETS[activeTrailerId], propsRef.current.chassisLab?.trailer?.[activeTrailerId]),
+                          trailerLoadRef.current,
+                        ),
                   combinationMass_kg:
                     curParams.mass_kg +
                     resolveTrailerSpec(activeTrailerId).mass_kg -
@@ -4983,8 +5295,16 @@ export default function Scene3D(props: Scene3DProps) {
       window.removeEventListener('pointermove', onMouseMoveDrive);
       window.removeEventListener('mousedown', onMouseDownDrive);
       window.removeEventListener('contextmenu', onContextMenuDrive);
+      canvasEl.removeEventListener('pointerdown', onDriveCamDown);
+      canvasEl.removeEventListener('pointermove', onDriveCamMove);
+      canvasEl.removeEventListener('pointerup', onDriveCamUp);
+      canvasEl.removeEventListener('pointercancel', onDriveCamUp);
+      canvasEl.removeEventListener('wheel', onDriveCamWheel);
+      canvasEl.removeEventListener('dblclick', onDriveCamDblClick);
       window.removeEventListener('blur', clearKeys);
       document.removeEventListener('visibilitychange', onVisChange);
+      driveRecenterRef.current = null;
+      ptHistFlushRef.current = null;
       setTestHud(null);
       setEngineHudOpen(false);
       setPtHistory([]);
@@ -5045,9 +5365,7 @@ export default function Scene3D(props: Scene3DProps) {
         sprayPoints.geometry.dispose();
         (sprayPoints.material as THREE.Material).dispose();
       }
-      t.camera.fov = 40;
-      t.camera.updateProjectionMatrix();
-      setCamera('snett');
+      snapCamera(viewRef.current);
       t.kick();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5064,9 +5382,9 @@ export default function Scene3D(props: Scene3DProps) {
     const compGeo = truckGeometry(comp.vehicle);
     const compModel = buildTruck(comp.vehicle, compGeo, t.cache, t.matLib, { companion: true });
     setDoors(compModel, 1);
-    // Justera så motpartens bakstam ligger exakt dikt mot Kajport B (x = dock.x0 - 0,08, z = +5,2 m)
+    // Justera så motpartens bakstam ligger exakt dikt mot Kajport B (x = dock.x0 − 0,08, z = −4,8 m, bakom aktivt fordon)
     const offsetX = t.dock.x0 - 0.08 - compGeo.rearEnd;
-    compModel.rig.position.set(offsetX, 0, 5.2);
+    compModel.rig.position.set(offsetX, 0, -4.8);
     // Gör skåpväggar och tak halvgenomskinliga så alla lastade pallar/coils på släpet syns direkt!
     for (const p of compModel.panels) {
       p.mesh.material = p.ghost;
@@ -5089,28 +5407,28 @@ export default function Scene3D(props: Scene3DProps) {
       pm.rotation.y = it.rotated ? Math.PI / 2 : 0;
       compModel.body.add(pm);
     }
-    // Flytande skylt ovanför motparten (Kajport B / Kajport A)
+    // Diskret 3D-skylt ovanför motparten (Kajport B / Kajport A) med djuptest så den aldrig täcker HUD eller aktiv axelskylt
     const tagSprite = spriteFrom(
       t.cache,
       `comp|${comp.vehicle.id}|${comp.label}|${comp.items.filter((i) => i.loaded).length}|${Math.round(comp.items.filter((i) => i.loaded).reduce((s, i) => s + i.mass, 0))}`,
       () =>
         labelCanvas(
           [
-            { text: comp.label, color: '#f0f6fc', size: 46, weight: 700 },
+            { text: comp.label, color: '#f0f6fc', size: 42, weight: 700 },
             {
               text: `${comp.items.filter((i) => i.loaded).length} kollin · ${fmtKg(
                 comp.items.filter((i) => i.loaded).reduce((s, i) => s + i.mass, 0),
               )}`,
               color: '#79c0ff',
-              size: 38,
+              size: 34,
             },
           ],
           '#58a6ff',
         ),
+      true,
     );
-    tagSprite.scale.set(3.4, 1.7, 1);
-    tagSprite.position.set(offsetX + compGeo.front + compGeo.L / 2, compGeo.boxTop + 1.4, 5.2);
-    overlay(tagSprite);
+    tagSprite.scale.set(2.2, 0.98, 1);
+    tagSprite.position.set(offsetX + compGeo.front + compGeo.L / 2, compGeo.boxTop + 1.0, -4.8);
     t.companionRig = compModel.rig;
     t.scene.add(compModel.rig);
     t.scene.add(tagSprite);
@@ -5330,6 +5648,65 @@ export default function Scene3D(props: Scene3DProps) {
     };
 
     const held = new Set<string>();
+    let flYaw = 0;
+    let flPitch = 0;
+    let flZoom = 1.0;
+    let flDragging = false;
+    let flPtrId: number | null = null;
+    let flLastX = 0;
+    let flLastY = 0;
+    const recenterFlCam = () => {
+      flYaw = 0;
+      flPitch = 0;
+      flZoom = 1.0;
+    };
+    const flCanvas = t.renderer.domElement;
+    const onFlPtrDown = (e: PointerEvent) => {
+      if (!camSettingsRef.current.driveFreeLook) return;
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+      flDragging = true;
+      flPtrId = e.pointerId;
+      flLastX = e.clientX;
+      flLastY = e.clientY;
+      try {
+        flCanvas.setPointerCapture(e.pointerId);
+      } catch {
+        /* äldre webbläsare */
+      }
+    };
+    const onFlPtrMove = (e: PointerEvent) => {
+      if (!flDragging || flPtrId !== e.pointerId) return;
+      const dx = e.clientX - flLastX;
+      const dy = e.clientY - flLastY;
+      flLastX = e.clientX;
+      flLastY = e.clientY;
+      const cs = camSettingsRef.current;
+      const sens = 0.0055 * cs.rotateSpeed;
+      const ySign = cs.invertY ? -1 : 1;
+      if (camMode === 'cab') {
+        flYaw = Math.max(-1.2, Math.min(1.2, flYaw - dx * sens));
+        flPitch = Math.max(-0.35, Math.min(0.45, flPitch - dy * sens * ySign));
+      } else {
+        flYaw -= dx * sens;
+        if (flYaw > Math.PI) flYaw -= 2 * Math.PI;
+        if (flYaw < -Math.PI) flYaw += 2 * Math.PI;
+        flPitch = Math.max(-0.25, Math.min(0.8, flPitch + dy * sens * ySign));
+      }
+    };
+    const onFlPtrUp = (e: PointerEvent) => {
+      if (flPtrId !== e.pointerId) return;
+      flDragging = false;
+      flPtrId = null;
+    };
+    const onFlWheel = (e: WheelEvent) => {
+      if (!camSettingsRef.current.driveFreeLook) return;
+      e.preventDefault();
+      const step = Math.sign(e.deltaY) * 0.08 * camSettingsRef.current.zoomSpeed;
+      flZoom = Math.max(0.55, Math.min(1.9, flZoom * (1 + step)));
+    };
+    const onFlDblClick = () => {
+      if (camSettingsRef.current.driveFreeLook) recenterFlCam();
+    };
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       const tg = e.target as HTMLElement | null;
@@ -5338,7 +5715,7 @@ export default function Scene3D(props: Scene3DProps) {
         tg instanceof HTMLSelectElement ||
         tg instanceof HTMLTextAreaElement ||
         Boolean(tg?.isContentEditable) ||
-        Boolean(document.querySelector('.modal-backdrop, .print-modal-backdrop'));
+        Boolean(document.querySelector('.overlay, .modal-backdrop, .print-modal-backdrop'));
       if (inModalOrField) {
         if (e.type === 'keyup') held.delete(k);
         return;
@@ -5348,6 +5725,13 @@ export default function Scene3D(props: Scene3DProps) {
           e.preventDefault();
           e.stopPropagation();
           propsRef.current.onForkliftMode?.('off');
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          return;
+        }
+        if ((k === '0' || k === 'home') && !e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          recenterFlCam();
           return;
         }
         if (k === 'u' && !e.repeat && flSt.tippedForward) {
@@ -5366,6 +5750,7 @@ export default function Scene3D(props: Scene3DProps) {
           e.preventDefault();
           e.stopPropagation();
           camMode = camMode === 'chase' ? 'cab' : camMode === 'cab' ? 'overview' : 'chase';
+          recenterFlCam();
           return;
         }
         if (k === 'tab' && !e.repeat) {
@@ -5383,11 +5768,23 @@ export default function Scene3D(props: Scene3DProps) {
         held.delete(k);
       }
     };
-    const clearHeld = () => held.clear();
+    const clearHeld = () => {
+      held.clear();
+      flDragging = false;
+      flPtrId = null;
+    };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKey, true);
     window.addEventListener('blur', clearHeld);
+    flCanvas.addEventListener('pointerdown', onFlPtrDown);
+    flCanvas.addEventListener('pointermove', onFlPtrMove);
+    flCanvas.addEventListener('pointerup', onFlPtrUp);
+    flCanvas.addEventListener('pointercancel', onFlPtrUp);
+    flCanvas.addEventListener('wheel', onFlWheel, { passive: false });
+    flCanvas.addEventListener('dblclick', onFlDblClick);
 
+    t.anim.cam = null;
+    t.forklifting = true;
     t.controls.enabled = false;
     let raf = 0;
     let lastT = performance.now();
@@ -5483,19 +5880,53 @@ export default function Scene3D(props: Scene3DProps) {
         setSideWallFold(t.truck, swNext);
       }
 
-      // Kamera: Följekamera / Förarplats / Översikt
+      // Kamera: Följekamera / Förarplats (fri sikt förbi mastcylindern) / Översikt – med fri musrotation & zoom
       const [fx, fz] = [-Math.cos(flSt.heading), Math.sin(flSt.heading)];
+      const [rxSide, rzSide] = [Math.sin(flSt.heading), Math.cos(flSt.heading)];
+      const csFl = camSettingsRef.current;
+      const flScale = csFl.chaseDistanceScale * flZoom;
       let wantPos: THREE.Vector3;
       let wantTgt: THREE.Vector3;
       if (camMode === 'cab') {
-        wantPos = new THREE.Vector3(flSt.x - fx * 0.2, flSt.y + 1.72, flSt.z - fz * 0.2);
-        wantTgt = new THREE.Vector3(flSt.x + fx * 6.0, flSt.y + 0.9 + flSt.forkHeight_m * 0.35, flSt.z + fz * 6.0);
+        // Sidoförskjutning förbi den mittersta hydraulcylindern på motviktstrucken så gaffelspetsarna syns tydligt!
+        const sideOff = mode === 'counterbalance' ? 0.24 : 0;
+        const eyeY = mode === 'counterbalance' ? 1.82 : 1.56;
+        wantPos = new THREE.Vector3(
+          flSt.x - fx * 0.16 + rxSide * sideOff,
+          flSt.y + eyeY,
+          flSt.z - fz * 0.16 + rzSide * sideOff,
+        );
+        const lookVec = new THREE.Vector3(
+          fx * 6.0,
+          -0.78 + flSt.forkHeight_m * 0.38,
+          fz * 6.0,
+        );
+        if (flYaw !== 0 || flPitch !== 0) {
+          lookVec.applyAxisAngle(new THREE.Vector3(0, 1, 0), flYaw);
+          lookVec.y += Math.sin(flPitch) * 4.5;
+        }
+        wantTgt = wantPos.clone().add(lookVec);
       } else if (camMode === 'overview') {
-        wantPos = new THREE.Vector3(flSt.x + 4, flSt.y + 13.5, flSt.z + 11.5);
         wantTgt = new THREE.Vector3(flSt.x, flSt.y + 1.0, flSt.z);
+        const ovOff = new THREE.Vector3(4.5 * flZoom, 13.5 * flZoom, 12.0 * flZoom);
+        if (flYaw !== 0) ovOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), flYaw);
+        if (flPitch !== 0) ovOff.y = Math.max(4.5, ovOff.y * (1 + flPitch * 0.6));
+        wantPos = wantTgt.clone().add(ovOff);
       } else {
-        wantPos = new THREE.Vector3(flSt.x - fx * 6.2, flSt.y + 3.4, flSt.z - fz * 6.2);
-        wantTgt = new THREE.Vector3(flSt.x + fx * 2.2, flSt.y + 1.1 + flSt.forkHeight_m * 0.25, flSt.z + fz * 2.2);
+        const behindFl = (mode === 'counterbalance' ? 7.2 : 5.6) * flScale;
+        const hFl = (mode === 'counterbalance' ? 4.2 : 3.2) * Math.sqrt(flScale);
+        wantTgt = new THREE.Vector3(flSt.x + fx * 1.8, flSt.y + 1.15 + flSt.forkHeight_m * 0.25, flSt.z + fz * 1.8);
+        const chOff = new THREE.Vector3(
+          flSt.x - fx * behindFl - wantTgt.x,
+          hFl - 1.15,
+          flSt.z - fz * behindFl - wantTgt.z,
+        );
+        if (flYaw !== 0 || flPitch !== 0) {
+          chOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), flYaw);
+          const horiz = Math.hypot(chOff.x, chOff.z);
+          chOff.y = Math.max(0.8, Math.min(12, chOff.y + horiz * Math.sin(flPitch) * 0.7));
+        }
+        wantPos = wantTgt.clone().add(chOff);
       }
       const kCam = Math.min(1, dt * 7);
       camPos.lerp(wantPos, kCam);
@@ -5503,6 +5934,11 @@ export default function Scene3D(props: Scene3DProps) {
       t.camera.position.copy(camPos);
       t.controls.target.copy(camTgt);
       t.camera.lookAt(camTgt);
+      const flFov = camMode === 'cab' ? Math.max(44, Math.min(72, csFl.fovDeg + 14)) : csFl.fovDeg;
+      if (Math.abs(t.camera.fov - flFov) > 0.05) {
+        t.camera.fov += (flFov - t.camera.fov) * kCam;
+        t.camera.updateProjectionMatrix();
+      }
       updateCutaway(t.truck.panels, t.camera, 0);
       updateCutaway(t.dock.panels, t.camera, 0);
       t.render();
@@ -5542,6 +5978,13 @@ export default function Scene3D(props: Scene3DProps) {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
       window.removeEventListener('blur', clearHeld);
+      flCanvas.removeEventListener('pointerdown', onFlPtrDown);
+      flCanvas.removeEventListener('pointermove', onFlPtrMove);
+      flCanvas.removeEventListener('pointerup', onFlPtrUp);
+      flCanvas.removeEventListener('pointercancel', onFlPtrUp);
+      flCanvas.removeEventListener('wheel', onFlWheel);
+      flCanvas.removeEventListener('dblclick', onFlDblClick);
+      t.forklifting = false;
       t.scene.remove(flModel.rig);
       flModel.rig.traverse((o) => {
         const m = o as THREE.Mesh;
@@ -5550,7 +5993,7 @@ export default function Scene3D(props: Scene3DProps) {
       flModel.beaconMat.dispose();
       t.controls.enabled = !propsRef.current.testDrive;
       setForkliftHud(null);
-      if (!propsRef.current.testDrive) setCamera('snett');
+      if (!propsRef.current.testDrive) snapCamera(viewRef.current);
       t.kick();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5565,6 +6008,20 @@ export default function Scene3D(props: Scene3DProps) {
       setDepartRunning(true);
       t.labels.visible = false;
       t.info.clear();
+      // Avsluta ev. pågående pallyftsanimationer direkt innan dörrarna stängs så ingen blå pallyft följer med till vågen
+      if (t.anim.moves.length > 0) {
+        for (const m of t.anim.moves) {
+          t.world.remove(m.jack);
+          const pal = t.pallets.get(m.id);
+          if (pal) {
+            if (m.toTruck) t.truck.body.add(pal);
+            else t.world.add(pal);
+            pal.position.copy(m.local);
+            pal.rotation.y = m.rot1;
+          }
+        }
+        t.anim.moves = [];
+      }
       const scaleX = t.yard.scaleX;
       const stops = (dep.readings ?? [])
         .filter((r) => !r.lifted)
@@ -5866,7 +6323,7 @@ export default function Scene3D(props: Scene3DProps) {
       }
     }
     const sec = props.securing;
-    if (sec) {
+    if (sec && !props.depart) {
       for (const r of sec.items) {
         const g = t.pallets.get(r.id);
         const it = items.find((i) => i.id === r.id);
@@ -5886,7 +6343,7 @@ export default function Scene3D(props: Scene3DProps) {
     }
     t.render();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.securing, props.lashed, items, vehicle.id, quality]);
+  }, [props.securing, props.lashed, props.depart, items, vehicle.id, quality]);
 
   // ---------- Spännband: överfallssurrning över varje rad som behöver band ----------
   useEffect(() => {
@@ -6278,6 +6735,14 @@ export default function Scene3D(props: Scene3DProps) {
       <button className="btn" onClick={() => orbit(-15)} title="Rotera höger (E)" aria-label="Rotera kameran höger">
         ⟳<kbd>E</kbd>
       </button>
+      <button className="btn" onClick={() => setCamera(viewRef.current)} title="Centrera och anpassa kameran efter fordonet (0 eller Home)" aria-label="Centrera kamera">
+        ⌖<kbd>0</kbd>
+      </button>
+      {props.onOpenCameraSettings && (
+        <button className="btn" onClick={props.onOpenCameraSettings} title="Kamerainställningar (FOV, dämpning, känslighet, fri körkamera)" aria-label="Kamerainställningar">
+          ⚙ Kamera
+        </button>
+      )}
       {!props.testDrive && !props.depart && !isTrailerVehicle && (!props.forkliftMode || props.forkliftMode === 'off') && (
         <button
           className={`btn ${tailLiftMode !== 'stowed' ? 'sel' : ''}`}
@@ -6309,13 +6774,30 @@ export default function Scene3D(props: Scene3DProps) {
       <div ref={mountRef} className="scene3d-canvas" />
       {props.camSlot ? createPortal(cams, props.camSlot) : cams}
       {tip && <div className={`zone-tip ${tip.bad ? 'bad' : ''}`}>{tip.text}</div>}
-      {props.depart && departRunning && <div className="skip-tip">Enter, mellanslag eller klick: hoppa till resultatet</div>}
+      {props.depart && departRunning && (
+        <button
+          type="button"
+          className="skip-tip"
+          onClick={() => three.current?.finish?.()}
+          title="Hoppa direkt till vägningsresultatet"
+        >
+          Enter, mellanslag eller klick: hoppa till resultatet
+        </button>
+      )}
       {props.testDrive && testHud && (() => {
-        const lim = Math.max(0.5, props.testDrive.params.mu * G);
+        const lim = Math.max(0.5, testHud.liveMu * G);
         const gx = Math.max(-1.05, Math.min(1.05, testHud.ay / lim));
         const gy = Math.max(-1.05, Math.min(1.05, -testHud.ax / lim));
         const dotColor = testHud.gripUsage >= 0.9 || testHud.skidding ? '#f85149' : testHud.gripUsage >= 0.7 ? '#d29922' : '#3fb950';
-        const rollR = props.testDrive.params.rolloverAy ? Math.min(1, props.testDrive.params.rolloverAy / lim) * 34 : null;
+        const rollR = testHud.liveRolloverAy ? Math.min(1, testHud.liveRolloverAy / lim) * 34 : null;
+        const pip = computePipLayout(
+          viewportSize.w,
+          viewportSize.h,
+          touchUi,
+          testHud.mirrorVisible,
+          testHud.mirrorRightVisible,
+          testHud.backupCamVisible,
+        );
         const bindHold = (key: 'left' | 'right' | 'throttle' | 'brake' | 'panicBrake' | 'retarder' | 'stretchBrake') => ({
           onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
             e.preventDefault();
@@ -6693,20 +7175,31 @@ export default function Scene3D(props: Scene3DProps) {
             </div>
           ) : null}
           </div>
-          {testHud.mirrorVisible && (
-            <div className={`mirror-frame ${touchUi ? 'mirror-touch' : ''}`} aria-hidden="true">
+          {pip.leftMirror && (
+            <div
+              className={`mirror-frame ${touchUi ? 'mirror-touch' : ''}`}
+              style={{ left: pip.leftMirror.x, bottom: pip.leftMirror.y, top: 'auto', right: 'auto', width: pip.leftMirror.w, height: pip.leftMirror.h }}
+              aria-hidden="true"
+            >
               <span>VÄNSTER BACKSPEGEL</span>
               {testHud.mirrorWideAngle && <em>VIDVINKEL</em>}
             </div>
           )}
-          {testHud.mirrorRightVisible && (
-            <div className={`mirror-frame mirror-right ${touchUi ? 'mirror-touch' : ''}`} aria-hidden="true">
+          {pip.rightMirror && (
+            <div
+              className={`mirror-frame mirror-right ${touchUi ? 'mirror-touch' : ''}`}
+              style={{ left: pip.rightMirror.x, bottom: pip.rightMirror.y, top: 'auto', right: 'auto', width: pip.rightMirror.w, height: pip.rightMirror.h }}
+              aria-hidden="true"
+            >
               <span>HÖGER BACKSPEGEL</span>
               {testHud.mirrorWideAngle && <em>VIDVINKEL</em>}
             </div>
           )}
-          {testHud.backupCamVisible && (
-            <div className={`backup-cam-frame ${touchUi ? 'backup-touch' : ''} ${testHud.couplingAlign?.canLatch ? 'latch-ready' : ''}`}>
+          {pip.backupCam && (
+            <div
+              className={`backup-cam-frame ${touchUi ? 'backup-touch' : ''} ${testHud.couplingAlign?.canLatch ? 'latch-ready' : ''}`}
+              style={{ left: pip.backupCam.x, bottom: pip.backupCam.y, transform: 'none', width: pip.backupCam.w, height: pip.backupCam.h }}
+            >
               <div className="bc-head">
                 <span>{testHud.parkedTrailerLabel ? 'VBG-KOPPLINGSKAMERA' : 'BACKKAMERA'}</span>
                 {testHud.couplingAlign && (
@@ -6887,6 +7380,26 @@ export default function Scene3D(props: Scene3DProps) {
                     {DRIVE_CAM_LABEL[driveCam]} <kbd>C</kbd>
                   </button>
                   <button
+                    type="button"
+                    className="btn ghost small th-cam"
+                    onClick={() => driveRecenterRef.current?.()}
+                    title="Centrera fri kamera och zoom (0, Home eller dubbelklick i vyn)"
+                    aria-label="Centrera körkamera"
+                  >
+                    ⌖<kbd>0</kbd>
+                  </button>
+                  {props.onOpenCameraSettings && (
+                    <button
+                      type="button"
+                      className="btn ghost small th-cam"
+                      onClick={props.onOpenCameraSettings}
+                      title="Kamerainställningar (FOV, känslighet, fri kamera, följeavstånd)"
+                      aria-label="Kamerainställningar"
+                    >
+                      ⚙
+                    </button>
+                  )}
+                  <button
                     className={`btn ghost small th-cam ${mirrorMode !== 'off' ? 'sel' : ''}`}
                     onClick={cycleMirrorMode}
                     title="Backspeglar: Auto (båda vid släp/back/hytt) → Alltid båda → Vänster → Av (V)"
@@ -6978,7 +7491,8 @@ export default function Scene3D(props: Scene3DProps) {
                   )}
                   <button
                     type="button"
-                    className={`td-btn td-exit ${touchPressed.panicBrake ? 'pressed' : ''}`}
+                    className={`btn ghost small th-cam th-panic ${touchPressed.panicBrake ? 'sel' : ''}`}
+                    title="Håll inne för 100 % nödbroms (Skift / Mellanslag)"
                     aria-label="100 procent nödbroms"
                     {...bindHold('panicBrake')}
                   >
@@ -7440,8 +7954,8 @@ export default function Scene3D(props: Scene3DProps) {
             </div>
             <div className="small muted">
               {touchUi
-                ? 'Välj provmoment & släp upptill · dra i rattreglaget'
-                : 'W/S gas/broms · R back · T koppla VBG · P boggipress · 1 kryp · 2 Eco/Pwr · 6 motor · ,/. blink · I/O ljus · Y tuta · C kamera'}
+                ? 'Välj provmoment & släp upptill · dra i rattreglaget · dra i bilden för fri kamera'
+                : 'W/S gas/broms · R back · T koppla VBG · P boggipress · 1 kryp · 2 Eco/Pwr · 3 släpaxel · 6 motor · ,/. blink · I/O ljus · Y tuta · C kamera · dra/hjul fri kamera · 0 centrera'}
             </div>
           </div>
           {engineHudOpen && (
@@ -7449,6 +7963,7 @@ export default function Scene3D(props: Scene3DProps) {
               spec={props.testDrive.params.powertrain ?? resolvePowertrain(vehicle)}
               telemetry={testHud.powertrain}
               history={ptHistory}
+              bottomPx={pip.ptHudBottomPx}
               onClose={() => setEngineHudOpen(false)}
             />
           )}
@@ -7657,7 +8172,7 @@ export default function Scene3D(props: Scene3DProps) {
           {forkliftHud.msg && <div className="fl-msg small">{forkliftHud.msg}</div>}
           <div className="small muted fl-keys">
             <kbd>W/S</kbd> kör · <kbd>A/D</kbd> bakhjulsstyrning · <kbd>R/F</kbd> höj/sänk gafflar · <kbd>Mellanslag</kbd> lyft/ställ ned ·{' '}
-            <kbd>Skift</kbd> hård broms (testa tipprisk!) · Södra betongrampen leder ner till gården &amp; vänster sida.
+            <kbd>Skift</kbd> hård broms (testa tipprisk!) · Dra/mushjul roterar/zoomar kameran (<kbd>0</kbd> centrerar) · Södra betongrampen leder ner till gården &amp; vänster sida.
           </div>
           {touchUi && (
             <div className="fl-touch">

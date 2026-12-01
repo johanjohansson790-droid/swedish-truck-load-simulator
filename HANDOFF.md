@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v1.4.1, 2026-12-01)
+# Överlämning – Lastsimulator (v1.5.0, 2026-12-01)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -20,9 +20,9 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Del | Teknik |
 | --- | --- |
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
-| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
-| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`), `src/regulations`, `src/game`, `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 1 150 tester (49 testfiler), alla gröna i v1.4.1 |
+| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `cameraConfig.ts`, `models.ts`, `textures.ts` |
+| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`), `src/regulations`, `src/game`, `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
+| Tester | Vitest: `npm test`, 1 158 tester (50 testfiler), alla gröna i v1.5.0 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (Pages aktiverat med källa *GitHub Actions* 2026-11-30; live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -122,16 +122,21 @@ Alla är märkta i koden:
   * Drivaxelns grepp räknas med lastöverföring k·a_x från fysikmotorn och friktionscirkeln.
   * Största hjulvinkeln är antagen till 32° i 4-DOF/provkörning och luftmotståndet till C_d 0,6.
 * **Boggins fördelning** under last är ett antagande för CMO123 (75/25 tom, 60,5/39,5 vid 19 t).
-* **Påbyggnad (v1.3.0)** bygger på uppskattade typvärden (`status: 'estimated'`): bomplanets 34 kg per bompar och
+* **Påbyggnad (v1.3.0, utbyggd i v1.4.1–v1.5.0)** bygger på uppskattade typvärden (`status: 'estimated'`): bomplanets 34 kg per bompar och
   1 800 kg per sektion (`src/cargo/doubleDeck.ts`) samt mellanväggens 65 kg och 800 daN (`src/cargo/thermoWall.ts`).
   * Sedan v1.4.1 prövas gods som förstängs mot en låst mellanvägg mot väggens egen kapacitet, inte mot framstammens
-    eller bakdörrarnas EN 12642-krav. Eftersom 800 daN är uppskattat blir en last under typvärdet "kan inte
-    fastställas" och en last över typvärdet "klarar inte" (`BarrierLoad` i `src/physics/securing.ts`).
+    eller bakdörrarnas EN 12642-krav. Sedan v1.5.0 kan användaren ange väggens *märkta låskapacitet (daN)* i
+    `BodyEquipPanel` – då kan last mot väggen godkännas skarpt; utan angivet värde blir last under typvärdet 800 daN
+    fortsatt "kan inte fastställas" och över typvärdet "klarar inte" (`BarrierLoad` i `src/physics/securing.ts`).
   * Gods på Plan 2 prövas dessutom mot väggens övre del, andelen (H − h)/H enligt riktlinjerna avsnitt 6.3. Både
     CMO123 och EAO533 saknar invändig höjd, så den kontrollen blir "kan inte fastställas" tills höjden är känd.
-* **Drivlinan (v1.4.0, `src/physics/powertrain.ts`)** använder typvärden när profilen saknar vridmoment,
-  växellådsmodell eller bakaxelutväxling. De märks `estimated`. För CMO123 väljs i dag en 12-stegs direktväxellåda
-  med 2,64:1, trots att tågvikten 65 t tyder på ATO2612 (överväxel), se nedan.
+* **Drivlinan (v1.4.0, förfinad i v1.5.0, `src/physics/powertrain.ts`)** använder typvärden när profilen saknar
+  vridmoment, växellådsmodell eller bakaxelutväxling. De märks `estimated`. För fordon med tillåten tågvikt `≥ 60 t`
+  utan angiven växellåda (t.ex. CMO123 med 65 t) väljs sedan v1.5.0 12-stegs överväxellåda (`ATO2612`-typ, 11:an 1,00,
+  12:an 0,80, typisk slutväxel `3,08:1`), medan lättare solofordon får 12-stegs direktväxel (`2,64:1`).
+* **Kamerasystemet (v1.5.0, `src/ui/three/cameraConfig.ts`)** styr persistenta kamerainställningar (`stls.camera.v1`),
+  fordons- och fönsteranpassad kajinramning, fri musrotation/zoom i Provkörning och Truckläge samt en överlappsfri
+  PIP-layout för dubbla backspeglar, back-/VBG-kamera och Motor-HUD.
 
 ## Förslag på nästa steg
 
@@ -147,17 +152,11 @@ Alla är märkta i koden:
    profiler för specifika registrerade släpfordon återstår.
 4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
 5. **Fler fordon** med verifierade profiler.
-6. **Kvar från granskningen 2026-12-01** (v1.4.1 rättade de regelbrott som hittades; det här återstår):
-   * Mellanväggens märkta kapacitet som inmatning, på samma sätt som spärrbalkens. Då kan last mot väggen godkännas.
-   * CMO123:s standardväxellåda i drivlinan bör vara en överväxellåda (ATO2612-typ), eller valet bör förklaras.
-   * Tangenthjälpen i provkörningen tappade "3 släpaxel" när "6 motor" lades till (`Scene3D.tsx`).
-   * Motorhistoriken (`setPtHistory`) uppdateras var 150:e ms även när motorpanelen är stängd.
-   * "2.64:1" har decimalpunkt i drivlinans ursprungsnot (`powertrain.ts`).
-   * Service workern sparar som standard inte filer över 2 MB för offlinebruk. 3D-delen är 1,16 MB och växer;
-     höj `maximumFileSizeToCacheInBytes` i `vite.config.ts` innan den passerar gränsen.
-   * Electron 33 får inte längre säkerhetsuppdateringar. Utvecklingsverktygen (vitest 2, vite 5) har kända
-     säkerhetshål som inte följer med i appen.
-   * Version 1.2.0–1.4.0 uppdaterade inte HANDOFF, README eller TESTRESULTAT (regel 7). Gör det i varje version.
+6. **Beroendeunderhåll (kvar från granskningen 2026-12-01):**
+   * Electron 33 får inte längre säkerhetsuppdateringar (uppgradering till nyare Electron-major kräver byggtest på
+     Windows). Utvecklingsverktygen (`vitest 2`, `vite 5`) har kända säkerhetshål som inte följer med i den byggda
+     appen. (Samtliga funktionella punkter från granskningen – märkt mellanväggskapacitet, CMO123 överväxellåda,
+     `3 släpaxel`, `setPtHistory`-strypning, svenskt decimalkomma och 4 MiB Workbox-gräns – är åtgärdade i v1.5.0.)
 
 ## Var saker finns
 

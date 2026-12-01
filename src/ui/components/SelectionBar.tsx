@@ -50,12 +50,13 @@ export function SelectionBar({
   const rollTh = rolling ? itemRollThreshold(item) : null;
   const reqMm = rolling ? minWedgeHeight_mm(item.cylinderRadius_m ?? item.height / 2, rollReqG) : 0;
 
+  const placeOpts = { doubleDeck, thermoWall };
   const move = (du: number, dv: number) => {
-    const p = nudge(item, du, dv, items, vehicle);
+    const p = nudge(item, du, dv, items, vehicle, placeOpts);
     if (p) {
       onUpdate(item.id, p);
       setMsg(null);
-    } else setMsg('Det går inte längre åt det hållet (vägg eller annat kolli).');
+    } else setMsg('Det går inte längre åt det hållet (vägg, mellanvägg eller annat kolli).');
   };
   const setMass = (m: number) => {
     const nextM = Math.max(0, Math.round(m));
@@ -158,7 +159,7 @@ export function SelectionBar({
           <button
             className="btn"
             onClick={() => {
-              const r = rotate(item, items, vehicle);
+              const r = rotate(item, items, vehicle, placeOpts);
               if (r) onUpdate(item.id, r);
               else setMsg('Ingen plats för det roterade kollit.');
             }}
@@ -170,7 +171,7 @@ export function SelectionBar({
             className="btn"
             onClick={() => {
               const c = { ...item, id: newId(), name: `${item.name} (kopia)` };
-              const pos = findFree(c, items, vehicle);
+              const pos = findFree(c, items, vehicle, undefined, placeOpts);
               onAdd(pos ? { ...c, ...pos } : { ...c, loaded: false });
               if (!pos) setMsg('Ingen ledig plats – kopian lades till som olastad.');
             }}
