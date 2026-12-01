@@ -23,6 +23,7 @@
  */
 import { axleCorneringStiffness, CHASSIS_MODEL } from './inertia';
 import { PNEUMATIC_MODEL, stepPneumatics } from './pneumatics';
+import { applyTractionAssist } from './tractionAssist';
 import {
   computeBlowoutEffects,
   computeHydroplaningSpeed,
@@ -48,13 +49,16 @@ export const DRIVE_TEST = {
   maxSteer: (40 * Math.PI) / 180,
   /** Hur fort ratten vrids [rad/s hjulvinkel] (servostyrning: ~0,3 s för ±10° undanmanöver) */
   steerRate: 1.05,
-  /** Högsta fart framåt [m/s] (90 km/h), backväxel R1 [m/s] (9 km/h) och högback R2 [m/s] (~16,6 km/h) */
+  /** Högsta fart framåt [m/s] (90 km/h), backväxel R1 [m/s] (9 km/h), högback R2 [m/s] (~16,6 km/h) och krypväxel C1/RC1 [m/s] (~3,6 km/h) */
   vMax: 25,
   vReverse: 2.5,
   vReverseHigh: 4.6,
-  /** Total utväxling per växel 1–12 (I-Shift 12-steg × bakaxel ~2,64, uppskattat typvärde) samt backväxlar R1/R2 */
+  vCrawlerMax: 1.0,
+  /** Total utväxling per växel 1–12 (I-Shift 12-steg × bakaxel ~2,64, uppskattat typvärde) samt backväxlar R1/R2 och krypväxel C1/RC1 */
   gearRatios: [39.4, 31.0, 24.1, 18.9, 14.8, 11.7, 9.2, 7.2, 5.6, 4.4, 3.4, 2.64] as readonly number[],
   reverseRatios: [35.2, 12.8] as readonly number[],
+  crawlerRatioFwd: 82.0,
+  crawlerRatioRev: 85.0,
   /** Däckets relaxationslängd σ_α [m] för 315/70 R22.5 lastbilsdäck (bygger upp sidokraft över ~0,55 m rullsträcka) */
   tyreRelaxationLength_m: 0.55,
   /** Antagen drivhjulsradie [m] (315/70 R22,5 = 0,506 m) */
@@ -175,6 +179,8 @@ export interface DriveState {
   compressorOn?: boolean;
 }
 
+export type DriveMode = 'eco' | 'standard' | 'power';
+
 export interface DriveInput {
   /** 0–1 */
   throttle: number;
@@ -238,6 +244,12 @@ export interface DriveInput {
   rearGripScale?: number;
   /** Eventuellt punkterat hjul ('none' | 'FL' | 'FR' | 'RL' | 'RR') – skapar asymmetriskt drag, girmoment och grepptapp */
   blowout?: BlowoutWheel;
+  /** I-Shift körläge ('eco' med I-Roll-frirullning, 'standard', 'power'); standard 'standard' */
+  driveMode?: DriveMode;
+  /** Ultra-låg krypväxel C1 / RC1 (max ~3,6 km/h) för millimeterprecision vid kaj & VBG-koppling */
+  crawlerGear?: boolean;
+  /** ECAS Boggipress / Traktionshjälp (≤ 30 km/h, flyttar upp till +30 % drivaxeltryck från A3 → A2) */
+  tractionAssist?: boolean;
 }
 
 export interface LiveAxleWheels {
@@ -334,6 +346,15 @@ export interface DriveOutput {
   /** Eventuell aktiv däckpunktering och det asymmetriska girmoment den ger på chassit [Nm] */
   blowout: BlowoutWheel;
   blowoutYawTorque_Nm: number;
+  /** ECAS Boggipress / traktionshjälp aktiv och faktiskt överförd vikt från A3 → A2 [kg] */
+  tractionAssistActive: boolean;
+  tractionTransfer_kg: number;
+  /** I-Shift Eco I-Roll frirullning aktiv (kopplar ur drivlinan i svag medlut) */
+  iRollActive: boolean;
+  /** Krypväxel C1/RC1 aktiv */
+  crawlerActive: boolean;
+  /** Aktivt I-Shift körläge */
+  driveMode: DriveMode;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -435,8 +456,16 @@ function stepGearbox(
   ratedPower_kW = 330,
   gradeRad = 0,
   reverseGear: 1 | 2 = 1,
+  driveMode: DriveMode = 'standard',
+  crawlerGear = false,
 ): { gear: number; rpm: number; shiftTimer: number; torqueCut: number } {
   const spd = Math.abs(v);
+  if (crawlerGear) {
+    const wheelRpmC = (spd / (2 * Math.PI * DRIVE_TEST.wheelRadius_m)) * 60;
+    const ratio = reverse ? DRIVE_TEST.crawlerRatioRev : DRIVE_TEST.crawlerRatioFwd;
+    const rpm = clamp(Math.max(650, wheelRpmC * ratio) + throttle * 190, 650, 2050);
+    return { gear: reverse ? -3 : 0, rpm, shiftTimer: 0, torqueCut: 1 };
+  }
   if (reverse) {
     const revIdx = reverseGear === 2 || manualGear === -2 ? 1 : 0;
     const revGear = revIdx === 1 ? -2 : -1;
@@ -482,8 +511,30 @@ function stepGearbox(
         shiftTimer = 0.14;
       }
     } else if (!retarderOn) {
-      const upRpm = throttle > 0.5 ? 1700 : 1360;
-      const downRpm = throttle > 0.5 ? 1020 : 880;
+      const upRpm =
+        driveMode === 'eco'
+          ? throttle > 0.5
+            ? 1480
+            : 1220
+          : driveMode === 'power'
+            ? throttle > 0.5
+              ? 1900
+              : 1550
+            : throttle > 0.5
+              ? 1700
+              : 1360;
+      const downRpm =
+        driveMode === 'eco'
+          ? throttle > 0.5
+            ? 950
+            : 840
+          : driveMode === 'power'
+            ? throttle > 0.5
+              ? 1200
+              : 1020
+            : throttle > 0.5
+              ? 1020
+              : 880;
       if (gear < ratios.length && rpm > upRpm) {
         // Last- och lutningsadaptivt växelhopp (Skip-Shift): hoppa 2 växlar vid lätt last när momentreserven räcker!
         let step = 1;
@@ -548,6 +599,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const mLong = m + Math.max(0, inp.externalMass_kg ?? 0);
 
   // Växellåda + termisk broms (aktiv i 4-DOF-läget; utan `chassis` behålls exakt enkel modell)
+  const driveMode: DriveMode = inp.driveMode ?? 'standard';
+  const crawlerActive = Boolean(inp.crawlerGear);
   const prevTemp = s.brakeTemp_C ?? 40;
   const fade = ch ? brakeFadeFactor(prevTemp) : 1;
   const gb = ch
@@ -564,13 +617,29 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         p.power_kW,
         gradeRad,
         inp.reverseGear ?? 1,
+        driveMode,
+        crawlerActive,
       )
     : {
-        gear: inp.reverse ? (inp.reverseGear === 2 ? -2 : -1) : 1,
+        gear: crawlerActive ? (inp.reverse ? -3 : 0) : inp.reverse ? (inp.reverseGear === 2 ? -2 : -1) : 1,
         rpm: 650 + Math.min(1, speed / 25) * 1100,
         shiftTimer: 0,
         torqueCut: 1,
       };
+  // I-Shift Eco I-Roll: kopplar ur drivlinan till tomgångsfrirullning i lätt medlut utan gas/broms
+  const iRollActive =
+    driveMode === 'eco' &&
+    !inp.reverse &&
+    !crawlerActive &&
+    throttleIn < 0.02 &&
+    brakeIn < 0.02 &&
+    retarderLevel < 0.05 &&
+    v > 8.0 &&
+    gradePct <= -0.3 &&
+    gradePct >= -3.0;
+  if (iRollActive) {
+    gb.rpm = 650;
+  }
 
   // Eventuell tyngdpunktsförskjutning från glidande/skvalpande gods + backlutningens statiska lastförflyttning
   const cogShiftX = inp.cogShiftX_m ?? 0;
@@ -583,11 +652,20 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       : undefined;
   const rearTotal0 = p.driveLoad_kg + (p.rearNonDrivenLoad_kg ?? 0);
   const driveShareOfRear = rearTotal0 > 1e-6 ? p.driveLoad_kg / rearTotal0 : 1;
-  const baseDrive = Math.max(0, p.driveLoad_kg * cosG - shiftDeltaFront * driveShareOfRear + (p.driveLoadPerAx ?? 0) * gradeAxEquiv);
-  const baseTag =
+  const baseDrive0 = Math.max(0, p.driveLoad_kg * cosG - shiftDeltaFront * driveShareOfRear + (p.driveLoadPerAx ?? 0) * gradeAxEquiv);
+  const baseTag0 =
     p.rearNonDrivenLoad_kg !== undefined
       ? Math.max(0, p.rearNonDrivenLoad_kg * cosG - shiftDeltaFront * (1 - driveShareOfRear) + (p.rearNonDrivenLoadPerAx ?? 0) * gradeAxEquiv)
       : undefined;
+  // ECAS Boggipress / Traktionshjälp (EU nr 1230/2012, ≤ 30 km/h): flyttar vikt från stödaxel A3 till drivaxel A2
+  const taRes =
+    baseTag0 !== undefined && baseTag0 > 0
+      ? applyTractionAssist(baseDrive0, baseTag0, speed * 3.6, Boolean(inp.tractionAssist))
+      : { driveLoad_kg: baseDrive0, tagLoad_kg: baseTag0 ?? 0, transfer_kg: 0, activeNow: false, fadeFactor: 0 };
+  const baseDrive = taRes.driveLoad_kg;
+  const baseTag = baseTag0 !== undefined ? taRes.tagLoad_kg : undefined;
+  const tractionAssistActive = taRes.activeNow;
+  const tractionTransfer_kg = taRes.transfer_kg;
 
   // Vattenplaning (Horne / NASA TN D-2056) per axelgrupp + däcktermik + vertikal fjädringsgreppfaktor (ISO 8608 / vägbulor)
   const frontWater_mm = Math.max(0, inp.frontWaterDepth_mm ?? inp.waterDepth_mm ?? 0);
@@ -654,7 +732,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
           v,
         ).dragForce_N
       : 0;
-  const resist = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v + blowoutStaticDrag;
+  const resistBase = q.crr * m * G * cosG + 0.5 * q.rho * q.cd * p.frontArea * v * v + blowoutStaticDrag;
+  const resist = iRollActive ? resistBase * 0.88 : resistBase;
   const lim = muMean * G * cosG;
 
   // Ingående sidoacceleration för driv- och bromsfriktionscirkeln
@@ -777,7 +856,14 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   // Under ~2,2 m/s slirar I-Shift-kopplingen runt 1 050 rpm så bilen har fullt startvridmoment i backe
   const effEngRpm = speed < 2.2 && throttleIn > 0.05 ? Math.max(gb.rpm, 1050) : gb.rpm;
   const eng = engineTorqueAtRpm(p.power_kW, effEngRpm);
-  const gearRatio = gb.gear > 0 ? q.gearRatios[Math.max(0, gb.gear - 1)]! : q.reverseRatios[gb.gear === -2 ? 1 : 0]!;
+  const gearRatio =
+    gb.gear === 0
+      ? q.crawlerRatioFwd
+      : gb.gear === -3
+        ? q.crawlerRatioRev
+        : gb.gear > 0
+          ? q.gearRatios[Math.max(0, gb.gear - 1)]!
+          : q.reverseRatios[gb.gear === -2 ? 1 : 0]!;
   const wheelTorqueForce = (eng.torque_Nm * boostTorqueScale * q.eta * gearRatio) / q.wheelRadius_m;
   const powerForce = ch ? Math.min(rawPowerForce * 1.08, wheelTorqueForce) * gb.torqueCut : rawPowerForce;
   const engineTorque_Nm = ch ? eng.torque_Nm * boostTorqueScale * throttleIn * gb.torqueCut : eng.torque_Nm * throttleIn;
@@ -834,8 +920,9 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       nv = 0;
     }
   }
-  const revSpeedCap = gb.gear === -2 ? q.vReverseHigh : q.vReverse;
-  nv = clamp(nv, -revSpeedCap, q.vMax);
+  const fwdSpeedCap = crawlerActive ? q.vCrawlerMax : q.vMax;
+  const revSpeedCap = crawlerActive ? q.vCrawlerMax : gb.gear === -2 ? q.vReverseHigh : q.vReverse;
+  nv = clamp(nv, -revSpeedCap, fwdSpeedCap);
   const ax = dt > 1e-6 ? (nv - v) / dt : 0;
 
   // Dynamiska axellaster ur längsaccelerationen + eventuell dynamisk vertikal dragkrokslast (centralaxelsläps bromsnigning!)
@@ -1281,6 +1368,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         retarderLevel,
         blowout: blowoutWheel,
         blowoutYawTorque_Nm: blowoutEff.yawTorque_Nm,
+        tractionAssistActive,
+        tractionTransfer_kg,
+        iRollActive,
+        crawlerActive,
+        driveMode,
       },
     };
   }
@@ -1457,6 +1549,11 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       retarderLevel,
       blowout: blowoutWheel,
       blowoutYawTorque_Nm: 0,
+      tractionAssistActive,
+      tractionTransfer_kg,
+      iRollActive,
+      crawlerActive,
+      driveMode,
     },
   };
 }

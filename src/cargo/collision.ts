@@ -2,6 +2,17 @@
  * Kollisions- och gränskontroll (axeljusterade lådor). Kontakt (yta mot yta) är tillåten.
  */
 import { footprint, type CargoItem } from './types';
+import {
+  checkDoubleDeckPlacement,
+  isOnUpperDeck,
+  type DoubleDeckConfig,
+} from './doubleDeck';
+import {
+  checkThermoWall,
+  clampThermoWallU,
+  thermoWallSpan,
+  type ThermoWallConfig,
+} from './thermoWall';
 
 export const EPS = 1e-6;
 
@@ -11,9 +22,25 @@ export interface Space {
   height: number | null;
 }
 
+export interface PlacementOptions {
+  doubleDeck?: DoubleDeckConfig | null;
+  thermoWall?: ThermoWallConfig | null;
+}
+
 export interface PlacementProblem {
   itemId: string;
-  kind: 'out_of_bounds' | 'collision' | 'unsupported' | 'on_non_stackable' | 'invalid_dimensions';
+  kind:
+    | 'out_of_bounds'
+    | 'collision'
+    | 'unsupported'
+    | 'on_non_stackable'
+    | 'invalid_dimensions'
+    | 'beam_clearance'
+    | 'roof_clearance'
+    | 'deck_unsupported'
+    | 'section_overload'
+    | 'wall_collision'
+    | 'wrong_temp_zone';
   otherId?: string;
   message: string;
 }
@@ -52,7 +79,7 @@ function footprintOverlapArea(a: CargoItem, b: CargoItem): number {
 }
 
 /** Kontrollera alla lastade kollin. Returnerar lista med problem (tom = OK). */
-export function checkPlacement(items: CargoItem[], space: Space): PlacementProblem[] {
+export function checkPlacement(items: CargoItem[], space: Space, opts?: PlacementOptions): PlacementProblem[] {
   const loaded = items.filter((i) => i.loaded);
   const out: PlacementProblem[] = [];
   for (const i of loaded) {
@@ -68,9 +95,11 @@ export function checkPlacement(items: CargoItem[], space: Space): PlacementProbl
       if (boxesOverlap(ia, ib))
         out.push({ itemId: ia.id, otherId: ib.id, kind: 'collision', message: `${ia.name} kolliderar med ${ib.name}.` });
     }
-  // Staplat gods måste vila på något (minst 50 % av fotavtrycket understött), och underlaget måste vara stapelbart.
+  // Staplat gods måste vila på något (minst 50 % av fotavtrycket understött), och underlaget måste vara stapelbart –
+  // utom när kollit står på aktiverat bomplan (Plan 2), där bomstöd prövas av checkDoubleDeckPlacement nedan.
   for (const i of loaded) {
     if (i.w <= EPS) continue;
+    if (isOnUpperDeck(i, opts?.doubleDeck)) continue;
     const f = footprint(i);
     const area = (f.u1 - f.u0) * (f.v1 - f.v0);
     let supported = 0;
@@ -87,14 +116,42 @@ export function checkPlacement(items: CargoItem[], space: Space): PlacementProbl
     if (supported < 0.5 * area)
       out.push({ itemId: i.id, kind: 'unsupported', message: `${i.name} saknar tillräckligt underlag (< 50 % av fotavtrycket).` });
   }
+  if (opts?.doubleDeck?.enabled) {
+    for (const p of checkDoubleDeckPlacement(items, space, opts.doubleDeck)) {
+      out.push({ itemId: p.itemId ?? '__deck__', kind: p.kind, message: p.message });
+    }
+  }
+  if (opts?.thermoWall?.enabled) {
+    for (const p of checkThermoWall(items, space.length, opts.thermoWall)) {
+      out.push({ itemId: p.itemId, kind: p.kind, message: p.message });
+    }
+  }
   return out;
 }
 
 /** Kan kollit placeras på (u, v) utan kollision/utanför? Används vid dra-och-släpp. */
-export function canPlace(item: CargoItem, u: number, v: number, others: CargoItem[], space: Space, rotated = item.rotated): boolean {
+export function canPlace(
+  item: CargoItem,
+  u: number,
+  v: number,
+  others: CargoItem[],
+  space: Space,
+  rotated = item.rotated,
+  opts?: PlacementOptions,
+): boolean {
   const probe = { ...item, u, v, rotated };
   if (!inBounds(probe, space)) return false;
-  return !others.some((o) => o.loaded && o.id !== item.id && boxesOverlap(probe, o));
+  if (others.some((o) => o.loaded && o.id !== item.id && boxesOverlap(probe, o))) return false;
+  if (opts?.thermoWall?.enabled) {
+    const f = footprint(probe);
+    const span = thermoWallSpan({ ...opts.thermoWall, u_m: clampThermoWallU(opts.thermoWall.u_m, space.length) });
+    if (f.u0 < span.u1 - EPS && f.u1 > span.u0 + EPS) return false;
+  }
+  if (opts?.doubleDeck?.enabled) {
+    const probs = checkDoubleDeckPlacement([probe], space, opts.doubleDeck).filter((p) => p.kind !== 'section_overload');
+    if (probs.length > 0) return false;
+  }
+  return true;
 }
 
 /** Kläm in en position i lastutrymmet. */

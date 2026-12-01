@@ -403,6 +403,15 @@ export interface DashboardTelemetry {
   dollyLocked?: boolean;
   hillHold?: boolean;
   turboBoost?: number;
+  driveMode?: 'eco' | 'standard' | 'power';
+  iRoll?: boolean;
+  crawler?: boolean;
+  tractionAssist?: boolean;
+  blinkLeft?: boolean;
+  blinkRight?: boolean;
+  highBeam?: boolean;
+  workLights?: boolean;
+  onboardScale?: { front_t: number; rear_t: number; trailer_t: number | null; total_t: number };
 }
 
 export interface DashboardDisplay {
@@ -487,15 +496,47 @@ export function createDashboardDisplay(): DashboardDisplay {
     g.font = `600 12px system-ui, sans-serif`;
     g.fillText('RPM', rx, ry + 48);
 
-    // --- Mitten: Växel, lufttryck, bromstemp & varningsikoner ---
+    // --- Mitten: Blinkers, helljus, växel, körläge, lufttryck, bromstemp & ombordvåg ---
+    // Blinkerspilar + helljus-/arbetsljusindikator högst upp
+    g.font = `800 15px system-ui, sans-serif`;
+    g.textAlign = 'left';
+    g.fillStyle = t.blinkLeft ? '#22c55e' : '#182b3f';
+    g.fillText('◀', 170, 15);
+    g.textAlign = 'right';
+    g.fillStyle = t.blinkRight ? '#22c55e' : '#182b3f';
+    g.fillText('▶', 342, 15);
+    g.textAlign = 'center';
+    g.font = `700 11px system-ui, sans-serif`;
+    if (t.highBeam) {
+      g.fillStyle = '#38bdf8';
+      g.fillText('HELLJUS', 228, 14);
+    }
+    if (t.workLights) {
+      g.fillStyle = '#f59e0b';
+      g.fillText('ARBLJUS', 286, 14);
+    }
+
     g.fillStyle = '#102234';
-    g.fillRect(172, 16, 168, 54);
-    g.strokeStyle = '#284a6b';
+    g.fillRect(172, 18, 168, 50);
+    g.strokeStyle = t.iRoll ? '#22c55e' : t.crawler ? '#38bdf8' : '#284a6b';
     g.lineWidth = 2;
-    g.strokeRect(172, 16, 168, 54);
-    g.fillStyle = t.gearLabel.startsWith('M') ? '#f59e0b' : '#60a5fa';
-    g.font = `800 34px ui-monospace, Consolas, sans-serif`;
-    g.fillText(t.gearLabel, 224, 54);
+    g.strokeRect(172, 18, 168, 50);
+    g.fillStyle = t.crawler ? '#38bdf8' : t.gearLabel.startsWith('M') ? '#f59e0b' : '#60a5fa';
+    g.font = `800 30px ui-monospace, Consolas, sans-serif`;
+    g.fillText(t.gearLabel, 214, 48);
+    // Körläge under växeln (ECO / I-ROLL / PWR / KRYP)
+    const modeLbl = t.iRoll
+      ? 'I-ROLL'
+      : t.crawler
+        ? 'KRYP'
+        : t.driveMode === 'eco'
+          ? 'ECO'
+          : t.driveMode === 'power'
+            ? 'PWR'
+            : 'STD';
+    g.fillStyle = t.iRoll || t.driveMode === 'eco' ? '#4ade80' : t.driveMode === 'power' ? '#fbbf24' : '#7d9ab8';
+    g.font = `700 10px ui-monospace, Consolas, sans-serif`;
+    g.fillText(modeLbl, 214, 62);
     g.fillStyle = '#cbd5e1';
     g.font = `600 13px ui-monospace, Consolas, sans-serif`;
     g.fillText(`${Math.round(t.torqueNm)} Nm`, 298, 38);
@@ -504,40 +545,55 @@ export function createDashboardDisplay(): DashboardDisplay {
 
     // Lufttrycks- & turboladdstaplar
     g.fillStyle = '#7d9ab8';
-    g.font = `600 11px system-ui, sans-serif`;
+    g.font = `600 10px system-ui, sans-serif`;
     g.textAlign = 'left';
-    g.fillText(`LUFT ${t.airBar.toFixed(1)}b`, 174, 86);
+    g.fillText(`LUFT ${t.airBar.toFixed(1)}b`, 174, 81);
     g.textAlign = 'right';
-    g.fillText(`TURBO ${((t.turboBoost ?? 0) * 2.4).toFixed(1)}b`, 338, 86);
+    g.fillText(`TURBO ${((t.turboBoost ?? 0) * 2.4).toFixed(1)}b`, 338, 81);
     g.fillStyle = '#182b3f';
-    g.fillRect(174, 92, 80, 9);
-    g.fillRect(258, 92, 80, 9);
+    g.fillRect(174, 85, 80, 8);
+    g.fillRect(258, 85, 80, 8);
     const airW = Math.max(0, Math.min(1, t.airBar / 11)) * 80;
     g.fillStyle = t.lowAir ? '#ef4444' : t.airBar < 7.5 ? '#f59e0b' : '#22c55e';
-    g.fillRect(174, 92, airW, 9);
+    g.fillRect(174, 85, airW, 8);
     const boostW = Math.max(0, Math.min(1, t.turboBoost ?? 0)) * 80;
     g.fillStyle = '#38bdf8';
-    g.fillRect(258, 92, boostW, 9);
+    g.fillRect(258, 85, boostW, 8);
 
-    // Varnings- och statuslampor längst ned i mitten
+    // Varnings- och statuslampor i mitten
     const vebLbl = t.vebStage && t.vebStage > 0 ? `V${t.vebStage}` : 'VEB';
     const badges: [string, boolean, string][] = [
       [vebLbl, Boolean(t.retarder || (t.vebStage && t.vebStage > 0)), '#38bdf8'],
       ['ABS', t.abs, '#f59e0b'],
       ['ESC', t.esc, '#f59e0b'],
-      [t.dollyLocked ? 'DOL' : 'DIFF', Boolean(t.dollyLocked || t.diffLock), t.dollyLocked ? '#22c55e' : '#eab308'],
+      [t.tractionAssist ? 'BOG' : t.dollyLocked ? 'DOL' : 'DIFF', Boolean(t.tractionAssist || t.dollyLocked || t.diffLock), t.tractionAssist ? '#38bdf8' : t.dollyLocked ? '#22c55e' : '#eab308'],
       [t.blowout ? 'PUNK' : 'H₂O', Boolean(t.blowout || t.hydroplaning), t.blowout ? '#ef4444' : '#38bdf8'],
       ['AIR!', t.lowAir, '#ef4444'],
     ];
     let bx = 172;
     g.textAlign = 'center';
-    g.font = `700 11px system-ui, sans-serif`;
+    g.font = `700 10px system-ui, sans-serif`;
     for (const [lbl, on, col] of badges) {
       g.fillStyle = on ? col : '#122232';
-      g.fillRect(bx, 114, 26, 22);
+      g.fillRect(bx, 101, 26, 20);
       g.fillStyle = on ? '#071019' : '#3d556e';
-      g.fillText(lbl, bx + 13, 129);
+      g.fillText(lbl, bx + 13, 115);
       bx += 28;
+    }
+
+    // Ombordvåg (Load Indicator) längst ned i mitten
+    if (t.onboardScale) {
+      const s = t.onboardScale;
+      g.fillStyle = '#0c1b2a';
+      g.fillRect(162, 126, 188, 24);
+      g.strokeStyle = '#1f3b58';
+      g.lineWidth = 1;
+      g.strokeRect(162, 126, 188, 24);
+      g.fillStyle = '#93c5fd';
+      g.font = `700 10px ui-monospace, Consolas, sans-serif`;
+      g.textAlign = 'center';
+      const trPart = s.trailer_t != null ? ` SL:${s.trailer_t.toFixed(1)}` : '';
+      g.fillText(`VÅG A1:${s.front_t.toFixed(1)} B:${s.rear_t.toFixed(1)}${trPart}t`, 256, 141);
     }
 
     texture.needsUpdate = true;

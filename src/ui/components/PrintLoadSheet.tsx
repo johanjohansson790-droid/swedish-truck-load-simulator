@@ -1,6 +1,8 @@
 import type { Analysis } from '../../analysis';
+import type { DoubleDeckConfig } from '../../cargo/doubleDeck';
 import { deckUtilization } from '../../cargo/ldm';
 import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
+import { TEMP_ZONES, type ThermoWallConfig } from '../../cargo/thermoWall';
 import { footprint, isCylinderKind, type CargoItem } from '../../cargo/types';
 import type { LashingPlan } from '../../physics/lashing';
 import { itemRollThreshold, rollDirection, rollingChecks } from '../../physics/rolling';
@@ -28,6 +30,10 @@ export interface PrintLoadSheetProps {
   trailerItems?: CargoItem[];
   /** Varning om flyttade axlar i Chassi- & axellabbet (experimentläge, ej registervärden) */
   chassisNote?: string | null;
+  doubleDeck?: DoubleDeckConfig;
+  thermoWall?: ThermoWallConfig;
+  trailerDoubleDeck?: DoubleDeckConfig;
+  trailerThermoWall?: ThermoWallConfig;
   onClose: () => void;
 }
 
@@ -57,14 +63,23 @@ function DeckPlanSvg({
   vehicle,
   items,
   analysis,
+  thermoWall,
+  levelFilter = 'all',
 }: {
   title: string;
   vehicle: VehicleProfile;
   items: CargoItem[];
   analysis: Analysis;
+  thermoWall?: ThermoWallConfig;
+  levelFilter?: 'all' | 'lower' | 'upper';
 }) {
   const space = cargoSpaceOf(vehicle);
-  const loaded = items.filter((i) => i.loaded);
+  const loaded = items.filter((i) => {
+    if (!i.loaded) return false;
+    if (levelFilter === 'lower') return i.w < 0.05;
+    if (levelFilter === 'upper') return i.w >= 0.05;
+    return true;
+  });
   const csX0 = vehicle.cargoSpace.front_mm / 1000;
   const realAxles = vehicle.axles.filter((a) => !a.coupling);
   const minAxU = Math.min(0, ...realAxles.map((a) => a.position_mm / 1000 - csX0));
@@ -230,6 +245,31 @@ function DeckPlanSvg({
           );
         })}
 
+        {/* 2-zons flyttbar isolerad mellanvägg */}
+        {thermoWall?.enabled && (() => {
+          const wx = ox + thermoWall.u_m * scale;
+          const frontMeta = TEMP_ZONES[thermoWall.frontZone];
+          const rearMeta = TEMP_ZONES[thermoWall.rearZone];
+          return (
+            <g>
+              <line x1={wx} y1={oy} x2={wx} y2={oy + deckH} stroke="#0284c7" strokeWidth={3.5} />
+              <text x={ox + (thermoWall.u_m * scale) / 2} y={oy + 12} textAnchor="middle" fontSize={9} fontWeight={700} fill="#0369a1">
+                {frontMeta.label}
+              </text>
+              <text
+                x={wx + ((space.length - thermoWall.u_m) * scale) / 2}
+                y={oy + 12}
+                textAnchor="middle"
+                fontSize={9}
+                fontWeight={700}
+                fill="#0369a1"
+              >
+                {rearMeta.label}
+              </text>
+            </g>
+          );
+        })()}
+
         {/* Lastens tyngdpunkt (TP) */}
         {analysis.cog && loaded.length > 0 && (() => {
           const cx = ox + (analysis.cog.x / 1000 - csX0) * scale;
@@ -346,7 +386,34 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
           </div>
         </section>
 
-        <DeckPlanSvg title={`1. Lastplan ovanifrån – ${v.registration}`} vehicle={v} items={p.items} analysis={a} />
+        {p.doubleDeck?.enabled ? (
+          <>
+            <DeckPlanSvg
+              title={`1a. Lastplan Plan 1 (Golv) – ${v.registration}`}
+              vehicle={v}
+              items={p.items}
+              analysis={a}
+              thermoWall={p.thermoWall}
+              levelFilter="lower"
+            />
+            <DeckPlanSvg
+              title={`1b. Lastplan Plan 2 (Bomplan ${nf(p.doubleDeck.deckHeight_m, 2)} m) – ${v.registration}`}
+              vehicle={v}
+              items={p.items}
+              analysis={a}
+              thermoWall={p.thermoWall}
+              levelFilter="upper"
+            />
+          </>
+        ) : (
+          <DeckPlanSvg
+            title={`1. Lastplan ovanifrån – ${v.registration}`}
+            vehicle={v}
+            items={p.items}
+            analysis={a}
+            thermoWall={p.thermoWall}
+          />
+        )}
 
         <div className="ps-two-col">
           <section className="ps-block">
@@ -494,12 +561,34 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
               </strong>{' '}
               ({nf(ekipage.totalLdm.eurEquivalents, 1)} / {ekipage.totalLdm.eurSlots} EUR)
             </div>
-            <DeckPlanSvg
-              title={`Lastplan släp (Kajport B) – ${ekipage.trailerProfile.model}`}
-              vehicle={ekipage.trailerProfile}
-              items={p.trailerItems ?? []}
-              analysis={ekipage.trailerAnalysis}
-            />
+            {p.trailerDoubleDeck?.enabled ? (
+              <>
+                <DeckPlanSvg
+                  title={`Lastplan släp Plan 1 (Golv, Kajport B) – ${ekipage.trailerProfile.model}`}
+                  vehicle={ekipage.trailerProfile}
+                  items={p.trailerItems ?? []}
+                  analysis={ekipage.trailerAnalysis}
+                  thermoWall={p.trailerThermoWall}
+                  levelFilter="lower"
+                />
+                <DeckPlanSvg
+                  title={`Lastplan släp Plan 2 (Bomplan ${nf(p.trailerDoubleDeck.deckHeight_m, 2)} m) – ${ekipage.trailerProfile.model}`}
+                  vehicle={ekipage.trailerProfile}
+                  items={p.trailerItems ?? []}
+                  analysis={ekipage.trailerAnalysis}
+                  thermoWall={p.trailerThermoWall}
+                  levelFilter="upper"
+                />
+              </>
+            ) : (
+              <DeckPlanSvg
+                title={`Lastplan släp (Kajport B) – ${ekipage.trailerProfile.model}`}
+                vehicle={ekipage.trailerProfile}
+                items={p.trailerItems ?? []}
+                analysis={ekipage.trailerAnalysis}
+                thermoWall={p.trailerThermoWall}
+              />
+            )}
             <table className="ps-table">
               <thead>
                 <tr>

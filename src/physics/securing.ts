@@ -189,14 +189,29 @@ function gapTo(a: CargoItem, fa: Footprint, b: CargoItem, fb: Footprint, d: Dir,
   return g >= -1e-6 ? Math.max(0, g) : null;
 }
 
-/** Fritt avstånd till väggen i riktningen d, null för staplat gods (når inte väggens fot – kräver egen säkring). */
-function wallGap(it: CargoItem, f: Footprint, d: Dir, space: Space, barU: number | null = null): number | null {
-  if (it.w > 1e-6) return null;
+/** Fritt avstånd till väggen i riktningen d (inkl. fastlåst 2-zons mellanvägg och bomplan på Plan 2). */
+function wallGap(
+  it: CargoItem,
+  f: Footprint,
+  d: Dir,
+  space: Space,
+  barU: number | null = null,
+  dividerSpan: { u0: number; u1: number } | null = null,
+  deckHeight_m: number | null = null,
+): number | null {
+  const onFloor = it.w <= 1e-6;
+  const onDeck = deckHeight_m !== null && Math.abs(it.w - deckHeight_m) <= 0.02;
+  if (!onFloor && !onDeck) return null;
   switch (d) {
     case 'forward':
+      if (dividerSpan && f.u0 >= dividerSpan.u1 - 1e-6) return Math.max(0, f.u0 - dividerSpan.u1);
       return Math.max(0, f.u0);
-    case 'backward':
-      return barU !== null && f.u1 <= barU + 1e-9 ? Math.max(0, barU - f.u1) : Math.max(0, space.length - f.u1);
+    case 'backward': {
+      let limit = space.length;
+      if (dividerSpan && f.u1 <= dividerSpan.u0 + 1e-6) limit = Math.min(limit, dividerSpan.u0);
+      if (onFloor && barU !== null && f.u1 <= barU + 1e-9) limit = Math.min(limit, barU);
+      return Math.max(0, limit - f.u1);
+    }
     case 'left':
       return Math.max(0, f.v0);
     case 'right':
@@ -231,7 +246,18 @@ export function wallCapacity(body: BodyStrength, d: Dir, payload_kg: number | nu
 export function securingAnalysis(
   items: CargoItem[],
   space: Space,
-  o: { mu?: number; maxFree?: number; overlap?: number; body?: BodyStrength; payload_kg?: number | null; bar?: BarOption | null } = {},
+  o: {
+    mu?: number;
+    maxFree?: number;
+    overlap?: number;
+    body?: BodyStrength;
+    payload_kg?: number | null;
+    bar?: BarOption | null;
+    /** Fastlåst 2-zons mellanvägg (span längs u) som ger förstängning framåt/bakåt */
+    dividerSpan?: { u0: number; u1: number } | null;
+    /** Höjd på aktivt bomplan (Plan 2) [m] – gods på Plan 2 når skåpets fullhöjdsväggar */
+    deckHeight_m?: number | null;
+  } = {},
 ): SecuringResult {
   const mu = o.mu ?? SECURING_DEFAULTS.mu;
   const maxFree = o.maxFree ?? SECURING_DEFAULTS.maxFree;
@@ -250,7 +276,7 @@ export function securingAnalysis(
   for (const d of DIRS) {
     const best = free[d];
     for (const it of loaded) {
-      const g = wallGap(it, fps.get(it.id)!, d, space, bar?.u ?? null);
+      const g = wallGap(it, fps.get(it.id)!, d, space, bar?.u ?? null, o.dividerSpan ?? null, o.deckHeight_m ?? null);
       if (g !== null && g <= maxFree + 1e-9) best.set(it.id, g);
     }
     for (let pass = 0, changed = true; changed && pass < loaded.length + 1; pass++) {

@@ -26,6 +26,9 @@ export type CargoKind =
 /** Cylindrisk rullaxel i kollits lokala grundorientering (rotated = false). */
 export type RollAxis = 'none' | 'u' | 'v';
 
+/** Temperaturzon för termogods (2-zons mellanvägg i isolerat skåp). */
+export type TempZone = 'frozen' | 'chilled' | 'ambient' | 'heated';
+
 export interface CargoItem {
   id: string;
   name: string;
@@ -69,6 +72,8 @@ export interface CargoItem {
   wedgeHeight_mm?: number | null;
   /** Vagga (t.ex. coilvagga) med anliggningsvinkel [grader] enligt vaggans märkning. Saknas/0 = ingen vagga. */
   cradleAngle_deg?: number | null;
+  /** Eventuellt temperaturkrav för termotransport (saknas/'ambient' = inget zonkrav) */
+  tempZone?: TempZone;
 }
 
 export interface PalletType {

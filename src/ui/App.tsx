@@ -27,7 +27,10 @@ import {
 } from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
 import { AxleLabPanel } from './components/AxleLabPanel';
+import { BodyEquipPanel } from './components/BodyEquipPanel';
 import { bestPlacement } from '../placement';
+import { thermoWallSpan } from '../cargo/thermoWall';
+import { evaluateDockLevel } from '../physics/dockLeveling';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { UnloadingPanel } from './components/UnloadingPanel';
 import { CargoPanel } from './components/CargoPanel';
@@ -87,7 +90,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -202,7 +205,9 @@ export function App() {
   const [quality, setQuality] = useState<Quality>(() => readJson<Quality>('stls.quality.v1', isDesktopApp() && gpuInfo().discrete ? 'ultra' : 'high'));
   const [sideOpen, setSideOpen] = useState<boolean>(() => readJson('stls.side.v1', typeof window === 'undefined' || window.innerWidth > 1100));
   const [muted, setMutedState] = useState(isMuted());
-  const [preview, setPreview] = useState<{ id: string; u: number; v: number } | null>(null);
+  const [preview, setPreview] = useState<{ id: string; u: number; v: number; w?: number } | null>(null);
+  const [activeDeckLevel, setActiveDeckLevel] = useState<1 | 2>(1);
+  const [sideWallOpen, setSideWallOpen] = useState(false);
   const [saved, setSaved] = useState<Scenario[]>(() => readJson<Scenario[]>(KEYS.scenarios, []));
   const [measurements, setMeasurements] = useState<Measurement[]>(() => {
     const stored = readJson<Measurement[]>(KEYS.measurements, []);
@@ -315,7 +320,10 @@ export function App() {
   }, [effUnit]);
 
   const items: CargoItem[] = useMemo(() => {
-    if (preview && effUnit === 'truck') return scenario.items.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
+    if (preview && effUnit === 'truck')
+      return scenario.items.map((i) =>
+        i.id === preview.id ? { ...i, u: preview.u, v: preview.v, ...(preview.w !== undefined ? { w: preview.w } : {}), loaded: true } : i,
+      );
     if (effUnit === 'truck' && previewUnloadStop !== null) {
       return scenario.items.map((i) => (i.loaded && i.stop !== null && i.stop <= previewUnloadStop ? { ...i, loaded: false } : i));
     }
@@ -324,13 +332,27 @@ export function App() {
 
   const trailerItems: CargoItem[] = useMemo(() => {
     if (preview && effUnit === 'trailer') {
-      return trailerItemsRaw.map((i) => (i.id === preview.id ? { ...i, u: preview.u, v: preview.v, loaded: true } : i));
+      return trailerItemsRaw.map((i) =>
+        i.id === preview.id ? { ...i, u: preview.u, v: preview.v, ...(preview.w !== undefined ? { w: preview.w } : {}), loaded: true } : i,
+      );
     }
     if (effUnit === 'trailer' && previewUnloadStop !== null) {
       return trailerItemsRaw.map((i) => (i.loaded && i.stop !== null && i.stop <= previewUnloadStop ? { ...i, loaded: false } : i));
     }
     return trailerItemsRaw;
   }, [trailerItemsRaw, preview, effUnit, previewUnloadStop]);
+
+  const truckDoubleDeck = mission ? undefined : (scenario.doubleDeck ?? undefined);
+  const truckThermoWall = mission ? undefined : (scenario.thermoWall ?? undefined);
+  const trailerDoubleDeck = mission ? undefined : (scenario.trailerDoubleDeck ?? undefined);
+  const trailerThermoWall = mission ? undefined : (scenario.trailerThermoWall ?? undefined);
+  const activeDoubleDeck = effUnit === 'trailer' ? trailerDoubleDeck : truckDoubleDeck;
+  const activeThermoWall = effUnit === 'trailer' ? trailerThermoWall : truckThermoWall;
+  const ecasOffsetMm = mission ? 0 : (scenario.ecasOffset_mm ?? 0);
+
+  useEffect(() => {
+    if (!activeDoubleDeck?.enabled && activeDeckLevel !== 1) setActiveDeckLevel(1);
+  }, [activeDoubleDeck?.enabled, activeDeckLevel]);
 
   const missionExtras = useMemo(() => (mission ? missionExtraLoads(mission, vehicle) : []), [mission, vehicle]);
 
@@ -348,8 +370,28 @@ export function App() {
       samples: preview ? 0 : 200,
       otherExtraLoads: missionExtras,
       trailerOverride: activeTrailerOverride,
+      truckDoubleDeck,
+      truckThermoWall,
+      trailerDoubleDeck,
+      trailerThermoWall,
     });
-  }, [scenario.trailerId, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, vehicle, items, trailerItems, preview, mission, missionExtras, activeTrailerOverride]);
+  }, [
+    scenario.trailerId,
+    scenario.roadClass,
+    scenario.liftedAxles,
+    scenario.couplingPos_m,
+    vehicle,
+    items,
+    trailerItems,
+    preview,
+    mission,
+    missionExtras,
+    activeTrailerOverride,
+    truckDoubleDeck,
+    truckThermoWall,
+    trailerDoubleDeck,
+    trailerThermoWall,
+  ]);
 
   const ekipage = ekipagePack?.ekipage ?? null;
 
@@ -363,8 +405,10 @@ export function App() {
             lifted: scenario.liftedAxles,
             samples: preview ? 0 : 200,
             ...(missionExtras.length ? { extraLoads: missionExtras } : {}),
+            doubleDeck: truckDoubleDeck,
+            thermoWall: truckThermoWall,
           }),
-    [ekipagePack, vehicle, items, scenario.roadClass, scenario.liftedAxles, preview, missionExtras],
+    [ekipagePack, vehicle, items, scenario.roadClass, scenario.liftedAxles, preview, missionExtras, truckDoubleDeck, truckThermoWall],
   );
 
   // Aktiv enhet som visas/redigeras i 3D och detaljpanelerna (dragbil vid Kajport A eller släp vid Kajport B)
@@ -405,8 +449,10 @@ export function App() {
       roadClass: scenario.roadClass,
       lifted: scenario.liftedAxles,
       extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? [])],
+      doubleDeck: truckDoubleDeck,
+      thermoWall: truckThermoWall,
     }),
-    [scenario.roadClass, scenario.liftedAxles, missionExtras, ekipage],
+    [scenario.roadClass, scenario.liftedAxles, missionExtras, ekipage, truckDoubleDeck, truckThermoWall],
   );
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const activeUnload = useMemo(
@@ -482,9 +528,25 @@ export function App() {
   const mu = frictionOption(effSec.frictionId).mu;
   const payload = vehicle.weights.payloadMax_kg;
   const barOpt = useMemo(() => (effSec.bar ? { count: effSec.barCount, capacity_daN: effSec.barLc } : null), [effSec.bar, effSec.barCount, effSec.barLc]);
+  const truckDividerSpan = useMemo(
+    () => (truckThermoWall?.enabled && truckThermoWall.lockedInRails ? thermoWallSpan(truckThermoWall) : null),
+    [truckThermoWall],
+  );
+  const trailerDividerSpan = useMemo(
+    () => (trailerThermoWall?.enabled && trailerThermoWall.lockedInRails ? thermoWallSpan(trailerThermoWall) : null),
+    [trailerThermoWall],
+  );
   const securing = useMemo(
-    () => securingAnalysis(deferredItems, space, { mu, body: effSec.body, payload_kg: payload, bar: barOpt }),
-    [deferredItems, space, mu, effSec.body, payload, barOpt],
+    () =>
+      securingAnalysis(deferredItems, space, {
+        mu,
+        body: effSec.body,
+        payload_kg: payload,
+        bar: barOpt,
+        dividerSpan: truckDividerSpan,
+        deckHeight_m: truckDoubleDeck?.enabled ? truckDoubleDeck.deckHeight_m : null,
+      }),
+    [deferredItems, space, mu, effSec.body, payload, barOpt, truckDividerSpan, truckDoubleDeck],
   );
   const lashing = useMemo(
     () =>
@@ -504,8 +566,15 @@ export function App() {
     () =>
       effUnit === 'truck'
         ? securing
-        : securingAnalysis(activeDeferredItems, activeSpace, { mu, body: effSec.body, payload_kg: activePayload, bar: barOpt }),
-    [effUnit, securing, activeDeferredItems, activeSpace, mu, effSec.body, activePayload, barOpt],
+        : securingAnalysis(activeDeferredItems, activeSpace, {
+            mu,
+            body: effSec.body,
+            payload_kg: activePayload,
+            bar: barOpt,
+            dividerSpan: trailerDividerSpan,
+            deckHeight_m: trailerDoubleDeck?.enabled ? trailerDoubleDeck.deckHeight_m : null,
+          }),
+    [effUnit, securing, activeDeferredItems, activeSpace, mu, effSec.body, activePayload, barOpt, trailerDividerSpan, trailerDoubleDeck],
   );
   const activeLashing = useMemo(
     () =>
@@ -761,6 +830,8 @@ export function App() {
         roadClass: scenario.roadClass,
         lifted: liftedList,
         extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? [])],
+        doubleDeck: truckDoubleDeck,
+        thermoWall: truckThermoWall,
       };
       const a = analyze(vehicle, scenario.items, { ...opts, samples: 0 });
       const acc = analyze(vehicle, scenario.items, { ...opts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
@@ -1431,6 +1502,13 @@ export function App() {
           roadClass={scenario.roadClass}
           lifted={activeLifted}
           extraLoads={effUnit === 'truck' ? heavyOpts.extraLoads : undefined}
+          doubleDeck={activeDoubleDeck}
+          activeDeckLevel={activeDeckLevel}
+          thermoWall={activeThermoWall}
+          ecasOffset_mm={ecasOffsetMm}
+          onEcasOffsetChange={mission ? undefined : (mm) => dispatch({ type: 'setEcasOffset', offset_mm: mm, replace: true })}
+          sideWallOpen={!mission && sideWallOpen}
+          onToggleSideWall={mission ? undefined : () => setSideWallOpen((s) => !s)}
           access={activeAccessSides}
           depart={depart}
           securing={showSecuring ? activeSecuring : null}
@@ -1494,20 +1572,32 @@ export function App() {
             setNotice('Provkörningen avslutad – bilen står vid kajen igen.');
           }}
           onSelect={(id) => dispatch({ type: 'select', id })}
-          onPreview={(id, u, v) => setPreview({ id, u, v })}
-          onCommit={(id, u, v) => {
+          onPreview={(id, u, v, w) => setPreview({ id, u, v, w })}
+          onCommit={(id, u, v, w) => {
             setPreview(null);
             const it = activeItemsRaw.find((i) => i.id === id);
             if (!it) return;
+            const nextW = w !== undefined ? w : it.w;
+            if (!mission && effUnit === 'truck' && !it.loaded && !sideWallOpen && it.mass > 900) {
+              const floorH = vehicle.cargoSpace.floorHeight_mm != null ? vehicle.cargoSpace.floorHeight_mm / 1000 : DEFAULT_FLOOR_HEIGHT_M;
+              const dl = evaluateDockLevel(floorH, ecasOffsetMm, { referenceMass_kg: it.mass });
+              if (dl.status === 'blocked') {
+                sfx.error();
+                setNotice(dl.warning ?? 'Kajbryggan lutar för brant – justera ECAS-höjden först.', 'warn');
+                return;
+              }
+            }
             if (previewUnloadStop !== null) {
               const others = activeItemsRaw.filter((x) => x.id !== id);
-              if (!canPlace(it, u, v, others, activeSpace, it.rotated)) {
+              if (!canPlace({ ...it, w: nextW }, u, v, others, activeSpace, it.rotated, { doubleDeck: activeDoubleDeck, thermoWall: activeThermoWall })) {
                 sfx.error();
                 setNotice('Platsen upptas vid avgång av gods från ett tidigare stopp – klicka "Återgå till Avgång" för att flytta bägge.', 'warn');
                 return;
               }
             }
-            if (it.u !== u || it.v !== v || !it.loaded) update(id, { u, v, loaded: true });
+            if (it.u !== u || it.v !== v || Math.abs(it.w - nextW) > 1e-4 || !it.loaded) {
+              update(id, { u, v, w: nextW, loaded: true });
+            }
           }}
           onUnload={(id) => {
             setPreview(null);
@@ -2005,6 +2095,31 @@ export function App() {
                       <h2>Nyckeltal{effUnit === 'trailer' ? ' (släp · antaget typsläp)' : ''}</h2>
                       <Kpis analysis={activeAnalysis} vehicle={activeVehicle} />
                     </div>
+                    {!inMission && (
+                      <BodyEquipPanel
+                        vehicle={activeVehicle}
+                        items={activeItemsRaw}
+                        unitLabel={effUnit === 'trailer' ? 'Släp' : 'Dragbil'}
+                        doubleDeck={activeDoubleDeck}
+                        activeDeckLevel={activeDeckLevel}
+                        onActiveDeckLevel={setActiveDeckLevel}
+                        onDoubleDeckChange={(cfg, rep) =>
+                          dispatch({ type: 'setDoubleDeck', unit: effUnit, config: cfg ?? null, replace: rep })
+                        }
+                        thermoWall={activeThermoWall}
+                        onThermoWallChange={(cfg, rep) =>
+                          dispatch({ type: 'setThermoWall', unit: effUnit, config: cfg ?? null, replace: rep })
+                        }
+                        ecasOffset_mm={ecasOffsetMm}
+                        onEcasChange={(mm, rep) => dispatch({ type: 'setEcasOffset', offset_mm: mm, replace: rep })}
+                        sideWallOpen={sideWallOpen}
+                        onToggleSideWall={() => {
+                          setSideWallOpen((s) => !s);
+                          sfx.doorSlide();
+                        }}
+                        showEcasAndSideWall={effUnit === 'truck'}
+                      />
+                    )}
                   </>
                 )}
                 {sideTab === 'axlar' && (
@@ -2167,6 +2282,8 @@ export function App() {
               onRemove={removeActiveItem}
               onMoveUnit={ekipage && !inMission ? () => moveItemOtherUnit(selected.id) : undefined}
               moveUnitLabel={effUnit === 'truck' ? 'Till släp' : 'Till dragbil'}
+              doubleDeck={activeDoubleDeck}
+              thermoWall={activeThermoWall}
               onClose={() => dispatch({ type: 'select', id: null })}
             />
           ) : selected && !selected.loaded ? (
@@ -2365,6 +2482,10 @@ export function App() {
           unload={unload}
           ekipage={ekipage}
           trailerItems={trailerItemsRaw}
+          doubleDeck={truckDoubleDeck}
+          thermoWall={truckThermoWall}
+          trailerDoubleDeck={trailerDoubleDeck}
+          trailerThermoWall={trailerThermoWall}
           chassisNote={
             chassisLabModified
               ? `Beräkningen bygger på ändrade axellägen från Chassi- & axellabbet (${vehicle.axles

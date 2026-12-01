@@ -4,6 +4,8 @@ import type { ChassisLabState } from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
 import { PALLET_TYPES, itemCog, type CargoItem, type CargoKind } from './types';
 import type { Space } from './collision';
+import type { DoubleDeckConfig } from './doubleDeck';
+import type { ThermoWallConfig } from './thermoWall';
 
 export type RoadClass = 'BK1' | 'BK2' | 'BK3' | 'BK4';
 
@@ -25,6 +27,14 @@ export interface Scenario {
   couplingPos_m?: number | null;
   /** Chassi- & axellabb (icke-förstörande axel- och axelgruppsflytt i fritt läge) */
   chassisLab?: ChassisLabState;
+  /** Dubbla lastplan (bomplan) på dragbil resp. tillkopplat släp */
+  doubleDeck?: DoubleDeckConfig | null;
+  trailerDoubleDeck?: DoubleDeckConfig | null;
+  /** Flyttbar 2-zons kyl-/värmemellanvägg på dragbil resp. släp */
+  thermoWall?: ThermoWallConfig | null;
+  trailerThermoWall?: ThermoWallConfig | null;
+  /** Aktiv luftfjädring / kajhöjdsreglering (ECAS) vid kajen [mm] (−90..+110 mm) */
+  ecasOffset_mm?: number;
 }
 
 /** Golvhöjd som används när profilen saknar uppgift (påverkar endast kvasistatiska fall). */

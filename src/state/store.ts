@@ -1,7 +1,9 @@
 /**
  * Applikationstillstånd med ångra/gör om. Ren reducer (testbar utan React).
  */
+import type { DoubleDeckConfig } from '../cargo/doubleDeck';
 import type { RoadClass, Scenario } from '../cargo/scenario';
+import type { ThermoWallConfig } from '../cargo/thermoWall';
 import type { CargoItem } from '../cargo/types';
 import type { LoadableTrailerKey, TrailerChassisOverride, TruckChassisOverride } from '../vehicles/chassisLab';
 
@@ -34,6 +36,9 @@ export type Action =
   | { type: 'setTruckChassis'; override: TruckChassisOverride | undefined; replace?: boolean }
   | { type: 'setTrailerChassis'; trailerId: LoadableTrailerKey; override: TrailerChassisOverride | undefined; replace?: boolean }
   | { type: 'resetChassisLab'; scope?: 'all' | 'truck' | LoadableTrailerKey }
+  | { type: 'setDoubleDeck'; unit: UnitKind; config: DoubleDeckConfig | null; replace?: boolean }
+  | { type: 'setThermoWall'; unit: UnitKind; config: ThermoWallConfig | null; replace?: boolean }
+  | { type: 'setEcasOffset'; offset_mm: number; replace?: boolean }
   | { type: 'setRoadClass'; roadClass: RoadClass }
   | { type: 'toggleLift'; axleId: string }
   | { type: 'setName'; name: string }
@@ -164,6 +169,20 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       }
       return commit(h, { ...s, chassisLab: nextLab });
     }
+    case 'setDoubleDeck':
+      return commit(
+        h,
+        a.unit === 'truck' ? { ...s, doubleDeck: a.config } : { ...s, trailerDoubleDeck: a.config },
+        Boolean(a.replace),
+      );
+    case 'setThermoWall':
+      return commit(
+        h,
+        a.unit === 'truck' ? { ...s, thermoWall: a.config } : { ...s, trailerThermoWall: a.config },
+        Boolean(a.replace),
+      );
+    case 'setEcasOffset':
+      return commit(h, { ...s, ecasOffset_mm: a.offset_mm }, Boolean(a.replace));
     case 'setRoadClass':
       return commit(h, { ...s, roadClass: a.roadClass });
     case 'toggleLift':

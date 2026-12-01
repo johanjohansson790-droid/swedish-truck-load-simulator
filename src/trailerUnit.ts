@@ -15,7 +15,9 @@
  */
 import { analyze, type Analysis } from './analysis';
 import { combineUtilization, deckUtilization, type DeckUtilization } from './cargo/ldm';
+import type { DoubleDeckConfig } from './cargo/doubleDeck';
 import { cargoSpaceOf, type RoadClass } from './cargo/scenario';
+import type { ThermoWallConfig } from './cargo/thermoWall';
 import { itemCog, type CargoItem } from './cargo/types';
 import { overloadFee, trainOverloadFee, type OverloadFee, type TrainOverloadFee } from './game/weighing';
 import { TRAILER_PRESETS, type TrailerPresetId, type TrailerSpec } from './physics/trailer';
@@ -439,9 +441,20 @@ export function analyzeEkipage(p: {
   otherExtraLoads?: PointLoad[];
   /** Valfri axel-/chassiändring på släpet (Axellabb) */
   trailerOverride?: TrailerChassisOverride | null;
+  /** Valfria påbyggnadstillbehör (dubbla lastplan & 2-zons mellanvägg) */
+  truckDoubleDeck?: DoubleDeckConfig | null;
+  truckThermoWall?: ThermoWallConfig | null;
+  trailerDoubleDeck?: DoubleDeckConfig | null;
+  trailerThermoWall?: ThermoWallConfig | null;
 }): { truckAnalysis: Analysis; ekipage: EkipageAnalysis } {
   const trProf = trailerProfile(p.trailerId, p.trailerOverride);
-  const trAn = analyze(trProf, p.trailerItems, { roadClass: p.roadClass, lifted: [], samples: p.samples ?? 0 });
+  const trAn = analyze(trProf, p.trailerItems, {
+    roadClass: p.roadClass,
+    lifted: [],
+    samples: p.samples ?? 0,
+    doubleDeck: p.trailerDoubleDeck,
+    thermoWall: p.trailerThermoWall,
+  });
   const isFull = trProf.category === 'full_trailer';
   const rawS = isFull ? 0 : couplingLoadOf(trAn);
   const profilePosM = p.truck.coupling?.position_mm != null ? p.truck.coupling.position_mm / 1000 : null;
@@ -454,6 +467,8 @@ export function analyzeEkipage(p: {
     lifted: p.lifted,
     samples: p.samples ?? 0,
     ...(extraLoads.length ? { extraLoads } : {}),
+    doubleDeck: p.truckDoubleDeck,
+    thermoWall: p.truckThermoWall,
   });
   const combIn = ekipageCombinationInput({
     truck: p.truck,

@@ -1,6 +1,9 @@
 import { useState } from 'react';
-import { newId } from '../../cargo/scenario';
-import type { CargoItem } from '../../cargo/types';
+import { canPlace, checkPlacement } from '../../cargo/collision';
+import type { DoubleDeckConfig } from '../../cargo/doubleDeck';
+import { cargoSpaceOf, newId } from '../../cargo/scenario';
+import { TEMP_ZONES, type ThermoWallConfig } from '../../cargo/thermoWall';
+import type { CargoItem, TempZone } from '../../cargo/types';
 import { isRolling, itemRollThreshold, minWedgeHeight_mm, rollDirection } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree, nudge, rotate } from './cargoActions';
@@ -21,6 +24,8 @@ export function SelectionBar({
   onRemove,
   onMoveUnit,
   moveUnitLabel,
+  doubleDeck,
+  thermoWall,
   onClose,
 }: {
   vehicle: VehicleProfile;
@@ -33,6 +38,8 @@ export function SelectionBar({
   onRemove: (id: string) => void;
   onMoveUnit?: () => void;
   moveUnitLabel?: string;
+  doubleDeck?: DoubleDeckConfig;
+  thermoWall?: ThermoWallConfig;
   onClose: () => void;
 }) {
   const [step, setStep] = useState<(typeof STEPS)[number]>(0.01);
@@ -75,6 +82,8 @@ export function SelectionBar({
               : ` · c_rull ${rollTh.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g (${rollTh >= rollReqG - 1e-9 ? '✓' : `krav ≥ ${reqMm} mm för ${rollReqG.toLocaleString('sv-SE')} g`})`
             : ''}{' '}
           · {Math.round(item.u * 100)} cm från framstam · {Math.round(item.v * 100)} cm från vänster vägg
+          {item.w > 0.05 ? ` · Plan 2 (${item.w.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} m)` : ''}
+          {item.tempZone ? ` · ${TEMP_ZONES[item.tempZone].short}` : ''}
           {item.rotated ? ' · roterad' : ''}
         </span>
         <button className="btn ghost" onClick={onClose} aria-label="Avmarkera">
@@ -177,6 +186,31 @@ export function SelectionBar({
               ⇄ {moveUnitLabel}
             </button>
           )}
+          {doubleDeck?.enabled && !locked && (
+            <button
+              className={`btn ${item.w > 0.05 ? 'sel' : ''}`}
+              onClick={() => {
+                const nextW = item.w > 0.05 ? 0 : doubleDeck.deckHeight_m;
+                const sp = cargoSpaceOf(vehicle);
+                const cand: CargoItem = { ...item, w: nextW };
+                const opts = { doubleDeck, thermoWall };
+                if (canPlace(cand, item.u, item.v, items, sp, undefined, opts)) {
+                  onUpdate(item.id, { w: nextW });
+                  setMsg(null);
+                } else {
+                  const probs = checkPlacement(
+                    items.map((o) => (o.id === item.id ? cand : o)),
+                    sp,
+                    opts,
+                  ).filter((pr) => pr.itemId === item.id);
+                  setMsg(probs[0]?.message ?? 'Kan inte flytta kollit till valt plan här.');
+                }
+              }}
+              title="Flytta pallen mellan Plan 1 (golv) och Plan 2 (bomplan)"
+            >
+              {item.w > 0.05 ? '↓ Till Plan 1' : '↑ Till Plan 2'}
+            </button>
+          )}
           {locked ? null : !confirmDelete ? (
             <button className="btn danger" onClick={() => setConfirmDelete(true)}>
               Ta bort
@@ -216,6 +250,21 @@ export function SelectionBar({
               </button>
             );
           })}
+        </div>
+      )}
+      {thermoWall?.enabled && !locked && (
+        <div className="selrow wedge-row" role="group" aria-label="Temperaturkrav för kolli">
+          <span className="small muted">Termozon:</span>
+          {([undefined, 'frozen', 'chilled', 'ambient', 'heated'] as (TempZone | undefined)[]).map((z) => (
+            <button
+              key={z ?? 'none'}
+              type="button"
+              className={`btn small ${item.tempZone === z ? 'sel' : ''}`}
+              onClick={() => onUpdate(item.id, { tempZone: z })}
+            >
+              {z ? TEMP_ZONES[z].label : 'Inget krav'}
+            </button>
+          ))}
         </div>
       )}
       {msg && <div className="small" style={{ color: 'var(--near)' }}>{msg}</div>}

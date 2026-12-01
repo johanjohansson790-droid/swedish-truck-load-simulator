@@ -3,7 +3,9 @@
  * Det här är den enda modul som kopplar ihop fysik, fordonsdatabas och regelverk.
  */
 import { checkPlacement, type PlacementProblem } from './cargo/collision';
+import { doubleDeckBeamLoads, type DoubleDeckConfig } from './cargo/doubleDeck';
 import { cargoSpaceOf, itemsToLoads, type RoadClass } from './cargo/scenario';
+import { thermoWallLoad, type ThermoWallConfig } from './cargo/thermoWall';
 import type { CargoItem } from './cargo/types';
 import { solveAxleLoads, PhysicsInputError } from './physics/solver';
 import type { PhysicsIssue, PointLoad, QuasiStaticCase, SolveResult } from './physics/types';
@@ -62,6 +64,10 @@ export interface AnalyzeOptions {
   shareBands?: boolean;
   /** Ytterligare punktlaster i fordonskoordinater (t.ex. vertikal stödlast S på dragkopplingen) */
   extraLoads?: PointLoad[];
+  /** Dubbla lastplan (bomplan) – lägger in bommarnas vikt som punktlaster och kontrollerar Plan 1/2 */
+  doubleDeck?: DoubleDeckConfig | null;
+  /** 2-zons mellanvägg – lägger in väggens 65 kg punktlast och kontrollerar zoner/kollision */
+  thermoWall?: ThermoWallConfig | null;
 }
 
 /** Förskjut andelen för gruppens första axel med `delta` (fast eller tabellmodell). null om ej tillämpligt. */
@@ -165,8 +171,13 @@ export function grossHalfWidth(v: VehicleProfile, loads: PointLoad[]): number {
 }
 
 export function analyze(v: VehicleProfile, items: CargoItem[], o: AnalyzeOptions): Analysis {
-  const placement = checkPlacement(items, cargoSpaceOf(v));
-  const loads = o.extraLoads?.length ? [...itemsToLoads(v, items), ...o.extraLoads] : itemsToLoads(v, items);
+  const placement = checkPlacement(items, cargoSpaceOf(v), {
+    doubleDeck: o.doubleDeck,
+    thermoWall: o.thermoWall,
+  });
+  const bodyExtras = [...doubleDeckBeamLoads(v, o.doubleDeck), ...thermoWallLoad(v, o.thermoWall)];
+  const allExtras = o.extraLoads?.length ? [...o.extraLoads, ...bodyExtras] : bodyExtras;
+  const loads = allExtras.length ? [...itemsToLoads(v, items), ...allExtras] : itemsToLoads(v, items);
   const res = solveSafe(v, loads, o);
   const empty: Analysis = {
     ok: false,

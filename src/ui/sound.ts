@@ -161,6 +161,53 @@ export const sfx = {
     hiss(0.18, 0.045, locked ? 2900 : 2100);
     tone(locked ? 210 : 165, 0.07, 'triangle', 0.08, 0.03, locked ? 310 : 110);
   },
+  /** Blinkersrelä (klick-klack i instrumentpanelen) */
+  turnTick: (on: boolean) => {
+    tone(on ? 960 : 720, 0.022, 'triangle', 0.035, 0, on ? 680 : 520);
+  },
+  /** Tvåtonigt pneumatiskt tryckluftshorn (tuta) */
+  horn: () => {
+    const a = ac();
+    if (!a) return;
+    try {
+      const t0 = a.currentTime;
+      const f = a.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 1050;
+      const g = a.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.14, t0 + 0.04);
+      g.gain.setValueAtTime(0.14, t0 + 0.36);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.52);
+      f.connect(g).connect(a.destination);
+      for (const freq of [233, 294]) {
+        const o = a.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(freq, t0);
+        o.connect(f);
+        o.start(t0);
+        o.stop(t0 + 0.55);
+      }
+    } catch {
+      /* ljud stöds inte */
+    }
+  },
+  /** Fysisk VBG-koppling (stålklonk + DUOMATIC-tryckluftspys vid till-/frånkoppling) */
+  vbgLatch: (coupled: boolean) => {
+    if (coupled) {
+      tone(105, 0.14, 'triangle', 0.19, 0, 44);
+      tone(290, 0.08, 'square', 0.06, 0.09, 210);
+      hiss(0.32, 0.07, 2600);
+    } else {
+      tone(155, 0.11, 'triangle', 0.15, 0, 72);
+      hiss(0.55, 0.09, 2100);
+    }
+  },
+  /** Öppningsbar viksida / skjutvägg */
+  doorSlide: () => {
+    hiss(0.24, 0.032, 1700);
+    tone(195, 0.09, 'triangle', 0.048, 0.03, 145);
+  },
   /** Plastkon fälls på provbanan */
   cone: () => tone(360, 0.09, 'triangle', 0.09, 0, 170),
   /** Pall lyfts */

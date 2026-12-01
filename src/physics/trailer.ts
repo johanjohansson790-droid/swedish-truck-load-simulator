@@ -707,6 +707,8 @@ export interface TrailerStepTruckInput {
   treadDepth_mm?: number;
   /** Pneumatisk dolly-/vändkransspärr begärd (låser ψ_2 → 0 på 2-leds fullsläp under 15 km/h vid backning) */
   dollyLocked?: boolean;
+  /** Faktor på släpets rullmotstånd (t.ex. 0,90 när lyftbar släpaxel T1/B1 är upplyft); standard 1 */
+  crrFactor?: number;
 }
 
 /**
@@ -837,7 +839,7 @@ export function stepTrailer(
   // Släpets bromskraft (inkl. termisk fading & vattenplaning; axleLoad_kg innehåller redan cosG!) och rull-/luftmotstånd
   const brakeF = effBrakeCmd * brakeFade * muEff * G * axleLoad_kg;
   const resistF =
-    TRAILER_MODEL.crr * spec.mass_kg * G * cosG +
+    TRAILER_MODEL.crr * (trk.crrFactor ?? 1) * spec.mass_kg * G * cosG +
     0.5 * TRAILER_MODEL.rho * TRAILER_MODEL.cd * spec.extraAeroArea_m2 * vDLong * vDLong;
   const gradeF = spec.mass_kg * G * sinG;
 
