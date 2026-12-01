@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { analyze, analyzeWithCouplingLoad, type Analysis } from '../../analysis';
 import type { RoadClass } from '../../cargo/scenario';
+import { THERMO_WALL_MODEL } from '../../cargo/thermoWall';
 import type { CargoItem } from '../../cargo/types';
 import { FRAME_TORSION_MODEL, type Rollover, type TorsionalRollover, type WheelLoad } from '../../physics/stability';
 import {
+  barrierLabel,
   BLOCKING_MAX_FREE,
   formFitCapacity,
   FRICTION_TABLE,
@@ -128,6 +130,10 @@ export function SecuringPanel({
   const worst = unsecured.filter((r) => !lashed.has(r.id));
   const lashedCount = unsecured.length - worst.length;
   const wallIssues = DIRS.filter((d) => result.walls[d].ok !== true);
+  const barrierBad = result.barriers.filter((b) => b.ok === false);
+  const barrierUnknown = result.barriers.filter((b) => b.ok === null);
+  const anyWallBad = wallIssues.some((d) => result.walls[d].ok === false) || barrierBad.length > 0;
+  const anyWallUnknown = wallIssues.some((d) => result.walls[d].ok === null);
   return (
     <div className="phys">
       <div className="phys-lead small">
@@ -266,6 +272,41 @@ export function SecuringPanel({
             </tbody>
           </table>
           </div>
+          {result.barriers.length > 0 && (
+            <div className="table-scroll">
+              <table className="checks phys-table">
+                <thead>
+                  <tr>
+                    <td>Förstängt mot</td>
+                    <td className="r">Förstängt</td>
+                    <td className="r">Last</td>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.barriers.map((b) => (
+                    <tr key={`${b.kind}-${b.dir}`} className={b.ok === false ? 'over' : ''}>
+                      <td>{barrierLabel(b)}</td>
+                      <td className="r num">{kgs(b.mass)}</td>
+                      <td className="r num">
+                        {b.load_N <= 0 ? (
+                          '–'
+                        ) : (
+                          <>
+                            {daN(b.load_N)}
+                            <div className={`small ${b.ok === false ? '' : 'muted'}`}>
+                              {b.capacity_N === null
+                                ? 'andel okänd'
+                                : `${b.ok === false ? '✗' : b.ok === null ? '?' : '✓'} av ${daN(b.capacity_N)}${b.capacityEstimated ? ' (uppskattat)' : ''}`}
+                            </div>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {worst.length > 0 ? (
             <div className="notice small">
               <strong>
@@ -286,19 +327,40 @@ export function SecuringPanel({
                 : 'Alla kollin är förstängda eller hålls av friktionen i alla riktningar.'}
             </div>
           )}
-          {wallIssues.length > 0 && (
-            <div className={`notice small ${wallIssues.some((d) => result.walls[d].ok === false) ? 'err' : ''}`}>
-              {wallIssues.some((d) => result.walls[d].ok === false) && (
+          {(wallIssues.length > 0 || barrierBad.length > 0 || barrierUnknown.length > 0) && (
+            <div className={`notice small ${anyWallBad ? 'err' : ''}`}>
+              {anyWallBad && (
                 <>
                   <strong>Väggen klarar inte kraften:</strong>{' '}
-                  {wallIssues
-                    .filter((d) => result.walls[d].ok === false)
-                    .map((d) => `${wallName(d)} ${daN(result.walls[d].load_N)} av ${daN(result.walls[d].capacity_N!)}`)
-                    .join(', ')}
+                  {[
+                    ...wallIssues
+                      .filter((d) => result.walls[d].ok === false)
+                      .map((d) => `${wallName(d)} ${daN(result.walls[d].load_N)} av ${daN(result.walls[d].capacity_N!)}`),
+                    ...barrierBad.map(
+                      (b) => `${barrierLabel(b)} ${daN(b.load_N)} av ${daN(b.capacity_N!)}${b.capacityEstimated ? ' (uppskattat typvärde)' : ''}`,
+                    ),
+                  ].join(', ')}
                   . Minska lasten mot väggen eller komplettera med surrning.{' '}
                 </>
               )}
-              {wallIssues.some((d) => result.walls[d].ok === null) && (
+              {barrierUnknown.some((b) => b.kind === 'divider') && (
+                <>
+                  <strong>Kan inte fastställas:</strong> mellanväggens kapacitet{' '}
+                  {daN(THERMO_WALL_MODEL.blockingCapacity_daN * 10)} är ett uppskattat typvärde, inte en märkt uppgift. Kraften{' '}
+                  {barrierUnknown
+                    .filter((b) => b.kind === 'divider')
+                    .map((b) => daN(b.load_N))
+                    .join(' resp. ')}{' '}
+                  ligger under typvärdet men kan inte godkännas utan väggens märkning eller certifikat.{' '}
+                </>
+              )}
+              {barrierUnknown.some((b) => b.kind === 'deck') && (
+                <>
+                  <strong>Kan inte fastställas:</strong> gods på Plan 2 får bara räkna med väggens övre del (riktlinjerna
+                  avsnitt 6.3), och den andelen kräver känd invändig höjd och karossklass.{' '}
+                </>
+              )}
+              {anyWallUnknown && (
                 <>
                   <strong>Kan inte fastställas:</strong> hållfastheten är okänd, så kraften mot{' '}
                   {wallIssues

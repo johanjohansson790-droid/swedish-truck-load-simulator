@@ -10,7 +10,7 @@ import type { RoadClass } from '../cargo/scenario';
 import { G } from '../physics/units';
 import type { VehicleProfile } from '../vehicles/types';
 import { worst, type CheckStatus } from './evaluate';
-import { bk1TrailerTableLimit, COUPLED_AXLE_MIN_SPACING, grossTableLimit, type CoupledAxlePairKind } from './se-data';
+import { AXLE_GROUP_DEFINITION, bk1TrailerTableLimit, COUPLED_AXLE_MIN_SPACING, grossTableLimit, type CoupledAxlePairKind } from './se-data';
 
 export type TrailerKind = 'full_trailer' | 'center_axle_trailer';
 export type AxleGroupKind = 'single' | 'bogie' | 'triple';
@@ -160,9 +160,9 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
   const rearSpanM =
     rearActive.length >= 2 ? (rearActive[rearActive.length - 1]!.position_mm - rearActive[0]!.position_mm) / 1000 : 0;
   const truckRearKind: AxleGroupKind =
-    rearActive.length >= 3 && rearSpanM < 5.0 - 1e-9
+    rearActive.length >= 3 && rearSpanM < AXLE_GROUP_DEFINITION.tripleSpanBelow_m - 1e-9
       ? 'triple'
-      : rearActive.length >= 2 && rearSpanM < 2.0 - 1e-9
+      : rearActive.length >= 2 && rearSpanM < AXLE_GROUP_DEFINITION.bogieSpacingBelow_m - 1e-9
         ? 'bogie'
         : 'single';
 

@@ -17,6 +17,21 @@ bilaga 1–4, släpvagnstabellen och alla fyra rader i 4 kap. 13 § första styc
 Alla regler har status `primary`. **När förordningen ändras** ska ett nytt utdrag sparas och regeldatat
 uppdateras. Testet larmar om de två inte längre stämmer överens.
 
+**Definitioner:** Lag (2001:559) om vägtrafikdefinitioner 2 §, ändrad t.o.m. SFS 2017:360, hämtad 2026-12-01 från
+[riksdagen.se](https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-2001559-om-vagtrafikdefinitioner_sfs-2001-559/).
+Utdraget finns i [`sources/vagtrafikdefinitioner_lag2001-559_2026-12-01.txt`](sources/vagtrafikdefinitioner_lag2001-559_2026-12-01.txt).
+Lag (1972:435) om överlastavgift 1 a § hänvisar till samma definitioner.
+
+* **Boggi:** "Två hjulaxlar på ett fordon med ett inbördes avstånd som är mindre än 2 meter."
+* **Trippelaxel:** "Tre hjulaxlar på ett fordon med ett inbördes avstånd mellan den första och den tredje axeln som
+  är mindre än 5 meter."
+
+Två axlar med minst 2,0 m mellan sig (eller tre med minst 5,0 m mellan första och tredje) bildar alltså ingen boggi
+(trippelaxel). Då gäller inget boggi- eller trippelaxeltryck, bara axeltrycken och bruttoviktstabellen, och
+regelutvärderingen visar gruppen som en vägledande rad. Regeln infördes i v1.2.0; konstanten `AXLE_GROUP_DEFINITION`
+i `se-data.ts` och den sparade källan kom i v1.4.1. `tests/regulations-source.test.ts` jämför gränserna ordagrant med texten och prövar gränsfallen
+1,999/2,000 m och 4,999/5,000 m.
+
 ### Rättelser mot v0.1.0 (sekundärkällor)
 
 | | v0.1.0 | Gällande (primärkälla) |
@@ -162,7 +177,8 @@ Siffrorna i koden jämförs med källtexterna i `tests/securing-source.test.ts`.
 
 **Förstängning (16 §).** Ett kolli är förstängt i en riktning om en kontaktkedja når väggen och det sammanlagda fria
 utrymmet längs kedjan är högst 15 cm. Två kollin stöttar varandra om de överlappar minst 5 cm (modellval). Den kedja
-som ger minst fritt utrymme används. Staplat gods räknas inte som förstängt av väggen.
+som ger minst fritt utrymme används. Staplat gods räknas inte som förstängt av väggen, utom gods på bomplanet (Plan 2),
+som räknas mot väggens övre del (se nedan).
 
 **Friktion (bilaga 1).** Värdet 0,2 ska användas om ytorna inte är rena eller om materialkombinationen inte finns i
 tabellen. Högre värden kräver intyg, till exempel från friktionsprov. Appen märker dem "kräver intyg".
@@ -186,6 +202,17 @@ om i testerna. Enligt riktlinjernas avsnitt 6.3 redovisas även den högsta till
 **Spärrbalk.** En balk direkt bakom sista raden räknas som avgränsning bakåt, på samma sätt som en vägg. Kraften
 Σ m·(c − μ)·g jämförs med antal balkar × märkt kapacitet. Appen har inga typvärden för spärrbalkar, så utan angiven
 kapacitet blir resultatet "kan inte fastställas".
+
+**Låst 2-zons mellanvägg (v1.3.0, rättad i v1.4.1).** Gods som förstängs mot en mellanvägg som är låst i
+sidoskenorna prövas mot mellanväggens egen kapacitet, inte mot framstammens eller bakdörrarnas provkrav. Kapaciteten
+800 daN är ett uppskattat typvärde (`THERMO_WALL_MODEL`), inte en märkt uppgift. Därför blir en kraft över 800 daN
+"klarar inte" och en kraft under den "kan inte fastställas", aldrig "klarar". Före v1.4.1 jämfördes kraften med
+framstammens provkrav (upp till 5 000 daN), så omkring 8,5 t kunde visas som säkert förstängt mot väggen.
+
+**Bomplan, Plan 2 (v1.3.0, rättad i v1.4.1).** Gods på Plan 2 som förstängs mot en vägg räknas med i hela väggens
+kraft. Enligt riktlinjerna avsnitt 6.3 prövas det övre lagret dessutom mot väggens övre del. Med jämnt fördelad
+vägghållfasthet är andelen (H − h)/H, där H är invändig höjd och h bomplanets höjd. Är H okänd, som för CMO123 och
+EAO533, kan andelen inte fastställas. Med spärrbalk når gods på Plan 2 inte balken utan bakdörrarnas övre del.
 
 **Överfallssurrning (EN 12195-1 ekv. 10 och 16 enligt riktlinjerna kapitel 6).**
 

@@ -40,6 +40,30 @@ const src = (ref: string, note?: string): RuleSource => ({
   note,
 });
 
+/**
+ * Definitioner ur lag (2001:559) om vägtrafikdefinitioner 2 § (ändrad t.o.m. SFS 2017:360, hämtad 2026-12-01).
+ * Ordagrant utdrag: docs/sources/vagtrafikdefinitioner_lag2001-559_2026-12-01.txt
+ *  Boggi: "Två hjulaxlar på ett fordon med ett inbördes avstånd som är mindre än 2 meter."
+ *  Trippelaxel: "Tre hjulaxlar på ett fordon med ett inbördes avstånd mellan den första och den tredje axeln som är
+ *  mindre än 5 meter."
+ * Två axlar med minst 2 m respektive tre axlar med minst 5 m mellan första och tredje axeln är alltså ingen boggi
+ * respektive trippelaxel. Lag (1972:435) om överlastavgift 1 a § hänvisar till samma definitioner.
+ */
+export const VTD_VERSION = 'SFS 2001:559 ändrad t.o.m. SFS 2017:360 (hämtad 2026-12-01)';
+const VTD_URL =
+  'https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/lag-2001559-om-vagtrafikdefinitioner_sfs-2001-559/';
+export const AXLE_GROUP_DEFINITION: {
+  /** Boggi: inbördes avstånd mindre än detta [m] */
+  bogieSpacingBelow_m: number;
+  /** Trippelaxel: avstånd mellan första och tredje axeln mindre än detta [m] */
+  tripleSpanBelow_m: number;
+  source: RuleSource;
+} = {
+  bogieSpacingBelow_m: 2,
+  tripleSpanBelow_m: 5,
+  source: { verification: 'primary', ref: `Lag (2001:559) om vägtrafikdefinitioner 2 §; ${VTD_VERSION}`, url: VTD_URL },
+};
+
 export const RAISED_CONDITION_TEXT =
   'Drivaxeln är försedd med dubbelmonterade hjul och luftfjädring eller likvärdig fjädring, eller varje drivaxel är försedd med dubbelmonterade hjul och vikten inte överstiger 9,5 ton på någon axel.';
 

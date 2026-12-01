@@ -6,7 +6,7 @@ import { TEMP_ZONES, type ThermoWallConfig } from '../../cargo/thermoWall';
 import { footprint, isCylinderKind, type CargoItem } from '../../cargo/types';
 import type { LashingPlan } from '../../physics/lashing';
 import { itemRollThreshold, rollDirection, rollingChecks } from '../../physics/rolling';
-import { DIRS, type Dir, type SecuringResult } from '../../physics/securing';
+import { barrierLabel, DIRS, type Dir, type SecuringResult } from '../../physics/securing';
 import type { CheckStatus } from '../../regulations/evaluate';
 import type { EkipageAnalysis } from '../../trailerUnit';
 import type { UnloadPlan } from '../../unloading';
@@ -478,6 +478,19 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                     </tr>
                   );
                 })}
+                {sec.barriers.map((b) => (
+                  <tr key={`${b.kind}-${b.dir}`} className={b.ok === false ? 'ps-over' : ''}>
+                    <td>Mot {barrierLabel(b)}</td>
+                    <td className="r num">–</td>
+                    <td className="r num">
+                      {b.load_N <= 0
+                        ? '0 daN'
+                        : b.capacity_N === null
+                          ? `${Math.round(b.load_N / 10)} daN (kan inte fastställas)`
+                          : `${Math.round(b.load_N / 10)} / ${Math.round(b.capacity_N / 10)} daN${b.capacityEstimated ? ' (uppskattat – kan inte fastställas)' : ''}`}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
             <div className="ps-meta" style={{ marginTop: 6 }}>

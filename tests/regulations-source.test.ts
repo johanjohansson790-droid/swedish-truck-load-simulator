@@ -74,3 +74,67 @@ describe('4 kap. 13 § – minsta avstånd mellan kopplade fordon mot författni
     expect(COUPLED_AXLE_MIN_SPACING['triple-group'].min_m).toEqual({ BK1: 5, BK2: null, BK3: null, BK4: 4 });
   });
 });
+
+describe('Lag (2001:559) om vägtrafikdefinitioner 2 § – boggi och trippelaxel mot författningstext', () => {
+  const vtd = readFileSync(new URL('../docs/sources/vagtrafikdefinitioner_lag2001-559_2026-12-01.txt', import.meta.url), 'utf8');
+  const definition = (term: string) => {
+    const line = vtd.split('\n').find((l) => l.startsWith(`${term}\t`));
+    expect(line, term).toBeTruthy();
+    return line!.slice(term.length + 1).trim();
+  };
+
+  it('källtexten är sparad med version och ordagranna definitioner', () => {
+    expect(vtd).toContain('ändrad t.o.m. SFS 2017:360');
+    expect(definition('Boggi')).toBe('Två hjulaxlar på ett fordon med ett inbördes avstånd som är mindre än 2 meter.');
+    expect(definition('Trippelaxel')).toBe(
+      'Tre hjulaxlar på ett fordon med ett inbördes avstånd mellan den första och den tredje axeln som är mindre än 5 meter.',
+    );
+  });
+
+  it('kodens gränser är exakt de i lagtexten (mindre än 2 m resp. 5 m)', async () => {
+    const { AXLE_GROUP_DEFINITION } = await import('../src/regulations/se-data');
+    const below = (term: string) => num(/mindre än ([\d,]+) meter\.$/.exec(definition(term))![1]!);
+    expect(AXLE_GROUP_DEFINITION.bogieSpacingBelow_m).toBe(below('Boggi'));
+    expect(AXLE_GROUP_DEFINITION.tripleSpanBelow_m).toBe(below('Trippelaxel'));
+    expect(AXLE_GROUP_DEFINITION.source.verification).toBe('primary');
+    expect(AXLE_GROUP_DEFINITION.source.ref).toContain('2001:559');
+  });
+
+  it('lag (1972:435) om överlastavgift 1 a § hänvisar till samma definitioner', () => {
+    const fee = readFileSync(new URL('../docs/sources/overlastavgift_lag1972-435_2026-11-28.txt', import.meta.url), 'utf8');
+    const part = fee.slice(fee.indexOf('1 a §'), fee.indexOf('Lag (2024:1090)'));
+    expect(part.replace(/\s+/g, ' ')).toContain('samma betydelse som i lagen (2001:559) om vägtrafikdefinitioner');
+  });
+
+  it('gränsfall: boggi vid 1,999 m men inte vid 2,000 m; trippelaxel vid 4,999 m men inte vid 5,000 m', async () => {
+    const { analyze } = await import('../src/analysis');
+    const { trailerProfile } = await import('../src/trailerUnit');
+    const { CMO123 } = await import('../src/vehicles/profiles/CMO123');
+    const groupCheck = (v: typeof CMO123, groupId: string) =>
+      analyze(v, [], { roadClass: 'BK1', lifted: [], samples: 0 }).evaluation!.checks.find((c) => c.id === `legal.group.${groupId}`)!;
+    const withAxleAt = (base: typeof CMO123, id: string, pos: number) => {
+      const v = structuredClone(base);
+      v.axles.find((a) => a.id === id)!.position_mm = pos;
+      return v;
+    };
+
+    const a2 = CMO123.axles.find((a) => a.id === 'A2')!.position_mm;
+    const bogie1999 = groupCheck(withAxleAt(CMO123, 'A3', a2 + 1999), 'bogie');
+    const bogie2000 = groupCheck(withAxleAt(CMO123, 'A3', a2 + 2000), 'bogie');
+    expect(bogie1999.category).not.toBe('advisory');
+    expect(bogie1999.limit).toBe(20000); // BK1 boggi 1,8 m eller större (TrF 4 kap. 12 § 2 e)
+    expect(bogie2000.category).toBe('advisory');
+    expect(bogie2000.limit).toBeNull();
+    expect(bogie2000.source).toEqual(expect.objectContaining({ verification: 'primary' }));
+
+    const full38 = trailerProfile('full38');
+    const triple = full38.groups.find((g) => g.axleIds.length === 3)!;
+    const first = full38.axles.find((a) => a.id === triple.axleIds[0])!.position_mm;
+    const last = triple.axleIds[2]!;
+    const triple4999 = groupCheck(withAxleAt(full38, last, first + 4999), triple.id);
+    const triple5000 = groupCheck(withAxleAt(full38, last, first + 5000), triple.id);
+    expect(triple4999.category).not.toBe('advisory');
+    expect(triple5000.category).toBe('advisory');
+    expect(triple5000.limit).toBeNull();
+  });
+});

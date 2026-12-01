@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **1.1.1 ("Körkänsla, Släpfysik & Smarta Förarkontroller")** är ett 3D-spel och planeringsverktyg för **Windows** (mus/musratt, tangentbord samt USB-ratt/handkontroll, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic), **smarta adaptiva förarkontroller (`src/physics/driverControls.ts`: hastighetsadaptiv Volvo VDS-styrning med back-ratthållning `K`, steglös musratt `N`, Web Gamepad/USB-ratt-stöd, kopplingskryp & Backstartshjälp *Hill-Hold*, farthållare + utförsfarthållare `F`, 3-stegs VEB+-spak `B`, prediktiva 3D-spårband på asfalten `J`, pneumatisk dollyspärr `U` för 24/25,25 m fullsläp, dubbla konvexa backspeglar `V` och *Sidoruta back*-kamera)**, **tvådelad ekipagelastning (dragbil vid Kajport A + lastbart typsläp vid Kajport B) med flakmeter (`LDM`), EUR-pallplatser och utskrivbart grafiskt A4-lastblad (`Ctrl+P` / PDF)**, **rullande cylindriskt gods (pappersrullar, stålcoils, kabeltrummor) med klossnings-/vaggfysik enligt TSFS 2017:25 8 §**, **körbar 3D-motviktstruck & el-pallyft vid lastkajen (`Truckläge [Y]`)** samt fysikdriven 3D-mekanik (däckrelaxationslängd $\sigma_\alpha = 0{,}55\text{ m}$, lastadaptiv I-Shift med växelhopp *Skip-Shift* + `R1`/`R2` backväxlar + turboladdtryck, dynamisk vertikal dragkrokslast på centralaxelkärra, 2-DOF fjädringsrörelse, 3D-däckbuktning, nedsjunket vobblande punkterat 3D-hjul på `VF/HF/VB/HB`, termiskt glödande bromsskivor på bil och släp, poolat 3D-partikelsystem för rök och avgasplym, animerade DUOMATIC-slangar, 6 mm vattenbassäng med hjulstänk, live 3D-digitalinstrumentkluster i hytten, animerade vindrutetorkare, underhängd bakgavellyft `T`, takljusbåge med 4 LED-extraljus, LNG-kryotank, EN 12640-golvöglor och levande svensk logistikterminal med södra truckrampen).
+Version **1.4.1** (granskningsrättelser till 1.4.0 *"Realistiska drivlinor, live motortelemetri & avancerad fordonsmeny"*) är ett 3D-spel och planeringsverktyg för **Windows** (mus/musratt, tangentbord samt USB-ratt/handkontroll, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic), **smarta adaptiva förarkontroller (`src/physics/driverControls.ts`: hastighetsadaptiv Volvo VDS-styrning med back-ratthållning `K`, steglös musratt `N`, Web Gamepad/USB-ratt-stöd, kopplingskryp & Backstartshjälp *Hill-Hold*, farthållare + utförsfarthållare `F`, 3-stegs VEB+-spak `B`, prediktiva 3D-spårband på asfalten `J`, pneumatisk dollyspärr `U` för 24/25,25 m fullsläp, dubbla konvexa backspeglar `V` och *Sidoruta back*-kamera)**, **tvådelad ekipagelastning (dragbil vid Kajport A + lastbart typsläp vid Kajport B) med flakmeter (`LDM`), EUR-pallplatser och utskrivbart grafiskt A4-lastblad (`Ctrl+P` / PDF)**, **rullande cylindriskt gods (pappersrullar, stålcoils, kabeltrummor) med klossnings-/vaggfysik enligt TSFS 2017:25 8 §**, **körbar 3D-motviktstruck & el-pallyft vid lastkajen (`Truckläge [Y]`)** samt fysikdriven 3D-mekanik (däckrelaxationslängd $\sigma_\alpha = 0{,}55\text{ m}$, lastadaptiv I-Shift med växelhopp *Skip-Shift* + `R1`/`R2` backväxlar + turboladdtryck, dynamisk vertikal dragkrokslast på centralaxelkärra, 2-DOF fjädringsrörelse, 3D-däckbuktning, nedsjunket vobblande punkterat 3D-hjul på `VF/HF/VB/HB`, termiskt glödande bromsskivor på bil och släp, poolat 3D-partikelsystem för rök och avgasplym, animerade DUOMATIC-slangar, 6 mm vattenbassäng med hjulstänk, live 3D-digitalinstrumentkluster i hytten, animerade vindrutetorkare, underhängd bakgavellyft `T`, takljusbåge med 4 LED-extraljus, LNG-kryotank, EN 12640-golvöglor och levande svensk logistikterminal med södra truckrampen).
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -42,14 +42,21 @@ Version **1.1.1 ("Körkänsla, Släpfysik & Smarta Förarkontroller")** är ett 
   (D/Dc/V).
 * Lastsäkringen räknas enligt TSFS 2017:25: förstängning, friktion enligt bilaga 1, **klossning/stålvagga för rullande cylindriskt gods (8 §)**, väggarnas och surrningspunkternas
   hållfasthet (15 § / EN 12640 / EN 12642), formsluten kapacitet samt överfallssurrning, grimma och diagonalsurrning /
-  direktsurrning enligt EN 12195-1 (med gröna 3D-kryssband). Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka,
+  direktsurrning enligt EN 12195-1 (med gröna 3D-kryssband). Gods mot en låst mellanvägg prövas mot väggens egen
+  kapacitet, och gods på Plan 2 mot väggens övre del (riktlinjerna avsnitt 6.3); bygger kapaciteten på ett uppskattat
+  typvärde blir resultatet "kan inte fastställas". Väglag (torrt, vått, snö, is) styr grepp, stoppsträcka,
   bromsvärme, kurvgräns och vädret i scenen.
+* Fritt läge har sedan v1.2–v1.4 också ett **chassi- och axellabb** (flytta axlar och axelgrupper på bil och släp),
+  **påbyggnad** (bomplan/Plan 2, låsbar 2-zons mellanvägg, ECAS-kajnivellering), **VBG-koppling på gården** och en
+  **drivlinemeny** med motor-, växellåds- och bakaxelexperiment. Alla experiment märks som ej registervärden och
+  används aldrig i uppdragen.
 * Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). EAO533 (Scania R520 6×2*4) finns också.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och
 > EAO533 är kontrollerade mot Transportstyrelsen, men boggins fördelning och flera mått är uppskattade eller antagna
 > (se docs/FORDON_CMO123.md och docs/FORDON_EAO533.md). Viktreglerna är
-> verifierade mot Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052. Se [docs/REGLER.md](docs/REGLER.md).
+> verifierade mot Trafikförordningen (1998:1276) i lydelse t.o.m. SFS 2026:1052 och definitionerna av boggi och
+> trippelaxel mot lag (2001:559) om vägtrafikdefinitioner. Se [docs/REGLER.md](docs/REGLER.md).
 
 ## Spela på Windows
 
@@ -120,7 +127,7 @@ pallyft in den genom bakdörrarna, och den kan bara komma fram där vägen är f
   överskrids, rött att den inte kan det. Lila betyder att det inte kan fastställas.
 * **Den orange kulan** är lastens tyngdpunkt. **Siffrorna vid hjulen** är axeltrycken mot styrande gräns.
   Vikten står på varje pall. Flakets sviktning är överdriven för att synas och är inte beräknad.
-* **Uppdrag:** tjugoen nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
+* **Uppdrag:** tjugofyra nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
   varje stopp utan att flytta annat gods (bakifrån, eller från vänster sida med truck), säkra last enligt TSFS 2017:25,
   starta i vinterbacke eller uppfylla BK2.
   * Tryck **Kör iväg** när du är klar. Bilen kör till **axelvågen**, och vid överlast underkänns uppdraget med

@@ -13,7 +13,7 @@ import { overallStatus, tightest } from '../ui/components/limits';
 import type { VehicleProfile } from '../vehicles/types';
 import { lashedIds, lashingPlan, type LashingPlan } from '../physics/lashing';
 import { ROAD, startability, type RoadSurface } from '../physics/road';
-import { DIRS, frictionOption, securingAnalysis, type BodyStrength, type Dir, type SecuringResult } from '../physics/securing';
+import { barrierLabel, DIRS, frictionOption, securingAnalysis, type BodyStrength, type Dir, type SecuringResult } from '../physics/securing';
 import type { TrailerPresetId } from '../physics/trailer';
 import type { PointLoad } from '../physics/types';
 import { kgToN } from '../physics/units';
@@ -780,8 +780,14 @@ function securingObjectives(m: Mission, ms: MissionSecuring, loadedCount: number
     }
     if (DIRS.some((d) => r.tips[d]) && !covered) tipping++;
   }
-  const wallBad = DIRS.filter((d) => result.walls[d].ok === false);
-  const wallUnknown = DIRS.filter((d) => result.walls[d].ok === null);
+  const wallBad = [
+    ...DIRS.filter((d) => result.walls[d].ok === false).map((d) => WALL_SV[d]),
+    ...result.barriers.filter((b) => b.ok === false).map((b) => barrierLabel(b)),
+  ];
+  const wallUnknown = [
+    ...DIRS.filter((d) => result.walls[d].ok === null).map((d) => WALL_SV[d]),
+    ...result.barriers.filter((b) => b.ok === null).map((b) => barrierLabel(b)),
+  ];
   const rollUnknown = result.rollUnknown > 0;
   const secured =
     loadedCount > 0 && !rollUnknown && open.size === 0 && tipping === 0 && wallBad.length === 0 && wallUnknown.length === 0;
@@ -796,9 +802,9 @@ function securingObjectives(m: Mission, ms: MissionSecuring, loadedCount: number
           : tipping
             ? `${tipping} kollin kan tippa`
             : wallBad.length
-              ? `${WALL_SV[wallBad[0]!]} klarar inte kraften`
+              ? `${wallBad[0]!} klarar inte kraften`
               : wallUnknown.length
-                ? `kraften mot ${WALL_SV[wallUnknown[0]!]} kan inte fastställas`
+                ? `kraften mot ${wallUnknown[0]!} kan inte fastställas`
                 : undefined;
   const n = plan.total;
   return [

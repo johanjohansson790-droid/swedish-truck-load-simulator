@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v1.1.1, 2026-12-01)
+# Överlämning – Lastsimulator (v1.4.1, 2026-12-01)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -22,7 +22,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), Vite 5 |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `models.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`), `src/regulations`, `src/game`, `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 1 011 tester (43 testfiler), alla gröna i v1.1.1 |
+| Tester | Vitest: `npm test`, 1 150 tester (49 testfiler), alla gröna i v1.4.1 |
 | Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (Pages aktiverat med källa *GitHub Actions* 2026-11-30; live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester |
@@ -48,6 +48,8 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
      `tests/regulations-source.test.ts` och `tests/securing-source.test.ts`.
    * Verifierade källor hittills:
      * trafikförordningen 4 kap. (BK1–BK4)
+     * lag (2001:559) om vägtrafikdefinitioner 2 § (boggi < 2 m, trippelaxel < 5 m), testad i
+       `tests/regulations-source.test.ts`
      * lag (1972:435) om överlastavgift med förarbeten
      * TSFS 2017:25 om lastsäkring
      * EU:s riktlinjer för bästa praxis för lastsäkring (2014), med formlerna ur EN 12195-1 och EN 12642
@@ -120,6 +122,16 @@ Alla är märkta i koden:
   * Drivaxelns grepp räknas med lastöverföring k·a_x från fysikmotorn och friktionscirkeln.
   * Största hjulvinkeln är antagen till 32° i 4-DOF/provkörning och luftmotståndet till C_d 0,6.
 * **Boggins fördelning** under last är ett antagande för CMO123 (75/25 tom, 60,5/39,5 vid 19 t).
+* **Påbyggnad (v1.3.0)** bygger på uppskattade typvärden (`status: 'estimated'`): bomplanets 34 kg per bompar och
+  1 800 kg per sektion (`src/cargo/doubleDeck.ts`) samt mellanväggens 65 kg och 800 daN (`src/cargo/thermoWall.ts`).
+  * Sedan v1.4.1 prövas gods som förstängs mot en låst mellanvägg mot väggens egen kapacitet, inte mot framstammens
+    eller bakdörrarnas EN 12642-krav. Eftersom 800 daN är uppskattat blir en last under typvärdet "kan inte
+    fastställas" och en last över typvärdet "klarar inte" (`BarrierLoad` i `src/physics/securing.ts`).
+  * Gods på Plan 2 prövas dessutom mot väggens övre del, andelen (H − h)/H enligt riktlinjerna avsnitt 6.3. Både
+    CMO123 och EAO533 saknar invändig höjd, så den kontrollen blir "kan inte fastställas" tills höjden är känd.
+* **Drivlinan (v1.4.0, `src/physics/powertrain.ts`)** använder typvärden när profilen saknar vridmoment,
+  växellådsmodell eller bakaxelutväxling. De märks `estimated`. För CMO123 väljs i dag en 12-stegs direktväxellåda
+  med 2,64:1, trots att tågvikten 65 t tyder på ATO2612 (överväxel), se nedan.
 
 ## Förslag på nästa steg
 
@@ -135,6 +147,17 @@ Alla är märkta i koden:
    profiler för specifika registrerade släpfordon återstår.
 4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
 5. **Fler fordon** med verifierade profiler.
+6. **Kvar från granskningen 2026-12-01** (v1.4.1 rättade de regelbrott som hittades; det här återstår):
+   * Mellanväggens märkta kapacitet som inmatning, på samma sätt som spärrbalkens. Då kan last mot väggen godkännas.
+   * CMO123:s standardväxellåda i drivlinan bör vara en överväxellåda (ATO2612-typ), eller valet bör förklaras.
+   * Tangenthjälpen i provkörningen tappade "3 släpaxel" när "6 motor" lades till (`Scene3D.tsx`).
+   * Motorhistoriken (`setPtHistory`) uppdateras var 150:e ms även när motorpanelen är stängd.
+   * "2.64:1" har decimalpunkt i drivlinans ursprungsnot (`powertrain.ts`).
+   * Service workern sparar som standard inte filer över 2 MB för offlinebruk. 3D-delen är 1,16 MB och växer;
+     höj `maximumFileSizeToCacheInBytes` i `vite.config.ts` innan den passerar gränsen.
+   * Electron 33 får inte längre säkerhetsuppdateringar. Utvecklingsverktygen (vitest 2, vite 5) har kända
+     säkerhetshål som inte följer med i appen.
+   * Version 1.2.0–1.4.0 uppdaterade inte HANDOFF, README eller TESTRESULTAT (regel 7). Gör det i varje version.
 
 ## Var saker finns
 
@@ -151,4 +174,9 @@ Alla är märkta i koden:
 | Uppdrag, poäng, instruktör | `src/game/missions.ts` |
 | Vägning och överlastavgift | `src/game/weighing.ts` |
 | Fordonsprofiler och migrering | `src/vehicles/` |
+| Chassi- och axellabb | `src/vehicles/chassisLab.ts`, `src/ui/components/AxleLabPanel.tsx` |
+| Påbyggnad (bomplan, mellanvägg, ECAS) | `src/cargo/doubleDeck.ts`, `src/cargo/thermoWall.ts`, `src/physics/dockLeveling.ts`, `src/ui/components/BodyEquipPanel.tsx` |
+| VBG-koppling, boggipress, släpaxellyft | `src/physics/couplingDock.ts`, `src/physics/tractionAssist.ts` |
+| Drivlina och fordonsmeny | `src/physics/powertrain.ts`, `src/ui/components/AdvancedVehicleModal.tsx`, `src/ui/components/PowertrainHud.tsx` |
+| Uppgifters ursprung i gränssnittet | `src/vehicles/provenance.ts` (saknad källa = "okänd", aldrig "verifierad") |
 | Gränssnitt | `src/ui/App.tsx`, `src/ui/components/` |

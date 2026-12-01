@@ -1,5 +1,31 @@
 # Versionshistorik
 
+## 1.4.1 – 2026-12-01
+
+**Granskningsrättelser till v1.2.0–v1.4.0.** Rättar ett fel som gjorde lastsäkringen mildare än verkligheten och tre
+avsteg från projektets regler. Uppdrag, körprov och fysiken i provkörningen är oförändrade.
+
+* **Lastsäkring – låst 2-zons mellanvägg (regel 3, `src/physics/securing.ts`):** gods som förstängdes mot mellanväggen
+  jämfördes med framstammens EN 12642-krav (upp till 5 000 daN), så omkring 8,5 t kunde visas som säkert förstängt.
+  Nu prövas det mot mellanväggens egen kapacitet på 800 daN. Den är ett uppskattat typvärde, så en kraft över 800 daN
+  blir "klarar inte" och en kraft under den "kan inte fastställas", aldrig "klarar". Gods framför väggen prövas bakåt
+  mot den på samma sätt.
+* **Lastsäkring – bomplan, Plan 2:** gods på Plan 2 prövas nu även mot väggens övre del, andelen (H − h)/H enligt
+  riktlinjerna avsnitt 6.3. Okänd invändig höjd ger "kan inte fastställas". Med spärrbalk räknas gods på Plan 2 mot
+  bakdörrarnas övre del i stället för mot balken.
+* De nya kontrollerna (`BarrierLoad`, `barrierLabel`, `deckUpperWallShare`) visas i lastsäkringspanelen, på
+  A4-lastbladet, i beräkningsbeskedet, i flikmarkeringen och i uppdragens säkringsmål.
+* **Lag (2001:559) om vägtrafikdefinitioner (regel 4):** definitionerna av boggi (< 2 m) och trippelaxel (< 5 m),
+  som regelutvärderingen och överlastavgiften använder sedan v1.2.0, har nu en sparad primärkälla
+  (`docs/sources/vagtrafikdefinitioner_lag2001-559_2026-12-01.txt`). Gränserna ligger i `AXLE_GROUP_DEFINITION`
+  (`src/regulations/se-data.ts`), och ett test jämför dem ordagrant med lagtexten. Kodens gränser stämde redan.
+* **Ursprung i fordonsmenyn (regel 1):** fordonskortet visade modell, årsmodell och axelkonfiguration som
+  "Verifierad", och laståtkomst som "Uppskattad", när profilen saknade källa, till exempel efter import. Nu visas
+  "Okänd" (`src/vehicles/provenance.ts`).
+* **Dokumentation (regel 7):** `HANDOFF.md`, `README.md`, `docs/TESTRESULTAT.md` och `docs/REGLER.md` var inte
+  uppdaterade sedan v1.1.1. De beskriver nu v1.2.0–v1.4.1, inklusive de fem testfilerna som saknades.
+* **Tester:** 1 150 tester i 49 testfiler (+19 tester: `tests/v141-review-fixes.test.ts` och 4 nya källtester).
+
 ## 1.4.0 – 2026-12-01
 
 **"Realistiska Drivlinor, Live Motortelemetri & Avancerad Fordonsmeny"** — komplett fysikalisk tung-lastbilsdrivlina, realtidstelemetri i både HUD och 3D-hyttens sekundära skärm samt en 4-flikig avancerad fordons- och drivlinemeny med interaktiva diagram och icke-förstörande *Drivlinelabb*. Samtliga 24 uppdrag och 12 körprov är helt oförändrade.

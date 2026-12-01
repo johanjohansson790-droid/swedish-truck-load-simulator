@@ -11,7 +11,7 @@ import { cargoSpaceOf, type RoadClass } from './cargo/scenario';
 import type { CargoItem } from './cargo/types';
 import type { LashingPlan } from './physics/lashing';
 import { rollingChecks } from './physics/rolling';
-import { DIRS, type Dir, type SecuringResult } from './physics/securing';
+import { barrierLabel, DIRS, type Dir, type SecuringResult } from './physics/securing';
 import type { CheckStatus } from './regulations/evaluate';
 import type { EkipageAnalysis } from './trailerUnit';
 import type { UnloadPlan } from './unloading';
@@ -130,6 +130,17 @@ export function formatLoadReport(inp: LoadReportInput): string {
           ? `${daN(w.load_N)} mot okänd hållfasthet (kan inte fastställas)`
           : `${daN(w.load_N)} av ${daN(w.capacity_N)} (${w.ok ? 'klarar' : 'ÖVERSKRIDS'})`;
     lines.push(`  - ${DIR_SV[d]}${barNote}: kräver säkring på ${sec.needs[d]} kollin · vägglast ${capTxt}`);
+  }
+  for (const b of sec.barriers) {
+    const capTxt =
+      b.load_N <= 0
+        ? '0 daN'
+        : b.capacity_N === null
+          ? `${daN(b.load_N)} (kan inte fastställas)`
+          : `${daN(b.load_N)} av ${daN(b.capacity_N)}${b.capacityEstimated ? ' uppskattat typvärde' : ''} (${
+              b.ok === true ? 'klarar' : b.ok === false ? 'ÖVERSKRIDS' : 'kan inte fastställas'
+            })`;
+    lines.push(`  - Mot ${barrierLabel(b)}: ${capTxt}`);
   }
   if (!plan.feasible) {
     lines.push('  Surrningsplan: Ej genomförbar med överfallssurrning (μ = 0).');

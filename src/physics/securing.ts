@@ -21,8 +21,11 @@
  *
  * Väggarnas hållfasthet (EN 12642, enligt riktlinjerna avsnitt 2.1–2.3): kraften från blockerat gods,
  * Σ m·(c − μ)·g, jämförs med väggens provkrav s·P·g (P = nyttolast). Okänd klass ger "kan inte fastställas".
+ * Gods som förstängs mot en fastlåst mellanvägg prövas mot mellanväggens egen (uppskattade) kapacitet, och gods på
+ * bomplanet (Plan 2) dessutom mot väggens övre del (avsnitt 6.3). Se `BarrierLoad`.
  */
 import type { Space } from '../cargo/collision';
+import { THERMO_WALL_MODEL } from '../cargo/thermoWall';
 import { footprint, type CargoItem, type Footprint } from '../cargo/types';
 import { isRolling, itemRollThreshold, rollsIn } from './rolling';
 import { G } from './units';
@@ -126,6 +129,48 @@ export interface WallLoad {
   ok: boolean | null;
 }
 
+/**
+ * Kontroll utöver fordonets väggar:
+ *  - `divider`: fastlåst 2-zons mellanvägg. Kapaciteten 800 daN är ett uppskattat typvärde (THERMO_WALL_MODEL),
+ *    så en last inom taket ger `ok: null` (kan inte fastställas) och en last över taket `ok: false`.
+ *  - `deck`: gods på bomplanet (Plan 2) mot väggens övre del, enligt riktlinjerna avsnitt 6.3 (det övre lagret
+ *    räknas med s för den övre delen av väggen). Andelen är (H − h)/H vid jämnt fördelad vägghållfasthet;
+ *    okänd invändig höjd H ger `capacity_N: null` (kan inte fastställas).
+ */
+export interface BarrierLoad extends WallLoad {
+  kind: 'divider' | 'deck';
+  dir: Dir;
+  /** Kapaciteten bygger på ett uppskattat typvärde (status: estimated), inte på märkning eller certifikat */
+  capacityEstimated: boolean;
+  /** Andel av väggens provkrav som räknas för Plan 2 (`deck`), annars null */
+  share: number | null;
+}
+
+const BARRIER_DECK_LABEL: Record<Dir, string> = {
+  forward: 'framstammens övre del',
+  backward: 'bakdörrarnas övre del',
+  left: 'vänster sidoväggs övre del',
+  right: 'höger sidoväggs övre del',
+};
+
+/** Svensk benämning på en extra kontroll, t.ex. "mellanväggen (gods bakom, framåt)" eller "framstammens övre del (Plan 2)". */
+export function barrierLabel(b: Pick<BarrierLoad, 'kind' | 'dir'>): string {
+  if (b.kind === 'divider') {
+    return b.dir === 'forward' ? 'mellanväggen (gods bakom, framåt)' : 'mellanväggen (gods framför, bakåt)';
+  }
+  return `${BARRIER_DECK_LABEL[b.dir]} (Plan 2)`;
+}
+
+/**
+ * Andel av väggens provkrav som gods på Plan 2 får räkna med: väggdelen ovanför bomplanet, (H − h)/H, vid jämnt
+ * fördelad vägghållfasthet (EN 12642 enligt riktlinjerna avsnitt 6.3). null om invändig höjd eller bomhöjd saknas.
+ */
+export function deckUpperWallShare(interiorHeight_m: number | null, deckHeight_m: number | null): number | null {
+  if (interiorHeight_m === null || deckHeight_m === null) return null;
+  if (!(interiorHeight_m > 0) || !(deckHeight_m >= 0) || deckHeight_m >= interiorHeight_m) return null;
+  return (interiorHeight_m - deckHeight_m) / interiorHeight_m;
+}
+
 export interface SecuringResult {
   items: ItemSecuring[];
   /** Antal kollin som kräver lastsäkring per riktning */
@@ -137,8 +182,13 @@ export interface SecuringResult {
   /** Antal rullande kollin med okänd klosshöjd (kan inte fastställas) */
   rollUnknown: number;
   mu: number;
-  /** Vägglast per riktning. Med spärrbalk avser `backward` balken i stället för bakdörrarna. */
+  /**
+   * Vägglast per riktning mot fordonets egen vägg (golv + Plan 2). Med spärrbalk avser `backward` balken i stället
+   * för bakdörrarna. Gods som förstängs mot mellanväggen ingår inte här utan i `barriers`.
+   */
   walls: Record<Dir, WallLoad>;
+  /** Extra kontroller: mellanväggens egen kapacitet och väggarnas övre del för gods på Plan 2 */
+  barriers: BarrierLoad[];
   body: BodyStrength;
   /** Spärrbalk direkt bakom sista raden: läge u [m] och kapacitet [N] (null = okänd) */
   bar: { u: number; capacity_N: number | null } | null;
@@ -189,7 +239,15 @@ function gapTo(a: CargoItem, fa: Footprint, b: CargoItem, fb: Footprint, d: Dir,
   return g >= -1e-6 ? Math.max(0, g) : null;
 }
 
-/** Fritt avstånd till väggen i riktningen d (inkl. fastlåst 2-zons mellanvägg och bomplan på Plan 2). */
+/**
+ * Vad en förstängningskedja slutar mot:
+ *  - `wall`    fordonets vägg (framstam, bakdörrar eller spärrbalk, sidovägg) från golvnivå
+ *  - `deck`    samma vägg men från bomplanet (Plan 2) – belastar väggens övre del
+ *  - `divider` den fastlåsta 2-zons mellanväggen (egen, uppskattad kapacitet)
+ */
+type Anchor = 'wall' | 'deck' | 'divider';
+
+/** Fritt avstånd till väggen i riktningen d (inkl. fastlåst 2-zons mellanvägg och bomplan på Plan 2) och vad kedjan når. */
 function wallGap(
   it: CargoItem,
   f: Footprint,
@@ -198,24 +256,32 @@ function wallGap(
   barU: number | null = null,
   dividerSpan: { u0: number; u1: number } | null = null,
   deckHeight_m: number | null = null,
-): number | null {
+): { gap: number; anchor: Anchor } | null {
   const onFloor = it.w <= 1e-6;
-  const onDeck = deckHeight_m !== null && Math.abs(it.w - deckHeight_m) <= 0.02;
+  const onDeck = !onFloor && deckHeight_m !== null && Math.abs(it.w - deckHeight_m) <= 0.02;
   if (!onFloor && !onDeck) return null;
+  const level: Anchor = onFloor ? 'wall' : 'deck';
   switch (d) {
     case 'forward':
-      if (dividerSpan && f.u0 >= dividerSpan.u1 - 1e-6) return Math.max(0, f.u0 - dividerSpan.u1);
-      return Math.max(0, f.u0);
+      if (dividerSpan && f.u0 >= dividerSpan.u1 - 1e-6) return { gap: Math.max(0, f.u0 - dividerSpan.u1), anchor: 'divider' };
+      return { gap: Math.max(0, f.u0), anchor: level };
     case 'backward': {
       let limit = space.length;
-      if (dividerSpan && f.u1 <= dividerSpan.u0 + 1e-6) limit = Math.min(limit, dividerSpan.u0);
-      if (onFloor && barU !== null && f.u1 <= barU + 1e-9) limit = Math.min(limit, barU);
-      return Math.max(0, limit - f.u1);
+      let anchor: Anchor = level;
+      if (dividerSpan && f.u1 <= dividerSpan.u0 + 1e-6 && dividerSpan.u0 < limit) {
+        limit = dividerSpan.u0;
+        anchor = 'divider';
+      }
+      if (onFloor && barU !== null && f.u1 <= barU + 1e-9 && barU <= limit + 1e-9) {
+        limit = barU;
+        anchor = 'wall';
+      }
+      return { gap: Math.max(0, limit - f.u1), anchor };
     }
     case 'left':
-      return Math.max(0, f.v0);
+      return { gap: Math.max(0, f.v0), anchor: level };
     case 'right':
-      return Math.max(0, space.width - f.v1);
+      return { gap: Math.max(0, space.width - f.v1), anchor: level };
   }
 }
 
@@ -253,9 +319,9 @@ export function securingAnalysis(
     body?: BodyStrength;
     payload_kg?: number | null;
     bar?: BarOption | null;
-    /** Fastlåst 2-zons mellanvägg (span längs u) som ger förstängning framåt/bakåt */
+    /** Fastlåst 2-zons mellanvägg (span längs u) som ger förstängning framåt/bakåt upp till sin egen kapacitet */
     dividerSpan?: { u0: number; u1: number } | null;
-    /** Höjd på aktivt bomplan (Plan 2) [m] – gods på Plan 2 når skåpets fullhöjdsväggar */
+    /** Höjd på aktivt bomplan (Plan 2) [m] – gods på Plan 2 förstängs mot väggarnas övre del */
     deckHeight_m?: number | null;
   } = {},
 ): SecuringResult {
@@ -273,11 +339,17 @@ export function securingAnalysis(
       : null;
   // Minsta sammanlagda fria utrymme till väggen per riktning (kortaste väg, Bellman–Ford över kontaktgrafen)
   const free: Record<Dir, Map<string, number>> = { forward: new Map(), backward: new Map(), left: new Map(), right: new Map() };
+  // Vad varje kollis kedja slutar mot (vägg från golvet, vägg från Plan 2 eller mellanväggen)
+  const anchorOf: Record<Dir, Map<string, Anchor>> = { forward: new Map(), backward: new Map(), left: new Map(), right: new Map() };
   for (const d of DIRS) {
     const best = free[d];
+    const anchors = anchorOf[d];
     for (const it of loaded) {
       const g = wallGap(it, fps.get(it.id)!, d, space, bar?.u ?? null, o.dividerSpan ?? null, o.deckHeight_m ?? null);
-      if (g !== null && g <= maxFree + 1e-9) best.set(it.id, g);
+      if (g !== null && g.gap <= maxFree + 1e-9) {
+        best.set(it.id, g.gap);
+        anchors.set(it.id, g.anchor);
+      }
     }
     for (let pass = 0, changed = true; changed && pass < loaded.length + 1; pass++) {
       changed = false;
@@ -292,6 +364,7 @@ export function securingAnalysis(
           const cand = fb + g;
           if (cand <= maxFree + 1e-9 && cand < (best.get(a.id) ?? Infinity) - 1e-12) {
             best.set(a.id, cand);
+            anchors.set(a.id, anchors.get(b.id)!);
             changed = true;
           }
         }
@@ -330,18 +403,47 @@ export function securingAnalysis(
   });
   const needs = { forward: 0, backward: 0, left: 0, right: 0 } as Record<Dir, number>;
   for (const r of out) for (const d of DIRS) if (r.status[d] === 'needs') needs[d]++;
-  const walls = {} as Record<Dir, WallLoad>;
-  for (const d of DIRS) {
-    const blockedItems = out.filter((r) => r.status[d] === 'blocked');
-    const mass = blockedItems.reduce((s, r) => s + r.mass, 0);
-    // Rullande gods mot väggen hålls inte av golvfriktionen utan bara av klossningen (okänd → 0, konservativt)
-    const load_N = blockedItems.reduce((s, r) => {
+  const massOf = (rs: ItemSecuring[]) => rs.reduce((s, r) => s + r.mass, 0);
+  // Rullande gods mot väggen hålls inte av golvfriktionen utan bara av klossningen (okänd → 0, konservativt)
+  const forceOf = (rs: ItemSecuring[], d: Dir) =>
+    rs.reduce((s, r) => {
       const muI = r.rolls[d] ? Math.min(mu, r.rollThreshold_g ?? 0) : mu;
       return s + r.mass * Math.max(0, req(d) - muI) * G;
     }, 0);
+  const judge = (load_N: number, capacity_N: number | null): boolean | null =>
+    load_N <= 1e-9 ? true : capacity_N === null ? null : load_N <= capacity_N + 1e-6;
+  const deckShare = deckUpperWallShare(space.height, o.deckHeight_m ?? null);
+  const walls = {} as Record<Dir, WallLoad>;
+  const barriers: BarrierLoad[] = [];
+  for (const d of DIRS) {
+    const blockedItems = out.filter((r) => r.status[d] === 'blocked');
+    const anchors = anchorOf[d];
+    const onDivider = blockedItems.filter((r) => anchors.get(r.id) === 'divider');
+    const onDeck = blockedItems.filter((r) => anchors.get(r.id) === 'deck');
+    // Med spärrbalk avser `backward` balken. Gods på Plan 2 når inte balken utan bakdörrarnas övre del.
+    const deckBypassesWall = d === 'backward' && bar !== null;
+    const onWall = blockedItems.filter((r) => {
+      const a = anchors.get(r.id);
+      return a === 'wall' || (a === 'deck' && !deckBypassesWall);
+    });
+    const load_N = forceOf(onWall, d);
     const capacity_N = d === 'backward' && bar ? bar.capacity_N : wallCapacity(body, d, o.payload_kg ?? null);
-    const ok = load_N <= 1e-9 ? true : capacity_N === null ? null : load_N <= capacity_N + 1e-6;
-    walls[d] = { mass, load_N, capacity_N, ok };
+    walls[d] = { mass: massOf(onWall), load_N, capacity_N, ok: judge(load_N, capacity_N) };
+
+    if (onDeck.length) {
+      // Riktlinjerna avsnitt 6.3: det övre lagret räknas mot väggens övre del, hela lasten mot hela väggen (ovan)
+      const full = wallCapacity(body, d, o.payload_kg ?? null);
+      const cap = full === null || deckShare === null ? null : full * deckShare;
+      const l = forceOf(onDeck, d);
+      barriers.push({ kind: 'deck', dir: d, mass: massOf(onDeck), load_N: l, capacity_N: cap, ok: judge(l, cap), capacityEstimated: false, share: deckShare });
+    }
+    if (onDivider.length) {
+      // Mellanväggens kapacitet är ett uppskattat typvärde: över taket = klarar inte, inom taket = kan inte fastställas
+      const cap = THERMO_WALL_MODEL.blockingCapacity_daN * 10;
+      const l = forceOf(onDivider, d);
+      const ok = l <= 1e-9 ? true : l > cap + 1e-6 ? false : null;
+      barriers.push({ kind: 'divider', dir: d, mass: massOf(onDivider), load_N: l, capacity_N: cap, ok, capacityEstimated: true, share: null });
+    }
   }
   return {
     items: out,
@@ -351,6 +453,7 @@ export function securingAnalysis(
     rollUnknown: out.filter((r) => r.rollUnknown).length,
     mu,
     walls,
+    barriers,
     body,
     bar,
   };

@@ -7,6 +7,7 @@ import type { RoadClass } from '../cargo/scenario';
 import type { VehicleProfile } from '../vehicles/types';
 import {
   ADVISORY_DEFAULTS,
+  AXLE_GROUP_DEFINITION,
   AXLE_LIMITS,
   bk1TrailerTableLimit,
   BOGIE_BANDS,
@@ -193,9 +194,9 @@ export function evaluate(inp: EvalInput): Evaluation {
     if (ax.length < 2) continue;
     const spacing = (ax[ax.length - 1]!.position_mm - ax[0]!.position_mm) / 1000;
     const val = add(ax.map((a) => inp.axleLoads[a.id]!));
-    // Lag (2001:559) om vägtrafikdefinitioner 2 §: boggi < 2,0 m, trippelaxel < 5,0 m.
+    // Lag (2001:559) om vägtrafikdefinitioner 2 §: boggi < 2 m, trippelaxel < 5 m (AXLE_GROUP_DEFINITION).
     // Vid ≥ 2,0 m (2 axlar) eller ≥ 5,0 m (3 axlar) gäller inget boggi-/trippeltryck utan enskilda axeltryck + bruttoviktstabell.
-    if (ax.length === 2 && spacing >= 2.0 - 1e-9) {
+    if (ax.length === 2 && spacing >= AXLE_GROUP_DEFINITION.bogieSpacingBelow_m - 1e-9) {
       checks.push({
         id: `legal.group.${g.id}`,
         category: 'advisory',
@@ -205,10 +206,11 @@ export function evaluate(inp: EvalInput): Evaluation {
         status: 'ok',
         margin: null,
         message: 'Axelavståndet är ≥ 2,0 m – räknas juridiskt som två skilda enkelaxlar (ej boggi) enligt lag (2001:559) 2 §.',
+        source: AXLE_GROUP_DEFINITION.source,
       });
       continue;
     }
-    if (ax.length === 3 && spacing >= 5.0 - 1e-9) {
+    if (ax.length === 3 && spacing >= AXLE_GROUP_DEFINITION.tripleSpanBelow_m - 1e-9) {
       checks.push({
         id: `legal.group.${g.id}`,
         category: 'advisory',
@@ -218,6 +220,7 @@ export function evaluate(inp: EvalInput): Evaluation {
         status: 'ok',
         margin: null,
         message: 'Ytteravståndet är ≥ 5,0 m – utgör juridiskt inte en trippelaxel enligt lag (2001:559) 2 §.',
+        source: AXLE_GROUP_DEFINITION.source,
       });
       continue;
     }

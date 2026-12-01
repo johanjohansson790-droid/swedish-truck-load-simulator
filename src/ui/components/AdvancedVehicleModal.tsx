@@ -24,6 +24,7 @@ import {
   type ResolvedPowertrainSpec,
 } from '../../physics/powertrain';
 import { parseTyreSize } from '../../physics/tyres';
+import { provenanceStatus } from '../../vehicles/provenance';
 import type { ProvenanceStatus, VehicleProfile } from '../../vehicles/types';
 import { CalibrationPanel } from './CalibrationPanel';
 import { kgs, mms, provText } from './format';
@@ -632,8 +633,8 @@ export function AdvancedVehicleModal({
   const driveTyre = useMemo(() => resolveDriveTyreRadius(vehicle), [vehicle]);
   const labActive = !lockedMission && hasPowertrainOverride(powertrainLab);
 
-  const provOf = (key: string, fallback: ProvenanceStatus = 'unknown'): ProvenanceStatus =>
-    vehicle.provenance[key]?.status ?? fallback;
+  // Saknad källa visas alltid som "okänd" – aldrig som verifierad (regel 1)
+  const provOf = (key: string): ProvenanceStatus => provenanceStatus(vehicle, key);
 
   const updateLab = (patch: Partial<PowertrainOverride>, replace = false) => {
     if (lockedMission) return;
@@ -862,7 +863,7 @@ export function AdvancedVehicleModal({
                       <strong>{vehicle.registration}</strong> · {vehicle.make} {vehicle.model}
                     </td>
                     <td className="r">
-                      <ProvChip status={provOf('model', 'verified')} />
+                      <ProvChip status={provOf('model')} />
                     </td>
                   </tr>
                   <tr>
@@ -871,7 +872,7 @@ export function AdvancedVehicleModal({
                       {vehicle.modelYear ?? '–'} {vehicle.manufactured ? `(${vehicle.manufactured})` : ''}
                     </td>
                     <td className="r">
-                      <ProvChip status={provOf('modelYear', 'verified')} />
+                      <ProvChip status={provOf('modelYear')} />
                     </td>
                   </tr>
                   <tr>
@@ -885,7 +886,7 @@ export function AdvancedVehicleModal({
                     <td className="muted">Axelkonfiguration</td>
                     <td>{vehicle.axleConfiguration}</td>
                     <td className="r">
-                      <ProvChip status={provOf('axleConfiguration', 'verified')} />
+                      <ProvChip status={provOf('axleConfiguration')} />
                     </td>
                   </tr>
                   <tr>
@@ -966,7 +967,7 @@ export function AdvancedVehicleModal({
                       {vehicle.bodyAccess?.tailLift ? 'Ja' : vehicle.bodyAccess?.tailLift === false ? 'Nej' : '?'}
                     </td>
                     <td className="r">
-                      <ProvChip status={provOf('bodyAccess.left', 'estimated')} />
+                      <ProvChip status={provOf('bodyAccess.left')} />
                     </td>
                   </tr>
                 </tbody>

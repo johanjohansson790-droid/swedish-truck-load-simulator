@@ -89,7 +89,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -2088,7 +2088,7 @@ export function App() {
                       ? statusColor(overallStatus(activeAnalysis.evaluation).status)
                       : id === 'axlar' && chassisLabModified
                         ? '#f59e0b'
-                        : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.walls).some((w) => w.ok === false)
+                        : id === 'sakring' && activeSecuring.items.length && [...Object.values(activeSecuring.walls), ...activeSecuring.barriers].some((w) => w.ok === false)
                           ? statusColor('over')
                           : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.needs).some((n) => n > 0) && !(effSec.lashOn && activeLashing.total > 0)
                             ? statusColor('near')
