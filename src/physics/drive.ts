@@ -23,6 +23,18 @@
  */
 import { axleCorneringStiffness, CHASSIS_MODEL } from './inertia';
 import { PNEUMATIC_MODEL, stepPneumatics } from './pneumatics';
+import {
+  evaluateEngineAtRpm,
+  evaluateParasiticLosses,
+  evaluateRetarderAtRpm,
+  gearRatioInfo,
+  gearShiftTiming,
+  rotationalInertiaFactor,
+  stepClutch,
+  stepEngineThermalAndFuel,
+  type FuelKind,
+  type ResolvedPowertrainSpec,
+} from './powertrain';
 import { applyTractionAssist } from './tractionAssist';
 import {
   computeBlowoutEffects,
@@ -141,6 +153,8 @@ export interface DriveCarParams {
   engineBrake_kW?: number | null;
   /** Full 4-DOF chassiparametrar (valfri – när den anges aktiveras dynamiska slipvinklar, krängningspendel, växellåda och bromsvärme) */
   chassis?: DriveChassisParams;
+  /** Fysikalisk drivlinespecifikation från powertrain.ts (valfri – utelämnas i äldre grundtester för 100 % bakåtkompatibilitet) */
+  powertrain?: ResolvedPowertrainSpec;
 }
 
 export interface DriveState {
@@ -177,6 +191,17 @@ export interface DriveState {
   airPressure_bar?: number;
   brakeChamber?: number;
   compressorOn?: boolean;
+  /** Fysikalisk drivlinas tillstånd: range-växling, kopplings- och motortermik samt ackumulerad förbrukning */
+  isRangeShift?: boolean;
+  clutchTemp_C?: number;
+  coolantTemp_C?: number;
+  oilTemp_C?: number;
+  egt_C?: number;
+  fanActive?: boolean;
+  fuelUsed_l?: number;
+  lngUsed_kg?: number;
+  adBlueUsed_l?: number;
+  distance_m?: number;
 }
 
 export type DriveMode = 'eco' | 'standard' | 'power';
@@ -355,6 +380,38 @@ export interface DriveOutput {
   crawlerActive: boolean;
   /** Aktivt I-Shift körläge */
   driveMode: DriveMode;
+  /** Detaljerad drivlinetelemetri (utväxling, split/range, koppling, motortermik & bränsleflöde) */
+  gearboxRatio: number;
+  rearAxleRatio: number;
+  totalRatio: number;
+  gearRange: 'low' | 'high' | 'crawler' | 'reverse';
+  gearSplit: 'L' | 'H' | null;
+  isRangeShift: boolean;
+  rotationalInertiaFactor: number;
+  clutchSlipRatio: number;
+  clutchTemp_C: number;
+  clutchOverheatWarn: boolean;
+  coolantTemp_C: number;
+  fanActive: boolean;
+  oilTemp_C: number;
+  oilPressure_bar: number;
+  egt_C: number;
+  engineLoadPct: number;
+  wheelPower_kW: number;
+  drivetrainLoss_kW: number;
+  retarderPower_kW: number;
+  fuelKind: FuelKind;
+  fuelCutOff: boolean;
+  fuelRate_lph: number;
+  lngRate_kgph: number;
+  adBlueRate_lph: number;
+  fuelPer100km: number | null;
+  bsfc_gPerKwh: number;
+  instantThermalEff: number;
+  fuelUsed_l: number;
+  lngUsed_kg: number;
+  adBlueUsed_l: number;
+  distance_m: number;
 }
 
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
@@ -446,6 +503,7 @@ const smoothstep = (e0: number, e1: number, x: number) => {
 function stepGearbox(
   prevGear: number,
   prevShiftTimer: number,
+  prevIsRangeShift: boolean,
   v: number,
   throttle: number,
   retarderLevel: number,
@@ -458,23 +516,33 @@ function stepGearbox(
   reverseGear: 1 | 2 = 1,
   driveMode: DriveMode = 'standard',
   crawlerGear = false,
-): { gear: number; rpm: number; shiftTimer: number; torqueCut: number } {
+  pt?: ResolvedPowertrainSpec,
+): { gear: number; rpm: number; shiftTimer: number; isRangeShift: boolean; torqueCut: number } {
   const spd = Math.abs(v);
+  const wheelRadius = pt ? pt.rollingRadius_m : DRIVE_TEST.wheelRadius_m;
+  const idleRpm = pt ? pt.idle_rpm : 650;
+  const maxRpmCap = pt ? Math.min(2500, pt.redline_rpm + 150) : 2450;
   if (crawlerGear) {
-    const wheelRpmC = (spd / (2 * Math.PI * DRIVE_TEST.wheelRadius_m)) * 60;
-    const ratio = reverse ? DRIVE_TEST.crawlerRatioRev : DRIVE_TEST.crawlerRatioFwd;
-    const rpm = clamp(Math.max(650, wheelRpmC * ratio) + throttle * 190, 650, 2050);
-    return { gear: reverse ? -3 : 0, rpm, shiftTimer: 0, torqueCut: 1 };
+    const wheelRpmC = (spd / (2 * Math.PI * wheelRadius)) * 60;
+    const ratio = pt
+      ? reverse
+        ? pt.crawlerRevTotalRatio
+        : pt.crawlerFwdTotalRatio
+      : reverse
+        ? DRIVE_TEST.crawlerRatioRev
+        : DRIVE_TEST.crawlerRatioFwd;
+    const rpm = clamp(Math.max(idleRpm, wheelRpmC * ratio) + throttle * 190, idleRpm, 2050);
+    return { gear: reverse ? -3 : 0, rpm, shiftTimer: 0, isRangeShift: false, torqueCut: 1 };
   }
   if (reverse) {
     const revIdx = reverseGear === 2 || manualGear === -2 ? 1 : 0;
     const revGear = revIdx === 1 ? -2 : -1;
-    const wheelRpmRev = (spd / (2 * Math.PI * DRIVE_TEST.wheelRadius_m)) * 60;
-    const revRatio = DRIVE_TEST.reverseRatios[revIdx]!;
-    const rpm = clamp(Math.max(650, wheelRpmRev * revRatio) + (spd < 1.0 ? throttle * 220 : throttle * 95), 650, 2150);
-    return { gear: revGear, rpm, shiftTimer: 0, torqueCut: 1 };
+    const wheelRpmRev = (spd / (2 * Math.PI * wheelRadius)) * 60;
+    const revRatio = pt ? pt.reverseTotalRatios[revIdx]! : DRIVE_TEST.reverseRatios[revIdx]!;
+    const rpm = clamp(Math.max(idleRpm, wheelRpmRev * revRatio) + (spd < 1.0 ? throttle * 220 : throttle * 95), idleRpm, 2150);
+    return { gear: revGear, rpm, shiftTimer: 0, isRangeShift: false, torqueCut: 1 };
   }
-  const ratios = DRIVE_TEST.gearRatios;
+  const ratios = pt ? pt.totalRatios : DRIVE_TEST.gearRatios;
   const optStartGear =
     mLong <= 19_500 && gradeRad <= 0.012 ? 3 : mLong <= 29_000 && gradeRad <= 0.022 ? 2 : 1;
   let gear = clamp(Math.round(prevGear >= 1 ? prevGear : 1), 1, ratios.length);
@@ -482,33 +550,57 @@ function stepGearbox(
     gear = optStartGear;
   }
   let shiftTimer = Math.max(0, prevShiftTimer - dt);
-  const wheelRpm = (spd / (2 * Math.PI * DRIVE_TEST.wheelRadius_m)) * 60;
+  let isRangeShift = shiftTimer > 0 ? prevIsRangeShift : false;
+  const wheelRpm = (spd / (2 * Math.PI * wheelRadius)) * 60;
   const retarderOn = retarderLevel >= 0.25;
 
   if (manualGear != null && manualGear >= 1) {
     let want = clamp(Math.round(manualGear), 1, ratios.length);
     // Övervarvningsskydd: låt inte motorn spränga 2 450 rpm i låg växel i hög fart
-    while (want < ratios.length && wheelRpm * ratios[want - 1]! > 2450) want++;
+    while (want < ratios.length && wheelRpm * ratios[want - 1]! > maxRpmCap) want++;
     if (want !== gear) {
+      if (pt) {
+        const timing = gearShiftTiming(gear, want);
+        shiftTimer = timing.duration_s;
+        isRangeShift = timing.isRangeShift;
+      } else {
+        shiftTimer = 0.14;
+        isRangeShift = (gear <= 6 && want >= 7) || (gear >= 7 && want <= 6);
+      }
       gear = want;
-      shiftTimer = 0.14;
     }
-    const rpm = clamp(Math.max(650, wheelRpm * ratios[gear - 1]!) + (spd < 1.2 ? throttle * 260 : 0), 650, 2450);
-    const torqueCut = shiftTimer > 0 && !retarderOn ? 0.25 : 1;
-    return { gear, rpm, shiftTimer, torqueCut };
+    const rpm = clamp(Math.max(idleRpm, wheelRpm * ratios[gear - 1]!) + (spd < 1.2 ? throttle * 260 : 0), idleRpm, maxRpmCap);
+    const torqueCut = shiftTimer > 0 && !retarderOn ? (isRangeShift ? 0.12 : 0.25) : 1;
+    return { gear, rpm, shiftTimer, isRangeShift, torqueCut };
   }
 
-  let rpm = Math.max(650, wheelRpm * ratios[gear - 1]!);
+  let rpm = Math.max(idleRpm, wheelRpm * ratios[gear - 1]!);
 
   if (shiftTimer <= 0) {
     if (retarderLevel >= 0.55 && spd > 2) {
       // I-Shift Brake Program (VEB+ steg 2–3): växlar ned för högt motorvarvtal (~2 100–2 300 rpm) för full VEB+-effekt
       if (gear > 1 && wheelRpm * ratios[gear - 2]! <= 2320 && rpm < 1850) {
-        gear -= 1;
-        shiftTimer = 0.16;
+        const nextGear = gear - 1;
+        if (pt) {
+          const timing = gearShiftTiming(gear, nextGear);
+          shiftTimer = timing.duration_s;
+          isRangeShift = timing.isRangeShift;
+        } else {
+          shiftTimer = 0.16;
+          isRangeShift = gear === 7;
+        }
+        gear = nextGear;
       } else if (gear < ratios.length && rpm > 2380) {
-        gear += 1;
-        shiftTimer = 0.14;
+        const nextGear = gear + 1;
+        if (pt) {
+          const timing = gearShiftTiming(gear, nextGear);
+          shiftTimer = timing.duration_s;
+          isRangeShift = timing.isRangeShift;
+        } else {
+          shiftTimer = 0.14;
+          isRangeShift = gear === 6;
+        }
+        gear = nextGear;
       }
     } else if (!retarderOn) {
       const upRpm =
@@ -540,8 +632,11 @@ function stepGearbox(
         let step = 1;
         if (gear + 2 <= ratios.length && gradeRad <= 0.035) {
           const rpmSkip = wheelRpm * ratios[gear + 1]!;
-          const engSkip = engineTorqueAtRpm(ratedPower_kW, Math.max(980, rpmSkip));
-          const fWheelSkip = (engSkip.torque_Nm * DRIVE_TEST.eta * ratios[gear + 1]!) / DRIVE_TEST.wheelRadius_m;
+          const engSkip = pt
+            ? evaluateEngineAtRpm(pt, Math.max(980, rpmSkip))
+            : engineTorqueAtRpm(ratedPower_kW, Math.max(980, rpmSkip));
+          const etaSkip = pt ? gearRatioInfo(pt, gear + 2).efficiency : DRIVE_TEST.eta;
+          const fWheelSkip = (engSkip.torque_Nm * etaSkip * ratios[gear + 1]!) / wheelRadius;
           const fLoad = Math.max(
             500,
             mLong * G * (Math.sin(gradeRad) + DRIVE_TEST.crr * Math.cos(gradeRad)) +
@@ -551,21 +646,40 @@ function stepGearbox(
             step = 2;
           }
         }
-        gear += step;
-        shiftTimer = step > 1 ? 0.22 : 0.20;
+        const nextGear = gear + step;
+        if (pt) {
+          const timing = gearShiftTiming(gear, nextGear);
+          shiftTimer = timing.duration_s;
+          isRangeShift = timing.isRangeShift;
+        } else {
+          shiftTimer = step > 1 ? 0.22 : 0.2;
+          isRangeShift = gear <= 6 && nextGear >= 7;
+        }
+        gear = nextGear;
       } else if (
         gear > 1 &&
         !(throttle > 0.1 && spd < 2.6 && gear <= optStartGear) &&
         (spd < 0.8 || (rpm < downRpm && wheelRpm * ratios[gear - 2]! < 1680))
       ) {
-        gear = spd < 0.8 ? (throttle > 0.12 ? optStartGear : 1) : gear - 1;
-        shiftTimer = spd < 0.8 ? 0 : 0.18;
+        const nextGear = spd < 0.8 ? (throttle > 0.12 ? optStartGear : 1) : gear - 1;
+        if (spd < 0.8) {
+          shiftTimer = 0;
+          isRangeShift = false;
+        } else if (pt) {
+          const timing = gearShiftTiming(gear, nextGear);
+          shiftTimer = timing.duration_s;
+          isRangeShift = timing.isRangeShift;
+        } else {
+          shiftTimer = 0.18;
+          isRangeShift = gear >= 7 && nextGear <= 6;
+        }
+        gear = nextGear;
       }
     }
   }
-  rpm = clamp(Math.max(650, wheelRpm * ratios[gear - 1]!) + (spd < 1.2 ? throttle * 260 : 0), 650, 2450);
-  const torqueCut = shiftTimer > 0 && !retarderOn ? 0.2 : 1;
-  return { gear, rpm, shiftTimer, torqueCut };
+  rpm = clamp(Math.max(idleRpm, wheelRpm * ratios[gear - 1]!) + (spd < 1.2 ? throttle * 260 : 0), idleRpm, maxRpmCap);
+  const torqueCut = shiftTimer > 0 && !retarderOn ? (isRangeShift ? 0.12 : 0.2) : 1;
+  return { gear, rpm, shiftTimer, isRangeShift, torqueCut };
 }
 
 /** Skala axelns sidogrepp med hänsyn till däckens lastkänslighet vid ojämn hjullast vänster/höger. */
@@ -599,6 +713,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const mLong = m + Math.max(0, inp.externalMass_kg ?? 0);
 
   // Växellåda + termisk broms (aktiv i 4-DOF-läget; utan `chassis` behålls exakt enkel modell)
+  const pt = p.powertrain;
+  const ambientTemp = inp.ambientTemp_C ?? q.ambientTemp_C;
   const driveMode: DriveMode = inp.driveMode ?? 'standard';
   const crawlerActive = Boolean(inp.crawlerGear);
   const prevTemp = s.brakeTemp_C ?? 40;
@@ -607,6 +723,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     ? stepGearbox(
         s.gear ?? 1,
         s.shiftTimer ?? 0,
+        s.isRangeShift ?? false,
         v,
         throttleIn,
         retarderLevel,
@@ -614,16 +731,18 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         dt,
         inp.manualGear,
         mLong,
-        p.power_kW,
+        pt ? pt.power_kW : p.power_kW,
         gradeRad,
         inp.reverseGear ?? 1,
         driveMode,
         crawlerActive,
+        pt,
       )
     : {
         gear: crawlerActive ? (inp.reverse ? -3 : 0) : inp.reverse ? (inp.reverseGear === 2 ? -2 : -1) : 1,
-        rpm: 650 + Math.min(1, speed / 25) * 1100,
+        rpm: (pt ? pt.idle_rpm : 650) + Math.min(1, speed / 25) * 1100,
         shiftTimer: 0,
+        isRangeShift: false,
         torqueCut: 1,
       };
   // I-Shift Eco I-Roll: kopplar ur drivlinan till tomgångsfrirullning i lätt medlut utan gas/broms
@@ -638,7 +757,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     gradePct <= -0.3 &&
     gradePct >= -3.0;
   if (iRollActive) {
-    gb.rpm = 650;
+    gb.rpm = pt ? pt.idle_rpm : 650;
   }
 
   // Eventuell tyngdpunktsförskjutning från glidande/skvalpande gods + backlutningens statiska lastförflyttning
@@ -687,7 +806,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     frontTrailScale = fHydro.trailScale;
     frontHydroplaning = fHydro.hydroplaning;
 
-    const dDefl = computeTyreDeflection(baseDrive / 2, q.wheelRadius_m, ch.driveTwin);
+    const dDefl = computeTyreDeflection(baseDrive / 2, pt ? pt.freeTyreRadius_m : q.wheelRadius_m, ch.driveTwin);
     const dVp = computeHydroplaningSpeed(dDefl.meanPressure_kPa, tread_mm, rearWater_mm);
     let rVpKmh = dVp?.criticalSpeed_kmh ?? null;
     if (baseTag !== undefined && baseTag > 50) {
@@ -851,23 +970,86 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const turboBoost = ch ? clamp(prevBoost + ((boostTarget - prevBoost) / tauBoost) * Math.min(dt, 0.32), 0, 1) : 1;
   const boostTorqueScale = ch ? 0.76 + 0.24 * turboBoost : 1;
 
-  // Motorns dragkraft ur varvtalsberoende momentkurva (härledd ur p.power_kW) + turboladdtryck + ASR
-  const rawPowerForce = (q.eta * p.power_kW * 1000) / Math.max(speed, 1);
-  // Under ~2,2 m/s slirar I-Shift-kopplingen runt 1 050 rpm så bilen har fullt startvridmoment i backe
-  const effEngRpm = speed < 2.2 && throttleIn > 0.05 ? Math.max(gb.rpm, 1050) : gb.rpm;
-  const eng = engineTorqueAtRpm(p.power_kW, effEngRpm);
-  const gearRatio =
-    gb.gear === 0
-      ? q.crawlerRatioFwd
-      : gb.gear === -3
-        ? q.crawlerRatioRev
-        : gb.gear > 0
-          ? q.gearRatios[Math.max(0, gb.gear - 1)]!
-          : q.reverseRatios[gb.gear === -2 ? 1 : 0]!;
-  const wheelTorqueForce = (eng.torque_Nm * boostTorqueScale * q.eta * gearRatio) / q.wheelRadius_m;
-  const powerForce = ch ? Math.min(rawPowerForce * 1.08, wheelTorqueForce) * gb.torqueCut : rawPowerForce;
-  const engineTorque_Nm = ch ? eng.torque_Nm * boostTorqueScale * throttleIn * gb.torqueCut : eng.torque_Nm * throttleIn;
-  const enginePower_kW = ch ? eng.power_kW * boostTorqueScale * throttleIn * gb.torqueCut : p.power_kW * throttleIn;
+  // Motorns dragkraft ur varvtalsberoende momentkurva + koppling + roterande tröghet + turboladdtryck + ASR
+  const effPower_kW = pt ? pt.power_kW : p.power_kW;
+  const wheelRadius = pt ? pt.rollingRadius_m : q.wheelRadius_m;
+  const rawPowerForce = (q.eta * effPower_kW * 1000) / Math.max(speed, 1);
+  const gInfo = pt
+    ? gearRatioInfo(pt, gb.gear)
+    : (() => {
+        const totR =
+          gb.gear === 0
+            ? q.crawlerRatioFwd
+            : gb.gear === -3
+              ? q.crawlerRatioRev
+              : gb.gear > 0
+                ? q.gearRatios[Math.max(0, gb.gear - 1)]!
+                : q.reverseRatios[gb.gear === -2 ? 1 : 0]!;
+        const rearR = 2.64;
+        return {
+          gearboxRatio: totR / rearR,
+          totalRatio: totR,
+          efficiency: q.eta,
+          range: (gb.gear === 0 ? 'crawler' : gb.gear < 0 ? 'reverse' : gb.gear <= 6 ? 'low' : 'high') as 'low' | 'high' | 'crawler' | 'reverse',
+          split: (gb.gear >= 1 ? (gb.gear % 2 === 1 ? 'L' : 'H') : null) as 'L' | 'H' | null,
+          label: `${gb.gear}`,
+        };
+      })();
+  const gearRatio = gInfo.totalRatio;
+  // Kopplingen modulerar varvtalet upp mot ~1 050 rpm så länge ingående axel ligger under 780 rpm (låser direkt i låg fart på C1!)
+  const launchRpm = pt ? Math.max(1050, pt.peakTorqueLow_rpm) : 1050;
+  const inputShaftRpmNow = (speed / (2 * Math.PI * wheelRadius)) * 60 * gearRatio;
+  const clutchModBlend = pt ? clamp((780 - inputShaftRpmNow) / 220, 0, 1) : speed < 2.2 ? 1 : 0;
+  const effEngRpm =
+    throttleIn > 0.05 && clutchModBlend > 0
+      ? gb.rpm + Math.max(0, launchRpm - gb.rpm) * clutchModBlend
+      : gb.rpm;
+  const eng = pt ? evaluateEngineAtRpm(pt, effEngRpm) : engineTorqueAtRpm(p.power_kW, effEngRpm);
+  const prevFanActive = s.fanActive ?? false;
+  const parasitics = pt
+    ? evaluateParasiticLosses(pt, gb.rpm, compressorOn, prevFanActive)
+    : { aux_kW: 0, compressor_kW: 0, fan_kW: 0, friction_kW: 0 };
+  const auxTorque_Nm = pt ? (parasitics.aux_kW * 1000) / Math.max(50, (effEngRpm * 2 * Math.PI) / 60) : 0;
+  const netAvailTorque_Nm = Math.max(0, eng.torque_Nm * boostTorqueScale - auxTorque_Nm);
+
+  // Torrlamellkoppling med slirningsvärme och överhettningsskydd (aktiv när `powertrain` anges)
+  const prevClutchTemp = s.clutchTemp_C ?? Math.max(40, ambientTemp);
+  const clutchRes = pt
+    ? stepClutch(
+        prevClutchTemp,
+        effEngRpm,
+        v,
+        gearRatio,
+        wheelRadius,
+        netAvailTorque_Nm * throttleIn * gb.torqueCut,
+        throttleIn,
+        iRollActive,
+        ambientTemp,
+        dt,
+      )
+    : {
+        clutchTemp_C: prevClutchTemp,
+        clutchSlipRatio: speed < 1.5 && throttleIn > 0.05 ? clamp(1 - speed / 1.5, 0, 1) : 0,
+        slipPower_kW: 0,
+        inputShaftRpm: gb.rpm,
+        clutchOverheatWarn: false,
+        torqueLimitScale: 1,
+      };
+
+  const wheelTorqueForce = pt
+    ? (netAvailTorque_Nm * clutchRes.torqueLimitScale * gInfo.efficiency * gearRatio) / wheelRadius
+    : (eng.torque_Nm * boostTorqueScale * q.eta * gearRatio) / q.wheelRadius_m;
+  const powerForce = ch
+    ? (pt ? wheelTorqueForce : Math.min(rawPowerForce * 1.08, wheelTorqueForce)) * gb.torqueCut
+    : rawPowerForce;
+  const engineTorque_Nm = ch
+    ? (pt ? netAvailTorque_Nm * clutchRes.torqueLimitScale : eng.torque_Nm * boostTorqueScale) * throttleIn * gb.torqueCut
+    : eng.torque_Nm * throttleIn;
+  const enginePower_kW = ch
+    ? pt
+      ? (engineTorque_Nm * ((effEngRpm * 2 * Math.PI) / 60)) / 1000
+      : eng.power_kW * boostTorqueScale * throttleIn * gb.torqueCut
+    : effPower_kW * throttleIn;
   let asrActive = false;
   let drive = throttleIn * Math.min(powerForce, tractionDrive);
   let wheelspin = throttleIn > 0 && powerForce * throttleIn > tractionDrive + 1e-3;
@@ -883,11 +1065,21 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   }
 
   // Hjälpbroms (VEB+, 3-stegs 0…1): varvtalsberoende i 4-DOF, annars fast engineBrake_kW
-  const ebk = ch ? retarderPowerAtRpm(p.engineBrake_kW, ch.engineBrakeCurve, gb.rpm) : (p.engineBrake_kW ?? 0);
+  const ebk = ch
+    ? pt
+      ? evaluateRetarderAtRpm(pt, gb.rpm)
+      : retarderPowerAtRpm(p.engineBrake_kW, ch.engineBrakeCurve, gb.rpm)
+    : (p.engineBrake_kW ?? 0);
   const retarderF =
     retarderLevel > 0 && ebk > 0 && v > 0.5 ? Math.min((ebk * retarderLevel * 1000) / Math.max(speed, 1), tractionRetarder) : 0;
+  // Inre motorfriktion ger svag motorbroms vid gassläpp i växel (noll vid I-Roll när kopplingen är öppen)
+  const coastFrictionF =
+    ch && pt && !iRollActive && throttleIn < 0.02 && speed > 1.5
+      ? (parasitics.friction_kW * 0.45 * 1000) / Math.max(speed, 2)
+      : 0;
   const totalBrakeF = Math.min(brakeF + retarderF, availBrakeA * m);
   const appliedServiceBrakeF = Math.max(0, totalBrakeF - retarderF);
+  const retarderPower_kW = (retarderF * speed) / 1000;
 
   // Uppdatera bromstemperatur (bara färdbromsen värmer skivor/trummor – VEB+ avlastar termiskt!)
   let brakeTemp_C = prevTemp;
@@ -897,25 +1089,31 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     brakeTemp_C = clamp(prevTemp + ((heatW - coolW) / q.brakeThermalCap_JPerK) * dt, q.ambientTemp_C, 800);
   }
 
+  // Rotationsmasstilläggsfaktor γ_m(g): påverkar längsaccelerationen när motor och hjul är hopkopplade
+  const rawGammaM = pt ? rotationalInertiaFactor(pt, gb.gear, mLong) : 1;
+  const effGammaM = pt && !iRollActive ? 1 + (rawGammaM - 1) * (1 - clutchRes.clutchSlipRatio) : 1;
+  const mLongDyn = mLong * effGammaM;
+
   // Integrera längsfart (inklusive gravitationskomponent i backe samt ev. påkopplad släpvagns massa och dragkrokskraft!)
   const extLongF = inp.externalLongForce_N ?? 0;
   const extHoldF = Math.max(0, inp.externalHoldForce_N ?? 0);
+  const totalResist = resist + coastFrictionF;
   let nv: number;
   if (speed > 1e-3) {
-    const fNet = dir * drive - gradeF + extLongF - Math.sign(v) * (resist + totalBrakeF);
-    nv = v + (fNet / mLong) * dt;
+    const fNet = dir * drive - gradeF + extLongF - Math.sign(v) * (totalResist + totalBrakeF);
+    nv = v + (fNet / mLongDyn) * dt;
     if (
       Math.sign(nv) !== Math.sign(v) &&
       !(drive > 0 && Math.sign(nv) === dir) &&
-      Math.abs(gradeF - extLongF) <= resist + totalBrakeF + extHoldF
+      Math.abs(gradeF - extLongF) <= totalResist + totalBrakeF + extHoldF
     ) {
       nv = 0;
     }
   } else {
     const fDrive = dir * drive - gradeF + extLongF;
-    const fHold = resist + totalBrakeF + extHoldF;
+    const fHold = totalResist + totalBrakeF + extHoldF;
     if (Math.abs(fDrive) > fHold) {
-      nv = ((fDrive - Math.sign(fDrive) * fHold) / mLong) * dt;
+      nv = ((fDrive - Math.sign(fDrive) * fHold) / mLongDyn) * dt;
     } else {
       nv = 0;
     }
@@ -924,6 +1122,82 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const revSpeedCap = crawlerActive ? q.vCrawlerMax : gb.gear === -2 ? q.vReverseHigh : q.vReverse;
   nv = clamp(nv, -revSpeedCap, fwdSpeedCap);
   const ax = dt > 1e-6 ? (nv - v) / dt : 0;
+
+  // Motortermik & 2D BSFC-förbrukning (kylvätska, kylfläkt, olja, EGT, diesel/LNG/AdBlue)
+  const engineLoadFrac = eng.torque_Nm > 1 ? clamp(engineTorque_Nm / eng.torque_Nm, 0, 1) : 0;
+  const prevTherm = {
+    coolantTemp_C: s.coolantTemp_C ?? 86,
+    oilTemp_C: s.oilTemp_C ?? 92,
+    egt_C: s.egt_C ?? 210,
+    fanActive: prevFanActive,
+  };
+  const thermFuel = pt
+    ? stepEngineThermalAndFuel(
+        prevTherm,
+        pt,
+        gb.rpm,
+        enginePower_kW,
+        parasitics.aux_kW,
+        retarderPower_kW,
+        engineLoadFrac,
+        throttleIn,
+        nv,
+        iRollActive,
+        ambientTemp,
+        dt,
+      )
+    : null;
+  const coolantTemp_C = thermFuel ? thermFuel.state.coolantTemp_C : prevTherm.coolantTemp_C;
+  const oilTemp_C = thermFuel ? thermFuel.state.oilTemp_C : prevTherm.oilTemp_C;
+  const egt_C = thermFuel ? thermFuel.state.egt_C : prevTherm.egt_C;
+  const fanActive = thermFuel ? thermFuel.state.fanActive : prevTherm.fanActive;
+  const oilPressure_bar = thermFuel ? thermFuel.oilPressure_bar : 3.8;
+  const fuelCutOff = thermFuel ? thermFuel.fuelCutOff : false;
+  const fuelRate_lph = thermFuel ? thermFuel.dieselRate_lph : 0;
+  const lngRate_kgph = thermFuel ? thermFuel.lngRate_kgph : 0;
+  const adBlueRate_lph = thermFuel ? thermFuel.adBlueRate_lph : 0;
+  const fuelPer100km = thermFuel ? thermFuel.fuelPer100km : null;
+  const bsfc_gPerKwh = thermFuel ? thermFuel.bsfc_gPerKwh : 195;
+  const instantThermalEff = thermFuel ? thermFuel.instantThermalEff : 0;
+  const fuelUsed_l = (s.fuelUsed_l ?? 0) + (thermFuel?.dDiesel_l ?? 0);
+  const lngUsed_kg = (s.lngUsed_kg ?? 0) + (thermFuel?.dLng_kg ?? 0);
+  const adBlueUsed_l = (s.adBlueUsed_l ?? 0) + (thermFuel?.dAdBlue_l ?? 0);
+  const distance_m = (s.distance_m ?? 0) + Math.abs(v + nv) * 0.5 * dt;
+  const wheelPower_kW = (drive * Math.abs(nv)) / 1000;
+  const drivetrainLoss_kW = Math.max(0, enginePower_kW - wheelPower_kW) + parasitics.aux_kW;
+  const ptTelemetry = {
+    gearboxRatio: gInfo.gearboxRatio,
+    rearAxleRatio: pt ? pt.rearAxleRatio : 2.64,
+    totalRatio: gInfo.totalRatio,
+    gearRange: gInfo.range,
+    gearSplit: gInfo.split,
+    isRangeShift: gb.isRangeShift,
+    rotationalInertiaFactor: effGammaM,
+    clutchSlipRatio: clutchRes.clutchSlipRatio,
+    clutchTemp_C: clutchRes.clutchTemp_C,
+    clutchOverheatWarn: clutchRes.clutchOverheatWarn,
+    coolantTemp_C,
+    fanActive,
+    oilTemp_C,
+    oilPressure_bar,
+    egt_C,
+    engineLoadPct: engineLoadFrac * 100,
+    wheelPower_kW,
+    drivetrainLoss_kW,
+    retarderPower_kW,
+    fuelKind: (pt?.fuelKind ?? 'diesel') as FuelKind,
+    fuelCutOff,
+    fuelRate_lph,
+    lngRate_kgph,
+    adBlueRate_lph,
+    fuelPer100km,
+    bsfc_gPerKwh,
+    instantThermalEff,
+    fuelUsed_l,
+    lngUsed_kg,
+    adBlueUsed_l,
+    distance_m,
+  };
 
   // Dynamiska axellaster ur längsaccelerationen + eventuell dynamisk vertikal dragkrokslast (centralaxelsläps bromsnigning!)
   const hitchVertKg = ch && inp.externalHitchVertForce_N ? clamp(inp.externalHitchVertForce_N / G, -2500, 3500) : 0;
@@ -1271,6 +1545,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       gear: gb.gear,
       rpm: gb.rpm,
       shiftTimer: gb.shiftTimer,
+      isRangeShift: gb.isRangeShift,
       turboBoost,
       alphaFrontEff,
       alphaRearEff,
@@ -1279,6 +1554,15 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       airPressure_bar,
       brakeChamber,
       compressorOn,
+      clutchTemp_C: clutchRes.clutchTemp_C,
+      coolantTemp_C,
+      oilTemp_C,
+      egt_C,
+      fanActive,
+      fuelUsed_l,
+      lngUsed_kg,
+      adBlueUsed_l,
+      distance_m,
     };
 
     const betaRad = Math.abs(nv) > 0.5 ? Math.atan2(vy, Math.abs(nv)) : 0;
@@ -1373,6 +1657,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         iRollActive,
         crawlerActive,
         driveMode,
+        ...ptTelemetry,
       },
     };
   }
@@ -1554,6 +1839,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       iRollActive,
       crawlerActive,
       driveMode,
+      ...ptTelemetry,
     },
   };
 }

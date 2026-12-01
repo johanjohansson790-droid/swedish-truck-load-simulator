@@ -31,7 +31,7 @@ import { BodyEquipPanel } from './components/BodyEquipPanel';
 import { bestPlacement } from '../placement';
 import { thermoWallSpan } from '../cargo/thermoWall';
 import { evaluateDockLevel } from '../physics/dockLeveling';
-import { CalibrationPanel } from './components/CalibrationPanel';
+import { AdvancedVehicleModal } from './components/AdvancedVehicleModal';
 import { UnloadingPanel } from './components/UnloadingPanel';
 import { CargoPanel } from './components/CargoPanel';
 import { kgs } from './components/format';
@@ -45,14 +45,13 @@ import { statusColor } from './components/format';
 import { overallStatus } from './components/limits';
 import { MissionCard } from './components/MissionCard';
 import { DockBar, DockSelection } from './components/DockBar';
-import { VehiclePanel } from './components/VehiclePanel';
 import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog, WeighingReport } from './components/GameMenus';
 import { Icon } from './components/Icon';
 import { MenuButton, type MenuItem } from './components/MenuButton';
 import { PrintLoadSheet } from './components/PrintLoadSheet';
 import type { DriveCarParams } from '../physics/drive';
+import { hasPowertrainOverride, resolvePowertrain } from '../physics/powertrain';
 import type { ForkliftKind } from '../physics/forklift';
-import { DRIVE_DEFAULTS } from '../physics/longitudinal';
 import { GpuNotice } from './components/GpuNotice';
 import { gpuInfo, isDesktopApp } from './three/gpu';
 import { CombinationPanel, DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
@@ -90,7 +89,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -274,6 +273,11 @@ export function App() {
   );
   const activeTrailerOverride = !mission && scenario.trailerId ? scenario.chassisLab?.trailer?.[scenario.trailerId] : undefined;
   const chassisLabModified = !mission && hasAnyChassisOverride(baseVehicle, scenario.chassisLab, scenario.trailerId ?? null);
+  const resolvedPowertrain = useMemo(
+    () => resolvePowertrain(vehicle, mission ? null : scenario.powertrainLab),
+    [vehicle, mission, scenario.powertrainLab],
+  );
+  const powertrainLabModified = !mission && hasPowertrainOverride(scenario.powertrainLab);
 
   useEffect(() => {
     if (game.kind === 'free') writeJson(KEYS.current, scenario);
@@ -866,7 +870,7 @@ export function App() {
 
       const params: DriveCarParams = {
         mass_kg: a.gross.nominal,
-        power_kW: vehicle.powertrain?.power_kW ?? DRIVE_DEFAULTS.powerFallback_kW,
+        power_kW: resolvedPowertrain.power_kW,
         driveLoad_kg: driveLoad,
         driveLoadPerAx,
         frontLoad_kg: loadOf(a, a1.id),
@@ -884,7 +888,8 @@ export function App() {
         cargoLeftAy: cLeft?.accel ?? null,
         cargoRightAy: cRight?.accel ?? null,
         cargoAx: cFwd?.ax ?? null,
-        engineBrake_kW: vehicle.powertrain?.engineBrake_kW ?? null,
+        engineBrake_kW: resolvedPowertrain.engineBrake_kW,
+        powertrain: resolvedPowertrain,
         chassis: {
           a_m: handling.mass.a_m,
           b_m: handling.mass.b_m,
@@ -904,7 +909,7 @@ export function App() {
           tagTwin: tagAx?.twinTyres === true,
           tagSteered: tagAx?.steered === true,
           scrubArm_kgm,
-          engineBrakeCurve: vehicle.dynamics?.engineBrakeCurve ?? null,
+          engineBrakeCurve: resolvedPowertrain.engineBrakeCurve,
         },
       };
       return { params, handling, kF, kR };
@@ -970,12 +975,12 @@ export function App() {
     );
   };
 
-  // Live-synk av körfysiken när spelaren justerar axlar i Axellabbet mitt under pågående Provkörning (behåller samma id så bilen inte återställs!)
+  // Live-synk av körfysiken när spelaren justerar axlar i Axellabbet eller drivlina i Drivlinelabbet mitt under pågående Provkörning
   useEffect(() => {
     if (!testDrive || mission) return;
     setTestDrive((prev) => (prev ? buildTestDriveData(prev.id).spec : null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scenario.chassisLab]);
+  }, [scenario.chassisLab, scenario.powertrainLab]);
   const onDriveEvent = (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => {
     if (e === 'tipped') {
       sfx.error();
@@ -1632,9 +1637,19 @@ export function App() {
               <>
             <div className="tb-group">
               {inMission ? (
-                <span className="small muted tb-info">
-                  {vehicle.registration} · {vehicle.make} {vehicle.model} · {scenario.roadClass}
-                </span>
+                <>
+                  <span className="small muted tb-info">
+                    {vehicle.registration} · {vehicle.make} {vehicle.model} · {scenario.roadClass}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setMenu('veh')}
+                    title="Avancerad fordonsinfo: tekniskt datablad, motor-/växellådsdiagram och dragkraft"
+                  >
+                    Fordonsinfo
+                  </button>
+                </>
               ) : (
                 <>
                   <select
@@ -1645,7 +1660,13 @@ export function App() {
                       const nextLab = scenario.chassisLab?.trailer ? { trailer: scenario.chassisLab.trailer } : undefined;
                       dispatch({
                         type: 'load',
-                        scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [], ...(nextLab ? { chassisLab: nextLab } : { chassisLab: undefined }) },
+                        scenario: {
+                          ...scenario,
+                          vehicleId: e.target.value,
+                          liftedAxles: [],
+                          powertrainLab: undefined,
+                          ...(nextLab ? { chassisLab: nextLab } : { chassisLab: undefined }),
+                        },
                       });
                     }}
                   >
@@ -1655,6 +1676,14 @@ export function App() {
                       </option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    className={`btn ${powertrainLabModified || chassisLabModified ? 'on' : ''}`}
+                    onClick={() => setMenu('veh')}
+                    title="Avancerad fordonsinfo, motor-/sågtands-/dragkraftsdiagram, Drivlinelabb, redigering & vågkalibrering"
+                  >
+                    Fordonsinfo{powertrainLabModified || chassisLabModified ? ' ●' : ''}
+                  </button>
                   <select value={scenario.roadClass} aria-label="Bärighetsklass" title="Bärighetsklass" onChange={(e) => dispatch({ type: 'setRoadClass', roadClass: e.target.value as RoadClass })}>
                     {(['BK1', 'BK2', 'BK3', 'BK4'] as RoadClass[]).map((b) => (
                       <option key={b}>{b}</option>
@@ -2398,42 +2427,51 @@ export function App() {
         </Overlay>
       )}
       {menu === 'veh' && (
-        <Overlay title="Fordon & vägning" wide onClose={() => setMenu(null)}>
-          <div className="col">
-            {chassisLabModified && (
-              <div className="axle-lab-banner">
-                <span>
-                  <strong>Axellabb aktivt:</strong> Nedan visas den lagrade grundprofilen ({baseVehicle.registration}). Flyttade axlar styrs i fliken <strong>Axlar</strong>.
-                </span>
-                <button type="button" className="btn ghost small" onClick={() => dispatch({ type: 'resetChassisLab', scope: 'all' })}>
-                  Återställ Axellabb
-                </button>
-              </div>
-            )}
-            <VehiclePanel
-              vehicle={baseVehicle}
-              onChange={updateVehicle}
-              onImport={(p) => {
-                const exists = vehicles.some((v) => v.id === p.id);
-                const next = exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p];
-                setVehicles(next);
-                writeJson(KEYS.vehicles, next);
-              }}
-              onReset={() => {
-                const b = BUILTIN_PROFILES.find((x) => x.id === baseVehicle.id);
-                if (b) updateVehicle(cloneProfile(b));
-              }}
-            />
-            <CalibrationPanel
-              vehicle={baseVehicle}
-              items={scenario.items}
-              lifted={scenario.liftedAxles}
-              measurements={measurements}
-              onAddMeasurement={(m) => setMeasurements([...measurements, m])}
-              onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
-              onApplyProfile={updateVehicle}
-            />
-          </div>
+        <Overlay title={`Fordonsinfo & Drivlina – ${vehicle.registration}`} wide onClose={() => setMenu(null)}>
+          <AdvancedVehicleModal
+            baseVehicle={baseVehicle}
+            vehicle={vehicle}
+            vehicles={vehicles}
+            resolvedPowertrain={resolvedPowertrain}
+            powertrainLab={scenario.powertrainLab}
+            onChangePowertrainLab={(ov, rep) => dispatch({ type: 'setPowertrainLab', override: ov, replace: rep })}
+            chassisLabModified={chassisLabModified}
+            onResetChassisLab={() => dispatch({ type: 'resetChassisLab', scope: 'all' })}
+            grossMass_kg={ekipage ? ekipage.combination.trainGross_kg : analysis.gross.nominal}
+            driveLoad_kg={vehicle.axles
+              .filter((a) => a.driven)
+              .reduce((s, a) => {
+                const r = analysis.axles.find((x) => x.id === a.id);
+                return s + (r && !r.lifted ? r.load : 0);
+              }, 0)}
+            roadMu={roadMu}
+            hasTrailer={Boolean(ekipage)}
+            lockedMission={Boolean(mission)}
+            items={scenario.items}
+            lifted={scenario.liftedAxles}
+            measurements={measurements}
+            onUpdateVehicle={updateVehicle}
+            onImportVehicle={(p) => {
+              const exists = vehicles.some((v) => v.id === p.id);
+              const next = exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p];
+              setVehicles(next);
+              writeJson(KEYS.vehicles, next);
+            }}
+            onResetVehicle={() => {
+              const b = BUILTIN_PROFILES.find((x) => x.id === baseVehicle.id);
+              if (b) updateVehicle(cloneProfile(b));
+            }}
+            onAddMeasurement={(m) => setMeasurements([...measurements, m])}
+            onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
+            onStartTestDrive={
+              !depart && !testDrive
+                ? () => {
+                    setMenu(null);
+                    startTestDrive();
+                  }
+                : undefined
+            }
+          />
         </Overlay>
       )}
       {menu === 'info' && (

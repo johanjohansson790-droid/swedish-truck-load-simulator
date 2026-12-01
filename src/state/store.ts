@@ -5,6 +5,7 @@ import type { DoubleDeckConfig } from '../cargo/doubleDeck';
 import type { RoadClass, Scenario } from '../cargo/scenario';
 import type { ThermoWallConfig } from '../cargo/thermoWall';
 import type { CargoItem } from '../cargo/types';
+import { hasPowertrainOverride, type PowertrainOverride } from '../physics/powertrain';
 import type { LoadableTrailerKey, TrailerChassisOverride, TruckChassisOverride } from '../vehicles/chassisLab';
 
 export interface DocState {
@@ -39,6 +40,7 @@ export type Action =
   | { type: 'setDoubleDeck'; unit: UnitKind; config: DoubleDeckConfig | null; replace?: boolean }
   | { type: 'setThermoWall'; unit: UnitKind; config: ThermoWallConfig | null; replace?: boolean }
   | { type: 'setEcasOffset'; offset_mm: number; replace?: boolean }
+  | { type: 'setPowertrainLab'; override: PowertrainOverride | undefined; replace?: boolean }
   | { type: 'setRoadClass'; roadClass: RoadClass }
   | { type: 'toggleLift'; axleId: string }
   | { type: 'setName'; name: string }
@@ -183,6 +185,14 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       );
     case 'setEcasOffset':
       return commit(h, { ...s, ecasOffset_mm: a.offset_mm }, Boolean(a.replace));
+    case 'setPowertrainLab': {
+      if (hasPowertrainOverride(a.override)) {
+        return commit(h, { ...s, powertrainLab: a.override }, Boolean(a.replace));
+      }
+      if (!s.powertrainLab) return h;
+      const { powertrainLab: _drop, ...rest } = s;
+      return commit(h, rest, Boolean(a.replace));
+    }
     case 'setRoadClass':
       return commit(h, { ...s, roadClass: a.roadClass });
     case 'toggleLift':

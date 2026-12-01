@@ -1,4 +1,5 @@
 import type { PointLoad } from '../physics/types';
+import type { PowertrainOverride } from '../physics/powertrain';
 import { kgToN, mmToM } from '../physics/units';
 import type { ChassisLabState } from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
@@ -35,6 +36,8 @@ export interface Scenario {
   trailerThermoWall?: ThermoWallConfig | null;
   /** Aktiv luftfjädring / kajhöjdsreglering (ECAS) vid kajen [mm] (−90..+110 mm) */
   ecasOffset_mm?: number;
+  /** Drivlinelabb (icke-förstörande motor-/växellåds-/bakaxelexperiment i fritt läge) */
+  powertrainLab?: PowertrainOverride;
 }
 
 /** Golvhöjd som används när profilen saknar uppgift (påverkar endast kvasistatiska fall). */

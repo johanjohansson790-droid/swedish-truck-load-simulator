@@ -116,11 +116,13 @@ import type { SecuringResult } from '../../physics/securing';
 import type { LashingPlan } from '../../physics/lashing';
 import type { PointLoad } from '../../physics/types';
 import { ROAD, type RoadSurface } from '../../physics/road';
+import { computeEngineCurvePoints, resolvePowertrain } from '../../physics/powertrain';
 import { G } from '../../physics/units';
 import type { VehicleProfile } from '../../vehicles/types';
 import { applyTrailerSpecOverride, type ChassisLabState } from '../../vehicles/chassisLab';
 import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
+import { PowertrainHud, type PowertrainHudSample, type PowertrainLiveTelemetry } from '../components/PowertrainHud';
 import { createDriveAudio, sfx } from '../sound';
 import {
   buildAxleLabHandles,
@@ -563,6 +565,8 @@ export default function Scene3D(props: Scene3DProps) {
   const [axleHoverKey, setAxleHoverKey] = useState<string | null>(null);
   const axleHoverRef = useRef<string | null>(null);
   const [driveLabOpen, setDriveLabOpen] = useState(false);
+  const [engineHudOpen, setEngineHudOpen] = useState(false);
+  const [ptHistory, setPtHistory] = useState<PowertrainHudSample[]>([]);
   const [tip, setTip] = useState<{ text: string; bad: boolean } | null>(null);
   const axleDragRef = useRef<{
     tag: AxleHandleTag;
@@ -693,6 +697,7 @@ export default function Scene3D(props: Scene3DProps) {
     parkedTrailerLabel: string | null;
     couplingAlign: CouplingAlignment | null;
     onboardScale: { front_t: number; rear_t: number; trailer_t: number | null; total_t: number };
+    powertrain: PowertrainLiveTelemetry;
     trailer: {
       id: Exclude<TrailerPresetId, 'none'>;
       isFullTrailer: boolean;
@@ -2715,6 +2720,13 @@ export default function Scene3D(props: Scene3DProps) {
     let centerSteerFlag = false;
     let cabLookYaw = 0;
     let lastSteeringFeel_Nm = 0;
+    const ptHistBuf: PowertrainHudSample[] = [];
+    let lastPtHistAt = 0;
+    const sideCurvePtsCache = {
+      spec: curParams.powertrain,
+      pts: curParams.powertrain ? computeEngineCurvePoints(curParams.powertrain, 60) : [],
+    };
+    setPtHistory([]);
     setActiveTrack('dock');
     pendingTrackRef.current = null;
     const initTr: TrailerPresetId = td.defaultTrailer ?? 'none';
@@ -3107,6 +3119,8 @@ export default function Scene3D(props: Scene3DProps) {
       prevFrontBump = -1;
       prevRearBump = -1;
       suspState = initSuspensionState();
+      ptHistBuf.length = 0;
+      setPtHistory([]);
       resetPalletsAndCones();
       if (activeTrailerId !== 'none') {
         const specNow = resolveTrailerSpec(activeTrailerId);
@@ -3241,6 +3255,7 @@ export default function Scene3D(props: Scene3DProps) {
         if (k === 'i' && !e.repeat) toggleHighBeam();
         if (k === 'o' && !e.repeat) toggleWorkLights();
         if (k === 'y' && !e.repeat) sfx.horn();
+        if (k === '6' && !e.repeat) setEngineHudOpen((o) => !o);
         keys.add(k);
       } else {
         if (k === 'b' && keys.has('b') && performance.now() - bKeyDownAt < 220) {
@@ -3284,6 +3299,7 @@ export default function Scene3D(props: Scene3DProps) {
           '3',
           '4',
           '5',
+          '6',
           ',',
           '.',
           'i',
@@ -3957,6 +3973,9 @@ export default function Scene3D(props: Scene3DProps) {
         turboBoost: out.turboBoost,
         retarderLevel: out.retarderLevel,
         gear: out.gear,
+        engineCylinders: curParams.powertrain?.cylinders,
+        fanActive: out.fanActive,
+        isRangeShift: out.isRangeShift,
       });
 
       // Automatisk bromssträckemätare (registrerar stoppsträckan vid full inbromsning från ≥ 15 km/h)
@@ -4024,7 +4043,8 @@ export default function Scene3D(props: Scene3DProps) {
           w.squish.scale.set(1 + 0.14 * smEps, 1 - smEps, 1 + (isBlown ? 0.52 : 0.36) * smEps);
         }
       }
-      t.truck.propShaft.rotation.x = (travelled / 0.506) * 2.64;
+      t.truck.propShaft.rotation.x =
+        (travelled / (curParams.powertrain?.rollingRadius_m ?? 0.506)) * (curParams.powertrain?.rearAxleRatio ?? 2.64);
 
       // 4-DOF krängning, nigning och 2-DOF vertikal heave drivs direkt av fysikmotorn (ingen dubbel fjäderfördröjning!)
       if (curParams.chassis) {
@@ -4632,6 +4652,98 @@ export default function Scene3D(props: Scene3DProps) {
             onboardScale,
           });
         }
+        const ptSpecNow = curParams.powertrain ?? resolvePowertrain(propsRef.current.vehicle);
+        if (sideCurvePtsCache.spec !== ptSpecNow) {
+          sideCurvePtsCache.spec = ptSpecNow;
+          sideCurvePtsCache.pts = computeEngineCurvePoints(ptSpecNow, 60);
+        }
+        const isLngNow = out.fuelKind === 'lng';
+        const primRateNow = isLngNow ? out.lngRate_kgph : out.fuelRate_lph;
+        const primUsedNow = isLngNow ? out.lngUsed_kg : out.fuelUsed_l;
+        const distKmNow = out.distance_m / 1000;
+        const avgPer100Now = distKmNow >= 0.05 ? (primUsedNow / distKmNow) * 100 : null;
+        if (t.truck.sideDisplay && camMode === 'cab') {
+          t.truck.sideDisplay.update({
+            engineLabel: ptSpecNow.engineLabel,
+            fuelKind: out.fuelKind,
+            rpm: out.rpm,
+            redlineRpm: ptSpecNow.redline_rpm,
+            peakTorqueLow_rpm: ptSpecNow.peakTorqueLow_rpm,
+            peakTorqueHigh_rpm: ptSpecNow.peakTorqueHigh_rpm,
+            peakTorque_Nm: ptSpecNow.torque_Nm,
+            torque_Nm: out.engineTorque_Nm,
+            power_kW: out.enginePower_kW,
+            loadPct: out.engineLoadPct,
+            gearLabel: gearText,
+            gearRange: out.gearRange,
+            gearSplit: out.gearSplit,
+            totalRatio: out.totalRatio,
+            clutchTemp_C: out.clutchTemp_C,
+            clutchSlipPct: out.clutchSlipRatio * 100,
+            clutchWarn: out.clutchOverheatWarn,
+            coolantTemp_C: out.coolantTemp_C,
+            fanActive: out.fanActive,
+            oilTemp_C: out.oilTemp_C,
+            oilPressure_bar: out.oilPressure_bar,
+            egt_C: out.egt_C,
+            fuelCutOff: out.fuelCutOff,
+            primaryRate: primRateNow,
+            fuelPer100km: out.fuelPer100km,
+            avgPer100km: avgPer100Now,
+            curvePts: sideCurvePtsCache.pts,
+          });
+        }
+        if (now - lastPtHistAt >= 150) {
+          lastPtHistAt = now;
+          ptHistBuf.push({
+            rpm: out.rpm,
+            loadPct: out.engineLoadPct,
+            rate: out.fuelCutOff ? 0 : primRateNow,
+          });
+          if (ptHistBuf.length > 100) ptHistBuf.shift();
+          setPtHistory(ptHistBuf.slice());
+        }
+        const powertrainHudData: PowertrainLiveTelemetry = {
+          speed_kmh: Math.abs(st.v) * 3.6,
+          gearLabel: gearText,
+          gearRange: out.gearRange,
+          gearSplit: out.gearSplit,
+          gearboxRatio: out.gearboxRatio,
+          rearAxleRatio: out.rearAxleRatio,
+          totalRatio: out.totalRatio,
+          isRangeShift: out.isRangeShift,
+          rotationalInertiaFactor: out.rotationalInertiaFactor,
+          rpm: out.rpm,
+          engineTorque_Nm: out.engineTorque_Nm,
+          enginePower_kW: out.enginePower_kW,
+          wheelPower_kW: out.wheelPower_kW,
+          drivetrainLoss_kW: out.drivetrainLoss_kW,
+          retarderPower_kW: out.retarderPower_kW,
+          retarderActive: out.retarderActive,
+          engineLoadPct: out.engineLoadPct,
+          turboBoost: out.turboBoost,
+          clutchSlipRatio: out.clutchSlipRatio,
+          clutchTemp_C: out.clutchTemp_C,
+          clutchOverheatWarn: out.clutchOverheatWarn,
+          coolantTemp_C: out.coolantTemp_C,
+          fanActive: out.fanActive,
+          oilTemp_C: out.oilTemp_C,
+          oilPressure_bar: out.oilPressure_bar,
+          egt_C: out.egt_C,
+          fuelKind: out.fuelKind,
+          fuelCutOff: out.fuelCutOff,
+          fuelRate_lph: out.fuelRate_lph,
+          lngRate_kgph: out.lngRate_kgph,
+          adBlueRate_lph: out.adBlueRate_lph,
+          fuelPer100km: out.fuelPer100km,
+          bsfc_gPerKwh: out.bsfc_gPerKwh,
+          instantThermalEff: out.instantThermalEff,
+          fuelUsed_l: out.fuelUsed_l,
+          lngUsed_kg: out.lngUsed_kg,
+          adBlueUsed_l: out.adBlueUsed_l,
+          distance_m: out.distance_m,
+          iRollActive: out.iRollActive,
+        };
         const activeTest = dTests.active
           ? (() => {
               const a = dTests.active;
@@ -4770,6 +4882,7 @@ export default function Scene3D(props: Scene3DProps) {
           parkedTrailerLabel: parkedTrailer ? TRAILER_PRESETS[parkedTrailer.id].label : null,
           couplingAlign: lastCouplingAlign,
           onboardScale,
+          powertrain: powertrainHudData,
           trailer:
             activeTrailerId !== 'none'
               ? {
@@ -4873,6 +4986,8 @@ export default function Scene3D(props: Scene3DProps) {
       window.removeEventListener('blur', clearKeys);
       document.removeEventListener('visibilitychange', onVisChange);
       setTestHud(null);
+      setEngineHudOpen(false);
+      setPtHistory([]);
       t.driving = false;
       t.mirrorActive = false;
       t.mirrorRightActive = false;
@@ -6940,6 +7055,14 @@ export default function Scene3D(props: Scene3DProps) {
                   >
                     Tuta<kbd>Y</kbd>
                   </button>
+                  <button
+                    type="button"
+                    className={`btn ghost small th-cam ${engineHudOpen ? 'sel' : ''}`}
+                    onClick={() => setEngineHudOpen((o) => !o)}
+                    title="Visa/dölj detaljerad live motortelemetri (momentkurva, kopplingstemp, kylvätska, BSFC-förbrukning & 15 s graf) – tangent 6"
+                  >
+                    Motor<kbd>6</kbd>
+                  </button>
                 </div>
               </div>
               <svg className="th-gcircle" viewBox="-42 -42 84 84" aria-label="Friktionscirkel (G-kraft)">
@@ -7301,6 +7424,13 @@ export default function Scene3D(props: Scene3DProps) {
                 </div>
               )}
               {testHud.wheelspin && <div className="warn">Hjulspinn – drivgreppet räcker inte</div>}
+              {testHud.powertrain.clutchOverheatWarn && (
+                <div className={testHud.powertrain.clutchTemp_C >= 360 ? 'bad' : 'warn'}>
+                  {testHud.powertrain.clutchTemp_C >= 360
+                    ? `Koppling överhettad (${Math.round(testHud.powertrain.clutchTemp_C)} °C) – moment skyddsbegränsat! Välj krypväxel C1 [1].`
+                    : `Varm torrlamellkoppling (${Math.round(testHud.powertrain.clutchTemp_C)} °C) – undvik tung start på hög växel!`}
+                </div>
+              )}
               {testHud.brakeFade < 0.99 && <div className="warn">Överhettade färdbromsar – använd VEB+!</div>}
               {testHud.springBrakeActive ? (
                 <div className="bad">Luftbrist (&lt; 4,5 bar) – fjäderbromsen låser! Släpp bromsen så kompressorn laddar!</div>
@@ -7311,9 +7441,17 @@ export default function Scene3D(props: Scene3DProps) {
             <div className="small muted">
               {touchUi
                 ? 'Välj provmoment & släp upptill · dra i rattreglaget'
-                : 'W/S gas/broms · R back · T koppla VBG · P boggipress · 1 kryp · 2 Eco/Pwr · 3 släpaxel · ,/. blink · I/O ljus · Y tuta · C kamera'}
+                : 'W/S gas/broms · R back · T koppla VBG · P boggipress · 1 kryp · 2 Eco/Pwr · 6 motor · ,/. blink · I/O ljus · Y tuta · C kamera'}
             </div>
           </div>
+          {engineHudOpen && (
+            <PowertrainHud
+              spec={props.testDrive.params.powertrain ?? resolvePowertrain(vehicle)}
+              telemetry={testHud.powertrain}
+              history={ptHistory}
+              onClose={() => setEngineHudOpen(false)}
+            />
+          )}
           {touchUi && (
             <div className="touch-drive" aria-label="Pekskärmsstyrning för provkörning">
               <div className="td-cluster td-left">

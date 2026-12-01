@@ -622,3 +622,295 @@ export function createDashboardDisplay(): DashboardDisplay {
     dispose: () => texture.dispose(),
   };
 }
+
+export interface SideDisplayTelemetry {
+  engineLabel: string;
+  fuelKind: 'diesel' | 'lng';
+  rpm: number;
+  redlineRpm: number;
+  peakTorqueLow_rpm: number;
+  peakTorqueHigh_rpm: number;
+  peakTorque_Nm: number;
+  torque_Nm: number;
+  power_kW: number;
+  loadPct: number;
+  gearLabel: string;
+  gearRange: 'low' | 'high' | 'crawler' | 'reverse';
+  gearSplit: 'L' | 'H' | null;
+  totalRatio: number;
+  clutchTemp_C: number;
+  clutchSlipPct: number;
+  clutchWarn: boolean;
+  coolantTemp_C: number;
+  fanActive: boolean;
+  oilTemp_C: number;
+  oilPressure_bar: number;
+  egt_C: number;
+  fuelCutOff: boolean;
+  primaryRate: number;
+  fuelPer100km: number | null;
+  avgPer100km: number | null;
+  curvePts: readonly { rpm: number; torque_Nm: number }[];
+}
+
+export interface SideDisplay {
+  texture: THREE.CanvasTexture;
+  update: (t: SideDisplayTelemetry) => void;
+  dispose: () => void;
+}
+
+/**
+ * Live-uppdaterad sekundär 3D-skärm (infotainment / motortelemetri) till höger om ratten i Hyttvy.
+ * Ritar kompakt live-vridmomentskurva med arbetspunkt, kylvätske-/olje-/EGT-/kopplingstemperatur och förbrukning.
+ */
+export function createSideDisplay(): SideDisplay {
+  const c = document.createElement('canvas');
+  c.width = 384;
+  c.height = 224;
+  const g = c.getContext('2d')!;
+  const texture = new THREE.CanvasTexture(c);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+
+  const update = (t: SideDisplayTelemetry) => {
+    // Bakgrund & ram
+    g.fillStyle = '#07111c';
+    g.fillRect(0, 0, 384, 224);
+    g.strokeStyle = '#1d3650';
+    g.lineWidth = 2;
+    g.strokeRect(2, 2, 380, 220);
+
+    // Topprad: motor & växelkedja
+    g.fillStyle = '#0d1d2e';
+    g.fillRect(4, 4, 376, 26);
+    g.fillStyle = '#79c0ff';
+    g.font = '700 11px system-ui, sans-serif';
+    g.textAlign = 'left';
+    g.fillText(t.engineLabel.slice(0, 28), 10, 21);
+    g.textAlign = 'right';
+    g.fillStyle = '#e6edf3';
+    g.font = '700 11px ui-monospace, Consolas, sans-serif';
+    const rng =
+      t.gearRange === 'crawler'
+        ? 'KRYP'
+        : t.gearRange === 'reverse'
+          ? 'BACK'
+          : t.gearRange === 'low'
+            ? 'LÅG'
+            : 'HÖG';
+    const spl = t.gearSplit ? `/${t.gearSplit}` : '';
+    g.fillText(`${t.gearLabel} ${rng}${spl} · ${t.totalRatio.toFixed(2)}:1`, 374, 21);
+
+    // Vänster sektion: kompakt live-momentkurva med arbetspunkt
+    const gx = 10;
+    const gy = 38;
+    const gw = 176;
+    const gh = 114;
+    g.fillStyle = '#0b1826';
+    g.fillRect(gx, gy, gw, gh);
+    g.strokeStyle = '#1b3148';
+    g.lineWidth = 1;
+    g.strokeRect(gx, gy, gw, gh);
+
+    const rMin = 600;
+    const rMax = Math.max(2300, t.redlineRpm);
+    const tMax = Math.max(1500, t.peakTorque_Nm * 1.12);
+    const mapX = (r: number) => gx + 6 + (Math.max(0, Math.min(1, (r - rMin) / (rMax - rMin))) * (gw - 12));
+    const mapY = (nm: number) => gy + gh - 14 - (Math.max(0, Math.min(1, nm / tMax)) * (gh - 28));
+
+    // Grönt ekonomiband
+    const gr0 = mapX(t.peakTorqueLow_rpm);
+    const gr1 = mapX(t.peakTorqueHigh_rpm);
+    g.fillStyle = 'rgba(63,185,80,0.16)';
+    g.fillRect(gr0, gy + 10, Math.max(4, gr1 - gr0), gh - 24);
+
+    // Kurva
+    if (t.curvePts.length >= 2) {
+      g.strokeStyle = '#f59e0b';
+      g.lineWidth = 2;
+      g.beginPath();
+      t.curvePts.forEach((p, i) => {
+        const px = mapX(p.rpm);
+        const py = mapY(p.torque_Nm);
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      });
+      g.stroke();
+    }
+
+    // Live arbetspunkt
+    const dotX = mapX(t.rpm);
+    const dotY = mapY(t.torque_Nm);
+    g.strokeStyle = 'rgba(121,192,255,0.45)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(dotX, gy + 10);
+    g.lineTo(dotX, gy + gh - 14);
+    g.stroke();
+
+    g.fillStyle = '#38bdf8';
+    g.beginPath();
+    g.arc(dotX, dotY, 4.5, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    g.fillStyle = '#94a3b8';
+    g.font = '600 10px ui-monospace, Consolas, sans-serif';
+    g.textAlign = 'left';
+    g.fillText('MOMENTKURVA', gx + 6, gy + 12);
+    g.textAlign = 'right';
+    g.fillStyle = '#f8fafc';
+    g.fillText(`${Math.round(t.power_kW)} kW`, gx + gw - 6, gy + 12);
+
+    // Last & varvtal under kurvan
+    g.fillStyle = '#0d1d2e';
+    g.fillRect(gx, 158, gw, 56);
+    g.strokeStyle = '#1b3148';
+    g.strokeRect(gx, 158, gw, 56);
+    g.textAlign = 'left';
+    g.fillStyle = '#7d9ab8';
+    g.font = '600 10px system-ui, sans-serif';
+    g.fillText('MOTORLAST', gx + 8, 174);
+    g.textAlign = 'right';
+    g.fillStyle = '#e6edf3';
+    g.font = '700 12px ui-monospace, Consolas, sans-serif';
+    g.fillText(`${Math.round(t.loadPct)} % · ${Math.round(t.torque_Nm)} Nm`, gx + gw - 8, 174);
+    g.fillStyle = '#182b3f';
+    g.fillRect(gx + 8, 181, gw - 16, 8);
+    g.fillStyle = t.loadPct > 85 ? '#f59e0b' : '#38bdf8';
+    g.fillRect(gx + 8, 181, (gw - 16) * Math.max(0, Math.min(1, t.loadPct / 100)), 8);
+    g.textAlign = 'left';
+    g.fillStyle = '#94a3b8';
+    g.font = '600 10px ui-monospace, Consolas, sans-serif';
+    g.fillText(`${Math.round(t.rpm)} rpm`, gx + 8, 206);
+    g.textAlign = 'right';
+    g.fillStyle = t.fuelCutOff ? '#4ade80' : '#cbd5e1';
+    const unit = t.fuelKind === 'lng' ? 'kg/h' : 'l/h';
+    g.fillText(t.fuelCutOff ? 'CUT-OFF 0,0' : `${t.primaryRate.toFixed(1)} ${unit}`, gx + gw - 8, 206);
+
+    // Höger sektion: 6 telemetrirutor (2 × 3)
+    const drawTile = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      title: string,
+      val: string,
+      sub: string,
+      col: string,
+    ) => {
+      g.fillStyle = '#0d1d2e';
+      g.fillRect(x, y, w, h);
+      g.strokeStyle = '#1b3148';
+      g.strokeRect(x, y, w, h);
+      g.textAlign = 'left';
+      g.fillStyle = '#7d9ab8';
+      g.font = '600 9px system-ui, sans-serif';
+      g.fillText(title, x + 7, y + 14);
+      g.fillStyle = col;
+      g.font = '700 16px ui-monospace, Consolas, sans-serif';
+      g.fillText(val, x + 7, y + 34);
+      g.fillStyle = '#94a3b8';
+      g.font = '600 10px ui-monospace, Consolas, sans-serif';
+      g.fillText(sub, x + 7, y + 48);
+    };
+
+    const rx0 = 194;
+    const tw = 88;
+    const th = 55;
+    const gap = 6;
+    const coolCol = t.coolantTemp_C >= 98 ? '#ef4444' : t.fanActive ? '#f59e0b' : '#4ade80';
+    drawTile(rx0, 38, tw, th, 'KYLVÄTSKA', `${Math.round(t.coolantTemp_C)}°C`, t.fanActive ? 'FLÄKT PÅ' : 'Termostat', coolCol);
+    drawTile(
+      rx0 + tw + gap,
+      38,
+      tw,
+      th,
+      'OLJA',
+      `${Math.round(t.oilTemp_C)}°C`,
+      `${t.oilPressure_bar.toFixed(1)} bar`,
+      t.oilPressure_bar < 1.8 ? '#f59e0b' : '#e6edf3',
+    );
+    drawTile(
+      rx0,
+      38 + th + gap,
+      tw,
+      th,
+      'AVGAS EGT',
+      `${Math.round(t.egt_C)}°C`,
+      t.fuelCutOff ? 'Motorbroms' : 'Turbo ut',
+      t.egt_C > 580 ? '#f59e0b' : '#cbd5e1',
+    );
+    drawTile(
+      rx0 + tw + gap,
+      38 + th + gap,
+      tw,
+      th,
+      'KOPPLING',
+      `${Math.round(t.clutchTemp_C)}°C`,
+      `Slir ${Math.round(t.clutchSlipPct)}%`,
+      t.clutchTemp_C >= 360 ? '#ef4444' : t.clutchWarn ? '#f59e0b' : '#4ade80',
+    );
+    const u100 = t.fuelKind === 'lng' ? 'kg/100' : 'l/100';
+    drawTile(
+      rx0,
+      38 + (th + gap) * 2,
+      tw,
+      th,
+      t.fuelKind === 'lng' ? 'LNG NU' : 'DIESEL NU',
+      t.fuelCutOff ? '0,0' : t.fuelPer100km != null ? t.fuelPer100km.toFixed(1) : '–',
+      t.fuelCutOff ? 'CUT-OFF' : u100,
+      t.fuelCutOff ? '#4ade80' : '#38bdf8',
+    );
+    drawTile(
+      rx0 + tw + gap,
+      38 + (th + gap) * 2,
+      tw,
+      th,
+      'SNITT PASS',
+      t.avgPer100km != null ? t.avgPer100km.toFixed(1) : '–',
+      u100,
+      '#e6edf3',
+    );
+
+    texture.needsUpdate = true;
+  };
+
+  update({
+    engineLabel: 'Drivlina',
+    fuelKind: 'diesel',
+    rpm: 600,
+    redlineRpm: 2300,
+    peakTorqueLow_rpm: 1000,
+    peakTorqueHigh_rpm: 1400,
+    peakTorque_Nm: 2400,
+    torque_Nm: 0,
+    power_kW: 0,
+    loadPct: 0,
+    gearLabel: 'D1',
+    gearRange: 'low',
+    gearSplit: 'L',
+    totalRatio: 39.4,
+    clutchTemp_C: 40,
+    clutchSlipPct: 0,
+    clutchWarn: false,
+    coolantTemp_C: 86,
+    fanActive: false,
+    oilTemp_C: 92,
+    oilPressure_bar: 2.1,
+    egt_C: 175,
+    fuelCutOff: false,
+    primaryRate: 2.0,
+    fuelPer100km: null,
+    avgPer100km: null,
+    curvePts: [],
+  });
+
+  return {
+    texture,
+    update,
+    dispose: () => texture.dispose(),
+  };
+}

@@ -1,5 +1,21 @@
 # Versionshistorik
 
+## 1.4.0 – 2026-12-01
+
+**"Realistiska Drivlinor, Live Motortelemetri & Avancerad Fordonsmeny"** — komplett fysikalisk tung-lastbilsdrivlina, realtidstelemetri i både HUD och 3D-hyttens sekundära skärm samt en 4-flikig avancerad fordons- och drivlinemeny med interaktiva diagram och icke-förstörande *Drivlinelabb*. Samtliga 24 uppdrag och 12 körprov är helt oförändrade.
+
+* **Fysikalisk drivline-, kopplings-, termik- & förbrukningsmotor (`src/physics/powertrain.ts`, `drive.ts`, `sound.ts`):**
+  * **Motorspecifika R6- & V8-kurvor:** Respekterar både `power_kW` och `torque_Nm` i fordonsprofilerna och skiljer på 12,8 l rak 6:a HPDI-LNG (`CMO123`, `345 kW` + VEB+) och 16,35 l V8 diesel (`EAO533`, `382 kW / 2 700 Nm`), med inre motorfriktion samt kompressor- (`~4 kW`) och visko-kylfläktlast (`~20 kW`).
+  * **Separerad växellåda × bakaxelutväxling × faktisk däckrullradie:** Två 12-stegsfamiljer (*Direktväxel AT2612-typ* `14,94 → 1,00` med $\eta = 0{,}97$ på 12:an; *Överväxel GRSO925R-typ* `9,16 → 0,80` med $\eta = 0{,}97$ på 11:an och `0,955` på 12:an + `3,27:1` på `EAO533`), dynamisk rullradie $r_{\text{rull}} \approx 0{,}975 \cdot R_{\text{fri}}$ ur drivaxelns däckdimension, split- vs range-växlingstid (`0,15 s` vs `0,34 s` över `6 ↔ 7`) samt effektiv rotationsmasstilläggsfaktor $\gamma_m(g)$.
+  * **Torrlamellkoppling med slirningsvärme (`clutchTemp_C`):** Friktionsvärmen $P_{\text{slir}} = T \cdot |\omega_m - \omega_{\text{in}}|$ värmer tryckplattan vid tung backstart på hög växel (varning `> 220 °C`, momentbegränsning `> 360 °C`) medan krypväxel `C1` håller sliret nära noll.
+  * **Motortermik & 2D BSFC-förbrukningskarta:** Integrerar kylvätsketemp (termostat `87 °C`, visko-kylfläkt `96 °C` till / `91 °C` från), oljetemp, oljetryck (`bar`), avgastemp (`EGT °C`), `0,0` *fuel cut-off* vid motorbromsning och rätt bränsleslag (Diesel `l/h` & `l/100 km` + AdBlue resp. LNG `kg/h` & `kg/100 km` + tänddiesel).
+  * **Distinkt V8- vs R6-motorljud, kylfläktbrus & range-växlingsljud** i `sound.ts`.
+* **Live Motortelemetri vid Körning (`PowertrainHud.tsx`, `textures.ts`, `models.ts`, `Scene3D.tsx`):**
+  * Utfällbar panel **`Motor [6]`** i Provkörning (infälld som standard för fri sikt) med live SVG-motordiagram och lysande arbetspunkt, split/range/utväxlingskedja, kopplingsslir och kopplingstemp, kylvätske-/olje-/EGT-temperaturer, effektflöde, momentan-/snittförbrukning (`BSFC`) samt 15-sekunders rullande sparkline-graf.
+  * Hyttens befintliga sekundära 3D-skärm till höger om ratten (`sideDisp`) visar nu alltid live-motorkurva, temperaturer och förbrukning i *Hyttvy (`C`)*.
+* **Avancerad Fordonsinfo- & Drivlinemeny (`AdvancedVehicleModal.tsx`, `VehiclePanel.tsx`, `App.tsx`):**
+  * Direktknapp **`Fordonsinfo`** bredvid fordonsväljaren i toppmenyn med 4 flikar: *Fordonskort & Jämförelse* (2D-sidoprofil med måttkedjor, proveniensmärkt datablad, däckrullradie och sida-vid-sida-jämförelse), *Drivlina & Diagram + Drivlinelabb* (interaktivt motor-/VEB+-diagram, sågtandsdiagram `km/h ↔ RPM`, dragkrafts- & backtagningsdiagram vid aktuell bruttovikt samt icke-förstörande *Drivlinelabb* med 4 referensmotorer, lådtyp och slutväxelreglage i Fritt läge), *Axlar, Boggi & Redigering* (utökad med redigerbar effekt, vridmoment, slutväxel, växellåda och däckdimension) samt *Kalibrering & Vågprotokoll*.
+
 ## 1.3.0 – 2026-12-01
 
 **"Påbyggnad, VBG-koppling & Hyttsystem"** — sex större verklighetstrogna funktioner på dragbil och släp, både vid lastkajen och ute på körgården (befintliga 24 uppdrag och 12 körprov är helt oförändrade):

@@ -146,10 +146,11 @@ export const sfx = {
     tone(78, 0.14, 'sine', 0.16 * k, 0, 38);
   },
   /** I-Shift pneumatisk växlingsimpuls (split/range-luftventil + mekaniskt klonk) */
-  gearShift: (skipShift = false) => {
-    hiss(0.085, 0.036, 2500);
-    tone(118, 0.055, 'triangle', 0.068, 0.015, 64);
-    if (skipShift) tone(142, 0.045, 'triangle', 0.052, 0.065, 78);
+  gearShift: (skipShift = false, isRangeShift = false) => {
+    hiss(isRangeShift ? 0.13 : 0.085, isRangeShift ? 0.048 : 0.036, isRangeShift ? 1900 : 2500);
+    tone(isRangeShift ? 92 : 118, isRangeShift ? 0.08 : 0.055, 'triangle', isRangeShift ? 0.088 : 0.068, 0.015, isRangeShift ? 48 : 64);
+    if (isRangeShift) tone(108, 0.06, 'triangle', 0.062, 0.095, 58);
+    else if (skipShift) tone(142, 0.045, 'triangle', 0.052, 0.065, 78);
   },
   /** Dovt VBG-kopplingsklonk när dragstången slår över mellan drag och påskjutning */
   couplingClunk: () => {
@@ -274,6 +275,12 @@ export interface DriveAudioState {
   turboBoost?: number;
   retarderLevel?: number;
   gear?: number;
+  /** Cylinderantal (6 = rak 6:a 3:e ordningen, 8 = 90° V8 4:e ordningen med subharmonisk puls) */
+  engineCylinders?: 6 | 8;
+  /** Termostatstyrd visko-kylfläkt inkopplad (> 96 °C kylvätska) */
+  fanActive?: boolean;
+  /** Range-växling (6 ↔ 7) ger djupare pneumatisk skiftpuls */
+  isRangeShift?: boolean;
 }
 
 export interface DriveAudio {
@@ -303,6 +310,10 @@ export function createDriveAudio(): DriveAudio {
   let skidGain: GainNode | null = null;
   let windFilter: BiquadFilterNode | null = null;
   let windGain: GainNode | null = null;
+  let fanFilter: BiquadFilterNode | null = null;
+  let fanGain: GainNode | null = null;
+  let v8SubOsc: OscillatorNode | null = null;
+  let v8SubGain: GainNode | null = null;
   let lastBeep = 0;
   let lastAbsPulse = 0;
   let lastAirWarn = 0;
@@ -338,6 +349,14 @@ export function createDriveAudio(): DriveAudio {
       eng2.type = 'triangle';
       eng2.frequency.value = 23;
       eng2.connect(engFilter);
+
+      // Extra subharmonisk tvärplans-puls för 90° V8-motorer (slås bara upp när engineCylinders === 8)
+      v8SubGain = a.createGain();
+      v8SubGain.gain.value = 0.0001;
+      v8SubOsc = a.createOscillator();
+      v8SubOsc.type = 'sawtooth';
+      v8SubOsc.frequency.value = 31;
+      v8SubOsc.connect(v8SubGain).connect(engFilter);
 
       // Turbo-vissling vid last och högt varvtal
       turboGain = a.createGain();
@@ -384,9 +403,19 @@ export function createDriveAudio(): DriveAudio {
       windGain.gain.value = 0.0001;
       skidSrc.connect(windFilter).connect(windGain).connect(master);
 
+      // Visko-kylfläktbrus (hörs tydligt när motorn blir varm i tunga uppförsbackar)
+      fanFilter = a.createBiquadFilter();
+      fanFilter.type = 'bandpass';
+      fanFilter.frequency.value = 420;
+      fanFilter.Q.value = 1.05;
+      fanGain = a.createGain();
+      fanGain.gain.value = 0.0001;
+      skidSrc.connect(fanFilter).connect(fanGain).connect(master);
+
       const now = a.currentTime;
       eng1.start(now);
       eng2.start(now);
+      v8SubOsc.start(now);
       turboOsc.start(now);
       retOsc.start(now);
       skidSrc.start(now);
@@ -423,16 +452,37 @@ export function createDriveAudio(): DriveAudio {
           rpm = 650 + frac * 1150 + s.throttle * 180;
         }
       }
-      const fBase = 32 + (rpm / 2200) * 68;
+      // Distinkt tändordning: 90° V8 (4:e ordningen + mullrig 1,5:e/2:a subharmonisk) vs rak 6:a (3:e ordningen)
+      const isV8 = s.engineCylinders === 8;
+      const fBase = isV8 ? 36 + (rpm / 2200) * 84 : 32 + (rpm / 2200) * 68;
       eng1.frequency.setTargetAtTime(fBase, now, 0.05);
-      eng2.frequency.setTargetAtTime(fBase * 0.5, now, 0.05);
-      engFilter.frequency.setTargetAtTime(175 + s.throttle * 340 + (rpm / 2200) * 180, now, 0.07);
+      eng2.frequency.setTargetAtTime(isV8 ? fBase * 0.375 : fBase * 0.5, now, 0.05);
+      if (v8SubOsc && v8SubGain) {
+        v8SubOsc.frequency.setTargetAtTime(fBase * 0.625, now, 0.05);
+        v8SubGain.gain.setTargetAtTime(isV8 ? 0.42 + s.throttle * 0.25 : 0.0001, now, 0.08);
+      }
+      engFilter.frequency.setTargetAtTime(
+        (isV8 ? 155 : 175) + s.throttle * (isV8 ? 310 : 340) + (rpm / 2200) * 180,
+        now,
+        0.07,
+      );
       engGain.gain.setTargetAtTime(0.065 + s.throttle * 0.065 + Math.min(0.03, spd * 0.002), now, 0.08);
 
-      // I-Shift växlingsklonk när växellådan byter steg under rullning
+      // Visko-kylfläktbrus när kylvätskan passerat 96 °C
+      if (fanFilter && fanGain) {
+        const fanOn = Boolean(s.fanActive);
+        const rpmScale = Math.max(0.45, Math.min(1.4, rpm / 1500));
+        fanFilter.frequency.setTargetAtTime(340 + rpmScale * 260, now, 0.15);
+        fanGain.gain.setTargetAtTime(fanOn ? 0.022 * rpmScale : 0.0001, now, 0.28);
+      }
+
+      // I-Shift / Opticruise växlingsklonk (split vs range 6 ↔ 7)
       if (s.gear !== undefined) {
         if (lastGear !== null && s.gear !== lastGear && spd > 0.6) {
-          sfx.gearShift(Math.abs(s.gear - lastGear) >= 2);
+          const crossedRange =
+            Boolean(s.isRangeShift) ||
+            (lastGear >= 1 && s.gear >= 1 && ((lastGear <= 6 && s.gear >= 7) || (lastGear >= 7 && s.gear <= 6)));
+          sfx.gearShift(Math.abs(s.gear - lastGear) >= 2, crossedRange);
         }
         lastGear = s.gear;
       }
@@ -511,6 +561,7 @@ export function createDriveAudio(): DriveAudio {
     try {
       eng1?.stop();
       eng2?.stop();
+      v8SubOsc?.stop();
       turboOsc?.stop();
       retOsc?.stop();
       skidSrc?.stop();
@@ -518,7 +569,7 @@ export function createDriveAudio(): DriveAudio {
     } catch {
       /* redan stoppat */
     }
-    master = eng1 = eng2 = engFilter = engGain = turboOsc = turboGain = retOsc = retGain = skidSrc = skidFilter = skidGain = windFilter = windGain = null;
+    master = eng1 = eng2 = v8SubOsc = v8SubGain = engFilter = engGain = turboOsc = turboGain = retOsc = retGain = skidSrc = skidFilter = skidGain = windFilter = windGain = fanFilter = fanGain = null;
   };
 
   return { update, dispose };

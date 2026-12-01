@@ -27,6 +27,7 @@ import {
   checkerPlateTexture,
   concreteTexture,
   createDashboardDisplay,
+  createSideDisplay,
   distanceMarkTexture,
   hazardTexture,
   lngBadgeTexture,
@@ -35,6 +36,7 @@ import {
   tyreTreadTexture,
   woodTexture,
   type DashboardDisplay,
+  type SideDisplay,
 } from './textures';
 
 export const STOP_COLORS = ['#58a6ff', '#3fb950', '#d29922', '#a371f7', '#f778ba', '#79c0ff'];
@@ -268,6 +270,9 @@ export interface TruckModel {
   /** Live-uppdaterad digital 3D-instrumentpanel i hyttvyn */
   dashboard: DashboardDisplay | null;
   dashboardMat?: THREE.MeshStandardMaterial | null;
+  /** Sekundär live-skärm (motortelemetri) till höger om ratten i hyttvyn */
+  sideDisplay: SideDisplay | null;
+  sideDisplayMat?: THREE.MeshStandardMaterial | null;
   /** Underhängd skjut-/parallellogram-bakgavellyft (stowed / level / ground) */
   tailLift: TailLiftRig;
 }
@@ -881,6 +886,16 @@ export function buildTruck(
         roughness: 0.22,
       })
     : null;
+  const sideDisplay = !isTrailer && !opts?.companion && typeof document !== 'undefined' ? createSideDisplay() : null;
+  const liveSideMat = sideDisplay
+    ? new THREE.MeshStandardMaterial({
+        map: sideDisplay.texture,
+        emissive: 0xffffff,
+        emissiveMap: sideDisplay.texture,
+        emissiveIntensity: 0.92,
+        roughness: 0.2,
+      })
+    : null;
   if (!isTrailer) {
     const dashMat = cache.std(0x161a20, { roughness: 0.78, metalness: 0.12 });
     const rimLeather = cache.std(0x111418, { roughness: 0.55, metalness: 0.18 });
@@ -893,9 +908,12 @@ export function buildTruck(
     clusterPlane.rotation.y = Math.PI / 2;
     clusterPlane.rotation.x = -0.14;
     cabInterior.add(clusterPlane);
-    // Sidodisplay / infotainmentskärm till höger om ratten
-    const sideDisp = mesh(cache.box(0.03, 0.14, 0.24), dashScreen, eyeX - 0.56, 2.12, 0.12, false);
-    sideDisp.rotation.y = 0.28;
+    // Sekundär 3D-skärm (motortelemetri & förbrukning) vinklad mot föraren till höger om ratten
+    const sideDisp = mesh(cache.box(0.03, 0.148, 0.252), dashMat, eyeX - 0.55, 2.12, 0.12, false);
+    sideDisp.rotation.y = -0.34;
+    const sideScreenPlane = mesh(cache.plane(0.236, 0.136), liveSideMat ?? dashScreen, 0.016, 0, 0, false);
+    sideScreenPlane.rotation.y = Math.PI / 2;
+    sideDisp.add(sideScreenPlane);
     cabInterior.add(sideDisp);
     // A-stolpar och vindruteram
     for (const s of [-1, 1]) {
@@ -1024,6 +1042,8 @@ export function buildTruck(
     wipers,
     dashboard,
     dashboardMat: liveDashMat,
+    sideDisplay,
+    sideDisplayMat: liveSideMat,
     tailLift,
   };
   setTailLift(model, 0, 0);
@@ -1041,6 +1061,8 @@ export function disposeTruckModel(model: TruckModel, cache: Cache): void {
   model.workBeam.dispose();
   if (model.dashboardMat) model.dashboardMat.dispose();
   if (model.dashboard) model.dashboard.texture.dispose();
+  if (model.sideDisplayMat) model.sideDisplayMat.dispose();
+  if (model.sideDisplay) model.sideDisplay.dispose();
 }
 
 /**

@@ -126,12 +126,68 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
             </>
           )}
         </dl>
-        <h3>Dynamikdata</h3>
+        <h3>Drivlina &amp; Dynamikdata</h3>
         <div className="small muted">
-          Uppgifterna finns inte i registret. Ange dem från tillverkarens datablad eller en mätning – fysiken använder dem direkt, och
-          tills de finns visas "kan inte fastställas".
+          Uppgifter om vridmoment, slutväxel, växellåda och dynamik saknas ofta i registret. Ange egna databladsvärden här –
+          de sparas med proveniens "preliminär – manuellt inmatat" och styr direkt körfysik och diagram.
         </div>
         <div className="dyn-grid">
+          <label className="field">
+            <span>Märkeffekt (kW)</span>
+            {numIn(vehicle.powertrain?.power_kW ?? null, (v) =>
+              patch((p) => {
+                p.powertrain = {
+                  ...(p.powertrain ?? { engine: null, power_kW: null, torque_Nm: null, engineBrake_kW: null, gearbox: null, rearAxle: null, rearAxleRatio: null, fuelTank_l: null, adBlueTank_l: null }),
+                  power_kW: v,
+                };
+              }, 'powertrain.power_kW'),
+            true)}
+          </label>
+          <label className="field">
+            <span>Max vridmoment (Nm)</span>
+            {numIn(vehicle.powertrain?.torque_Nm ?? null, (v) =>
+              patch((p) => {
+                p.powertrain = {
+                  ...(p.powertrain ?? { engine: null, power_kW: null, torque_Nm: null, engineBrake_kW: null, gearbox: null, rearAxle: null, rearAxleRatio: null, fuelTank_l: null, adBlueTank_l: null }),
+                  torque_Nm: v,
+                };
+              }, 'powertrain.torque_Nm'),
+            true)}
+          </label>
+          <label className="field">
+            <span>Slutväxel / bakaxelutväxling (:1)</span>
+            {numIn(vehicle.powertrain?.rearAxleRatio ?? null, (v) =>
+              patch((p) => {
+                p.powertrain = {
+                  ...(p.powertrain ?? { engine: null, power_kW: null, torque_Nm: null, engineBrake_kW: null, gearbox: null, rearAxle: null, rearAxleRatio: null, fuelTank_l: null, adBlueTank_l: null }),
+                  rearAxleRatio: v,
+                };
+              }, 'powertrain.rearAxleRatio'),
+            true)}
+          </label>
+          <label className="field">
+            <span>Växellåda (t.ex. AT2612 direkt / GRSO925R överväxel)</span>
+            <input
+              type="text"
+              key={vehicle.powertrain?.gearbox ?? ''}
+              defaultValue={vehicle.powertrain?.gearbox ?? ''}
+              placeholder="okänd"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
+              onBlur={(e) => {
+                const v = e.target.value.trim() || null;
+                if (v !== (vehicle.powertrain?.gearbox ?? null)) {
+                  patch((p) => {
+                    p.powertrain = {
+                      ...(p.powertrain ?? { engine: null, power_kW: null, torque_Nm: null, engineBrake_kW: null, gearbox: null, rearAxle: null, rearAxleRatio: null, fuelTank_l: null, adBlueTank_l: null }),
+                      gearbox: v,
+                    };
+                  }, 'powertrain.gearbox');
+                }
+              }}
+            />
+          </label>
           <label className="field">
             <span>Motorbroms + retarder (kW)</span>
             {numIn(vehicle.powertrain?.engineBrake_kW ?? null, (v) =>
@@ -200,6 +256,7 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
                 <td>Tomvikt (kg)</td>
                 <td>Tekn. max (kg)</td>
                 <td>Spårvidd (mm)</td>
+                <td>Däckdimension</td>
                 <td>Dubbelmontage</td>
                 <td>Luftfjädring</td>
               </tr>
@@ -215,6 +272,24 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
                   <td>{numIn(a.tare_kg, (v) => v !== null && axPatch(a.id, (x) => (x.tare_kg = v), 'tare_kg'))}</td>
                   <td>{numIn(a.technicalMax_kg, (v) => axPatch(a.id, (x) => (x.technicalMax_kg = v), 'technicalMax_kg'), true)}</td>
                   <td>{numIn(a.trackWidth_mm, (v) => axPatch(a.id, (x) => (x.trackWidth_mm = v), 'trackWidth_mm'), true)}</td>
+                  <td>
+                    <input
+                      type="text"
+                      key={a.tyre?.size ?? ''}
+                      defaultValue={a.tyre?.size ?? ''}
+                      placeholder="315/70 R22,5"
+                      style={{ minWidth: 118 }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                      }}
+                      onBlur={(e) => {
+                        const val = e.target.value.trim() || null;
+                        if (val !== (a.tyre?.size ?? null)) {
+                          axPatch(a.id, (x) => (x.tyre = { size: val, loadIndex: x.tyre?.loadIndex ?? null }), 'tyre');
+                        }
+                      }}
+                    />
+                  </td>
                   <td>
                     <select value={triVal(a.twinTyres)} onChange={(e) => axPatch(a.id, (x) => (x.twinTyres = parseTri(e.target.value)), 'twinTyres')}>
                       <option value="">okänt</option>
