@@ -1274,6 +1274,226 @@ td > kbd { margin-left: 0; }
   border-bottom: 1px solid #64748b;
 }
 
+/* ---------- Chassi- & axellabb (sidopanel + live provkörnings-HUD) ---------- */
+.axle-lab {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.axle-lab.compact {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+  gap: 8px;
+}
+.axle-lab-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.axle-lab-header h3 {
+  margin: 0 0 2px;
+  font-size: 14px;
+}
+.axle-lab-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 12px;
+}
+.axle-lab-locked {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px dashed var(--line);
+}
+.axle-lab-unit-tabs {
+  display: flex;
+  gap: 6px;
+}
+.axle-lab-unit-tabs .btn {
+  flex: 1;
+}
+.axle-lab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.axle-lab-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.axle-lab-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+.axle-lab-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.axle-lab-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.axle-lab-slider input[type='range'],
+.axle-lab-row input[type='range'] {
+  width: 100%;
+  accent-color: #38bdf8;
+  cursor: pointer;
+  margin: 2px 0;
+}
+.axle-lab-slider-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.axle-lab-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.axle-lab-delta {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fde047;
+}
+.axle-lab-delta-inline {
+  font-style: normal;
+  color: #fde047;
+  font-size: 11px;
+}
+.axle-lab-band-pill {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  font-size: 11.5px;
+  color: #bae6fd;
+}
+.axle-lab-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.axle-lab-row:first-of-type {
+  padding-top: 0;
+  border-top: none;
+}
+.axle-lab-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.axle-lab-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  font-size: 12px;
+}
+.axle-lab-diff-grid .mono,
+.axle-lab .mono {
+  font-variant-numeric: tabular-nums;
+}
+.axle-lab .txt-bad {
+  color: var(--over);
+}
+.axle-lab-drive-cta {
+  width: 100%;
+  justify-content: center;
+}
+.warn-btn {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+.axle-svg-wrap {
+  padding: 6px 6px 4px;
+  border-radius: 8px;
+  background: #0d131b;
+  border: 1px solid var(--line);
+}
+.axle-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  user-select: none;
+  touch-action: none;
+}
+.axle-svg-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.axle-svg-hint .dot-cyan,
+.axle-svg-hint .dot-amber {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.axle-svg-hint .dot-cyan { background: #38bdf8; }
+.axle-svg-hint .dot-amber { background: #f59e0b; }
+
+.drive-lab-popover {
+  position: fixed;
+  top: 106px;
+  right: 14px;
+  width: min(350px, calc(100vw - 28px));
+  max-height: calc(100vh - 210px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(15, 21, 29, 0.94);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  z-index: 35;
+  pointer-events: auto;
+}
+.drive-lab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.drive-lab-body {
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+
 @media print {
   @page {
     size: A4 portrait;

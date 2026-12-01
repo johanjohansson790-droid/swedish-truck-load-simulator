@@ -1,5 +1,15 @@
 # Versionshistorik
 
+## 1.2.0 – 2026-12-01
+
+**"Chassi- & axellabb"** — flytta enskilda axlar och hela axelgrupper fritt på både dragbil och typsläp för att experimentera med vikter, laggränser och körning. Icke-förstörande mot verifierade registerprofiler; uppdrag använder alltid originalchassit. 98 nya tester (1 109 totalt).
+
+* **Ren fysikmodul (`src/vehicles/chassisLab.ts`):** Gruppflytt (t.ex. bakboggi `A2+A3`), inbördes axelavstånd (boggispridning), enskilda axlar samt medstyrande/stel stödaxel. Exakt Newtonsk tomviktsjämvikt: fjädrad ram/skåp står still medan ofjädrad axelmassa (950 kg drivaxel, 680 kg övriga) flyttar med axeln – total tjänstevikt bevaras exakt och skåpets bakkant står still medan överhänget ändras. Fysiska gränser: däckfrigång ≥ 1 020 mm, kortaste hjulbas 3,3 m, släphjul minst 0,8 m innanför skåpets bakkant. Flyttade värden märks med proveniens *Axellabb – ej registervärde*.
+* **Svenska regler (`evaluate.ts`, `combination.ts`, `trailer.ts`):** Boggispridning byter gräns över 1,0 / 1,3 / 1,8 m; vid **≥ 2,0 m** räknas axlarna som två enkelaxlar (lag 2001:559 om vägtrafikdefinitioner 2 §), vilket även sänker minsta kopplingsavstånd i TrF 4 kap. 13 § (4 m → 3 m). Trippelaxel ≥ 5,0 m räknas inte som trippel. Släpens referensgränser följer aktuellt axelavstånd (t.ex. trippel < 2,6 m → 21 t).
+* **Typsläp (`trailerUnit.ts`):** Flyttbar centralboggi (stödlast S, inkl. negativ lyftande krok), dolly (dragstångslängd `L_d`), bakboggi/trippel och spridning – i Kajport B-analysen, kombinationskontrollen och provkörningen.
+* **3D (`models.ts`, `Scene3D.tsx`):** Live-axelflytt utan ombyggnad av WebGL-scenen (hjul, stänkskärmar, stänklappar, kardanaxel). Dragbara 3D-handtag vid kajen när fliken *Axlar* är öppen (cyan = enskild axel, gul skena = hel axelgrupp). Knappen *Axellabb* i provkörningen justerar axlar live utan att bilen återställs.
+* **Gränssnitt (`AxleLabPanel.tsx`):** Interaktiv chassiritning, sju snabbval, grupp-/axelreglage, jämförelse *Original → Nu* (framaxelandel, bruttotabell, boggigräns, vändcirkel, boggiskrubb, K_us). Ett musdrag = ett ångra-steg. Lastbladet varnar när axlar är flyttade.
+
 ## 1.1.1 – 2026-12-01
 
 **"Fullständig QA- och Kvalitetspatch"** — åtgärdar samtliga 35 fel som identifierades vid den genomgripande funktionsgranskningen av v1.1.0 över 3D-modeller, rullande gods, truckläge, tvådelat ekipage, provkörning, förarkontroller, A4-utskrift och beräkningspaneler, verifierat med 10 nya regressionstester (1 011 tester totalt).

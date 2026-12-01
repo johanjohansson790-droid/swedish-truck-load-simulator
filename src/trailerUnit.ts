@@ -22,6 +22,12 @@ import { TRAILER_PRESETS, type TrailerPresetId, type TrailerSpec } from './physi
 import type { PointLoad } from './physics/types';
 import { kgToN } from './physics/units';
 import { evaluateCombination, type CombinationInput, type CombinationResult, type TrailerSpec as CombTrailerSpec } from './regulations/combination';
+import {
+  applyTrailerSpecOverride,
+  LEGAL_BOGIE_MAX_SPACING_M,
+  pruneTrailerOverride,
+  type TrailerChassisOverride,
+} from './vehicles/chassisLab';
 import type { VehicleAxleProfile, VehicleProfile } from './vehicles/types';
 
 export type LoadableTrailerId = Exclude<TrailerPresetId, 'none'>;
@@ -75,8 +81,8 @@ export interface TrailerAxleLayout {
 }
 
 /** Axellayout ur typsläpets geometri (samma mått som 3D-modellen och provkörningen). */
-export function trailerAxleLayout(id: LoadableTrailerId): TrailerAxleLayout {
-  const sp = TRAILER_PRESETS[id];
+export function trailerAxleLayout(id: LoadableTrailerId, override?: TrailerChassisOverride | null): TrailerAxleLayout {
+  const sp = applyTrailerSpecOverride(TRAILER_PRESETS[id], override);
   const s = sp.bogieSpread_m;
   const axles: TrailerAxleLayoutEntry[] = [];
   if (sp.kind === 'full_trailer') {
@@ -117,26 +123,54 @@ export function trailerIdOfProfile(v: Pick<VehicleProfile, 'id'>): LoadableTrail
 }
 
 /** Beräkningsprofil för ett lastbart typsläp (antagna typvärden, märkta som uppskattade). */
-export function trailerProfile(id: LoadableTrailerId): VehicleProfile {
-  const cached = profileCache.get(id);
-  if (cached) return cached;
-  const sp = TRAILER_PRESETS[id];
+export function trailerProfile(id: LoadableTrailerId, override?: TrailerChassisOverride | null): VehicleProfile {
+  const cleanOv = pruneTrailerOverride(id, override);
+  if (!cleanOv) {
+    const cached = profileCache.get(id);
+    if (cached) return cached;
+  }
+  const baseSp = TRAILER_PRESETS[id];
+  const sp = applyTrailerSpecOverride(baseSp, cleanOv);
   const d = TRAILER_UNIT_DATA[id];
   const isFull = sp.kind === 'full_trailer';
-  const lay = trailerAxleLayout(id);
-  const origin = lay.origin_m;
+  const baseLay = trailerAxleLayout(id);
+  const lay = cleanOv ? trailerAxleLayout(id, cleanOv) : baseLay;
+  // Håll ramens koordinatnollpunkt fast vid originalets första axel så skåpet står stilla i 3D när släpaxlar flyttas!
+  const origin = baseLay.origin_m;
   const mm = (m: number) => Math.round(m * 1000);
   const front = lay.axles.filter((a) => a.group === 'front');
   const rear = lay.axles.filter((a) => a.group === 'rear');
 
-  // Tomvikt per axel ur antagen tomvikt och tomviktens fördelning
+  // Tomvikt per axel: exakt statisk momentjämvikt när släpets axelgrupper flyttas (fast skåp + flyttbar axelmassa)
   const tare: Record<string, number> = {};
   if (isFull) {
-    const share = d.tareFrontShare ?? 0.45;
+    const baseLd = baseSp.dollyHitchToAxle_m ?? 3.15;
+    const baseLw = baseSp.turntableToRearAxle_m ?? 7.45;
+    const share0 = d.tareFrontShare ?? 0.45;
+    let share = share0;
+    if (cleanOv) {
+      const ld = sp.dollyHitchToAxle_m ?? baseLd;
+      const lw = sp.turntableToRearAxle_m ?? baseLw;
+      const rearC = ld + lw;
+      const baseRearC = baseLd + baseLw;
+      const xTare0 = baseLd * share0 + baseRearC * (1 - share0);
+      const axleUnsprung = Math.min(600, (d.tare_kg * 0.35) / (front.length + rear.length));
+      const xTareNew =
+        xTare0 + (axleUnsprung * front.length * (ld - baseLd) + axleUnsprung * rear.length * (rearC - baseRearC)) / d.tare_kg;
+      share = Math.min(0.88, Math.max(0.12, (rearC - xTareNew) / Math.max(2.0, lw)));
+    }
     for (const a of front) tare[a.id] = (d.tare_kg * share) / front.length;
     for (const a of rear) tare[a.id] = (d.tare_kg * (1 - share)) / rear.length;
   } else {
-    const s0 = d.tareCoupling_kg ?? 300;
+    const s0Base = d.tareCoupling_kg ?? 300;
+    let s0 = s0Base;
+    if (cleanOv) {
+      const baseHta = baseSp.hitchToAxle_m;
+      const xTare0 = ((d.tare_kg - s0Base) * baseHta) / d.tare_kg;
+      const axleUnsprung = Math.min(600, (d.tare_kg * 0.35) / rear.length);
+      const xTareNew = xTare0 + (axleUnsprung * rear.length * (sp.hitchToAxle_m - baseHta)) / d.tare_kg;
+      s0 = d.tare_kg * (1 - xTareNew / sp.hitchToAxle_m);
+    }
     tare.K = s0;
     for (const a of rear) tare[a.id] = (d.tare_kg - s0) / rear.length;
   }
@@ -159,8 +193,9 @@ export function trailerProfile(id: LoadableTrailerId): VehicleProfile {
   }));
   const equal = (ids: string[]) => Object.fromEntries(ids.map((x) => [x, 1 / ids.length]));
   const boxLen = sp.boxLength_m;
-  const lastAxle = lay.axles[lay.axles.length - 1]!.xFromHitch;
   const vehicleRear = sp.drawbarLength_m + boxLen;
+  const totalRearFromOriginMm = mm(vehicleRear - origin);
+  const lastAxlePosMm = axles[axles.length - 1]!.position_mm;
 
   const p: VehicleProfile = {
     schemaVersion: 1,
@@ -201,7 +236,7 @@ export function trailerProfile(id: LoadableTrailerId): VehicleProfile {
       tareCogHeight_mm: mm(d.tareCogHeight_m),
       tareCogLateral_mm: 0,
     },
-    rearOverhang_mm: mm(vehicleRear - lastAxle),
+    rearOverhang_mm: Math.max(0, totalRearFromOriginMm - lastAxlePosMm),
     cargoSpace: {
       front_mm: mm(sp.drawbarLength_m + 0.05 - origin),
       length_mm: mm(boxLen - 0.1),
@@ -227,14 +262,23 @@ export function trailerProfile(id: LoadableTrailerId): VehicleProfile {
       'groups.bak.share': { status: 'estimated', note: 'Lika fördelning inom axelgruppen antas.' },
       'groups.dolly.share': { status: 'estimated', note: 'Lika fördelning inom dollyboggin antas.' },
       cargoSpace: { status: 'estimated', note: 'Innermått ur typsläpets skåp (väggtjocklek 5 cm antagen).' },
+      ...(cleanOv
+        ? Object.fromEntries(
+            axles.map((a) => [
+              `axles.${a.id}.position_mm`,
+              { status: 'preliminary' as const, source: 'Axellabb (experimentläge)', note: 'Släpets axelläge justerat i Axellabbet.' },
+            ]),
+          )
+        : {}),
     },
     notes: [
       'ANTAGET TYPSLÄP – ej registrerad fordonsprofil. Alla mått och vikter är typvärden för spel och planering.',
       'Släpets tekniska axel- och grupptryck är okända och redovisas som "kan inte fastställas".',
       isFull ? 'Fullsläp: dollyn bär släpets framdel – ingen stödlast på dragbilens krok.' : 'Centralaxelsläp: stödlasten S på dragkroken räknas fram ur lastens placering.',
+      ...(cleanOv ? ['Axellabb aktivt: släpets axelgrupper är flyttade från standardgeometrin.'] : []),
     ],
   };
-  profileCache.set(id, p);
+  if (!cleanOv) profileCache.set(id, p);
   return p;
 }
 
@@ -253,10 +297,14 @@ export function trailerCouplingExtraLoad(S_kg: number, couplingPos_m: number): P
  * Fysikens TrailerSpec för 3D-provkörningen ur det verkligt lastade släpet: massa, stödlast, tyngdpunkt (längs och
  * höjd) och tröghetsmoment (Steiners sats på varje kolli) ersätter typsläpets lastfördelningslägen.
  */
-export function loadedTrailerSpec(id: LoadableTrailerId, items: CargoItem[], a: Analysis): TrailerSpec {
-  const base = TRAILER_PRESETS[id];
-  const prof = trailerProfile(id);
-  const lay = trailerAxleLayout(id);
+export function loadedTrailerSpec(
+  id: LoadableTrailerId,
+  items: CargoItem[],
+  a: Analysis,
+  override?: TrailerChassisOverride | null,
+): TrailerSpec {
+  const base = applyTrailerSpecOverride(TRAILER_PRESETS[id], override);
+  const lay = trailerAxleLayout(id, override);
   const d = TRAILER_UNIT_DATA[id];
   const loaded = items.filter((i) => i.loaded);
   const mass = Math.max(d.tare_kg, a.gross.nominal);
@@ -293,7 +341,6 @@ export function loadedTrailerSpec(id: LoadableTrailerId, items: CargoItem[], a: 
     ixx += it.mass * ((zi - base.rollAxisHeight_m) ** 2 + yi * yi);
   }
   const cogHeight_m = mz / Math.max(1, d.tare_kg + loaded.reduce((s, i) => s + i.mass, 0));
-  void prof;
   return {
     ...base,
     mass_kg: Math.round(mass),
@@ -316,20 +363,22 @@ export function ekipageCombinationInput(p: {
   trailerId: LoadableTrailerId;
   trailerAnalysis: Analysis;
   couplingPos_m: number;
+  trailerOverride?: TrailerChassisOverride | null;
 }): CombinationInput {
-  const base = TRAILER_PRESETS[p.trailerId];
-  const lay = trailerAxleLayout(p.trailerId);
+  const base = applyTrailerSpecOverride(TRAILER_PRESETS[p.trailerId], p.trailerOverride);
+  const lay = trailerAxleLayout(p.trailerId, p.trailerOverride);
   const real = lay.axles.filter((a) => !a.coupling);
   const activeTruck = p.truck.axles.filter((a) => !p.lifted.includes(a.id)).sort((a, b) => a.position_mm - b.position_mm);
   const lastTruckX = (activeTruck[activeTruck.length - 1]?.position_mm ?? 0) / 1000;
   const S = base.kind === 'full_trailer' ? 0 : couplingLoadOf(p.trailerAnalysis);
+  const frontGroupKind = base.bogieSpread_m >= LEGAL_BOGIE_MAX_SPACING_M - 1e-9 ? 'single' : 'bogie';
   const trailer: CombTrailerSpec = {
     kind: base.kind === 'full_trailer' ? 'full_trailer' : 'center_axle_trailer',
     gross_kg: p.trailerAnalysis.gross.nominal,
     couplingAxleSpacing_m: Math.max(0, p.couplingPos_m - lastTruckX) + lay.firstRealAxle_m,
     axlePositions_m: real.map((a) => a.xFromHitch - lay.firstRealAxle_m),
     axleLoads_kg: real.map((a) => p.trailerAnalysis.axles.find((x) => x.id === a.id)?.load ?? 0),
-    frontGroupKind: 'bogie',
+    frontGroupKind,
     verticalLoad_kg: base.kind === 'full_trailer' ? null : Math.max(0, S),
     bodyLength_m: base.boxLength_m,
     drawbarLength_m: base.kind === 'full_trailer' ? null : base.hitchToAxle_m,
@@ -388,8 +437,10 @@ export function analyzeEkipage(p: {
   samples?: number;
   /** Eventuella övriga extraLoads på dragbilen (utöver släpets S) */
   otherExtraLoads?: PointLoad[];
+  /** Valfri axel-/chassiändring på släpet (Axellabb) */
+  trailerOverride?: TrailerChassisOverride | null;
 }): { truckAnalysis: Analysis; ekipage: EkipageAnalysis } {
-  const trProf = trailerProfile(p.trailerId);
+  const trProf = trailerProfile(p.trailerId, p.trailerOverride);
   const trAn = analyze(trProf, p.trailerItems, { roadClass: p.roadClass, lifted: [], samples: p.samples ?? 0 });
   const isFull = trProf.category === 'full_trailer';
   const rawS = isFull ? 0 : couplingLoadOf(trAn);
@@ -412,6 +463,7 @@ export function analyzeEkipage(p: {
     trailerId: p.trailerId,
     trailerAnalysis: trAn,
     couplingPos_m,
+    trailerOverride: p.trailerOverride,
   });
   const combination = evaluateCombination(combIn);
   const truckFee = truckAn.evaluation ? overloadFee(p.truck, truckAn.evaluation, p.lifted) : null;
@@ -436,7 +488,7 @@ export function analyzeEkipage(p: {
   const truckLdm = deckUtilization(p.truckItems, cargoSpaceOf(p.truck), p.truck.weights.payloadMax_kg);
   const trailerLdm = deckUtilization(p.trailerItems, cargoSpaceOf(trProf), trProf.weights.payloadMax_kg);
   const totalLdm = combineUtilization([truckLdm, trailerLdm]);
-  const loadedSpec = loadedTrailerSpec(p.trailerId, p.trailerItems, trAn);
+  const loadedSpec = loadedTrailerSpec(p.trailerId, p.trailerItems, trAn, p.trailerOverride);
 
   return {
     truckAnalysis: truckAn,

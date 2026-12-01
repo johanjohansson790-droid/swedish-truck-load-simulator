@@ -53,8 +53,9 @@ export function validateInputs(unit: RigidUnit, loads: PointLoad[], opts: SolveO
       bad(`Axel ${a.id}: spårvidd måste vara > 0 eller okänd.`, a.id);
   }
   for (const [id, v] of Object.entries(unit.tare.axleLoadsN)) {
-    if (!ids.has(id)) bad(`Tomvikt anges för okänd axel ${id}.`);
-    if (!isFiniteNum(v) || v < 0) bad(`Tomvikt för ${id} måste vara ≥ 0.`, id);
+    const ax = unit.axles.find((a) => a.id === id);
+    if (!ax) bad(`Tomvikt anges för okänd axel ${id}.`);
+    if (!isFiniteNum(v) || (!ax?.coupling && v < 0)) bad(`Tomvikt för ${id} måste vara ≥ 0.`, id);
   }
   for (const a of unit.axles) {
     if (!(a.id in unit.tare.axleLoadsN)) bad(`Tomvikt saknas för axel ${a.id}.`, a.id);

@@ -211,7 +211,7 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
                     {a.id}
                     <div className="msg">{a.label}</div>
                   </td>
-                  <td>{k === 0 ? '0' : numIn(a.position_mm, (v) => v !== null && axPatch(a.id, (x) => (x.position_mm = v), 'position_mm'))}</td>
+                  <td>{k === 0 && a.position_mm === 0 ? '0' : numIn(a.position_mm, (v) => v !== null && axPatch(a.id, (x) => (x.position_mm = v), 'position_mm'))}</td>
                   <td>{numIn(a.tare_kg, (v) => v !== null && axPatch(a.id, (x) => (x.tare_kg = v), 'tare_kg'))}</td>
                   <td>{numIn(a.technicalMax_kg, (v) => axPatch(a.id, (x) => (x.technicalMax_kg = v), 'technicalMax_kg'), true)}</td>
                   <td>{numIn(a.trackWidth_mm, (v) => axPatch(a.id, (x) => (x.trackWidth_mm = v), 'trackWidth_mm'), true)}</td>

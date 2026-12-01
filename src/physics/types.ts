@@ -19,6 +19,8 @@ export interface PhysAxle {
   liftable: boolean;
   /** Spårvidd [m] mellan hjulens (vid dubbelmontage: hjulparets) belastningscentrum. null = okänd */
   trackWidth: number | null;
+  /** Kopplingspunkt (dragögla på centralaxelsläp): kan ha negativ tomviktsreaktion om boggin skjuts framför tom-TP */
+  coupling?: boolean;
 }
 
 /**

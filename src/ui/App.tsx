@@ -3,7 +3,7 @@ import { analyze } from '../analysis';
 import { canPlace } from '../cargo/collision';
 import { deckUtilization } from '../cargo/ldm';
 import { formatLoadReport } from '../report';
-import { analyzeEkipage, LOADABLE_TRAILERS, type LoadableTrailerId } from '../trailerUnit';
+import { analyzeEkipage, LOADABLE_TRAILERS, trailerAxleLayout, type LoadableTrailerId } from '../trailerUnit';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
@@ -17,7 +17,16 @@ import { weigh, type Weighing } from '../game/weighing';
 import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, MANUAL_SOURCE, migrateProfile } from '../vehicles/registry';
+import {
+  applyTruckChassisOverride,
+  hasAnyChassisOverride,
+  moveTruckAxle,
+  moveTruckGroupToDelta,
+  pruneTrailerOverride,
+  type LoadableTrailerKey,
+} from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
+import { AxleLabPanel } from './components/AxleLabPanel';
 import { bestPlacement } from '../placement';
 import { CalibrationPanel } from './components/CalibrationPanel';
 import { UnloadingPanel } from './components/UnloadingPanel';
@@ -78,7 +87,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -252,7 +261,14 @@ export function App() {
   const road: RoadSurface = mission?.road ?? roadChoice;
   // Uppdrag använder alltid den inbyggda fordonsprofilen, så att alla spelar på samma villkor.
   const builtin = useMemo(() => (mission ? cloneProfile(BUILTIN_PROFILES.find((p) => p.id === mission.vehicleId)!) : null), [mission]);
-  const vehicle = builtin ?? vehicles.find((v) => v.id === scenario.vehicleId) ?? vehicles[0]!;
+  const baseVehicle = builtin ?? vehicles.find((v) => v.id === scenario.vehicleId) ?? vehicles[0]!;
+  // I Fritt läge tillämpas ev. flyttade axlar/axelgrupper från Chassi- & axellabbet (icke-förstörande mot registerprofilen).
+  const vehicle = useMemo(
+    () => (mission ? baseVehicle : applyTruckChassisOverride(baseVehicle, scenario.chassisLab?.truck)),
+    [mission, baseVehicle, scenario.chassisLab?.truck],
+  );
+  const activeTrailerOverride = !mission && scenario.trailerId ? scenario.chassisLab?.trailer?.[scenario.trailerId] : undefined;
+  const chassisLabModified = !mission && hasAnyChassisOverride(baseVehicle, scenario.chassisLab, scenario.trailerId ?? null);
 
   useEffect(() => {
     if (game.kind === 'free') writeJson(KEYS.current, scenario);
@@ -331,8 +347,9 @@ export function App() {
       couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
       samples: preview ? 0 : 200,
       otherExtraLoads: missionExtras,
+      trailerOverride: activeTrailerOverride,
     });
-  }, [scenario.trailerId, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, vehicle, items, trailerItems, preview, mission, missionExtras]);
+  }, [scenario.trailerId, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, vehicle, items, trailerItems, preview, mission, missionExtras, activeTrailerOverride]);
 
   const ekipage = ekipagePack?.ekipage ?? null;
 
@@ -728,10 +745,7 @@ export function App() {
   };
 
   // ---------- Provkörning på gården (4-DOF chassi + tvåvägs lastfysik) ----------
-  const startTestDrive = () => {
-    if (depart || testDrive) return;
-    setForkliftMode('off');
-    if (effUnit !== 'truck') setActiveUnit('truck');
+  const buildTestDriveData = (driveId: number) => {
     const dims = vehicle.dimensions;
     const frontArea = ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000);
     const a1 = vehicle.axles[0]!;
@@ -763,7 +777,7 @@ export function App() {
       const rearNonDrivenLoadPerAx = acc.ok ? nonDrivenRearOf(acc) - rearNonDrivenLoad : 0;
       const kF = loadOf(acc, a1.id) - loadOf(a, a1.id);
       const kR = rearOf(acc) - rearOf(a);
-      const wheelbase = (a.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
+      const wheelbase = (a.theoreticalWheelbase ?? (vehicle.axles.at(-1)!.position_mm - a1.position_mm)) / 1000;
 
       const rollFor = rolloverThreshold(vehicle, scenario.items, opts);
       const est = vehicle.dynamics?.rolloverEstimate ?? null;
@@ -844,8 +858,8 @@ export function App() {
     const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
     const floorHeight_m = vehicle.cargoSpace.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : vehicle.cargoSpace.floorHeight_mm / 1000;
 
-    setTestDrive({
-      id: Date.now(),
+    const spec: TestDriveSpec = {
+      id: driveId,
       params: cur.params,
       altLifted,
       cargoMu: mu,
@@ -862,12 +876,35 @@ export function App() {
       defaultTrack: mission?.defaultTrack,
       couplingIncludedInTruckMass_kg: ekipage ? Math.max(0, ekipage.couplingLoad_kg) : (mission?.couplingLoad_kg ?? 0),
       loadedTrailerSpec: ekipage?.loadedSpec ?? null,
-    });
+    };
+    return { spec, handling: cur.handling };
+  };
+
+  const startTestDrive = () => {
+    if (depart || testDrive) return;
+    setForkliftMode('off');
+    if (effUnit !== 'truck') setActiveUnit('truck');
+    const { spec, handling } = buildTestDriveData(Date.now());
+    setTestDrive(spec);
     setSideOpen(false);
+    if (!analysis.ok) {
+      setNotice(
+        'Varning: lastfallet är fysikaliskt orimligt (t.ex. lyfter framaxeln när tyngdpunkten hamnar bakom bakboggin) – bilen får inget styrgrepp. Flytta last eller axlar och prova igen.',
+        'warn',
+      );
+      return;
+    }
     setNotice(
-      `Provkörning (4-DOF): ${ROAD[road].label.toLowerCase()} · krängning ${cur.handling.rollGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g · K_us ${cur.handling.understeerGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g. Älgtest till vänster, gupp rakt fram, kurvcirkel & slalom till höger.`,
+      `Provkörning (4-DOF): ${ROAD[road].label.toLowerCase()} · krängning ${handling.rollGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g · K_us ${handling.understeerGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g. Älgtest till vänster, gupp rakt fram, kurvcirkel & slalom till höger.`,
     );
   };
+
+  // Live-synk av körfysiken när spelaren justerar axlar i Axellabbet mitt under pågående Provkörning (behåller samma id så bilen inte återställs!)
+  useEffect(() => {
+    if (!testDrive || mission) return;
+    setTestDrive((prev) => (prev ? buildTestDriveData(prev.id).spec : null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scenario.chassisLab]);
   const onDriveEvent = (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => {
     if (e === 'tipped') {
       sfx.error();
@@ -1287,6 +1324,99 @@ export function App() {
   const ended = game.kind === 'mission' && game.ended;
   const liftLocked = !!mission?.liftLocked || ended;
 
+  const handleAxle3dDrag = (
+    ev: { kind: 'axle'; axleId: string; target_mm: number } | { kind: 'group'; groupId: string; targetCenter_mm: number },
+    replace: boolean,
+  ) => {
+    if (mission) return;
+    if (effUnit === 'truck') {
+      const curOv = scenario.chassisLab?.truck;
+      if (ev.kind === 'axle') {
+        dispatch({ type: 'setTruckChassis', override: moveTruckAxle(baseVehicle, curOv, ev.axleId, ev.target_mm), replace });
+      } else {
+        const g = baseVehicle.groups.find((x) => x.id === ev.groupId);
+        if (!g) return;
+        const members = g.axleIds.map((id) => baseVehicle.axles.find((a) => a.id === id)!).filter(Boolean);
+        const xs = members.map((m) => m.position_mm);
+        const baseCenter = Math.round((Math.min(...xs) + Math.max(...xs)) / 2);
+        dispatch({
+          type: 'setTruckChassis',
+          override: moveTruckGroupToDelta(baseVehicle, curOv, ev.groupId, ev.targetCenter_mm - baseCenter),
+          replace,
+        });
+      }
+      return;
+    }
+    if (effUnit === 'trailer' && scenario.trailerId) {
+      const tid = scenario.trailerId;
+      const curTrOv = scenario.chassisLab?.trailer?.[tid];
+      const baseLay = trailerAxleLayout(tid);
+      const curLay = trailerAxleLayout(tid, curTrOv);
+      const origin = baseLay.origin_m;
+      const isFull = TRAILER_PRESETS[tid].kind === 'full_trailer';
+      if (ev.kind === 'group') {
+        const xFromHitch = origin + ev.targetCenter_mm / 1000;
+        if (!isFull) {
+          dispatch({
+            type: 'setTrailerChassis',
+            trailerId: tid,
+            override: pruneTrailerOverride(tid, { ...curTrOv, hitchToAxle_m: xFromHitch }),
+            replace,
+          });
+        } else if (ev.groupId === 'dolly') {
+          dispatch({
+            type: 'setTrailerChassis',
+            trailerId: tid,
+            override: pruneTrailerOverride(tid, { ...curTrOv, dollyHitchToAxle_m: xFromHitch }),
+            replace,
+          });
+        } else {
+          dispatch({
+            type: 'setTrailerChassis',
+            trailerId: tid,
+            override: pruneTrailerOverride(tid, { ...curTrOv, rearAxleCenter_m: xFromHitch }),
+            replace,
+          });
+        }
+      } else {
+        // Enskild släpaxel: justera både gruppcentrum och inbördes spridning så hjulet följer pekaren direkt
+        const xNew = origin + ev.target_mm / 1000;
+        const entry = curLay.axles.find((a) => a.id === ev.axleId);
+        if (!entry) return;
+        const peers = curLay.axles.filter((a) => a.group === entry.group && !a.coupling);
+        if (peers.length === 2) {
+          const other = peers.find((a) => a.id !== entry.id)!;
+          const newCenter = (xNew + other.xFromHitch) / 2;
+          const newSpread = Math.abs(xNew - other.xFromHitch);
+          const patch = !isFull
+            ? { ...curTrOv, hitchToAxle_m: newCenter, bogieSpread_m: newSpread }
+            : entry.group === 'front'
+              ? { ...curTrOv, dollyHitchToAxle_m: newCenter, bogieSpread_m: newSpread }
+              : { ...curTrOv, rearAxleCenter_m: newCenter, bogieSpread_m: newSpread };
+          dispatch({ type: 'setTrailerChassis', trailerId: tid, override: pruneTrailerOverride(tid, patch), replace });
+        } else if (peers.length === 3) {
+          const mid = peers[1]!;
+          if (entry.id === mid.id) {
+            dispatch({
+              type: 'setTrailerChassis',
+              trailerId: tid,
+              override: pruneTrailerOverride(tid, { ...curTrOv, rearAxleCenter_m: xNew }),
+              replace,
+            });
+          } else {
+            const newSpread = Math.abs(xNew - mid.xFromHitch);
+            dispatch({
+              type: 'setTrailerChassis',
+              trailerId: tid,
+              override: pruneTrailerOverride(tid, { ...curTrOv, bogieSpread_m: newSpread }),
+              replace,
+            });
+          }
+        }
+      }
+    }
+  };
+
   return (
     <div className="game3d">
       <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
@@ -1315,6 +1445,38 @@ export function App() {
           testDrive={testDrive}
           timeOfDay={timeOfDay}
           companion={companion}
+          axleLabMode={!mission && sideOpen && sideTab === 'axlar'}
+          chassisLab={mission ? undefined : scenario.chassisLab}
+          chassisLabModified={chassisLabModified}
+          onAxle3dDrag={mission ? undefined : handleAxle3dDrag}
+          renderDriveLab={
+            mission
+              ? undefined
+              : (liveTrId) => {
+                  const effTrId: LoadableTrailerKey | null = liveTrId !== 'none' ? liveTrId : (scenario.trailerId ?? null);
+                  return (
+                    <AxleLabPanel
+                      compact
+                      baseTruck={baseVehicle}
+                      truck={vehicle}
+                      truckItems={scenario.items}
+                      truckAnalysis={analysis}
+                      roadClass={scenario.roadClass}
+                      lifted={scenario.liftedAxles}
+                      roadMu={roadMu}
+                      truckOverride={scenario.chassisLab?.truck}
+                      onChangeTruck={(ov, rep) => dispatch({ type: 'setTruckChassis', override: ov, replace: rep })}
+                      trailerId={effTrId}
+                      trailerOverride={effTrId ? scenario.chassisLab?.trailer?.[effTrId] : undefined}
+                      onChangeTrailer={(tid, ov, rep) =>
+                        dispatch({ type: 'setTrailerChassis', trailerId: tid, override: ov, replace: rep })
+                      }
+                      couplingLoad_kg={ekipage && ekipage.trailerId === effTrId ? ekipage.couplingLoad_kg : null}
+                      onResetAll={() => dispatch({ type: 'resetChassisLab', scope: 'all' })}
+                    />
+                  );
+                }
+          }
           onSelectUnit={(u) => {
             setPreview(null);
             dispatch({ type: 'select', id: null });
@@ -1389,7 +1551,13 @@ export function App() {
                     value={vehicle.id}
                     aria-label="Fordon"
                     title="Fordon"
-                    onChange={(e) => dispatch({ type: 'load', scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [] } })}
+                    onChange={(e) => {
+                      const nextLab = scenario.chassisLab?.trailer ? { trailer: scenario.chassisLab.trailer } : undefined;
+                      dispatch({
+                        type: 'load',
+                        scenario: { ...scenario, vehicleId: e.target.value, liftedAxles: [], ...(nextLab ? { chassisLab: nextLab } : { chassisLab: undefined }) },
+                      });
+                    }}
                   >
                     {vehicles.map((v) => (
                       <option key={v.id} value={v.id}>
@@ -1799,13 +1967,15 @@ export function App() {
                   const badge =
                     id === 'status'
                       ? statusColor(overallStatus(activeAnalysis.evaluation).status)
-                      : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.walls).some((w) => w.ok === false)
-                        ? statusColor('over')
-                        : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.needs).some((n) => n > 0) && !(effSec.lashOn && activeLashing.total > 0)
-                          ? statusColor('near')
-                        : id === 'lossning' && activeUnload && activeUnload.problems.length
+                      : id === 'axlar' && chassisLabModified
+                        ? '#f59e0b'
+                        : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.walls).some((w) => w.ok === false)
                           ? statusColor('over')
-                          : null;
+                          : id === 'sakring' && activeSecuring.items.length && Object.values(activeSecuring.needs).some((n) => n > 0) && !(effSec.lashOn && activeLashing.total > 0)
+                            ? statusColor('near')
+                          : id === 'lossning' && activeUnload && activeUnload.problems.length
+                            ? statusColor('over')
+                            : null;
                   return (
                     <button key={id} role="tab" aria-selected={sideTab === id} className="side-tab" onClick={() => setSideTab(id)} title={label}>
                       <Icon name={icon} size={17} />
@@ -1851,6 +2021,34 @@ export function App() {
                         {l.legal === 'over' ? ' → ÖVERLAST' : ''}
                       </div>
                     ))}
+                    <AxleLabPanel
+                      baseTruck={baseVehicle}
+                      truck={vehicle}
+                      truckItems={scenario.items}
+                      truckAnalysis={analysis}
+                      roadClass={scenario.roadClass}
+                      lifted={scenario.liftedAxles}
+                      roadMu={roadMu}
+                      truckOverride={scenario.chassisLab?.truck}
+                      onChangeTruck={(ov, rep) => dispatch({ type: 'setTruckChassis', override: ov, replace: rep })}
+                      trailerId={scenario.trailerId ?? null}
+                      trailerOverride={scenario.trailerId ? scenario.chassisLab?.trailer?.[scenario.trailerId] : undefined}
+                      onChangeTrailer={(tid, ov, rep) =>
+                        dispatch({ type: 'setTrailerChassis', trailerId: tid, override: ov, replace: rep })
+                      }
+                      couplingLoad_kg={ekipage ? ekipage.couplingLoad_kg : null}
+                      onResetAll={() => {
+                        dispatch({ type: 'resetChassisLab', scope: 'all' });
+                        setNotice('Axlar återställda till originalchassi.', 'info');
+                      }}
+                      onStartTestDrive={!depart && !testDrive ? startTestDrive : undefined}
+                      lockedMessage={
+                        mission
+                          ? 'Chassi- & axellabbet är avstängt i uppdrag så att alla spelar med fordonets originalchassi. Byt till Fritt läge för att flytta axlar fritt!'
+                          : null
+                      }
+                      initialUnit={effUnit}
+                    />
                   </div>
                 )}
                 {sideTab === 'sakring' && (
@@ -2085,8 +2283,18 @@ export function App() {
       {menu === 'veh' && (
         <Overlay title="Fordon & vägning" wide onClose={() => setMenu(null)}>
           <div className="col">
+            {chassisLabModified && (
+              <div className="axle-lab-banner">
+                <span>
+                  <strong>Axellabb aktivt:</strong> Nedan visas den lagrade grundprofilen ({baseVehicle.registration}). Flyttade axlar styrs i fliken <strong>Axlar</strong>.
+                </span>
+                <button type="button" className="btn ghost small" onClick={() => dispatch({ type: 'resetChassisLab', scope: 'all' })}>
+                  Återställ Axellabb
+                </button>
+              </div>
+            )}
             <VehiclePanel
-              vehicle={vehicle}
+              vehicle={baseVehicle}
               onChange={updateVehicle}
               onImport={(p) => {
                 const exists = vehicles.some((v) => v.id === p.id);
@@ -2095,12 +2303,12 @@ export function App() {
                 writeJson(KEYS.vehicles, next);
               }}
               onReset={() => {
-                const b = BUILTIN_PROFILES.find((x) => x.id === vehicle.id);
+                const b = BUILTIN_PROFILES.find((x) => x.id === baseVehicle.id);
                 if (b) updateVehicle(cloneProfile(b));
               }}
             />
             <CalibrationPanel
-              vehicle={vehicle}
+              vehicle={baseVehicle}
               items={scenario.items}
               lifted={scenario.liftedAxles}
               measurements={measurements}
@@ -2157,6 +2365,13 @@ export function App() {
           unload={unload}
           ekipage={ekipage}
           trailerItems={trailerItemsRaw}
+          chassisNote={
+            chassisLabModified
+              ? `Beräkningen bygger på ändrade axellägen från Chassi- & axellabbet (${vehicle.axles
+                  .map((a) => `${a.id} ${a.position_mm.toLocaleString('sv-SE')} mm`)
+                  .join(', ')}${activeTrailerOverride ? ', samt flyttade släpaxlar' : ''}). Detta är inte fordonets registrerade chassi.`
+              : null
+          }
           onClose={() => setPrintOpen(false)}
         />
       )}

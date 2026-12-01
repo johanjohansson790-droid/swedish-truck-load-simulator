@@ -433,9 +433,25 @@ export function applyTrailerLoadPreset(base: TrailerSpec, preset: TrailerLoadPre
   };
 }
 
+/** Referensgräns för 2-axlig boggi / två enkelaxlar (BK1/BK4) utifrån axelavstånd [m]. */
+function trailerBogieRefLimitKg(spread_m: number): number {
+  if (spread_m < 1.0) return 11_500;
+  if (spread_m < 1.3) return 16_000;
+  if (spread_m < 1.8) return 18_000;
+  return 20_000;
+}
+
+/** Referensgräns för 3-axlig trippelaxel (BK1/BK4) utifrån ytteravstånd [m]. */
+function trailerTripleRefLimitKg(outerSpan_m: number): number {
+  if (outerSpan_m < 2.6) return 21_000;
+  if (outerSpan_m < 4.4) return 24_000;
+  if (outerSpan_m < 4.7) return 25_000;
+  return 26_000;
+}
+
 /**
  * Statisk axel- och boggilastfördelning på släpet enligt exakt balkjämvikt, inkl. kontroll mot svenska
- * BK1/BK4-typgränser (18 t 2-axlig boggi vid ≥ 1,3 m axelavstånd, 24 t 3-axlig trippelboggi vid ≥ 2,6 m).
+ * BK1/BK4-typgränser utifrån aktuellt axelavstånd inom boggi/trippel.
  */
 export function computeTrailerAxleLoads(
   base: TrailerSpec,
@@ -444,17 +460,18 @@ export function computeTrailerAxleLoads(
   const eff = applyTrailerLoadPreset(base, preset);
   const isFull = eff.kind === 'full_trailer';
   const rearAxles = eff.rearBogieAxles ?? 2;
-  const rearGroupLimit_kg = rearAxles >= 3 ? 24_000 : 18_000;
+  const rearGroupLimit_kg =
+    rearAxles >= 3 ? trailerTripleRefLimitKg(eff.bogieSpread_m * 2) : trailerBogieRefLimitKg(eff.bogieSpread_m);
 
   if (isFull) {
     const fShare = eff.frontAxleShare ?? 0.48;
     const frontGroup_kg = eff.mass_kg * fShare;
     const rearGroup_kg = eff.mass_kg * (1 - fShare);
-    const frontGroupLimit_kg = 18_000;
+    const frontGroupLimit_kg = trailerBogieRefLimitKg(eff.bogieSpread_m);
     const frontOver = frontGroup_kg > frontGroupLimit_kg + 1;
     const rearOver = rearGroup_kg > rearGroupLimit_kg + 1;
     const warning = frontOver
-      ? `Dollyboggi överlastad (${Math.round(frontGroup_kg).toLocaleString('sv-SE')} > 18 000 kg)`
+      ? `Dollyboggi överlastad (${Math.round(frontGroup_kg).toLocaleString('sv-SE')} > ${frontGroupLimit_kg.toLocaleString('sv-SE')} kg)`
       : rearOver
         ? `${rearAxles >= 3 ? 'Trippelboggi' : 'Bakboggi'} överlastad (${Math.round(rearGroup_kg).toLocaleString('sv-SE')} > ${rearGroupLimit_kg.toLocaleString('sv-SE')} kg)`
         : null;
@@ -482,7 +499,7 @@ export function computeTrailerAxleLoads(
       : couplingLoad_kg > 1500
         ? `Hög stödlast på kroken (${Math.round(couplingLoad_kg).toLocaleString('sv-SE')} kg > 1 500 kg)`
         : rearOver
-          ? `Kärrboggi överlastad (${Math.round(rearGroup_kg).toLocaleString('sv-SE')} > 18 000 kg)`
+          ? `Kärrboggi överlastad (${Math.round(rearGroup_kg).toLocaleString('sv-SE')} > ${rearGroupLimit_kg.toLocaleString('sv-SE')} kg)`
           : null;
   return {
     preset,

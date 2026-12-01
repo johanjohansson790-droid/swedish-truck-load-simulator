@@ -1,5 +1,6 @@
 import type { PointLoad } from '../physics/types';
 import { kgToN, mmToM } from '../physics/units';
+import type { ChassisLabState } from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
 import { PALLET_TYPES, itemCog, type CargoItem, type CargoKind } from './types';
 import type { Space } from './collision';
@@ -22,6 +23,8 @@ export interface Scenario {
   trailerItems?: CargoItem[];
   /** Dragkrokens läge bakom A1 [m] (spelpremiss när fordonsprofilen saknar uppmätt läge) */
   couplingPos_m?: number | null;
+  /** Chassi- & axellabb (icke-förstörande axel- och axelgruppsflytt i fritt läge) */
+  chassisLab?: ChassisLabState;
 }
 
 /** Golvhöjd som används när profilen saknar uppgift (påverkar endast kvasistatiska fall). */

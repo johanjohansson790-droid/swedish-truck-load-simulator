@@ -3,6 +3,7 @@
  */
 import type { RoadClass, Scenario } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
+import type { LoadableTrailerKey, TrailerChassisOverride, TruckChassisOverride } from '../vehicles/chassisLab';
 
 export interface DocState {
   scenario: Scenario;
@@ -30,6 +31,9 @@ export type Action =
   | { type: 'setTrailerItems'; items: CargoItem[] }
   | { type: 'moveItemUnit'; id: string; from: UnitKind; to: UnitKind; patch?: Partial<CargoItem> }
   | { type: 'setCouplingPos'; couplingPos_m: number | null }
+  | { type: 'setTruckChassis'; override: TruckChassisOverride | undefined; replace?: boolean }
+  | { type: 'setTrailerChassis'; trailerId: LoadableTrailerKey; override: TrailerChassisOverride | undefined; replace?: boolean }
+  | { type: 'resetChassisLab'; scope?: 'all' | 'truck' | LoadableTrailerKey }
   | { type: 'setRoadClass'; roadClass: RoadClass }
   | { type: 'toggleLift'; axleId: string }
   | { type: 'setName'; name: string }
@@ -45,8 +49,15 @@ export function initHistory(s: Scenario): HistoryState {
   return { past: [], present: s, future: [], selectedId: null };
 }
 
-function commit(h: HistoryState, next: Scenario): HistoryState {
+function commit(h: HistoryState, next: Scenario, replace = false): HistoryState {
   if (next === h.present) return h;
+  if (replace) {
+    return {
+      ...h,
+      present: { ...next, updatedAt: new Date().toISOString() },
+      future: [],
+    };
+  }
   return {
     ...h,
     past: [...h.past, h.present].slice(-HISTORY_LIMIT),
@@ -101,6 +112,58 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
     }
     case 'setCouplingPos':
       return commit(h, { ...s, couplingPos_m: a.couplingPos_m });
+    case 'setTruckChassis': {
+      const prevLab = s.chassisLab;
+      const nextLab = { ...(prevLab ?? {}), truck: a.override };
+      if (!nextLab.truck) delete nextLab.truck;
+      const hasAny = Boolean(nextLab.truck || (nextLab.trailer && Object.keys(nextLab.trailer).length > 0));
+      const nextScenario: Scenario = hasAny ? { ...s, chassisLab: nextLab } : (() => {
+        const { chassisLab: _drop, ...rest } = s;
+        return rest;
+      })();
+      return commit(h, nextScenario, Boolean(a.replace));
+    }
+    case 'setTrailerChassis': {
+      const prevLab = s.chassisLab;
+      const nextTr = { ...(prevLab?.trailer ?? {}) };
+      if (a.override) nextTr[a.trailerId] = a.override;
+      else delete nextTr[a.trailerId];
+      const nextLab = { ...(prevLab ?? {}), ...(Object.keys(nextTr).length > 0 ? { trailer: nextTr } : {}) };
+      if (Object.keys(nextTr).length === 0) delete nextLab.trailer;
+      const hasAny = Boolean(nextLab.truck || (nextLab.trailer && Object.keys(nextLab.trailer).length > 0));
+      const nextScenario: Scenario = hasAny ? { ...s, chassisLab: nextLab } : (() => {
+        const { chassisLab: _drop, ...rest } = s;
+        return rest;
+      })();
+      return commit(h, nextScenario, Boolean(a.replace));
+    }
+    case 'resetChassisLab': {
+      if (!s.chassisLab) return h;
+      const scope = a.scope ?? 'all';
+      if (scope === 'all') {
+        const { chassisLab: _drop, ...rest } = s;
+        return commit(h, rest);
+      }
+      if (scope === 'truck') {
+        const { truck: _drop, ...restLab } = s.chassisLab;
+        const hasTrailer = Boolean(restLab.trailer && Object.keys(restLab.trailer).length > 0);
+        if (!hasTrailer) {
+          const { chassisLab: _d, ...rest } = s;
+          return commit(h, rest);
+        }
+        return commit(h, { ...s, chassisLab: restLab });
+      }
+      const nextTr = { ...(s.chassisLab.trailer ?? {}) };
+      delete nextTr[scope];
+      const nextLab = { ...s.chassisLab, ...(Object.keys(nextTr).length > 0 ? { trailer: nextTr } : {}) };
+      if (Object.keys(nextTr).length === 0) delete nextLab.trailer;
+      const hasAny = Boolean(nextLab.truck || nextLab.trailer);
+      if (!hasAny) {
+        const { chassisLab: _d, ...rest } = s;
+        return commit(h, rest);
+      }
+      return commit(h, { ...s, chassisLab: nextLab });
+    }
     case 'setRoadClass':
       return commit(h, { ...s, roadClass: a.roadClass });
     case 'toggleLift':

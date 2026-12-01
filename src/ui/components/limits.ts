@@ -47,7 +47,7 @@ export function hudItems(a: Analysis): HudItem[] {
     }
     out.push({ key: ax.id, label: ax.id, value: ax.load, gov: governing(legalAx, techAx) });
   }
-  for (const g of ev?.checks.filter((c) => c.id.startsWith('legal.group.')) ?? []) {
+  for (const g of ev?.checks.filter((c) => c.id.startsWith('legal.group.') && c.category !== 'advisory') ?? []) {
     const gid = g.id.slice('legal.group.'.length).toLowerCase();
     const glbl = g.label.toLowerCase();
     const groupLabel =

@@ -217,9 +217,21 @@ export interface TruckModel {
   /** Fjädrande del (hytt, ram, skåp) */
   body: THREE.Group;
   /** Hjulpar per axel: grupp för lyft, wheel-riggar för styrning/buktning och spinners för rotation */
-  axles: { id: string; group: THREE.Group; spinners: THREE.Object3D[]; wheels: TruckWheelRig[]; R: number; x: number }[];
+  axles: {
+    id: string;
+    group: THREE.Group;
+    spinners: THREE.Object3D[];
+    wheels: TruckWheelRig[];
+    fenders: THREE.Object3D[];
+    R: number;
+    x: number;
+  }[];
   /** Roterande kardanaxel mellan växellåda och drivaxelns diffklump */
   propShaft: THREE.Object3D;
+  /** Kardanaxelns bärargrupp (justeras live när drivaxeln flyttas i Axellabbet) */
+  propShaftCarrier: THREE.Group | null;
+  /** Stänklappar bakom sista axeln (följer sista axeln i Axellabbet) */
+  rearFlaps: THREE.Object3D[];
   rearLamp: THREE.MeshStandardMaterial;
   /** Strålkastare, strålkastarkäglor, sidomarkeringsljus och backljus (styrs av tid på dygnet, väglag och backväxel) */
   headLamp: THREE.MeshStandardMaterial;
@@ -376,6 +388,9 @@ export function buildTruck(
   const isTrailer = v.category === 'full_trailer' || v.category === 'center_axle_trailer' || v.category === 'semi_trailer';
   const wipers: THREE.Object3D[] = [];
   const propShaft = new THREE.Group();
+  let propShaftCarrier: THREE.Group | null = null;
+  const frontArches: THREE.Object3D[] = [];
+  const rearFlaps: THREE.Object3D[] = [];
   const railSpan = 0.86;
   const cabX0 = -fo;
   const cabLen = Math.max(1.8, cabBack - cabX0);
@@ -488,7 +503,9 @@ export function buildTruck(
       beam.rotation.z = -Math.PI / 2 + beamTilt;
       body.add(noPick(beam));
       // Hjulhus fram
-      body.add(mesh(cache.box(1.25, 0.12, 0.42), black, 0, (geo.wheels[0]?.R ?? 0.5) * 2 + 0.08, s * (cabW / 2 - 0.2)));
+      const arch = mesh(cache.box(1.25, 0.12, 0.42), black, geo.wheels[0]?.x ?? 0, (geo.wheels[0]?.R ?? 0.5) * 2 + 0.08, s * (cabW / 2 - 0.2));
+      frontArches.push(arch);
+      body.add(arch);
     }
     // Trottoarspegel (närspegel) ovanför höger sidoruta (lagkrav klass V/VI på tung lastbil)
     body.add(mesh(cache.box(0.18, 0.12, 0.12), dark, cabX0 + 0.62, cabTop - 0.16, -(cabW / 2 + 0.14), false));
@@ -534,6 +551,8 @@ export function buildTruck(
     const shaftCarrier = new THREE.Group();
     shaftCarrier.position.set((xShaft0 + xShaft1) / 2, (yShaft0 + yShaft1) / 2, 0);
     shaftCarrier.rotation.z = Math.atan2(shaftDy, shaftDx);
+    shaftCarrier.userData = { x0: xShaft0, y0: yShaft0, y1: yShaft1, baseLen: shaftLen };
+    propShaftCarrier = shaftCarrier;
     propShaft.add(mesh(cache.cyl(0.048, shaftLen, 14).clone().rotateZ(Math.PI / 2), frameMat, 0, 0, 0));
     // Knutkors-gafflar i båda ändar så rotationen kring X syns tydligt under chassit
     for (const ex of [-shaftLen / 2 + 0.09, shaftLen / 2 - 0.09]) {
@@ -748,14 +767,27 @@ export function buildTruck(
       spinners.push(sp);
       wheels.push({ side: s > 0 ? 'left' : 'right', twin: w.twin, pivot, squish, spinner: sp });
     }
-    // Stänkskärm över bakhjul
-    if (w.x > 1) for (const s of [-1, 1]) body.add(mesh(cache.box(w.R * 2.3, 0.04, w.width + 0.12), black, w.x, w.R * 2 + 0.12, (s * w.track) / 2));
+    // Stänkskärm över bakhjul (sparas i fenders för live-uppdatering i Axellabbet)
+    const fenders: THREE.Object3D[] = [];
+    if (w.id === geo.wheels[0]?.id && frontArches.length) {
+      fenders.push(...frontArches);
+    } else if (w.x > 1) {
+      for (const s of [-1, 1]) {
+        const f = mesh(cache.box(w.R * 2.3, 0.04, w.width + 0.12), black, w.x, w.R * 2 + 0.12, (s * w.track) / 2);
+        fenders.push(f);
+        body.add(f);
+      }
+    }
     rig.add(group);
-    axles.push({ id: w.id, group, spinners, wheels, R: w.R, x: w.x });
+    axles.push({ id: w.id, group, spinners, wheels, fenders, R: w.R, x: w.x });
   }
   // Stänklappar bakom sista axeln
   const last = geo.wheels.at(-1)!;
-  for (const s of [-1, 1]) body.add(mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false));
+  for (const s of [-1, 1]) {
+    const fl = mesh(cache.box(0.02, 0.55, last.width + 0.05), black, last.x + last.R + 0.12, 0.42, (s * last.track) / 2, false);
+    rearFlaps.push(fl);
+    body.add(fl);
+  }
 
   // --- 1:a-persons förarplats (visas i Hyttvy under provkörning – ej för släp eller Kajport B-motpart) ---
   const cabInterior = new THREE.Group();
@@ -874,6 +906,8 @@ export function buildTruck(
     body,
     axles,
     propShaft,
+    propShaftCarrier,
+    rearFlaps,
     doors,
     panels,
     rearLamp,
@@ -901,6 +935,168 @@ export function disposeTruckModel(model: TruckModel, cache: Cache): void {
   model.headBeam.dispose();
   if (model.dashboardMat) model.dashboardMat.dispose();
   if (model.dashboard) model.dashboard.texture.dispose();
+}
+
+/**
+ * Synkroniserar 3D-lastbilens hjul, stänkskärmar, stänklappar, kardanaxel och styrordning
+ * i realtid (0 ms, noll WebGL-ombyggnad) när axlar flyttas i Chassi- & axellabbet.
+ */
+export function syncTruckAxleGeometry(t: TruckModel, v: VehicleProfile): void {
+  const byId = new Map(v.axles.map((a) => [a.id, a]));
+  let lastAx: TruckModel['axles'][number] | null = null;
+  for (const ax of t.axles) {
+    const prof = byId.get(ax.id);
+    if (!prof) continue;
+    const x = prof.position_mm / 1000;
+    ax.x = x;
+    ax.group.position.x = x;
+    for (const f of ax.fenders) f.position.x = x;
+    const order = prof.steered === true ? 'YZX' : 'XYZ';
+    for (const sp of ax.spinners) sp.rotation.order = order;
+    if (!lastAx || x > lastAx.x) lastAx = ax;
+  }
+  if (lastAx) {
+    const flapX = lastAx.x + lastAx.R + 0.12;
+    for (const fl of t.rearFlaps) fl.position.x = flapX;
+  }
+  if (t.propShaftCarrier) {
+    const driven = v.axles.find((a) => a.driven);
+    const driveX = (driven?.position_mm ?? 4700) / 1000;
+    const ud = t.propShaftCarrier.userData as { x0: number; y0: number; y1: number; baseLen: number };
+    const x1 = Math.max(ud.x0 + 0.5, driveX - 0.28);
+    const dx = x1 - ud.x0;
+    const dy = ud.y1 - ud.y0;
+    const len = Math.max(0.4, Math.hypot(dx, dy));
+    t.propShaftCarrier.position.set((ud.x0 + x1) / 2, (ud.y0 + ud.y1) / 2, 0);
+    t.propShaftCarrier.rotation.z = Math.atan2(dy, dx);
+    t.propShaft.scale.x = len / Math.max(0.2, ud.baseLen);
+  }
+}
+
+export interface AxleHandleTag {
+  kind: 'axle' | 'group';
+  id: string;
+  label: string;
+  y: number;
+}
+
+/**
+ * Bygger klick- och dragbara 3D-handtag på utsidan av hjulen (cyan = enskild axel) samt
+ * en sammanbindande boggiskena (gul/amber = hela axelgruppen) för interaktiv axelflytt vid kajen.
+ */
+export function buildAxleLabHandles(
+  v: VehicleProfile,
+  geo: TruckGeometry,
+  cache: Cache,
+  hoveredKey?: string | null,
+): THREE.Group {
+  const root = new THREE.Group();
+  const axleMatBase = cache.m('axleGizmoCyan', () =>
+    new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 0.65, roughness: 0.25, metalness: 0.2 }),
+  );
+  const axleMatHot = cache.m('axleGizmoCyanHot', () =>
+    new THREE.MeshStandardMaterial({ color: 0x7dd3fc, emissive: 0x38bdf8, emissiveIntensity: 1.25, roughness: 0.18, metalness: 0.15 }),
+  );
+  const grpMatBase = cache.m('axleGizmoAmber', () =>
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.65, roughness: 0.25, metalness: 0.25 }),
+  );
+  const grpMatHot = cache.m('axleGizmoAmberHot', () =>
+    new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xf59e0b, emissiveIntensity: 1.3, roughness: 0.18, metalness: 0.2 }),
+  );
+  const coneGeo = cache.get('axleArrowCone', () => new THREE.ConeGeometry(0.085, 0.22, 14));
+  const grpConeGeo = cache.get('grpArrowCone', () => new THREE.ConeGeometry(0.11, 0.28, 16));
+  const hubRingGeo = cache.get('axleHubRing', () => new THREE.TorusGeometry(0.32, 0.028, 10, 28));
+
+  const tagObj = (obj: THREE.Object3D, tag: AxleHandleTag) => {
+    obj.traverse((o) => {
+      o.userData.axleHandle = tag;
+    });
+  };
+
+  // 1. Enskilda axlar (cyan dubbelpil + navring på båda sidor av fordonet)
+  for (const w of geo.wheels) {
+    const prof = v.axles.find((a) => a.id === w.id);
+    if (!prof || prof.coupling) continue;
+    const key = `axle:${w.id}`;
+    const mat = hoveredKey === key ? axleMatHot : axleMatBase;
+    const zOut = w.track / 2 + w.width / 2 + 0.16;
+    const tag: AxleHandleTag = { kind: 'axle', id: w.id, label: `${w.id} (${prof.label})`, y: w.R };
+
+    for (const s of [-1, 1]) {
+      const g = new THREE.Group();
+      g.position.set(w.x, w.R, s * zOut);
+      // Navring + dubbelriktad pilstång längs X
+      const ring = new THREE.Mesh(hubRingGeo, mat);
+      ring.position.z = -s * 0.08;
+      g.add(ring);
+      const bar = new THREE.Mesh(cache.box(0.56, 0.055, 0.055), mat);
+      g.add(bar);
+      const cF = new THREE.Mesh(coneGeo, mat);
+      cF.rotation.z = Math.PI / 2;
+      cF.position.x = -0.36;
+      g.add(cF);
+      const cB = new THREE.Mesh(coneGeo, mat);
+      cB.rotation.z = -Math.PI / 2;
+      cB.position.x = 0.36;
+      g.add(cB);
+      // Osynlig större träffbox för smidigt grepp med mus/pekskärm
+      const hit = new THREE.Mesh(
+        cache.box(0.95, 0.56, 0.28),
+        cache.m('axleHitInvis', () => new THREE.MeshBasicMaterial({ visible: false })),
+      );
+      g.add(hit);
+      tagObj(g, tag);
+      root.add(g);
+    }
+  }
+
+  // 2. Fleraxliga grupper (gyllene boggiskena under hjulnaven som skjuter hela axelgruppen samtidigt)
+  for (const grp of v.groups) {
+    const members = grp.axleIds
+      .map((id) => geo.wheels.find((w) => w.id === id))
+      .filter((w): w is NonNullable<typeof w> => Boolean(w))
+      .sort((a, b) => a.x - b.x);
+    if (members.length < 2) continue;
+    const x0 = members[0]!.x;
+    const x1 = members[members.length - 1]!.x;
+    const span = Math.max(0.6, x1 - x0);
+    const xc = (x0 + x1) / 2;
+    const zGrp = geo.extWidth / 2 + 0.32;
+    const yGrp = 0.16;
+    const key = `group:${grp.id}`;
+    const mat = hoveredKey === key ? grpMatHot : grpMatBase;
+    const tag: AxleHandleTag = { kind: 'group', id: grp.id, label: `Hela gruppen: ${grp.label}`, y: yGrp };
+
+    for (const s of [-1, 1]) {
+      const g = new THREE.Group();
+      g.position.set(xc, yGrp, s * zGrp);
+      // Längsgående boggiskena med dubbla ändpilar + fäststag mot varje axel
+      const bar = new THREE.Mesh(cache.box(span + 0.36, 0.085, 0.085), mat);
+      g.add(bar);
+      const cF = new THREE.Mesh(grpConeGeo, mat);
+      cF.rotation.z = Math.PI / 2;
+      cF.position.x = -(span / 2 + 0.28);
+      g.add(cF);
+      const cB = new THREE.Mesh(grpConeGeo, mat);
+      cB.rotation.z = -Math.PI / 2;
+      cB.position.x = span / 2 + 0.28;
+      g.add(cB);
+      for (const m of members) {
+        const stub = new THREE.Mesh(cache.box(0.06, 0.22, 0.06), mat);
+        stub.position.set(m.x - xc, 0.11, -s * 0.08);
+        g.add(stub);
+      }
+      const hit = new THREE.Mesh(
+        cache.box(span + 0.85, 0.34, 0.34),
+        cache.m('axleHitInvis', () => new THREE.MeshBasicMaterial({ visible: false })),
+      );
+      g.add(hit);
+      tagObj(g, tag);
+      root.add(g);
+    }
+  }
+
+  return root;
 }
 
 /**

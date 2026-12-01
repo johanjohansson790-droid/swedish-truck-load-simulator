@@ -151,8 +151,20 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
   const firstTruckX = (activeTruck[0]?.position_mm ?? 0) / 1000;
   const lastTruckX = (activeTruck[activeTruck.length - 1]?.position_mm ?? 0) / 1000;
   const rearGroup = v.groups[v.groups.length - 1];
-  const activeRearCount = rearGroup ? rearGroup.axleIds.filter((id) => !lifted.includes(id)).length : 1;
-  const truckRearKind: AxleGroupKind = activeRearCount >= 3 ? 'triple' : activeRearCount === 2 ? 'bogie' : 'single';
+  const rearActive = rearGroup
+    ? rearGroup.axleIds
+        .map((id) => v.axles.find((a) => a.id === id))
+        .filter((a): a is NonNullable<typeof a> => a !== undefined && !lifted.includes(a.id))
+        .sort((a, b) => a.position_mm - b.position_mm)
+    : [];
+  const rearSpanM =
+    rearActive.length >= 2 ? (rearActive[rearActive.length - 1]!.position_mm - rearActive[0]!.position_mm) / 1000 : 0;
+  const truckRearKind: AxleGroupKind =
+    rearActive.length >= 3 && rearSpanM < 5.0 - 1e-9
+      ? 'triple'
+      : rearActive.length >= 2 && rearSpanM < 2.0 - 1e-9
+        ? 'bogie'
+        : 'single';
 
   const sLoad_kg = trailer.kind === 'center_axle_trailer' && trailer.verticalLoad_kg != null ? Math.max(0, trailer.verticalLoad_kg) : 0;
   const effTruck_kg = truckGross_kg + sLoad_kg;

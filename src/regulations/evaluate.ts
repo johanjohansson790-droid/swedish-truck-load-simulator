@@ -186,10 +186,41 @@ export function evaluate(inp: EvalInput): Evaluation {
 
   // --- Juridiskt: boggi- och trippelaxeltryck ---
   for (const g of v.groups) {
-    const ax = g.axleIds.map((id) => v.axles.find((a) => a.id === id)!).filter((a) => !lifted.includes(a.id));
+    const ax = g.axleIds
+      .map((id) => v.axles.find((a) => a.id === id)!)
+      .filter((a) => !lifted.includes(a.id))
+      .sort((a, b) => a.position_mm - b.position_mm);
     if (ax.length < 2) continue;
     const spacing = (ax[ax.length - 1]!.position_mm - ax[0]!.position_mm) / 1000;
     const val = add(ax.map((a) => inp.axleLoads[a.id]!));
+    // Lag (2001:559) om vägtrafikdefinitioner 2 §: boggi < 2,0 m, trippelaxel < 5,0 m.
+    // Vid ≥ 2,0 m (2 axlar) eller ≥ 5,0 m (3 axlar) gäller inget boggi-/trippeltryck utan enskilda axeltryck + bruttoviktstabell.
+    if (ax.length === 2 && spacing >= 2.0 - 1e-9) {
+      checks.push({
+        id: `legal.group.${g.id}`,
+        category: 'advisory',
+        label: `Axelgrupp ${ax.map((a) => a.id).join('+')} (avstånd ${spacing.toFixed(3).replace('.', ',')} m ≥ 2,0 m)`,
+        value: val,
+        limit: null,
+        status: 'ok',
+        margin: null,
+        message: 'Axelavståndet är ≥ 2,0 m – räknas juridiskt som två skilda enkelaxlar (ej boggi) enligt lag (2001:559) 2 §.',
+      });
+      continue;
+    }
+    if (ax.length === 3 && spacing >= 5.0 - 1e-9) {
+      checks.push({
+        id: `legal.group.${g.id}`,
+        category: 'advisory',
+        label: `Axelgrupp ${ax.map((a) => a.id).join('+')} (avstånd ${spacing.toFixed(3).replace('.', ',')} m ≥ 5,0 m)`,
+        value: val,
+        limit: null,
+        status: 'ok',
+        margin: null,
+        message: 'Ytteravståndet är ≥ 5,0 m – utgör juridiskt inte en trippelaxel enligt lag (2001:559) 2 §.',
+      });
+      continue;
+    }
     const bands = ax.length === 2 ? BOGIE_BANDS : ax.length === 3 ? TRIPLE_BANDS : [];
     const band = findBand(bands, spacing);
     const kind = ax.length === 2 ? 'Boggitryck' : ax.length === 3 ? 'Trippelaxeltryck' : 'Axelgruppstryck';

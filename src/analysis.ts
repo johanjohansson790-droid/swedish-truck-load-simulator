@@ -101,9 +101,10 @@ export function perturbedSolve(v: VehicleProfile, loads: PointLoad[], o: Analyze
   const u = v.uncertainty;
   const tareDelta: Record<string, number> = {};
   const axleOffset: Record<string, number> = {};
-  for (const a of v.axles) {
+  for (let i = 0; i < v.axles.length; i++) {
+    const a = v.axles[i]!;
     tareDelta[a.id] = sym(rng) * (v.provenance[`axles.${a.id}.tare_kg`]?.uncertainty ?? u.tarePerAxle_kg);
-    axleOffset[a.id] = a.position_mm === 0 ? 0 : sym(rng) * u.axlePosition_mm;
+    axleOffset[a.id] = i === 0 ? 0 : sym(rng) * u.axlePosition_mm;
   }
   const shareOverride: Record<string, ShareModelProfile> = {};
   for (const g of v.groups) {

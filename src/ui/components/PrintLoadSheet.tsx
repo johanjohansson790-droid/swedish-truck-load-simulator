@@ -26,6 +26,8 @@ export interface PrintLoadSheetProps {
   unload: UnloadPlan | null;
   ekipage?: EkipageAnalysis | null;
   trailerItems?: CargoItem[];
+  /** Varning om flyttade axlar i Chassi- & axellabbet (experimentläge, ej registervärden) */
+  chassisNote?: string | null;
   onClose: () => void;
 }
 
@@ -299,6 +301,11 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
           <strong>OBS – Planeringsunderlag:</strong> Ersätter inte verklig vägning, registreringsbevis del 1 eller lastsäkringsintyg.
           Förare och transportör ansvarar alltid för tillåtna vikter och säker lastning.
         </div>
+        {p.chassisNote && (
+          <div className="ps-disclaimer" style={{ borderColor: '#d97706', background: '#fffbeb' }}>
+            <strong>EXPERIMENTLÄGE – flyttade axlar:</strong> {p.chassisNote}
+          </div>
+        )}
 
         <section className="ps-kpis">
           <div>

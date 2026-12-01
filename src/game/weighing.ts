@@ -160,7 +160,9 @@ export function overloadFee(v: VehicleProfile, ev: Evaluation, lifted: string[])
     units.push({ label: `Axeltryck ${a.id}`, overKg: value - limit, axles: 1 });
   }
   for (const g of v.groups) {
-    const legal = byId.get(`legal.group.${g.id}`);
+    const rawLegal = byId.get(`legal.group.${g.id}`);
+    // ≥ 2,0 m (två enkelaxlar enligt lag 2001:559) ger bara en vägledande rad – ingen juridisk grupp att avgiftsbelägga
+    const legal = rawLegal?.category === 'advisory' ? undefined : rawLegal;
     const tech = byId.get(`tech.group.${g.id}`);
     if (!legal && !tech) continue;
     const active = g.axleIds.filter((id) => !lifted.includes(id)).length;
@@ -169,7 +171,7 @@ export function overloadFee(v: VehicleProfile, ev: Evaluation, lifted: string[])
     const value = (legal ?? tech)!.value.nominal;
     const label = `${active >= 3 ? 'Trippelaxeltryck' : 'Boggitryck'} ${g.axleIds.filter((id) => !lifted.includes(id)).join('+')}`;
     if (limit === null) {
-      unknown.push(label);
+      if (legal) unknown.push(label);
       continue;
     }
     if (anyIndet(legal)) unknown.push(label);

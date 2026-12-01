@@ -9,7 +9,7 @@
  * Koordinater: X = fordonets x (bakåt från framaxeln, m), Y = höjd, Z = vänster sida (+) / höger (−);
  * lastutrymmets v (från vänster innervägg) blir Z = B/2 − v.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -103,10 +103,12 @@ import type { PointLoad } from '../../physics/types';
 import { ROAD, type RoadSurface } from '../../physics/road';
 import { G } from '../../physics/units';
 import type { VehicleProfile } from '../../vehicles/types';
+import { applyTrailerSpecOverride, type ChassisLabState } from '../../vehicles/chassisLab';
 import { statusColor } from '../components/format';
 import { hudItems, t1, t2 } from '../components/limits';
 import { createDriveAudio, sfx } from '../sound';
 import {
+  buildAxleLabHandles,
   buildDock,
   buildDrivableForklift,
   buildPallet,
@@ -121,8 +123,10 @@ import {
   setTailLift,
   setTrailerCargoVisual,
   setTrailerXray,
+  syncTruckAxleGeometry,
   truckGeometry,
   updateCutaway,
+  type AxleHandleTag,
   type DockModel,
   type DrivableForkliftModel,
   type TrailerModel,
@@ -270,6 +274,19 @@ export interface Scene3DProps {
   forkliftMode?: 'off' | ForkliftKind;
   onForkliftMode?: (mode: 'off' | ForkliftKind) => void;
   onForkliftCommit?: (id: string, patch: Partial<CargoItem>) => void;
+  /** Chassi- & axellabb: visa 3D-draghandtag på hjul och boggigrupper vid kajen */
+  axleLabMode?: boolean;
+  /** Aktuella chassiändringar (används även live för typsläp under Provkörning) */
+  chassisLab?: ChassisLabState;
+  /** Indikerar om minst en axel är flyttad i Axellabbet (färgmarkering på HUD-knapp) */
+  chassisLabModified?: boolean;
+  /** Anropas vid 3D-dragning av enskild axel eller hel axelgrupp vid kajen */
+  onAxle3dDrag?: (
+    ev: { kind: 'axle'; axleId: string; target_mm: number } | { kind: 'group'; groupId: string; targetCenter_mm: number },
+    replace: boolean,
+  ) => void;
+  /** Kompakt Axellabb-panel som kan fällas ut live inne i Provkörning */
+  renderDriveLab?: (activeTrailerId: TrailerPresetId) => ReactNode;
 }
 
 export type View = 'snett' | 'last' | 'sida' | 'ovan';
@@ -454,6 +471,7 @@ interface Three {
   info: THREE.Group;
   straps: THREE.Group;
   bars: THREE.Group;
+  axleHandles: THREE.Group;
   /** Provkörning pågår */
   driving?: boolean;
   /** Live-backspeglar (vänster & höger, aktiva i Hyttvy, Sidorutavy, backväxel eller med tillkopplat släp) */
@@ -502,7 +520,17 @@ export default function Scene3D(props: Scene3DProps) {
   const [view, setView] = useState<View>('snett');
   const [webglError, setWebglError] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
+  const [axleHoverKey, setAxleHoverKey] = useState<string | null>(null);
+  const axleHoverRef = useRef<string | null>(null);
+  const [driveLabOpen, setDriveLabOpen] = useState(false);
   const [tip, setTip] = useState<{ text: string; bad: boolean } | null>(null);
+  const axleDragRef = useRef<{
+    tag: AxleHandleTag;
+    pointerId: number;
+    startHitX: number;
+    startPosMm: number;
+    firstCommit: boolean;
+  } | null>(null);
   const [driveHud, setDriveHud] = useState<{ v: number; a: number; a1: number; rear: number } | null>(null);
   const [forkliftHud, setForkliftHud] = useState<{
     kind: ForkliftKind;
@@ -1087,6 +1115,8 @@ export default function Scene3D(props: Scene3DProps) {
     truck.body.add(straps);
     const bars = new THREE.Group();
     truck.body.add(bars);
+    const axleHandles = new THREE.Group();
+    truck.rig.add(axleHandles);
 
     // Efterbehandling (pmndrs postprocessing + n8ao + selektiv HDR-bloom 1.1 + ACES Filmic i ett gemensamt shader-pass;
     // WebGLRenderer har då NoToneMapping för att undvika dubbel tone mapping)
@@ -1445,7 +1475,7 @@ export default function Scene3D(props: Scene3DProps) {
     ro.observe(mount);
     controls.addEventListener('change', render);
 
-    three.current = { renderer, scene, camera, mirrorCam, mirrorRightCam, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, reflector, wetRough: null, weather: null, setTimeOfDay, setWeather, updateHeadBeam, follow, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, mirrorCam, mirrorRightCam, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, axleHandles, reflector, wetRough: null, weather: null, setTimeOfDay, setWeather, updateHeadBeam, follow, snow: null, render, kick, anim };
     const start = camPose('snett', dock.x0);
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
@@ -1461,9 +1491,20 @@ export default function Scene3D(props: Scene3DProps) {
       ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
       raycaster.setFromCamera(ndc, camera);
     };
-    const hitPlane = () => {
+    const hitPlane = (yLevel?: number) => {
       const p = new THREE.Vector3();
-      return raycaster.ray.intersectPlane(plane, p) ? p : null;
+      const pl = yLevel === undefined ? plane : new THREE.Plane(new THREE.Vector3(0, 1, 0), -yLevel);
+      return raycaster.ray.intersectPlane(pl, p) ? p : null;
+    };
+    const pickAxleHandle = (): AxleHandleTag | null => {
+      if (!propsRef.current.axleLabMode || !axleHandles.visible || axleHandles.children.length === 0) return null;
+      const hits = raycaster.intersectObjects(axleHandles.children, true);
+      for (const h of hits) {
+        let o: THREE.Object3D | null = h.object;
+        while (o && !o.userData.axleHandle) o = o.parent;
+        if (o?.userData.axleHandle) return o.userData.axleHandle as AxleHandleTag;
+      }
+      return null;
     };
     const pick = (): THREE.Object3D | null => {
       const t = three.current!;
@@ -1552,6 +1593,39 @@ export default function Scene3D(props: Scene3DProps) {
       }
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       pointer(e);
+      const axTag = pickAxleHandle();
+      if (axTag && P.onAxle3dDrag) {
+        const hit = hitPlane(axTag.y);
+        if (hit) {
+          controls.enabled = false;
+          renderer.domElement.setPointerCapture(e.pointerId);
+          renderer.domElement.style.cursor = 'ew-resize';
+          const vNow = P.vehicle;
+          let startPosMm = 0;
+          if (axTag.kind === 'axle') {
+            startPosMm = vNow.axles.find((a) => a.id === axTag.id)?.position_mm ?? 0;
+          } else {
+            const grp = vNow.groups.find((g) => g.id === axTag.id);
+            const members = (grp?.axleIds ?? [])
+              .map((id) => vNow.axles.find((a) => a.id === id))
+              .filter((a): a is NonNullable<typeof a> => Boolean(a));
+            if (members.length) {
+              const xs = members.map((m) => m.position_mm);
+              startPosMm = Math.round((Math.min(...xs) + Math.max(...xs)) / 2);
+            }
+          }
+          axleDragRef.current = {
+            tag: axTag,
+            pointerId: e.pointerId,
+            startHitX: hit.x,
+            startPosMm,
+            firstCommit: true,
+          };
+          setTip({ text: `Drar ${axTag.label} längs chassit…`, bad: false });
+          sfx.lift();
+          return;
+        }
+      }
       const obj = pick();
       if (!obj) {
         const compRig = three.current?.companionRig;
@@ -1627,11 +1701,53 @@ export default function Scene3D(props: Scene3DProps) {
     const onMove = (e: PointerEvent) => {
       const P0 = propsRef.current;
       if (P0.forkliftMode && P0.forkliftMode !== 'off') return;
+      const ad = axleDragRef.current;
+      if (ad) {
+        if (e.pointerId !== ad.pointerId) return;
+        pointer(e);
+        const hit = hitPlane(ad.tag.y);
+        if (!hit || !P0.onAxle3dDrag) return;
+        const dxMm = Math.round(((hit.x - ad.startHitX) * 1000) / 10) * 10;
+        const replace = !ad.firstCommit;
+        ad.firstCommit = false;
+        if (ad.tag.kind === 'axle') {
+          const target_mm = ad.startPosMm + dxMm;
+          P0.onAxle3dDrag({ kind: 'axle', axleId: ad.tag.id, target_mm }, replace);
+          setTip({
+            text: `${ad.tag.id}: ${target_mm.toLocaleString('sv-SE')} mm (${dxMm >= 0 ? '+' : '−'}${Math.abs(dxMm)} mm)`,
+            bad: false,
+          });
+        } else {
+          P0.onAxle3dDrag({ kind: 'group', groupId: ad.tag.id, targetCenter_mm: ad.startPosMm + dxMm }, replace);
+          setTip({
+            text: `${ad.tag.label}: centrum ${(ad.startPosMm + dxMm).toLocaleString('sv-SE')} mm (${dxMm >= 0 ? '+' : '−'}${Math.abs(dxMm)} mm)`,
+            bad: false,
+          });
+        }
+        return;
+      }
       const d = dragRef.current;
       if (d && e.pointerId !== d.pointerId) return;
       pointer(e);
       if (!d) {
         if (e.pointerType === 'mouse' && !propsRef.current.depart && !propsRef.current.testDrive) {
+          const axTag = pickAxleHandle();
+          if (axTag) {
+            const k = `${axTag.kind}:${axTag.id}`;
+            renderer.domElement.style.cursor = 'ew-resize';
+            if (axleHoverRef.current !== k) {
+              axleHoverRef.current = k;
+              setAxleHoverKey(k);
+              setTip({ text: `Dra längs ramen: ${axTag.label}`, bad: false });
+            }
+            setHoverId((h) => (h === null ? h : null));
+            return;
+          }
+          if (axleHoverRef.current !== null) {
+            axleHoverRef.current = null;
+            setAxleHoverKey(null);
+            setTip(null);
+          }
           const o = pick();
           const id = (o?.userData.itemId as string | undefined) ?? null;
           renderer.domElement.style.cursor = id ? 'grab' : '';
@@ -1729,7 +1845,19 @@ export default function Scene3D(props: Scene3DProps) {
       const P = propsRef.current;
       if (P.forkliftMode && P.forkliftMode !== 'off') {
         dragRef.current = null;
+        axleDragRef.current = null;
         controls.enabled = false;
+        return;
+      }
+      const ad = axleDragRef.current;
+      if (ad) {
+        if (e.pointerId !== ad.pointerId) return;
+        axleDragRef.current = null;
+        controls.enabled = !P.testDrive;
+        renderer.domElement.style.cursor = '';
+        setTip(null);
+        sfx.place();
+        render();
         return;
       }
       const d = dragRef.current;
@@ -1755,7 +1883,12 @@ export default function Scene3D(props: Scene3DProps) {
       } else P.onCancel();
       render();
     };
-    const onLeave = () => setHoverId(null);
+    const onLeave = () => {
+      setHoverId(null);
+      axleHoverRef.current = null;
+      setAxleHoverKey(null);
+      if (!dragRef.current && !axleDragRef.current) setTip(null);
+    };
 
     const finishSequence = () => {
       const s = anim.seq;
@@ -1941,7 +2074,16 @@ export default function Scene3D(props: Scene3DProps) {
     if (!t || !td) return;
     let curParams: DriveCarParams = td.params;
     let tagLiftedLive = td.altLifted ? td.altLifted.initiallyLifted : false;
-    const refOffset = () => (curParams.chassis ? curParams.chassis.a_m : curParams.wheelbase);
+    const a1X = () => (propsRef.current.vehicle.axles[0]?.position_mm ?? 0) / 1000;
+    const refOffset = () => a1X() + (curParams.chassis ? curParams.chassis.a_m : curParams.wheelbase);
+    const truckLiveSig = () => {
+      const p = propsRef.current.testDrive?.params;
+      const vNow = propsRef.current.vehicle;
+      const axSig = vNow.axles.map((a) => `${a.id}:${a.position_mm}:${a.steered ? 1 : 0}`).join(',');
+      return `${axSig}|${p?.wheelbase.toFixed(4) ?? ''}|${p?.frontLoad_kg?.toFixed(0) ?? ''}|${p?.driveLoad_kg.toFixed(0) ?? ''}|${p?.chassis?.scrubArm_kgm?.toFixed(1) ?? ''}`;
+    };
+    let lastTruckLiveSig = truckLiveSig();
+    let lastTrailerLiveSig = '';
     const g = geo;
     const initRoll = td.params.chassis
       ? (-td.params.mass_kg * G * td.params.chassis.cogY_m) /
@@ -2072,10 +2214,36 @@ export default function Scene3D(props: Scene3DProps) {
       trailerOut = null;
       activeTrailerId = 'none';
     };
-    const resolveTrailerSpec = (id: Exclude<TrailerPresetId, 'none'>): TrailerSpec =>
-      td.loadedTrailerSpec && td.loadedTrailerSpec.id === id
-        ? td.loadedTrailerSpec
-        : applyTrailerLoadPreset(TRAILER_PRESETS[id], trailerLoadRef.current);
+    const resolveTrailerSpec = (id: Exclude<TrailerPresetId, 'none'>): TrailerSpec => {
+      const tdNow = propsRef.current.testDrive ?? td;
+      if (tdNow.loadedTrailerSpec && tdNow.loadedTrailerSpec.id === id) return tdNow.loadedTrailerSpec;
+      const ov = propsRef.current.chassisLab?.trailer?.[id];
+      const baseWithLab = applyTrailerSpecOverride(TRAILER_PRESETS[id], ov);
+      return applyTrailerLoadPreset(baseWithLab, trailerLoadRef.current);
+    };
+    // Endast geometrin styr 3D-modellen (lastfördelningsval byter inte släpmodell → ingen onödig ombyggnad)
+    const trailerSpecSig = (sp: TrailerSpec) =>
+      `${sp.id}|${sp.hitchToAxle_m.toFixed(3)}|${(sp.dollyHitchToAxle_m ?? 0).toFixed(3)}|${(sp.turntableToRearAxle_m ?? 0).toFixed(3)}|${sp.bogieSpread_m.toFixed(3)}`;
+    const rebuildTrailerVisualInPlace = (spec: TrailerSpec) => {
+      if (!trailerModel || !trailerState) return;
+      t.scene.remove(trailerModel.rig);
+      trailerModel.rig.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.geometry && !t.cache.hasGeo(m.geometry)) m.geometry.dispose();
+      });
+      t.matLib.releaseMaterial(trailerModel.rearLamp);
+      t.matLib.releaseMaterial(trailerModel.reverseLamp);
+      trailerModel = buildTrailer(spec, t.cache, t.matLib);
+      setTrailerCargoVisual(trailerModel, trailerLoadRef.current);
+      setTrailerXray(trailerModel, xrayBoxRef.current);
+      t.scene.add(trailerModel.rig);
+      trailerModel.rig.position.set(trailerState.hitchX, 0, trailerState.hitchZ);
+      trailerModel.rig.rotation.y = trailerState.dollyHeading ?? trailerState.heading;
+      if (trailerModel.boxRig) {
+        trailerModel.boxRig.rotation.y = trailerState.heading - (trailerState.dollyHeading ?? trailerState.heading);
+      }
+      lastTrailerLiveSig = trailerSpecSig(spec);
+    };
 
     const mountTrailer = (id: TrailerPresetId, resetTruckIfNearDock = true) => {
       disposeTrailer();
@@ -2103,6 +2271,7 @@ export default function Scene3D(props: Scene3DProps) {
       trailerModel.rig.position.set(trailerState.hitchX, 0, trailerState.hitchZ);
       trailerModel.rig.rotation.y = trailerState.dollyHeading ?? trailerState.heading;
       if (trailerModel.boxRig) trailerModel.boxRig.rotation.y = 0;
+      lastTrailerLiveSig = trailerSpecSig(spec);
     };
 
     // Spara pallarnas ursprungspositioner kanoniskt från items/localOf (fungerar även om Scene3D monterades om direkt in i Provkörning!)
@@ -2241,23 +2410,27 @@ export default function Scene3D(props: Scene3DProps) {
     const a1 = t.truck.axles[0];
     if (a1) for (const sp of a1.spinners) sp.rotation.order = 'YZX';
     // Medstyrande axlar bakom framaxeln får samma rotationsordning, så att styrning (Y) och rullning (Z) kan kombineras.
-    const axleById = new Map(propsRef.current.vehicle.axles.map((a) => [a.id, a]));
+    let axleById = new Map(propsRef.current.vehicle.axles.map((a) => [a.id, a]));
     for (const ax of t.truck.axles) {
       if (ax === a1) continue;
       if (axleById.get(ax.id)?.steered !== true) continue;
       for (const sp of ax.spinners) sp.rotation.order = 'YZX';
     }
-    const isAxleLiftedNow = (id: string) =>
-      td.altLifted && id === td.altLifted.axleId ? tagLiftedLive : propsRef.current.lifted.includes(id);
+    const isAxleLiftedNow = (id: string) => {
+      const tdNow = propsRef.current.testDrive ?? td;
+      return tdNow.altLifted && id === tdNow.altLifted.axleId ? tagLiftedLive : propsRef.current.lifted.includes(id);
+    };
     const syncTagVisual = () => {
-      if (!td.altLifted) return;
-      const ax = t.truck.axles.find((x) => x.id === td.altLifted!.axleId);
+      const tdNow = propsRef.current.testDrive ?? td;
+      if (!tdNow.altLifted) return;
+      const ax = t.truck.axles.find((x) => x.id === tdNow.altLifted!.axleId);
       if (ax) ax.group.position.y = ax.R + (tagLiftedLive ? 0.22 : 0);
     };
     const doToggleTagLift = () => {
-      if (!td.altLifted) return;
+      const tdNow = propsRef.current.testDrive ?? td;
+      if (!tdNow.altLifted) return;
       tagLiftedLive = !tagLiftedLive;
-      curParams = tagLiftedLive ? td.altLifted.paramsWhenLifted : td.altLifted.paramsWhenDown;
+      curParams = tagLiftedLive ? tdNow.altLifted.paramsWhenLifted : tdNow.altLifted.paramsWhenDown;
       syncTagVisual();
       sfx.air();
     };
@@ -2830,6 +3003,25 @@ export default function Scene3D(props: Scene3DProps) {
         lastTrailerLoad = trailerLoadRef.current;
         if (trailerModel) setTrailerCargoVisual(trailerModel, lastTrailerLoad);
       }
+      // Live-synk från Axellabbet mitt under pågående provkörning (noll återställning av bilens läge/fart!)
+      const curTruckSig = truckLiveSig();
+      if (curTruckSig !== lastTruckLiveSig) {
+        lastTruckLiveSig = curTruckSig;
+        const tdNow = propsRef.current.testDrive;
+        if (tdNow) {
+          curParams = tagLiftedLive && tdNow.altLifted ? tdNow.altLifted.paramsWhenLifted : tdNow.params;
+        }
+        axleById = new Map(propsRef.current.vehicle.axles.map((a) => [a.id, a]));
+        syncTruckAxleGeometry(t.truck, propsRef.current.vehicle);
+        syncTagVisual();
+      }
+      if (activeTrailerId !== 'none') {
+        const specLive = resolveTrailerSpec(activeTrailerId);
+        const curTrSig = trailerSpecSig(specLive);
+        if (curTrSig !== lastTrailerLiveSig) {
+          rebuildTrailerVisualInPlace(specLive);
+        }
+      }
       const has = (...ks: string[]) => ks.some((x) => keys.has(x));
       const tc = touchCtrlRef.current;
       if (tc.toggleReverse) {
@@ -2962,18 +3154,20 @@ export default function Scene3D(props: Scene3DProps) {
         driveElapsed_s += subDt;
         const wPreset = WIND_PRESETS[windIdRef.current];
         const windNow_ms = gustAtTime(wPreset.meanSpeed_ms, wPreset.gustAmp_ms, driveElapsed_s);
-        const cogXNow = (curParams.chassis?.a_m ?? curParams.wheelbase * 0.55) + cargoDyn.cogShiftX_m + slosh.cogShiftX_m;
+        const cogXNow = a1X() + (curParams.chassis?.a_m ?? curParams.wheelbase * 0.55) + cargoDyn.cogShiftX_m + slosh.cogShiftX_m;
         const wTruck = computeWindForces(windNow_ms, wPreset.worldDir_rad, st.heading, st.v, truckAero, cogXNow, rollAxisHeight_m);
         lastWindSpeed_ms = windNow_ms;
         lastWindLat_kN = Math.abs(wTruck.latForce_N) / 1000;
 
         // Världslägen för framaxel, drivaxel och ev. stödaxel (för ISO 8608 vägprofil, vägbulor, Split-μ & vattenpöl)
+        // refOffset() = tyngdpunkt → riggens origo (ursprungliga A1); framaxelns verkliga läge kan vara flyttat i Axellabbet.
         const [bfx, bfz] = forwardVector(st.heading);
         const off = refOffset();
-        const frontWx = st.x + off * bfx;
-        const frontWz = st.z + off * bfz;
-        const rearWx = st.x - (curParams.wheelbase - off) * bfx;
-        const rearWz = st.z - (curParams.wheelbase - off) * bfz;
+        const offA1 = off - a1X();
+        const frontWx = st.x + offA1 * bfx;
+        const frontWz = st.z + offA1 * bfz;
+        const rearWx = st.x - (curParams.wheelbase - offA1) * bfx;
+        const rearWz = st.z - (curParams.wheelbase - offA1) * bfz;
         const tagWx = rearWx - 1.35 * bfx;
         const tagWz = rearWz - 1.35 * bfz;
         const fb = findBumpAt(frontWx, frontWz);
@@ -3415,10 +3609,10 @@ export default function Scene3D(props: Scene3DProps) {
         for (const w of ax.wheels) {
           w.spinner.rotation.z = travelled / ax.R;
           if (ax === a1) w.pivot.rotation.y = w.side === 'left' ? ack.leftRad : ack.rightRad;
-          else if (ax.x > 0 && axleById.get(ax.id)?.steered === true) {
+          else if (ax.x > a1X() && axleById.get(ax.id)?.steered === true) {
             // Verklig medstyrande stödaxel dämpar ut styrutslaget över 40 km/h
             const fadeSteer = Math.max(0, Math.min(1, 1 - (Math.abs(st.v) - 5) / 7));
-            w.pivot.rotation.y = rearSteerAngle(ack.turnRadius_m, curParams.wheelbase, ax.x, st.steer) * fadeSteer;
+            w.pivot.rotation.y = rearSteerAngle(ack.turnRadius_m, curParams.wheelbase, ax.x - a1X(), st.steer) * fadeSteer;
           } else {
             w.pivot.rotation.y = 0;
           }
@@ -3715,13 +3909,15 @@ export default function Scene3D(props: Scene3DProps) {
       trajGroup.visible = showTrajectory;
       if (showTrajectory) {
         const trSpecTraj = activeTrailerId !== 'none' ? resolveTrailerSpec(activeTrailerId) : null;
+        // Spårbanden räknas från framaxelns verkliga läge (riggens origo är ursprungliga A1; A1 kan vara flyttad i Axellabbet)
+        const a1Off = a1X();
         const traj = predictVehicleTrajectory({
-          frontAxleX: rp.x,
-          frontAxleZ: rp.z,
+          frontAxleX: rp.x - a1Off * fx,
+          frontAxleZ: rp.z - a1Off * fz,
           heading_rad: st.heading,
           wheelbase_m: curParams.wheelbase,
-          frontOverhang_m: g.frontOverhang,
-          truckRearEnd_m: g.rearEnd,
+          frontOverhang_m: g.frontOverhang + a1Off,
+          truckRearEnd_m: g.rearEnd - a1Off,
           truckWidth_m: g.extWidth,
           steer_rad: st.steer,
           reverse,
@@ -3731,7 +3927,7 @@ export default function Scene3D(props: Scene3DProps) {
             trSpecTraj && trailerState && trailerModel
               ? {
                   kind: trSpecTraj.kind ?? 'center_axle',
-                  hitchBehindRearAxle_m: Math.max(0.4, g.rearEnd - curParams.wheelbase),
+                  hitchBehindRearAxle_m: Math.max(0.4, g.rearEnd - (a1X() + curParams.wheelbase)),
                   hitchToAxle_m: trSpecTraj.hitchToAxle_m,
                   dollyHitchToAxle_m: trSpecTraj.dollyHitchToAxle_m,
                   turntableToRearAxle_m: trSpecTraj.turntableToRearAxle_m,
@@ -4904,6 +5100,27 @@ export default function Scene3D(props: Scene3DProps) {
     t.render();
   }, [selectedId, hoverId, items]);
 
+  // ---------- Live 3D-axelsynk & interaktiva 3D-draghandtag vid kajen (noll WebGL-flimmer!) ----------
+  const axleLayoutKey = vehicle.axles.map((a) => `${a.id}:${a.position_mm}:${a.steered ? 1 : 0}`).join('|');
+  useEffect(() => {
+    const t = three.current;
+    if (!t) return;
+    syncTruckAxleGeometry(t.truck, vehicle);
+    t.axleHandles.clear();
+    const showHandles =
+      Boolean(props.axleLabMode) &&
+      !props.testDrive &&
+      !props.depart &&
+      (!props.forkliftMode || props.forkliftMode === 'off');
+    t.axleHandles.visible = showHandles;
+    if (showHandles) {
+      const gizmos = buildAxleLabHandles(vehicle, truckGeometry(vehicle), t.cache, axleHoverKey);
+      t.axleHandles.add(gizmos);
+    }
+    t.render();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [axleLayoutKey, props.axleLabMode, axleHoverKey, props.testDrive, props.depart, props.forkliftMode, vehicle.id, quality]);
+
   // ---------- Axeltryck vid hjulen, sviktning, tyngdpunkt ----------
   useEffect(() => {
     const t = three.current;
@@ -5711,7 +5928,31 @@ export default function Scene3D(props: Scene3DProps) {
             >
               CC {cruiseEnabled ? `${cruiseTargetKmh} km/h` : 'AV'} <kbd>F</kbd>
             </button>
+            {props.renderDriveLab && (
+              <>
+                <div className="tb-sep" />
+                <button
+                  type="button"
+                  className={`btn ghost small ${driveLabOpen || props.chassisLabModified ? 'sel' : ''}`}
+                  onClick={() => setDriveLabOpen((o) => !o)}
+                  title="Öppna Chassi- & axellabbet live under provkörning – flytta axlar, boggi och släpaxlar direkt på testbanan!"
+                >
+                  Axellabb{props.chassisLabModified ? ' ●' : ''}
+                </button>
+              </>
+            )}
           </div>
+          {driveLabOpen && props.renderDriveLab && (
+            <div className="drive-lab-popover" role="dialog" aria-label="Chassi- & axellabb (live)">
+              <div className="drive-lab-head">
+                <strong>Chassi- & axellabb (live)</strong>
+                <button type="button" className="btn ghost small" onClick={() => setDriveLabOpen(false)} aria-label="Stäng Axellabb">
+                  ✕
+                </button>
+              </div>
+              <div className="drive-lab-body">{props.renderDriveLab(trailerId)}</div>
+            </div>
+          )}
           {testHud.activeTest ? (
             <div className="track-banner active" role="status">
               <strong>{testHud.activeTest.title}:</strong> {testHud.activeTest.progress}

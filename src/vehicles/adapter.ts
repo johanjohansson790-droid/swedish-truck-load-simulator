@@ -24,7 +24,10 @@ export function shareProfileToModel(p: ShareModelProfile): ShareModel {
 
 export function profileToRigidUnit(v: VehicleProfile, o: ProfileOverrides = {}): RigidUnit {
   const tare: Record<string, number> = {};
-  for (const a of v.axles) tare[a.id] = kgToN(Math.max(0, a.tare_kg + (o.tareDelta_kg?.[a.id] ?? 0)));
+  for (const a of v.axles) {
+    const raw = a.tare_kg + (o.tareDelta_kg?.[a.id] ?? 0);
+    tare[a.id] = kgToN(a.coupling ? raw : Math.max(0, raw));
+  }
   const grp = (g: AxleGroupProfile) => ({
     id: g.id,
     axleIds: [...g.axleIds],
@@ -38,6 +41,7 @@ export function profileToRigidUnit(v: VehicleProfile, o: ProfileOverrides = {}):
       driven: a.driven,
       liftable: a.liftable,
       trackWidth: a.trackWidth_mm === null ? null : mmToM(a.trackWidth_mm),
+      ...(a.coupling ? { coupling: true } : {}),
     })),
     distribution: { kind: 'groups', groups: [grp(v.groups[0]), grp(v.groups[1])] },
     tare: {

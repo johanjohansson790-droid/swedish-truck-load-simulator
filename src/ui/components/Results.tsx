@@ -176,7 +176,7 @@ export function AxleGauges({ analysis, vehicle }: { analysis: Analysis; vehicle:
         );
       })}
       {analysis.evaluation?.checks
-        .filter((c) => c.id.startsWith('legal.group.'))
+        .filter((c) => c.id.startsWith('legal.group.') && c.category !== 'advisory')
         .map((c) => {
           const gid = c.id.replace('legal.group.', '');
           const techG = ck(`tech.group.${gid}`);
