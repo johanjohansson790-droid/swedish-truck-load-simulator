@@ -1,5 +1,13 @@
 # Versionshistorik
 
+## 1.5.1 – 2026-12-01
+
+**Prestandafix för 3D-renderloopen (v1.5.0-regression).** Rättar en allvarlig `requestAnimationFrame`-förgrening som uppstod när kameran rörde sig vid lastkajen i v1.5.0.
+
+* **Enkel-RAF-garanti i `Scene3D.tsx`:** i v1.5.0 anropade `tick()` metoden `controls.update()` (både vid kameratween och vid ny `OrbitControls`-dämpning) efter att `raf = 0` satts. Det skickade synkront `'change'` → `kick()` (RAF #1), varefter slutet av `tick()` schemalade ännu en `requestAnimationFrame(tick)` utan `raf === 0`-kontroll (RAF #2) – vilket fördubblade antalet parallella 3D-renderingar per bildruta (`2^N`). Nu sker alla interna `controls.update()` via `updateControlsSilent`, `'change'` ignoreras re-entrant inifrån `tick()`, `tick()` kräver `raf === 0 && !disposed`, och `disposed` stoppar eventuella kvarvarande callbacks vid avmontering.
+* **Cachade viewportmått & vsync-sammanslagning:** `render()` läser cachade `viewW`/`viewH` (uppdaterade i `ResizeObserver`) i stället för `mount.clientWidth`/`mount.clientHeight` varje bildruta (eliminierar påtvingad DOM-layout/reflow), och både `OrbitControls`-ändringar och palldragning (`onMove`) samlas ihop via `kick()` till högst en rendering per skärmuppdatering. Dämpningsfaktorn höjdes från `0,08` till `0,12` (tröskel `5e-4`) för rappare respons och snabbare vila.
+* **Tester:** 1 159 tester i 50 testfiler (+1 regressionstest för enkel-RAF och viewport-cachning i `tests/v150-camera-and-qa-fixes.test.ts`).
+
 ## 1.5.0 – 2026-12-01
 
 **"Kamerakontroll, Kamerainställningar & Helhetsgranskning"** — nytt konfigurerbart kamerasystem för lastkaj, provkörning och truckläge, överlappsfri PIP-layout för backspeglar/backkamera/Motor-HUD, märkt låskapacitet för 2-zons mellanvägg samt rättelser av samtliga brister från fullständig kod- och webbläsargranskning. Samtliga 24 uppdrag och 12 körprov är helt oförändrade.

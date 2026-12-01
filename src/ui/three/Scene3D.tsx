@@ -550,6 +550,8 @@ interface Three {
   forklifting?: boolean;
   /** Hoppa direkt till slutet av avfärds-/vägningssekvensen */
   finish?: () => void;
+  /** Uppdatera OrbitControls tyst utan att trigga re-entrant change-händelse */
+  updateControlsSilent: (resetDamping?: boolean) => void;
   render: () => void;
   kick: () => void;
   anim: {
@@ -1122,7 +1124,7 @@ export default function Scene3D(props: Scene3DProps) {
     camera.layers.enable(OVERLAY);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = cs0.damping;
-    controls.dampingFactor = 0.08;
+    controls.dampingFactor = 0.12;
     controls.rotateSpeed = cs0.rotateSpeed;
     controls.zoomSpeed = cs0.zoomSpeed;
     controls.panSpeed = cs0.panSpeed;
@@ -1336,11 +1338,14 @@ export default function Scene3D(props: Scene3DProps) {
     let mirrorParity = 0;
     let mirrorPrimedL = false;
     let mirrorPrimedR = false;
+    // Cachade viewportmått (uppdateras i ResizeObserver) så render() aldrig tvingar DOM-layout/reflow
+    let viewW = Math.max(1, mount.clientWidth);
+    let viewH = Math.max(1, mount.clientHeight);
 
     const render = () => {
       if (brakeLight) brakeLight.intensity = truck.rearLamp.emissiveIntensity > 1 ? (todNow === 'day' ? 1.2 : 4.5) : 0;
-      const cwNow = mount.clientWidth;
-      const chNow = mount.clientHeight;
+      const cwNow = viewW;
+      const chNow = viewH;
       const pip = computePipLayout(
         cwNow,
         chNow,
@@ -1434,172 +1439,208 @@ export default function Scene3D(props: Scene3DProps) {
     };
     const anim: Three['anim'] = { sagF: 0, sagR: 0, tSagF: 0, tSagR: 0, dip: 0, vF: 0, vR: 0, roll: 0, vRoll: 0, tRoll: 0, cam: null, moves: [], seq: null, last: performance.now() };
     let raf = 0;
+    let disposed = false;
+    let inTick = false;
+    let controlsInternalUpdate = false;
+    const clampOrbitTargetIfNeeded = () => {
+      const clamped = clampDockTarget(controls.target, geo, dock.x0);
+      const dx = clamped.x - controls.target.x;
+      const dy = clamped.y - controls.target.y;
+      const dz = clamped.z - controls.target.z;
+      if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4) {
+        controls.target.set(clamped.x, clamped.y, clamped.z);
+        camera.position.x += dx;
+        camera.position.y += dy;
+        camera.position.z += dz;
+      }
+    };
+    const updateControlsSilent = (resetDamping = false) => {
+      controlsInternalUpdate = true;
+      const prevDamp = controls.enableDamping;
+      if (resetDamping) controls.enableDamping = false;
+      try {
+        controls.update();
+      } finally {
+        if (resetDamping) controls.enableDamping = prevDamp;
+        controlsInternalUpdate = false;
+      }
+    };
     const tick = (now: number) => {
       raf = 0;
-      const dt = Math.max(0, Math.min(0.1, (now - anim.last) / 1000));
-      anim.last = now;
+      if (disposed) return;
+      inTick = true;
       let active = false;
-      // Fjädring: fram följer lasten, bak nivåregleras (luftfjädring) efter en kort dykning
-      anim.dip *= Math.exp(-dt / 0.7);
-      if (Math.abs(anim.dip) > 1e-4) active = true;
-      else anim.dip = 0;
-      // Dynamisk nigning vid acceleration/inbromsning (axellastöverföring ur fysikmotorn)
-      const sq = anim.seq && !anim.seq.done ? anim.seq : null;
-      const dynF = sq ? ((sq.kF * sq.a) / sq.limF) * SAG_DYN : 0;
-      const dynR = sq ? ((sq.kR * sq.a) / sq.limR) * SAG_DYN : 0;
-      // Dämpad svängning (fjäder + stötdämpare) mot målet
-      const spring = (x: number, v: number, target: number): [number, number] => {
-        const steps = Math.max(1, Math.ceil(dt / 0.008));
-        const h = dt / steps;
-        for (let k = 0; k < steps; k++) {
-          const acc = -SPRING_W * SPRING_W * (x - target) - 2 * SPRING_Z * SPRING_W * v;
-          v += acc * h;
-          x += v * h;
-        }
-        return [x, v];
-      };
-      const tf = anim.tSagF + dynF;
-      const tr = anim.tSagR + anim.dip + dynR;
-      [anim.sagF, anim.vF] = spring(anim.sagF, anim.vF, tf);
-      [anim.sagR, anim.vR] = spring(anim.sagR, anim.vR, tr);
-      [anim.roll, anim.vRoll] = spring(anim.roll, anim.vRoll, anim.tRoll);
-      if (Math.abs(anim.sagF - tf) + Math.abs(anim.vF) + Math.abs(anim.sagR - tr) + Math.abs(anim.vR) + Math.abs(anim.roll - anim.tRoll) + Math.abs(anim.vRoll) > 2e-4) active = true;
-      const xRear = (propsRef.current.vehicle.axles.at(-1)!.position_mm || 1) / 1000;
-      const ecasY = !three.current?.driving && !(anim.seq && !anim.seq.done) ? (propsRef.current.ecasOffset_mm ?? 0) / 1000 : 0;
-      truck.body.position.y = -anim.sagF + ecasY;
-      truck.body.rotation.z = -Math.atan((anim.sagR - anim.sagF) / xRear);
-      truck.body.rotation.x = anim.roll;
-      // Öppningsbar 4-bladig viksida på vänster sida (animeras mjukt mellan 0 och 1)
-      if (truck.sideWallFold) {
-        const swCur = (truck.sideWallFold.group.userData.open01 as number | undefined) ?? 0;
-        const swGoal =
-          !three.current?.driving && !(anim.seq && !anim.seq.done) && propsRef.current.sideWallOpen ? 1 : 0;
-        const swNext = swCur + Math.max(-1.8 * dt, Math.min(1.8 * dt, swGoal - swCur));
-        truck.sideWallFold.group.userData.open01 = swNext;
-        setSideWallFold(truck, swNext);
-        if (Math.abs(swNext - swGoal) > 1e-3) active = true;
-      }
-      // Kamera (förinställd mjuk förflyttning + OrbitControls-dämpning vid kajen)
-      if (anim.cam) {
-        const t = Math.max(0, Math.min(1, (now - anim.cam.start) / anim.cam.dur));
-        if (t > 0) {
-          const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
-          camera.position.lerpVectors(anim.cam.p0, anim.cam.p1, e);
-          controls.target.lerpVectors(anim.cam.t0, anim.cam.t1, e);
-          controls.update();
-        }
-        if (t >= 1) anim.cam = null;
-        else active = true;
-      } else if (
-        controls.enabled &&
-        controls.enableDamping &&
-        !three.current?.driving &&
-        !three.current?.forklifting
-      ) {
-        const pPrevX = camera.position.x;
-        const pPrevY = camera.position.y;
-        const pPrevZ = camera.position.z;
-        const tPrevX = controls.target.x;
-        const tPrevY = controls.target.y;
-        const tPrevZ = controls.target.z;
-        controls.update();
-        const moved =
-          Math.abs(camera.position.x - pPrevX) +
-          Math.abs(camera.position.y - pPrevY) +
-          Math.abs(camera.position.z - pPrevZ) +
-          Math.abs(controls.target.x - tPrevX) +
-          Math.abs(controls.target.y - tPrevY) +
-          Math.abs(controls.target.z - tPrevZ);
-        if (moved > 1e-4) active = true;
-      }
-      // Pallyftar
-      for (const m of [...anim.moves]) {
-        const pal = three.current?.pallets.get(m.id);
-        const dist = ((now - m.start) / 1000) * m.speed;
-        const done = dist >= m.total || !pal;
-        if (pal) {
-          let d = Math.min(dist, m.total);
-          let k = 0;
-          while (k < m.lens.length - 1 && d > m.lens[k]!) d -= m.lens[k++]!;
-          const a = m.path[k]!;
-          const b = m.path[k + 1]!;
-          const f = m.lens[k]! > 0 ? Math.min(1, d / m.lens[k]!) : 1;
-          const p = a.clone().lerp(b, f);
-          p.y += 0.03;
-          pal.position.copy(p);
-          pal.rotation.y = m.rot0 + (m.rot1 - m.rot0) * Math.min(1, dist / m.total);
-          m.jack.position.set(p.x + 0.62, a.y + (b.y - a.y) * f, p.z);
-        }
-        if (done) {
-          anim.moves = anim.moves.filter((x) => x !== m);
-          world.remove(m.jack);
-          if (pal) {
-            if (m.toTruck) {
-              truck.body.add(pal);
-              pal.position.copy(m.local);
-            } else {
-              world.add(pal);
-              pal.position.copy(m.local);
-            }
-            pal.rotation.y = m.rot1;
-            sfx.place();
+      try {
+        const dt = Math.max(0, Math.min(0.1, (now - anim.last) / 1000));
+        anim.last = now;
+        // Fjädring: fram följer lasten, bak nivåregleras (luftfjädring) efter en kort dykning
+        anim.dip *= Math.exp(-dt / 0.7);
+        if (Math.abs(anim.dip) > 1e-4) active = true;
+        else anim.dip = 0;
+        // Dynamisk nigning vid acceleration/inbromsning (axellastöverföring ur fysikmotorn)
+        const sq = anim.seq && !anim.seq.done ? anim.seq : null;
+        const dynF = sq ? ((sq.kF * sq.a) / sq.limF) * SAG_DYN : 0;
+        const dynR = sq ? ((sq.kR * sq.a) / sq.limR) * SAG_DYN : 0;
+        // Dämpad svängning (fjäder + stötdämpare) mot målet
+        const spring = (x: number, v: number, target: number): [number, number] => {
+          const steps = Math.max(1, Math.ceil(dt / 0.008));
+          const h = dt / steps;
+          for (let k = 0; k < steps; k++) {
+            const acc = -SPRING_W * SPRING_W * (x - target) - 2 * SPRING_Z * SPRING_W * v;
+            v += acc * h;
+            x += v * h;
           }
-        } else active = true;
-      }
-      // Nederbörd & vindrutetorkare
-      const wx = three.current?.weather;
-      if (wx) {
-        wx.update(dt);
-        const rdDock = propsRef.current.road ?? 'dry';
-        if (truck.wipers.length && !three.current?.driving) {
-          const speedW = rdDock === 'wet' ? 3.8 : 2.3;
-          const ang = Math.sin((now / 1000) * speedW) * 0.58 - 0.58;
-          for (const wp of truck.wipers) wp.rotation.x = ang;
+          return [x, v];
+        };
+        const tf = anim.tSagF + dynF;
+        const tr = anim.tSagR + anim.dip + dynR;
+        [anim.sagF, anim.vF] = spring(anim.sagF, anim.vF, tf);
+        [anim.sagR, anim.vR] = spring(anim.sagR, anim.vR, tr);
+        [anim.roll, anim.vRoll] = spring(anim.roll, anim.vRoll, anim.tRoll);
+        if (Math.abs(anim.sagF - tf) + Math.abs(anim.vF) + Math.abs(anim.sagR - tr) + Math.abs(anim.vR) + Math.abs(anim.roll - anim.tRoll) + Math.abs(anim.vRoll) > 2e-4) active = true;
+        const xRear = (propsRef.current.vehicle.axles.at(-1)!.position_mm || 1) / 1000;
+        const ecasY = !three.current?.driving && !(anim.seq && !anim.seq.done) ? (propsRef.current.ecasOffset_mm ?? 0) / 1000 : 0;
+        truck.body.position.y = -anim.sagF + ecasY;
+        truck.body.rotation.z = -Math.atan((anim.sagR - anim.sagF) / xRear);
+        truck.body.rotation.x = anim.roll;
+        // Öppningsbar 4-bladig viksida på vänster sida (animeras mjukt mellan 0 och 1)
+        if (truck.sideWallFold) {
+          const swCur = (truck.sideWallFold.group.userData.open01 as number | undefined) ?? 0;
+          const swGoal =
+            !three.current?.driving && !(anim.seq && !anim.seq.done) && propsRef.current.sideWallOpen ? 1 : 0;
+          const swNext = swCur + Math.max(-1.8 * dt, Math.min(1.8 * dt, swGoal - swCur));
+          truck.sideWallFold.group.userData.open01 = swNext;
+          setSideWallFold(truck, swNext);
+          if (Math.abs(swNext - swGoal) > 1e-3) active = true;
         }
-        active = true;
-      } else if (truck.wipers.length && !three.current?.driving) {
-        for (const wp of truck.wipers) wp.rotation.x = -1.18;
-      }
-      // Underhängd bakgavellyft: mjuk sekvens (vid sänkning skjut ut först; vid infällning lyft upp först)
-      const tlCur = (truck.tailLift.slider.userData.animState as { deploy: number; drop: number } | undefined) ?? { deploy: 0, drop: 0 };
-      truck.tailLift.slider.userData.animState = tlCur;
-      const inForklift = Boolean(propsRef.current.forkliftMode && propsRef.current.forkliftMode !== 'off');
-      const forceStow = Boolean(three.current?.driving || (anim.seq && !anim.seq.done) || dragRef.current || inForklift || isTrailerVehicle);
-      const tlGoal = forceStow ? { deploy: 0, drop: 0 } : tailLiftTargetRef.current;
-      const stepRate = 1.65 * dt;
-      if (tlGoal.deploy > tlCur.deploy) {
-        tlCur.deploy = Math.min(tlGoal.deploy, tlCur.deploy + stepRate);
-      } else if (tlGoal.drop < tlCur.drop) {
-        tlCur.drop = Math.max(tlGoal.drop, tlCur.drop - stepRate);
-      } else if (tlGoal.drop > tlCur.drop && tlCur.deploy >= 0.98) {
-        tlCur.drop = Math.min(tlGoal.drop, tlCur.drop + stepRate);
-      } else if (tlGoal.deploy < tlCur.deploy && tlCur.drop <= 0.02) {
-        tlCur.deploy = Math.max(tlGoal.deploy, tlCur.deploy - stepRate);
-      }
-      setTailLift(truck, tlCur.deploy, tlCur.drop);
-      if (!three.current?.driving && !(anim.seq && !anim.seq.done)) {
-        truck.rig.position.x = -tlCur.deploy * 1.68;
-        if (tlCur.deploy > 0.01) {
-          dock.lip.rotation.z = tlCur.deploy * 1.25;
-        } else {
-          const ecasMmNow = propsRef.current.ecasOffset_mm ?? 0;
-          const dl = evaluateDockLevel(floorY, ecasMmNow, { dockHeight_m: floorY });
-          dock.lip.rotation.z = Math.max(-0.45, Math.min(0.45, -dl.slopeRad * 1.6));
+        // Kamera (förinställd mjuk förflyttning + OrbitControls-dämpning vid kajen)
+        if (anim.cam) {
+          const t = Math.max(0, Math.min(1, (now - anim.cam.start) / anim.cam.dur));
+          if (t > 0) {
+            const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+            camera.position.lerpVectors(anim.cam.p0, anim.cam.p1, e);
+            controls.target.lerpVectors(anim.cam.t0, anim.cam.t1, e);
+            // Nollställ eventuell kvarvarande dämpningsrörelse utan att trigga re-entrant 'change'
+            updateControlsSilent(true);
+          }
+          if (t >= 1) anim.cam = null;
+          else active = true;
+        } else if (
+          controls.enabled &&
+          controls.enableDamping &&
+          !three.current?.driving &&
+          !three.current?.forklifting
+        ) {
+          const pPrevX = camera.position.x;
+          const pPrevY = camera.position.y;
+          const pPrevZ = camera.position.z;
+          const tPrevX = controls.target.x;
+          const tPrevY = controls.target.y;
+          const tPrevZ = controls.target.z;
+          updateControlsSilent(false);
+          if (!(anim.seq && !anim.seq.done)) clampOrbitTargetIfNeeded();
+          const moved =
+            Math.abs(camera.position.x - pPrevX) +
+            Math.abs(camera.position.y - pPrevY) +
+            Math.abs(camera.position.z - pPrevZ) +
+            Math.abs(controls.target.x - tPrevX) +
+            Math.abs(controls.target.y - tPrevY) +
+            Math.abs(controls.target.z - tPrevZ);
+          if (moved > 5e-4) active = true;
         }
-      }
-      if (Math.abs(tlCur.deploy - tlGoal.deploy) + Math.abs(tlCur.drop - tlGoal.drop) > 1e-3) active = true;
+        // Pallyftar
+        for (const m of [...anim.moves]) {
+          const pal = three.current?.pallets.get(m.id);
+          const dist = ((now - m.start) / 1000) * m.speed;
+          const done = dist >= m.total || !pal;
+          if (pal) {
+            let d = Math.min(dist, m.total);
+            let k = 0;
+            while (k < m.lens.length - 1 && d > m.lens[k]!) d -= m.lens[k++]!;
+            const a = m.path[k]!;
+            const b = m.path[k + 1]!;
+            const f = m.lens[k]! > 0 ? Math.min(1, d / m.lens[k]!) : 1;
+            const p = a.clone().lerp(b, f);
+            p.y += 0.03;
+            pal.position.copy(p);
+            pal.rotation.y = m.rot0 + (m.rot1 - m.rot0) * Math.min(1, dist / m.total);
+            m.jack.position.set(p.x + 0.62, a.y + (b.y - a.y) * f, p.z);
+          }
+          if (done) {
+            anim.moves = anim.moves.filter((x) => x !== m);
+            world.remove(m.jack);
+            if (pal) {
+              if (m.toTruck) {
+                truck.body.add(pal);
+                pal.position.copy(m.local);
+              } else {
+                world.add(pal);
+                pal.position.copy(m.local);
+              }
+              pal.rotation.y = m.rot1;
+              sfx.place();
+            }
+          } else active = true;
+        }
+        // Nederbörd & vindrutetorkare
+        const wx = three.current?.weather;
+        if (wx) {
+          wx.update(dt);
+          const rdDock = propsRef.current.road ?? 'dry';
+          if (truck.wipers.length && !three.current?.driving) {
+            const speedW = rdDock === 'wet' ? 3.8 : 2.3;
+            const ang = Math.sin((now / 1000) * speedW) * 0.58 - 0.58;
+            for (const wp of truck.wipers) wp.rotation.x = ang;
+          }
+          active = true;
+        } else if (truck.wipers.length && !three.current?.driving) {
+          for (const wp of truck.wipers) wp.rotation.x = -1.18;
+        }
+        // Underhängd bakgavellyft: mjuk sekvens (vid sänkning skjut ut först; vid infällning lyft upp först)
+        const tlCur = (truck.tailLift.slider.userData.animState as { deploy: number; drop: number } | undefined) ?? { deploy: 0, drop: 0 };
+        truck.tailLift.slider.userData.animState = tlCur;
+        const inForklift = Boolean(propsRef.current.forkliftMode && propsRef.current.forkliftMode !== 'off');
+        const forceStow = Boolean(three.current?.driving || (anim.seq && !anim.seq.done) || dragRef.current || inForklift || isTrailerVehicle);
+        const tlGoal = forceStow ? { deploy: 0, drop: 0 } : tailLiftTargetRef.current;
+        const stepRate = 1.65 * dt;
+        if (tlGoal.deploy > tlCur.deploy) {
+          tlCur.deploy = Math.min(tlGoal.deploy, tlCur.deploy + stepRate);
+        } else if (tlGoal.drop < tlCur.drop) {
+          tlCur.drop = Math.max(tlGoal.drop, tlCur.drop - stepRate);
+        } else if (tlGoal.drop > tlCur.drop && tlCur.deploy >= 0.98) {
+          tlCur.drop = Math.min(tlGoal.drop, tlCur.drop + stepRate);
+        } else if (tlGoal.deploy < tlCur.deploy && tlCur.drop <= 0.02) {
+          tlCur.deploy = Math.max(tlGoal.deploy, tlCur.deploy - stepRate);
+        }
+        setTailLift(truck, tlCur.deploy, tlCur.drop);
+        if (!three.current?.driving && !(anim.seq && !anim.seq.done)) {
+          truck.rig.position.x = -tlCur.deploy * 1.68;
+          if (tlCur.deploy > 0.01) {
+            dock.lip.rotation.z = tlCur.deploy * 1.25;
+          } else {
+            const ecasMmNow = propsRef.current.ecasOffset_mm ?? 0;
+            const dl = evaluateDockLevel(floorY, ecasMmNow, { dockHeight_m: floorY });
+            dock.lip.rotation.z = Math.max(-0.45, Math.min(0.45, -dl.slopeRad * 1.6));
+          }
+        }
+        if (Math.abs(tlCur.deploy - tlGoal.deploy) + Math.abs(tlCur.drop - tlGoal.drop) > 1e-3) active = true;
 
-      // Avfärd och vägning
-      if (anim.seq && !anim.seq.done) {
-        active = runSequence(now) || active;
+        // Avfärd och vägning
+        if (anim.seq && !anim.seq.done) {
+          active = runSequence(now) || active;
+        }
+        if (active && !three.current?.driving) yard.forklift.update(now / 1000);
+        // I truckläge ritar truckens egen 60 fps-loop scenen – undvik dubbelrendering under nederbörd
+        if (!three.current?.forklifting) render();
+      } finally {
+        inTick = false;
       }
-      if (active && !three.current?.driving) yard.forklift.update(now / 1000);
-      // I truckläge ritar truckens egen 60 fps-loop scenen – undvik dubbelrendering under nederbörd
-      if (!three.current?.forklifting) render();
-      if (active) raf = requestAnimationFrame(tick);
+      // Garanti: schemalägg högst EN enda requestAnimationFrame åt gången (förhindrar 2^N RAF-förgrening!)
+      if (active && !disposed && raf === 0) raf = requestAnimationFrame(tick);
     };
     const kick = () => {
-      if (!raf) {
+      if (disposed) return;
+      if (raf === 0) {
         anim.last = performance.now();
         raf = requestAnimationFrame(tick);
       }
@@ -1704,6 +1745,8 @@ export default function Scene3D(props: Scene3DProps) {
     const resize = () => {
       const w = Math.max(1, mount.clientWidth);
       const h = Math.max(1, mount.clientHeight);
+      viewW = w;
+      viewH = h;
       renderer.setSize(w, h, false);
       postPipeline?.resize(w, h);
       camera.aspect = w / h;
@@ -1719,38 +1762,25 @@ export default function Scene3D(props: Scene3DProps) {
       anim.cam = null;
     });
     controls.addEventListener('change', () => {
-      if (clampingTarget) return;
+      // Kör aldrig re-entrant inifrån tick() eller updateControlsSilent() – annars kan RAF förgrenas!
+      if (controlsInternalUpdate || inTick || clampingTarget) return;
       if (!three.current?.driving && !three.current?.forklifting && !(anim.seq && !anim.seq.done) && !anim.cam) {
-        const clamped = clampDockTarget(controls.target, geo, dock.x0);
-        if (
-          Math.abs(clamped.x - controls.target.x) > 1e-4 ||
-          Math.abs(clamped.y - controls.target.y) > 1e-4 ||
-          Math.abs(clamped.z - controls.target.z) > 1e-4
-        ) {
-          const dx = clamped.x - controls.target.x;
-          const dy = clamped.y - controls.target.y;
-          const dz = clamped.z - controls.target.z;
-          clampingTarget = true;
-          controls.target.set(clamped.x, clamped.y, clamped.z);
-          camera.position.x += dx;
-          camera.position.y += dy;
-          camera.position.z += dz;
-          clampingTarget = false;
-        }
+        clampingTarget = true;
+        clampOrbitTargetIfNeeded();
+        clampingTarget = false;
       }
-      if (controls.enableDamping && controls.enabled && !three.current?.driving && !three.current?.forklifting) {
+      // Samla alltid ihop högfrekventa mus-/hjulevents (500–1000 Hz) till högst en rendering per bildruta
+      if (controls.enabled && !three.current?.driving && !three.current?.forklifting) {
         kick();
-      } else {
-        render();
       }
     });
 
-    three.current = { renderer, scene, camera, mirrorCam, mirrorRightCam, backupCam, headLights, workPointLight, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, axleHandles, reflector, wetRough: null, weather: null, setTimeOfDay, setWeather, updateHeadBeam, follow, snow: null, render, kick, anim };
+    three.current = { renderer, scene, camera, mirrorCam, mirrorRightCam, backupCam, headLights, workPointLight, controls, cache, matLib, asphaltPbr, truck, dock, yard, world, pallets: new Map(), keys: new Map(), labels, marker, zones, path, ghost, info, straps, bars, axleHandles, reflector, wetRough: null, weather: null, setTimeOfDay, setWeather, updateHeadBeam, follow, snow: null, updateControlsSilent, render, kick, anim };
     const start = camPose(viewRef.current, dock.x0);
     controls.maxDistance = start.maxDistance;
     camera.position.copy(start.pos);
     controls.target.copy(start.target);
-    controls.update();
+    updateControlsSilent(true);
     resize();
 
     // ---------- Pekare ----------
@@ -2128,7 +2158,8 @@ export default function Scene3D(props: Scene3DProps) {
         } else setTip(null);
       }
       dragRef.current = { ...d, moved: true, overDock, overTruck, fits, reachable, blockers: blockers.map((b) => b.name), u, v, w: wTarget, blockReason };
-      render();
+      // Samla ihop snabba musrörelser till högst 1 rendering per skärmuppdatering
+      kick();
     };
 
     const onUp = (e: PointerEvent) => {
@@ -2248,8 +2279,12 @@ export default function Scene3D(props: Scene3DProps) {
     }
 
     return () => {
+      disposed = true;
       ro.disconnect();
-      if (raf) cancelAnimationFrame(raf);
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       el.removeEventListener('webglcontextlost', onCtxLost);
       el.removeEventListener('webglcontextrestored', onCtxRestored);
       el.removeEventListener('pointerdown', onDown);
@@ -2316,7 +2351,7 @@ export default function Scene3D(props: Scene3DProps) {
     t.camera.updateProjectionMatrix();
     t.camera.position.copy(pose.pos);
     t.controls.target.copy(pose.target);
-    t.controls.update();
+    t.updateControlsSilent(true);
     t.render();
   };
   const orbit = (deg: number) => {

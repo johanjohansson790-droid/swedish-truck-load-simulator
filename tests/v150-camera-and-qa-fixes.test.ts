@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   clampDockTarget,
@@ -263,5 +265,18 @@ describe('Mellanväggens märkta kapacitet, svensk decimalpunkt och släpvägnin
     expect(planPlain).not.toBeNull();
     expect(planEquip).not.toBeNull();
     expect(planEquip!.steps[0]!.analysis.gross.nominal).toBeGreaterThan(planPlain!.steps[0]!.analysis.gross.nominal + 100);
+  });
+
+  it('Scene3D skyddar tick() mot exponentiell RAF-förgrening vid OrbitControls-dämpning och cachar viewportmått i render()', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/ui/three/Scene3D.tsx'), 'utf8');
+    // tick() får aldrig schemalägga ny requestAnimationFrame(tick) utan raf === 0- och !disposed-vakt
+    expect(src).toContain('if (active && !disposed && raf === 0) raf = requestAnimationFrame(tick);');
+    expect(src).not.toMatch(/^\s*if\s*\(active\)\s*raf\s*=\s*requestAnimationFrame\(tick\);/m);
+    // controls.update() inuti tick() ska gå via updateControlsSilent så att 'change' aldrig triggar re-entrant kick()
+    expect(src).toContain('if (controlsInternalUpdate || inTick || clampingTarget) return;');
+    expect(src).toContain('updateControlsSilent(true);');
+    expect(src).toContain('updateControlsSilent(false);');
+    // render() använder cachade viewW/viewH från ResizeObserver (ingen synkron mount.clientWidth-reflow i varje frame)
+    expect(src).toMatch(/const render = \(\) => \{[\s\S]{0,260}const cwNow = viewW;\s*const chNow = viewH;/);
   });
 });
