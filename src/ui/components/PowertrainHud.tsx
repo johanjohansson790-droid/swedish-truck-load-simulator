@@ -62,6 +62,7 @@ export function PowertrainHud({
   telemetry: t,
   history,
   bottomPx = 16,
+  maxHeightPx,
   onClose,
 }: {
   spec: ResolvedPowertrainSpec;
@@ -69,6 +70,8 @@ export function PowertrainHud({
   history: readonly PowertrainHudSample[];
   /** Nederkant i pixlar (lyfts automatiskt över vänster backspegel så ingen överlappning sker) */
   bottomPx?: number;
+  /** Högsta höjd i pixlar så panelen aldrig överlappar toppanelen (.track-stack) */
+  maxHeightPx?: number;
   onClose: () => void;
 }) {
   const curve = useMemo(() => computeEngineCurvePoints(spec, 50), [spec]);
@@ -145,7 +148,10 @@ export function PowertrainHud({
       className="pt-hud num"
       role="region"
       aria-label="Live motortelemetri"
-      style={{ bottom: bottomPx, maxHeight: `calc(100vh - ${bottomPx + 130}px)` }}
+      style={{
+        bottom: bottomPx,
+        maxHeight: maxHeightPx !== undefined ? `${maxHeightPx}px` : `calc(100vh - ${bottomPx + 130}px)`,
+      }}
     >
       <div className="pt-head">
         <div className="pt-title">

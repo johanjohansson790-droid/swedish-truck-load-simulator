@@ -77,7 +77,7 @@ Installationsprogrammet (NSIS) kräver Wine på Linux. På Windows behövs inget
 
 ## Teknik
 
-* `desktop/main.cjs` öppnar ett fönster (maximerat, minst 1100×680) och laddar `app/index.html`.
+* `desktop/main.cjs` öppnar ett fönster (maximerat, minst 1100×680) i **Electron 45** och laddar `app/index.html` (byggd med **Vite 8** `build:single` och paketerad med **electron-builder 26**).
 * Webbsidan körs i en sandlåda: `contextIsolation`, `sandbox` och ingen Node-integration.
 * Länkar till webben öppnas i standardwebbläsaren.
 * Bara en instans kan köras åt gången.

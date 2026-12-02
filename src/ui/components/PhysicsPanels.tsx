@@ -44,7 +44,8 @@ import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import { trainOverloadFee } from '../../game/weighing';
 import { rollingChecks } from '../../physics/rolling';
-import type { EkipageAnalysis } from '../../trailerUnit';
+import { HCT_PRESETS } from '../../physics/multiArticulation';
+import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
 import type { VehicleProfile } from '../../vehicles/types';
 import { kgs } from './format';
 import { Icon } from './Icon';
@@ -1621,6 +1622,7 @@ export function CombinationPanel({
   roadClass,
   lifted,
   ekipage = null,
+  hctAnalysis = null,
 }: {
   vehicle: VehicleProfile;
   analysis: Analysis;
@@ -1628,6 +1630,7 @@ export function CombinationPanel({
   roadClass: RoadClass;
   lifted: string[];
   ekipage?: EkipageAnalysis | null;
+  hctAnalysis?: HctCombinationAnalysis | null;
 }) {
   const [enabled, setEnabled] = useState(false);
   const [presetKey, setPresetKey] = useState('full-4');
@@ -1680,7 +1683,91 @@ export function CombinationPanel({
 
   return (
     <div className="phys" style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
-      <h3>Fordonståg &amp; koppling (4 kap. 13 §)</h3>
+      <h3>Fordonståg, vändskiva &amp; HCT (4 kap. 13, 17–17 f §§ · TSFS 2025:17)</h3>
+      {hctAnalysis && (
+        <div className="notice info small" style={{ marginBottom: 8 }}>
+          <strong>Aktivt vändskive-/HCT-ekipage ({HCT_PRESETS[hctAnalysis.presetId].label} · antagna typfordon):</strong>{' '}
+          Totallängd <strong>{nf(hctAnalysis.totalLength_m, 2)} m</strong> · Lastlängd {nf(hctAnalysis.cargoLength_m, 2)} m · Samlad tågvikt{' '}
+          <strong>{kgs(hctAnalysis.multiCombination.trainGross_kg)}</strong> · Vändskivelast U ={' '}
+          <strong>{kgs(hctAnalysis.cascade.tractorCouplingLoad_kg)}</strong>
+          {hctAnalysis.multiCombination.requiredFifthWheelD_kN != null && (
+            <> · D-krav (R55): <strong>{nf(hctAnalysis.multiCombination.requiredFifthWheelD_kN, 1)} kN</strong></>
+          )}
+          {' '}· Svepbredd (12,5 m): <strong>{nf(hctAnalysis.sweptPath.sweptWidth_m, 2)} m</strong> (inre R = {nf(hctAnalysis.sweptPath.innerRadius_m, 2)} m).
+          <table className="checks phys-table" style={{ marginTop: 6 }}>
+            <thead>
+              <tr>
+                <td>Enhet (kingpin-kaskad)</td>
+                <td className="r">Egen vikt</td>
+                <td className="r">Framåt (U)</td>
+                <td className="r">Axelgrupp</td>
+              </tr>
+            </thead>
+            <tbody>
+              {hctAnalysis.cascade.units.map((u) => (
+                <tr key={u.unitId}>
+                  <td>{u.label}</td>
+                  <td className="r num">{kgs(u.ownGross_kg)}</td>
+                  <td className="r num">{kgs(u.transferredForward_kg)}</td>
+                  <td className="r num">{kgs(u.axleGroupLoad_kg)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <table className="checks phys-table" style={{ marginTop: 6 }}>
+            <thead>
+              <tr>
+                <td>HCT- &amp; fordonskontroll</td>
+                <td className="r">Värde</td>
+                <td className="r">Gräns</td>
+                <td className="r">Status</td>
+              </tr>
+            </thead>
+            <tbody>
+              {hctAnalysis.multiCombination.checks.map((c) => (
+                <tr key={c.id} className={c.status === 'over' ? 'over' : ''} title={c.source}>
+                  <td>{c.label}</td>
+                  <td className="r num">{fmtVal(c.value, c.unit)}</td>
+                  <td className="r num">{c.limit === null ? 'okänd' : fmtVal(c.limit, c.unit)}</td>
+                  <td className="r num">{badge(c.status)}</td>
+                </tr>
+              ))}
+              {hctAnalysis.hct.checks.map((c) => (
+                <tr key={c.id} className={c.status === 'over' ? 'over' : ''} title={`${c.message} (${c.source})`}>
+                  <td>
+                    {c.label}
+                    {c.message && <div className="small muted">{c.message}</div>}
+                  </td>
+                  <td className="r num">
+                    {c.value === null
+                      ? 'okänd'
+                      : c.unit === 'm'
+                        ? `${nf(c.value, 2)} m`
+                        : c.unit === 'kg'
+                          ? kgs(c.value)
+                          : `${Math.round(c.value)} ${c.unit}`}
+                  </td>
+                  <td className="r num">
+                    {c.limit === null
+                      ? 'okänd'
+                      : c.unit === 'm'
+                        ? `${nf(c.limit, 2)} m`
+                        : c.unit === 'kg'
+                          ? kgs(c.limit)
+                          : `${Math.round(c.limit)} ${c.unit}`}
+                  </td>
+                  <td className="r num">{badge(c.status)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {hctAnalysis.trainFee.total > 0 && (
+            <div style={{ marginTop: 6 }}>
+              Överlastavgift fordonståg (lag 1972:435 4 §): <strong>{hctAnalysis.trainFee.total.toLocaleString('sv-SE')} kr</strong>.
+            </div>
+          )}
+        </div>
+      )}
       {ekipage && (
         <div className="notice info small" style={{ marginBottom: 8 }}>
           <strong>Aktivt ekipage (Kajport B · antaget typsläp, ej registrerat fordon):</strong>{' '}

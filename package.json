@@ -1,7 +1,7 @@
 {
   "name": "swedish-truck-load-simulator",
   "private": true,
-  "version": "1.6.0",
+  "version": "2.0.0",
   "description": "Lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga fordon",
   "type": "module",
   "license": "UNLICENSED",
@@ -29,11 +29,11 @@
     "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
     "@types/three": "^0.170.0",
-    "@vitejs/plugin-react": "^4.7.0",
+    "@vitejs/plugin-react": "^6.3.0",
     "jsdom": "^25.0.1",
     "typescript": "^5.9.3",
-    "vite": "^5.4.21",
-    "vite-plugin-pwa": "^0.20.5",
-    "vitest": "^2.1.9"
+    "vite": "^8.4.1",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
   }
 }

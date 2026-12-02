@@ -62,6 +62,13 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
           övriga är preliminära, beräknade eller uppskattade. Ändringar här markeras som "preliminär – manuellt inmatat". Använd
           kalibreringsfliken för uppmätta värden.
         </div>
+        {vehicle.category === 'tractor' && (
+          <div className="notice warn">
+            <strong>Antaget typfordon – ej registrerat fordon:</strong> {vehicle.registration} är en generisk 6×4 tandemdragbil
+            med skjutbar vändskiva för simulering av semitrailer, B-dubbel och 34,5 m / 74 t HCT (TSFS 2025:17). Tekniska
+            maxgränser saknas (<em>kan inte fastställas</em>) – inga registreringsuppgifter hittas på.
+          </div>
+        )}
         {errors.length > 0 && <div className="notice err">{errors.join(' ')}</div>}
         <h3>Registeruppgifter och utrustning</h3>
         <dl className="reg">

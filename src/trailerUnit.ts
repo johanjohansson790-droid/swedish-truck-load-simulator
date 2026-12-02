@@ -20,10 +20,29 @@ import { cargoSpaceOf, type RoadClass } from './cargo/scenario';
 import type { ThermoWallConfig } from './cargo/thermoWall';
 import { itemCog, type CargoItem } from './cargo/types';
 import { overloadFee, trainOverloadFee, type OverloadFee, type TrainOverloadFee } from './game/weighing';
+import {
+  HCT_PRESETS,
+  multiJointSweptPath,
+  solveKingpinCascade,
+  type ArticulatedUnitSpec,
+  type HctPresetId,
+  type KingpinCascadeResult,
+  type MultiSweptPathResult,
+  type UnitPayloadInput,
+} from './physics/multiArticulation';
 import { TRAILER_PRESETS, type TrailerPresetId, type TrailerSpec } from './physics/trailer';
 import type { PointLoad } from './physics/types';
 import { kgToN } from './physics/units';
-import { evaluateCombination, type CombinationInput, type CombinationResult, type TrailerSpec as CombTrailerSpec } from './regulations/combination';
+import {
+  evaluateCombination,
+  evaluateMultiUnitCombination,
+  type ChainedUnitSpec,
+  type CombinationInput,
+  type CombinationResult,
+  type MultiUnitCombinationResult,
+  type TrailerSpec as CombTrailerSpec,
+} from './regulations/combination';
+import { evaluateHct, type HctEvaluationResult, type HctRouteAllowance } from './regulations/hct';
 import {
   applyTrailerSpecOverride,
   LEGAL_BOGIE_MAX_SPACING_M,
@@ -524,5 +543,407 @@ export function analyzeEkipage(p: {
       totalLdm,
       loadedSpec,
     },
+  };
+}
+
+// ============================================================================
+// Vändskiveekipage (semitrailer) & 34,5 m / 74 t HCT-fordonståg (TSFS 2025:17)
+// ============================================================================
+
+const HCT_PROFILE_PREFIX = '__hct_';
+const hctProfileCache = new Map<string, VehicleProfile>();
+
+export function hctLoadableUnitSpecs(presetId: HctPresetId): ArticulatedUnitSpec[] {
+  return HCT_PRESETS[presetId].units.filter((u) => u.boxLength_m > 0);
+}
+
+/**
+ * Bygg en lastbar beräkningsprofil (`VehicleProfile`) för en semitrailer eller link-trailer
+ * i ett vändskive-/HCT-ekipage. Samtliga värden är antagna typvärden (status: 'estimated')
+ * och tekniska maxgränser lämnas null ("kan inte fastställas").
+ */
+export function hctUnitProfile(spec: ArticulatedUnitSpec): VehicleProfile {
+  const key = `${spec.id}_${spec.boxLength_m}_${spec.hitchToAxle_m}_${spec.axleCount}`;
+  const cached = hctProfileCache.get(key);
+  if (cached) return cached;
+
+  const mm = (m: number) => Math.round(m * 1000);
+  const xB = Math.max(1.0, spec.hitchToAxle_m);
+  const tareK = Math.round(spec.tare_kg * (1 - spec.tareCogFromHitch_m / xB));
+  const tareRearTotal = Math.max(0, spec.tare_kg - tareK);
+  const basePerAxle = Math.floor(tareRearTotal / spec.axleCount);
+  const rem = tareRearTotal - basePerAxle * spec.axleCount;
+
+  const rearAxles: VehicleAxleProfile[] = [];
+  const halfSpan = ((spec.axleCount - 1) * spec.axleSpread_m) / 2;
+  for (let i = 0; i < spec.axleCount; i++) {
+    const x_m = xB - halfSpan + i * spec.axleSpread_m;
+    rearAxles.push({
+      id: `B${i + 1}`,
+      label: spec.axleCount === 3 ? `Trippel ${i + 1}` : `Boggi ${i + 1}`,
+      position_mm: mm(x_m),
+      role: 'trailer',
+      driven: false,
+      steered: false,
+      liftable: false,
+      twinTyres: false,
+      airSuspension: true,
+      trackWidth_mm: mm(spec.trackWidth_m),
+      tare_kg: basePerAxle + (i === 0 ? rem : 0),
+      technicalMax_kg: null,
+      tyre: { size: '385/65 R22.5', loadIndex: null },
+    });
+  }
+
+  const axles: VehicleAxleProfile[] = [
+    {
+      id: 'K',
+      label: 'Kingpin (vändskivelast U)',
+      position_mm: 0,
+      role: 'trailer',
+      driven: false,
+      steered: false,
+      liftable: false,
+      twinTyres: null,
+      airSuspension: null,
+      trackWidth_mm: null,
+      tare_kg: tareK,
+      technicalMax_kg: null,
+      tyre: { size: null, loadIndex: null },
+      coupling: true,
+    },
+    ...rearAxles,
+  ];
+
+  const rearIds = rearAxles.map((a) => a.id);
+  const rearShares = Object.fromEntries(rearIds.map((id) => [id, 1 / rearIds.length]));
+  const boxRearFromKingpin_m = spec.boxLength_m - spec.frontOverhangFromHitch_m;
+  const lastAxle_m = rearAxles[rearAxles.length - 1]!.position_mm / 1000;
+
+  const profile: VehicleProfile = {
+    schemaVersion: 1,
+    revision: 1,
+    id: `${HCT_PROFILE_PREFIX}${spec.id}`,
+    registration: TRAILER_REGISTRATION,
+    category: 'semi_trailer',
+    make: 'Typsläp',
+    model: spec.label,
+    modelYear: null,
+    axleConfiguration: `${spec.axleCount}-axlig ${spec.kind === 'link_trailer' ? 'link-trailer' : 'påhängsvagn'}`,
+    bodyType: spec.kind === 'link_trailer' ? 'Link-påhängsvagn (typsläp)' : 'Påhängsvagn 13,6 m (typsläp)',
+    bodyAccess: { rear: true, left: false, right: false, tailLift: false },
+    dimensions: {
+      length_mm: mm(spec.boxLength_m),
+      width_mm: mm(spec.boxWidth_m),
+      height_mm: mm(spec.height_m),
+    },
+    powertrain: null,
+    dynamics: null,
+    axles,
+    groups: [
+      {
+        id: 'K',
+        label: 'Kingpin',
+        kind: 'coupling',
+        axleIds: ['K'],
+        share: { kind: 'fixed', shares: { K: 1 } },
+        shareBasis: 'total',
+        shareUncertainty: 0,
+        technicalMax_kg: null,
+      },
+      {
+        id: 'bak',
+        label: spec.axleCount === 3 ? 'Trippelaxel' : 'Boggi',
+        kind: spec.axleCount === 3 ? 'triple' : 'bogie',
+        axleIds: rearIds,
+        share: { kind: 'fixed', shares: rearShares },
+        shareBasis: 'total',
+        shareUncertainty: 0.03,
+        technicalMax_kg: null,
+      },
+    ],
+    weights: {
+      kerb_kg: spec.tare_kg,
+      grossTechnical_kg: null,
+      payloadMax_kg: null,
+      tareMeasuredWithLifted: [],
+      tareCogHeight_mm: 1080,
+      tareCogLateral_mm: 0,
+    },
+    rearOverhang_mm: Math.max(0, mm(boxRearFromKingpin_m - lastAxle_m)),
+    cargoSpace: {
+      front_mm: mm(-spec.frontOverhangFromHitch_m + 0.05),
+      length_mm: mm(spec.boxLength_m - 0.1),
+      width_mm: mm(spec.boxWidth_m - 0.1),
+      height_mm: mm(spec.height_m - spec.floorHeight_m - 0.12),
+      floorHeight_mm: mm(spec.floorHeight_m),
+    },
+    coupling: {
+      kind: 'kingpin',
+      position_mm: 0,
+      dValue_kN: null,
+      dcValue_kN: null,
+      vValue_kN: null,
+      maxVertical_kg: null,
+      maxTrailer_kg: null,
+    },
+    uncertainty: { tarePerAxle_kg: 150, axlePosition_mm: 20, cargoMassFraction: 0.02, cargoPosition_mm: 30 },
+    provenance: {
+      'weights.kerb_kg': { status: 'estimated', note: 'Antagen tjänstevikt för typpåhängsvagn (ej registrerat fordon).' },
+      'weights.grossTechnical_kg': { status: 'unknown', note: 'Typfordon – teknisk totalvikt ej fastställd.' },
+      cargoSpace: { status: 'estimated', note: 'Innermått ur typpåhängsvagnens skåp (5 cm väggtjocklek antagen).' },
+    },
+    notes: [
+      'ANTAGET TYPSLÄP – ej registrerat fordon. Tekniska axel- och totalvikter redovisas som "kan inte fastställas".',
+      'Kingpin-lasten U beräknas exakt via momentjämvikt och förs vidare till framförvarande vändskiva (dragbil, link-trailer eller dolly).',
+    ],
+  };
+
+  hctProfileCache.set(key, profile);
+  return profile;
+}
+
+export interface HctUnitAnalysisEntry {
+  spec: ArticulatedUnitSpec;
+  profile: VehicleProfile | null;
+  analysis: Analysis | null;
+  ldm: DeckUtilization | null;
+}
+
+export interface HctCombinationAnalysis {
+  presetId: HctPresetId;
+  tractorAnalysis: Analysis;
+  cascade: KingpinCascadeResult;
+  units: HctUnitAnalysisEntry[];
+  multiCombination: MultiUnitCombinationResult;
+  hct: HctEvaluationResult;
+  sweptPath: MultiSweptPathResult;
+  trainFee: TrainOverloadFee;
+  totalLdm: DeckUtilization;
+  /** Totallängd från dragfordonets front till bakersta släpets bakstam [m] */
+  totalLength_m: number;
+  /** Sammanlagd lastlängd [m] */
+  cargoLength_m: number;
+  /** Vikt per kopplad enhet [kg] (i samma ordning som HCT_PRESETS[presetId].units, för 3D-fysiken) */
+  unitMasses_kg: number[];
+}
+
+/**
+ * Fullständig statisk, juridisk och ekonomisk analys av ett vändskive- eller HCT-fordonståg
+ * (semi136, nordic27, bdouble32, adouble34) inklusive kingpin-kaskad, 4 kap. 12–13 & 17–17 f §§,
+ * TSFS 2025:17, UNECE R55 § 2.6.1 D-värde, flerledad svepbredd och överlastavgift.
+ */
+export function analyzeHctCombination(p: {
+  tractor: VehicleProfile;
+  tractorItems: CargoItem[];
+  presetId: HctPresetId;
+  unitItems: Record<string, CargoItem[]>;
+  roadClass: RoadClass;
+  routeAllowance?: HctRouteAllowance;
+  lifted: string[];
+  couplingPos_m?: number | null;
+  samples?: number;
+}): HctCombinationAnalysis {
+  const preset = HCT_PRESETS[p.presetId];
+  const activeTractorAxles = p.tractor.axles
+    .filter((a) => !p.lifted.includes(a.id))
+    .sort((a, b) => a.position_mm - b.position_mm);
+  const firstTractorAxle_m = (activeTractorAxles[0]?.position_mm ?? 0) / 1000;
+  const lastTractorAxle_m = (activeTractorAxles[activeTractorAxles.length - 1]?.position_mm ?? 0) / 1000;
+  const profileCoupling_m = p.tractor.coupling?.position_mm != null ? p.tractor.coupling.position_mm / 1000 : null;
+  const couplingPos_m = p.couplingPos_m ?? profileCoupling_m ?? TRAILER_COUPLING_PREMISE_M;
+
+  // 1. Samla nyttolast & tyngdpunkt per kopplad enhet ur dess verkligt placerade kollin
+  const payloads: UnitPayloadInput[] = preset.units.map((u) => {
+    if (u.boxLength_m <= 0) return { payload_kg: 0, payloadCogFromHitch_m: u.tareCogFromHitch_m };
+    const items = (p.unitItems[u.id] ?? []).filter((it) => it.loaded);
+    const x0 = -u.frontOverhangFromHitch_m + 0.05;
+    let mass = 0;
+    let mom = 0;
+    for (const it of items) {
+      const c = itemCog(it);
+      mass += it.mass;
+      mom += it.mass * (x0 + c.u);
+    }
+    return {
+      payload_kg: mass,
+      payloadCogFromHitch_m: mass > 1e-6 ? mom / mass : u.tareCogFromHitch_m,
+    };
+  });
+
+  // 2. Exakt statisk kingpin-kaskad (bakifrån → framåt)
+  const cascade = solveKingpinCascade(preset.units, payloads);
+
+  // 3. Analysera dragfordonet med vertikal kingpin-/stödlast på vändskivan/kroken
+  const tractorCouplingLoads: PointLoad[] =
+    cascade.tractorCouplingLoad_kg > 0
+      ? [
+          {
+            id: '__hct_kingpin_U',
+            forceN: kgToN(cascade.tractorCouplingLoad_kg),
+            x: couplingPos_m,
+            y: 0,
+            z: p.tractor.coupling?.kind === 'fifth_wheel' ? 1.22 : 0.85,
+          },
+        ]
+      : [];
+  const tractorAnalysis = analyze(p.tractor, p.tractor.category === 'tractor' ? [] : p.tractorItems, {
+    roadClass: p.roadClass,
+    lifted: p.lifted,
+    samples: p.samples ?? 0,
+    ...(tractorCouplingLoads.length ? { extraLoads: tractorCouplingLoads } : {}),
+  });
+
+  // 4. Analysera varje lastbar enhet individuellt (inkl. ev. bakre kingpin-last på link-trailer)
+  const unitEntries: HctUnitAnalysisEntry[] = preset.units.map((u, idx) => {
+    if (u.boxLength_m <= 0) {
+      return { spec: u, profile: null, analysis: null, ldm: null };
+    }
+    const prof = hctUnitProfile(u);
+    const items = p.unitItems[u.id] ?? [];
+    const rearIn = cascade.units[idx]?.receivedFromRear_kg ?? 0;
+    const extra: PointLoad[] =
+      rearIn > 0 && u.hitchToRearCoupling_m !== null
+        ? [{ id: '__rear_kingpin', forceN: kgToN(rearIn), x: u.hitchToRearCoupling_m, y: 0, z: 1.22 }]
+        : [];
+    const an = analyze(prof, items, {
+      roadClass: p.roadClass,
+      lifted: [],
+      samples: p.samples ?? 0,
+      ...(extra.length ? { extraLoads: extra } : {}),
+    });
+    const ldm = deckUtilization(items, cargoSpaceOf(prof), prof.weights.payloadMax_kg);
+    return { spec: u, profile: prof, analysis: an, ldm };
+  });
+
+  // 5. Samla axelkedja & kopplingsavstånd för evaluateMultiUnitCombination (TrF 4 kap. 12–13 §§ & R55)
+  const multiUnits: ChainedUnitSpec[] = [];
+  let prevLastAxleX = lastTractorAxle_m;
+  let prevCouplingX = couplingPos_m;
+  let maxRearEndX = lastTractorAxle_m + (p.tractor.rearOverhang_mm ?? 850) / 1000;
+
+  for (let i = 0; i < preset.units.length; i++) {
+    const u = preset.units[i]!;
+    const cRes = cascade.units[i]!;
+    const halfSpan = ((u.axleCount - 1) * u.axleSpread_m) / 2;
+    const firstAxleFromHitch = u.hitchToAxle_m - halfSpan;
+    const firstAxleX = prevCouplingX + firstAxleFromHitch;
+    const couplingAxleSpacing_m = Math.max(0, firstAxleX - prevLastAxleX);
+    const axlePositions_m = Array.from({ length: u.axleCount }, (_, k) => k * u.axleSpread_m);
+    const grpKind = u.axleCount === 3 ? 'triple' : 'bogie';
+    multiUnits.push({
+      id: u.id,
+      label: u.label,
+      kind: u.kind === 'dolly' ? 'dolly' : 'semi_trailer',
+      gross_kg: cRes.ownGross_kg,
+      transferredLoadForward_kg: cRes.transferredForward_kg,
+      couplingAxleSpacing_m,
+      axlePositions_m,
+      axleLoads_kg: cRes.perAxleLoads_kg,
+      frontGroupKind: grpKind,
+      rearGroupKind: grpKind,
+    });
+    prevLastAxleX = firstAxleX + (u.axleCount - 1) * u.axleSpread_m;
+    const unitRearX =
+      u.boxLength_m > 0
+        ? prevCouplingX + (u.boxLength_m - u.frontOverhangFromHitch_m)
+        : prevLastAxleX + 0.6;
+    if (unitRearX > maxRearEndX) maxRearEndX = unitRearX;
+    if (u.hitchToRearCoupling_m !== null) prevCouplingX += u.hitchToRearCoupling_m;
+  }
+
+  const tractorFrontOverhang_m = Math.max(
+    1.1,
+    (p.tractor.dimensions?.length_mm ?? 6950) / 1000 - lastTractorAxle_m - (p.tractor.rearOverhang_mm ?? 850) / 1000,
+  );
+  const totalLength_m = Math.round((tractorFrontOverhang_m + (maxRearEndX - firstTractorAxle_m)) * 100) / 100;
+  const tractorCargoLen_m = p.tractor.category === 'tractor' ? 0 : p.tractor.cargoSpace.length_mm / 1000;
+  const cargoLength_m =
+    Math.round(
+      (tractorCargoLen_m + preset.units.reduce((s, u) => s + u.boxLength_m, 0)) * 100,
+    ) / 100;
+
+  const tractorOwnGross_kg = Math.max(0, tractorAnalysis.gross.nominal - Math.max(0, cascade.tractorCouplingLoad_kg));
+  const multiCombination = evaluateMultiUnitCombination({
+    vehicle: p.tractor,
+    roadClass: p.roadClass,
+    lifted: p.lifted,
+    tractorAxleLoads_kg: Object.fromEntries(tractorAnalysis.axles.map((a) => [a.id, a.load])),
+    tractorOwnGross_kg,
+    units: multiUnits,
+  });
+
+  // 6. HCT-längd, bredd & TSFS 2025:17 (> 64 t krav: ≥ 2 drivaxlar & ≥ 310 kW)
+  const routeAllowance: HctRouteAllowance =
+    p.routeAllowance ?? (preset.nominalTotalLength_m > 25.25 ? 'hct_345m' : 'ems1_2525m');
+  const maxWidth_m = Math.max(
+    (p.tractor.dimensions?.width_mm ?? 2550) / 1000,
+    ...preset.units.map((u) => u.boxWidth_m),
+  );
+  const drivenAxleCount = activeTractorAxles.filter((a) => a.driven).length;
+  const hct = evaluateHct({
+    combinationKind: preset.combinationKind,
+    routeAllowance,
+    roadClass: p.roadClass,
+    totalLength_m,
+    cargoLength_m,
+    width_m: maxWidth_m,
+    isTemperatureControlled: maxWidth_m > 2.55,
+    trainGross_kg: multiCombination.trainGross_kg,
+    drivenAxleCount,
+    enginePower_kW: p.tractor.powertrain?.power_kW ?? null,
+  });
+
+  // 7. Flerledad svepbredd (12,5 m yttre radie → kontrollera 5,3 m inre radie)
+  const tractorRearCenter_m =
+    activeTractorAxles.length >= 2
+      ? (activeTractorAxles[1]!.position_mm + activeTractorAxles[activeTractorAxles.length - 1]!.position_mm) / 2000
+      : lastTractorAxle_m;
+  const sweptPath = multiJointSweptPath(
+    Math.max(2.5, tractorRearCenter_m - firstTractorAxle_m),
+    tractorFrontOverhang_m,
+    (p.tractor.dimensions?.width_mm ?? 2550) / 1000,
+    couplingPos_m - tractorRearCenter_m,
+    preset.units,
+    12.5,
+  );
+
+  // 8. Överlastavgift & sammanlagd LDM
+  const totalTrailerAxles = preset.units.reduce((s, u) => s + u.axleCount, 0);
+  const trainGrossCheck = multiCombination.checks.find((c) => c.id === 'multi.legal.gross');
+  const trainOverKg =
+    trainGrossCheck?.limit != null ? Math.max(0, trainGrossCheck.value - trainGrossCheck.limit) : 0;
+  const trainFee = trainOverloadFee({
+    trainOverKg,
+    totalTrainAxles: activeTractorAxles.length + totalTrailerAxles,
+    truckOverKg: 0,
+    truckAxles: activeTractorAxles.length,
+    trailerOverKg: 0,
+    trailerAxles: totalTrailerAxles,
+  });
+
+  const ldmParts: DeckUtilization[] = [];
+  if (p.tractor.category !== 'tractor') {
+    ldmParts.push(deckUtilization(p.tractorItems, cargoSpaceOf(p.tractor), p.tractor.weights.payloadMax_kg));
+  }
+  for (const e of unitEntries) {
+    if (e.ldm) ldmParts.push(e.ldm);
+  }
+  const totalLdm = combineUtilization(ldmParts);
+  const unitMasses_kg = cascade.units.map((u) => Math.round(u.ownGross_kg));
+
+  return {
+    presetId: p.presetId,
+    tractorAnalysis,
+    cascade,
+    units: unitEntries,
+    multiCombination,
+    hct,
+    sweptPath,
+    trainFee,
+    totalLdm,
+    totalLength_m,
+    cargoLength_m,
+    unitMasses_kg,
   };
 }

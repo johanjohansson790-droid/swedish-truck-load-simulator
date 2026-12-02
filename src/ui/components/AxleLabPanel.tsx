@@ -13,6 +13,7 @@ import {
   applyTrailerSpecOverride,
   bodyRearEndMm,
   CHASSIS_PRESETS,
+  fifthWheelBoundsMm,
   hasTrailerChassisOverride,
   hasTruckChassisOverride,
   LEGAL_BOGIE_MAX_SPACING_M,
@@ -20,6 +21,7 @@ import {
   moveTruckGroupToDelta,
   pruneTrailerOverride,
   setTruckAxleSteered,
+  setTruckFifthWheelPos,
   setTruckGroupSpread,
   trailerChassisBounds,
   truckAxleBounds,
@@ -112,6 +114,10 @@ export function AxleLabPanel({
   const rearSpread = useMemo(
     () => (rearGroup ? truckGroupSpreadInfo(baseTruck, truckOverride, rearGroup.id) : null),
     [baseTruck, truckOverride, rearGroup],
+  );
+  const fifthWheel = useMemo(
+    () => fifthWheelBoundsMm(baseTruck, truckOverride),
+    [baseTruck, truckOverride],
   );
 
   // Jämförelse: originalchassi vs aktuellt chassi (endast i full-läge eller när något är ändrat)
@@ -299,6 +305,45 @@ export function AxleLabPanel({
               );
             })}
           </div>
+
+          {/* Skjutbar vändskiva (dragbil med coupling.kind === 'fifth_wheel') */}
+          {fifthWheel && (
+            <div className="axle-lab-card">
+              <div className="axle-lab-card-head">
+                <strong>Skjutbar vändskiva (kingpin)</strong>
+                <span className="axle-lab-delta">{fmtDeltaMm(fifthWheel.current_mm - fifthWheel.base_mm)}</span>
+              </div>
+              <label className="axle-lab-slider">
+                <div className="axle-lab-slider-top">
+                  <span>Vändskiveläge bakom framaxel A1</span>
+                  <span className="mono">{fmtMm(fifthWheel.current_mm)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={fifthWheel.min_mm}
+                  max={fifthWheel.max_mm}
+                  step={10}
+                  value={fifthWheel.current_mm}
+                  onPointerDown={beginSlider}
+                  onChange={(e) =>
+                    onChangeTruck(
+                      setTruckFifthWheelPos(baseTruck, truckOverride, Number(e.target.value)),
+                      nextReplace(),
+                    )
+                  }
+                />
+                <div className="axle-lab-ticks">
+                  <span>Mer på A1 ({fmtMm(fifthWheel.min_mm)})</span>
+                  <span>
+                    {fifthWheel.leadAheadOfBogie_mm >= 0
+                      ? `${fmtMm(fifthWheel.leadAheadOfBogie_mm)} framför boggimitt`
+                      : `${fmtMm(-fifthWheel.leadAheadOfBogie_mm)} bakom boggimitt`}
+                  </span>
+                  <span>Mer på boggi ({fmtMm(fifthWheel.max_mm)})</span>
+                </div>
+              </label>
+            </div>
+          )}
 
           {/* Gruppreglage */}
           {rearGroup && rearShift && (

@@ -1,17 +1,17 @@
-/// <reference types="vitest" />
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const base = process.env.STLS_BASE ?? './';
+const isSingle = !!process.env.STLS_NO_PWA;
 
 // `base` kan sättas via env vid publicering (t.ex. GitHub Pages: /swedish-truck-load-simulator/).
 export default defineConfig({
   base,
   plugins: [
     react(),
-    // STLS_NO_PWA=1: bygge utan service worker (t.ex. för inbäddad enfilsversion)
-    process.env.STLS_NO_PWA ? null : VitePWA({
+    // STLS_NO_PWA=1: bygge utan service worker (t.ex. för inbäddad enfilsversion / Windows-app)
+    isSingle ? null : VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
       manifest: {
@@ -41,9 +41,21 @@ export default defineConfig({
     },
   },
   build: {
-    // Enfilsbygget (STLS_NO_PWA) måste ha all kod i en fil – även det lata 3D-läget.
-    rollupOptions: { output: { inlineDynamicImports: !!process.env.STLS_NO_PWA } },
-    chunkSizeWarningLimit: 1800,
+    // Enfilsbygget (STLS_NO_PWA) måste ha all kod i en fil; webb-/PWA-bygget delas upp i cachevänliga chunkar.
+    rolldownOptions: {
+      output: isSingle
+        ? { codeSplitting: false }
+        : {
+            codeSplitting: {
+              groups: [
+                { name: 'three-vendor', test: /node_modules[\\/](three|postprocessing|n8ao)[\\/]/ },
+                { name: 'react-vendor', test: /node_modules[\\/](react|react-dom)[\\/]/ },
+                { name: 'sim-core', test: /src[\\/](physics|regulations|vehicles|cargo)[\\/]/ },
+              ],
+            },
+          },
+    },
+    chunkSizeWarningLimit: isSingle ? 2500 : 1200,
   },
   test: {
     environment: 'node',

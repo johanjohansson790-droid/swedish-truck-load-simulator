@@ -3,7 +3,7 @@
 [![CI](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml/badge.svg)](https://github.com/johanjohansson790-droid/swedish-truck-load-simulator/actions/workflows/ci.yml)
 
 Ett 3D-spel och planeringsverktyg för lastplanering, viktfördelning och axeltryck på svenska tunga lastbilar.
-Version **1.6.0** (*"Realistisk Tunglastbilsfysik, Stabilitet & Styrkänsla"*) är ett 3D-spel och planeringsverktyg för **Windows** (mus/musratt, tangentbord samt USB-ratt/handkontroll, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), med ett isolerat PBR- och efterbehandlingslager (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic), **fullt konfigurerbara kamerainställningar och fri kamerastyrning (`src/ui/three/cameraConfig.ts`: FOV 35–65°, mjuk OrbitControls-dämpning, känslighet, fri musrotation & mushjulszoom i både Provkörning och Truckläge, automatisk återcentrering, `0`/`Home`-centrering, fordons- och fönsteranpassad kajinramning för både 7,35 m dragbil och 13,6 m BK4-släp samt överlappsfri PIP-layout för backspeglar, back-/VBG-kamera och Motor-HUD)**, **smarta adaptiva förarkontroller (`src/physics/driverControls.ts`: hastighetsadaptiv Volvo VDS-styrning med back-ratthållning `K`, steglös musratt `N`, Web Gamepad/USB-ratt-stöd, kopplingskryp & Backstartshjälp *Hill-Hold*, farthållare + utförsfarthållare `F`, 3-stegs VEB+-spak `B`, prediktiva 3D-spårband på asfalten `J`, pneumatisk dollyspärr `U` för 24/25,25 m fullsläp, dubbla konvexa backspeglar `V` och *Sidoruta back*-kamera)**, **tvådelad ekipagelastning (dragbil vid Kajport A + lastbart typsläp vid Kajport B) med flakmeter (`LDM`), EUR-pallplatser och utskrivbart grafiskt A4-lastblad (`Ctrl+P` / PDF)**, **rullande cylindriskt gods (pappersrullar, stålcoils, kabeltrummor) med klossnings-/vaggfysik enligt TSFS 2017:25 8 §**, **körbar 3D-motviktstruck & el-pallyft vid lastkajen (`Truckläge [Y]`)** samt fysikdriven 3D-mekanik (däckrelaxationslängd $\sigma_\alpha = 0{,}55\text{ m}$, lastadaptiv I-Shift med växelhopp *Skip-Shift* + `R1`/`R2` backväxlar + turboladdtryck, dynamisk vertikal dragkrokslast på centralaxelkärra, 2-DOF fjädringsrörelse, 3D-däckbuktning, nedsjunket vobblande punkterat 3D-hjul på `VF/HF/VB/HB`, termiskt glödande bromsskivor på bil och släp, poolat 3D-partikelsystem för rök och avgasplym, animerade DUOMATIC-slangar, 6 mm vattenbassäng med hjulstänk, live 3D-digitalinstrumentkluster och sekundär telemetriskärm i hytten, animerade vindrutetorkare, underhängd bakgavellyft `T`, takljusbåge med 4 LED-extraljus, LNG-kryotank, EN 12640-golvöglor och levande svensk logistikterminal med södra truckrampen).
+Version **2.0.0** (*"Från kaj till kund, 34,5 m HCT & Plattform 2.0"*) är ett 3D-spel och planeringsverktyg för **Windows** (Electron 45, mus/musratt, tangentbord samt USB-ratt/handkontroll, t.ex. Ryzen 7 5800H + RTX 3070) och **iPad Pro / surfplatta** (PWA med pekskärm, t.ex. iPad Pro 13" M5), nu byggt på **Vite 8 (Rolldown)** och **Vitest 5**. Nyheter i v2.0.0 omfattar **svenska vändskiveekipage och 34,5 m / 74 t HCT-fordonståg** (`TYP6X4` antagen 6×4 tandemdragbil med skjutbar vändskiva, lastbara `semi136`, `nordic27`, `bdouble32` och `adouble34` med exakt kingpin-kaskad, 3-leds realtidsfysik, UNECE R55 § 2.6.1 D-värde samt verifierade regler ur TrF 4 kap. 15–17 f §§ och **TSFS 2025:17**), ett sammanhängande **3,4 km 3D-ruttläge ("Från kaj till kund")** med +7 % / −8 % landsvägsbackar, **BK2-bro med parallell BK4/HCT-omfart**, **Stopp 1 kundgård med live-delavlastning (framaxelfällan)**, **Polisens flygande kontrollplats**, **Stopp 2 Transportrapport** (`l/100 km`, `l/tonkm`, CO₂), **deterministisk IDM AI-trafik** i båda körfälten och **fyra nya uppdrag (#25–28, totalt 28 uppdrag)** — ovanpå det isolerade PBR- och efterbehandlingslagret (`src/rendering/`: väderkopplad fysisk nordisk himmel med PMREM-IBL, texelsnappade skuggor, klarlack/stål/gummi/anisotropisk anti-tiling-asfalt, `n8ao`-skärmrymds-AO, selektiv HDR-bloom och ACES Filmic), **fullt konfigurerbara kamerainställningar och överlappsfri HUD (`cameraConfig.ts`)**, **smarta adaptiva förarkontroller (`driverControls.ts`)**, **tvådelad ekipagelastning med `LDM` och A4-lastblad (`Ctrl+P`)**, **rullande cylindriskt gods (8 §)** samt **körbar 3D-motviktstruck (`Truckläge [Y]`)**.
 
 * Lastbilen står backad mot en lastkaj, och en pallyft kör pallarna in bakifrån. Lasten måste därför byggas
   framifrån och bakåt.
@@ -29,11 +29,7 @@ Version **1.6.0** (*"Realistisk Tunglastbilsfysik, Stabilitet & Styrkänsla"*) �
   **Punkteringsprov 70 km/h**, **Hallandsåsen −8 % (200 m)** och **Släpbackning Kajport B** (`Släpficka B3`),
   1:a-persons hyttinteriör med animerad ratt, live 3D-instrumentkluster, animerade vindrutetorkare, 4-punkts
   hyttfjädring och live-backspegel, fysiska vägbulor, fällbara koner och steglös touch-ratt på iPad.
-* Det finns **tjugofyra uppdrag** med poäng och stjärnor, bland annat *Säkrad last*, *Vinterbacken*, *Höga maskinpallar*,
-  *Framaxelfällan*, *Snedlast & kurvstabilitet*, *Halvfulla vätsketankar* (IBC), *Skåp med kärra – stödlastfällan*,
-  *Stormbron & höga skåp*, *Isfläcken vid utfarten*, *Skyfall på motorvägen*, *24 m-ekipaget med fullsläp*,
-  *BK4 64 t fjärrtåg*, *Punktering på E4*, *Hallandsåsen med 41 t ekipage*, **Stålcoilen från SSAB** (rullande 8 §-klossning),
-  **Fjärrtåget Göteborg–Luleå** (tvådelat BK4-ekipage vid Kajport A & B) och **Kundlossning med motviktstruck** (vänstersidig trucklossning av stående pappersrullar).
+* Det finns **tjugoåtta uppdrag** med poäng och stjärnor, inklusive v2.0.0-uppdragen **Distributionsrundan: Kaj till kund (#25)**, **BK2-bron i regnet (#26)**, **Nordisk kombination 26,4 m (64 t) (#27)** och **E4 Fjärrexpressen 34,5 m / 74 t (#28)** samt tidigare *Säkrad last*, *Vinterbacken*, *Framaxelfällan*, *Stålcoilen från SSAB*, *Fjärrtåget Göteborg–Luleå* och *Kundlossning med motviktstruck*.
   En instruktör i uppdragsrutan visar nästa steg. Fritt läge har alla planeringsverktyg inklusive flakmeter (`LDM`),
   utskrivbart grafiskt **A4-lastblad (`Ctrl+P` / PDF)**, körbar 3D-motviktstruck/el-pallyft (`Y`), tröghets-, ramvridnings-,
   vattenplanings-, däckpunkterings-, 2-DOF fjädrings-/ISO 8608-, UNECE R13 bilaga 10 bromskompatibilitets-, sidvinds-,
@@ -50,7 +46,7 @@ Version **1.6.0** (*"Realistisk Tunglastbilsfysik, Stabilitet & Styrkänsla"*) �
   **påbyggnad** (bomplan/Plan 2, låsbar 2-zons mellanvägg, ECAS-kajnivellering), **VBG-koppling på gården** och en
   **drivlinemeny** med motor-, växellåds- och bakaxelexperiment. Alla experiment märks som ej registervärden och
   används aldrig i uppdragen.
-* Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). EAO533 (Scania R520 6×2*4) finns också.
+* Standardfordonet är **CMO123** (Volvo FM 62TR 6×2). **EAO533** (Scania R520 6×2*4) samt typdragbilen **TYP6X4** (6×4 tandem med skjutbar vändskiva – *antaget typfordon, ej registrerat*) finns också.
 
 > ⚠️ Simulatorn ersätter **inte** vägning eller kontroll av tillåtna vikter. Registeruppgifterna för CMO123 och
 > EAO533 är kontrollerade mot Transportstyrelsen, men boggins fördelning och flera mått är uppskattade eller antagna
@@ -79,7 +75,7 @@ Det går också att öppna `dist-single/lastsimulator.html` direkt i Edge eller 
 
 ## Utveckla
 
-Krav: Node.js ≥ 20 och Git.
+Krav: Node.js ≥ 22 och Git.
 
 ```bash
 git clone https://github.com/johanjohansson790-droid/swedish-truck-load-simulator.git

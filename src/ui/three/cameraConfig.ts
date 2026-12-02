@@ -383,3 +383,59 @@ export function computePipLayout(
     ptHudBottomPx,
   };
 }
+
+export interface DriveHudBounds {
+  /** Högsta tillåtna höjd [px] för högra .test-hud utan att den krockar med toppanelen eller touch-pedaler */
+  testHudMaxHeightPx: number;
+  /** Toppposition [px] för pekskärmslägets .test-hud.touch-top (null = desktop förankrad mot bottom: 16px) */
+  testHudTopPx: number | null;
+  /** True när vertikalt utrymme är begränsat och .test-hud bör komprimeras lätt */
+  compact: boolean;
+  /** Minsta säkra överkant [px] (inkl. marginal under .track-stack) för .test-hud och .pt-hud */
+  safeTopPx: number;
+  /** Högsta tillåtna höjd [px] för vänstra Motor-HUD (.pt-hud) utan överlapp mot .track-stack */
+  ptHudMaxHeightPx: number;
+}
+
+/**
+ * Beräkna överlappsfria vertikala gränser för provkörningens telemetripaneler (.test-hud till höger
+ * och Motor-HUD .pt-hud till vänster) utifrån skärmhöjd och uppmätt nederkant på toppanelen (.track-stack).
+ */
+export function computeDriveHudBounds(
+  viewportH: number,
+  trackStackBottomPx: number,
+  touchUi: boolean,
+  ptHudBottomPx = 16,
+): DriveHudBounds {
+  const ch = Math.max(360, Math.floor(Number.isFinite(viewportH) ? viewportH : 800));
+  const trackBottom = Math.max(66, Math.ceil(Number.isFinite(trackStackBottomPx) ? trackStackBottomPx : 124));
+  const gap = 8;
+  const bottomMargin = 16;
+  const safeTopPx = Math.min(Math.max(66, ch - 220 - bottomMargin), trackBottom + gap);
+
+  if (touchUi) {
+    // På pekskärm ligger .track-stack till vänster om .test-hud.touch-top (right: 340px),
+    // så .test-hud.touch-top placeras under toppfältet och ovanför skärmpedalerna (~200 px)
+    const topPx = 62;
+    const bottomReserve = 200;
+    const testHudMaxHeightPx = Math.max(200, ch - topPx - bottomReserve);
+    const ptHudMaxHeightPx = Math.max(180, ch - safeTopPx - ptHudBottomPx);
+    return {
+      testHudMaxHeightPx,
+      testHudTopPx: topPx,
+      compact: testHudMaxHeightPx < 560,
+      safeTopPx,
+      ptHudMaxHeightPx,
+    };
+  }
+
+  const testHudMaxHeightPx = Math.max(220, ch - safeTopPx - bottomMargin);
+  const ptHudMaxHeightPx = Math.max(180, ch - safeTopPx - ptHudBottomPx);
+  return {
+    testHudMaxHeightPx,
+    testHudTopPx: null,
+    compact: testHudMaxHeightPx < 640,
+    safeTopPx,
+    ptHudMaxHeightPx,
+  };
+}

@@ -305,6 +305,13 @@ lastbilen iväg och resultatet visas.
 
 ## Plan framåt
 
+### Infört i v2.0.0 – "Från kaj till kund", 34,5 m HCT & 28 uppdrag
+
+* **Ruttläget "Från kaj till kund" (`Kör rutt`):** sammanhängande 3,4 km 3D-landsväg (`src/ui/three/roadMesh.ts`, `src/game/route.ts`) med terminalutfart (50), trafikplats (40), 80-landsväg med +7 % klättring och −8 % utförsbacke, **Älvbron (BK2 · max 24 m)** med parallell **BK4/HCT-omfart**, **Stopp 1 kundgård utan lastkaj** med live delavlastning (`U`) som räknar om `analyze()` och avslöjar framaxelfällan, **Polisens flygande kontrollplats** samt **Stopp 2 logistiknav** med **Transportrapport** (`RouteHud.tsx`).
+* **Deterministisk IDM AI-trafik (`src/physics/traffic.ts`, `src/ui/three/trafficMesh.ts`):** personbilar, skåpbilar och mötande lastbilar i 4 `InstancedMesh`-draw calls med ställbar täthet (`Ingen / Normal / Tät`).
+* **Typdragbil `TYP6X4` (6×4 tandem) & 1–3-leds HCT-ekipage (`models.ts`):** skjutbar 3D-vändskiva, gångbord, suzie-spiralslangar och 1–3 ledade 3D-enheter (`semi136`, `nordic27`, `bdouble32`, `adouble34` 34,5 m / 74 t).
+* **Uppdrag #25–28 (totalt 28 uppdrag):** *Distributionsrundan: Kaj till kund*, *BK2-bron i regnet*, *Nordisk kombination 26,4 m (64 t)* och *E4 Fjärrexpressen 34,5 m / 74 t*.
+
 | Steg | Innehåll |
 | --- | --- |
 | Mer surrning | Direktsurrning, surrning med grimma (formeln finns) och spärrbalkar. Överfallssurrning finns sedan v0.13. |

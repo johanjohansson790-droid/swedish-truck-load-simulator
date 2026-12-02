@@ -5,6 +5,7 @@ import type { DoubleDeckConfig } from '../cargo/doubleDeck';
 import type { RoadClass, Scenario } from '../cargo/scenario';
 import type { ThermoWallConfig } from '../cargo/thermoWall';
 import type { CargoItem } from '../cargo/types';
+import type { HctPresetId } from '../physics/multiArticulation';
 import { hasPowertrainOverride, type PowertrainOverride } from '../physics/powertrain';
 import type { LoadableTrailerKey, TrailerChassisOverride, TruckChassisOverride } from '../vehicles/chassisLab';
 
@@ -32,6 +33,11 @@ export type Action =
   | { type: 'addTrailerItem'; item: CargoItem }
   | { type: 'removeTrailerItem'; id: string }
   | { type: 'setTrailerItems'; items: CargoItem[] }
+  | { type: 'setHctPreset'; presetId: HctPresetId | null; unitItems?: Record<string, CargoItem[]> }
+  | { type: 'updateHctUnitItem'; unitId: string; id: string; patch: Partial<CargoItem> }
+  | { type: 'addHctUnitItem'; unitId: string; item: CargoItem }
+  | { type: 'removeHctUnitItem'; unitId: string; id: string }
+  | { type: 'setHctUnitItems'; unitId: string; items: CargoItem[] }
   | { type: 'moveItemUnit'; id: string; from: UnitKind; to: UnitKind; patch?: Partial<CargoItem> }
   | { type: 'setCouplingPos'; couplingPos_m: number | null }
   | { type: 'setTruckChassis'; override: TruckChassisOverride | undefined; replace?: boolean }
@@ -90,7 +96,7 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       const nextId = a.trailerId ?? null;
       const nextTrailerItems =
         a.trailerItems !== undefined ? a.trailerItems : nextId === null ? [] : (s.trailerItems ?? []).map((i) => ({ ...i, loaded: false }));
-      return { ...commit(h, { ...s, trailerId: nextId, trailerItems: nextTrailerItems }), selectedId: null };
+      return { ...commit(h, { ...s, trailerId: nextId, trailerItems: nextTrailerItems, hctPresetId: null }), selectedId: null };
     }
     case 'updateTrailerItem':
       return commit(h, { ...s, trailerItems: (s.trailerItems ?? []).map((i) => (i.id === a.id ? { ...i, ...a.patch } : i)) });
@@ -100,6 +106,33 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       return { ...commit(h, { ...s, trailerItems: (s.trailerItems ?? []).filter((i) => i.id !== a.id) }), selectedId: null };
     case 'setTrailerItems':
       return commit(h, { ...s, trailerItems: a.items });
+    case 'setHctPreset': {
+      const nextPreset = a.presetId ?? null;
+      const nextUnits = a.unitItems !== undefined ? a.unitItems : nextPreset === null ? {} : (s.hctUnitItems ?? {});
+      return {
+        ...commit(h, { ...s, hctPresetId: nextPreset, hctUnitItems: nextUnits, ...(nextPreset ? { trailerId: null } : {}) }),
+        selectedId: null,
+      };
+    }
+    case 'updateHctUnitItem': {
+      const prevMap = s.hctUnitItems ?? {};
+      const list = (prevMap[a.unitId] ?? []).map((i) => (i.id === a.id ? { ...i, ...a.patch } : i));
+      return commit(h, { ...s, hctUnitItems: { ...prevMap, [a.unitId]: list } });
+    }
+    case 'addHctUnitItem': {
+      const prevMap = s.hctUnitItems ?? {};
+      const list = [...(prevMap[a.unitId] ?? []), a.item];
+      return { ...commit(h, { ...s, hctUnitItems: { ...prevMap, [a.unitId]: list } }), selectedId: a.item.id };
+    }
+    case 'removeHctUnitItem': {
+      const prevMap = s.hctUnitItems ?? {};
+      const list = (prevMap[a.unitId] ?? []).filter((i) => i.id !== a.id);
+      return { ...commit(h, { ...s, hctUnitItems: { ...prevMap, [a.unitId]: list } }), selectedId: null };
+    }
+    case 'setHctUnitItems': {
+      const prevMap = s.hctUnitItems ?? {};
+      return commit(h, { ...s, hctUnitItems: { ...prevMap, [a.unitId]: a.items } });
+    }
     case 'moveItemUnit': {
       if (a.from === a.to) return h;
       const src = a.from === 'truck' ? s.items : (s.trailerItems ?? []);

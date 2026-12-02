@@ -1,15 +1,14 @@
-# Överlämning – Lastsimulator (v1.6.0, 2026-12-02)
+# Överlämning – Lastsimulator (v2.0.0, 2026-12-02)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 
 ## Vad projektet är
 
-* Ett **Windows-spel i 3D** för lastplanering, axeltryck, kontrollvägning, lastsäkring och körning med svenska
-  lastbilar.
+* Ett **Windows-spel i 3D** för lastplanering, axeltryck, kontrollvägning, lastsäkring, provkörning och 3,4 km ruttläge ("Från kaj till kund") med svenska tunga lastbilar och 34,5 m / 74 t HCT-fordonståg.
 * Spelet bygger på en verklig fysikmotor och verifierade svenska regler.
 * Standardfordonet är **CMO123**: en Volvo FM 6×2 med lyftbar stödaxel och isolerat skåp med öppningsbar
-  vänstersida. EAO533 finns också.
+  vänstersida. **EAO533** (Scania R520 6×2*4) samt antagen typdragbil **TYP6X4** (6×4 tandem med skjutbar vändskiva för semitrailer/HCT, uttryckligen `estimated` – ej registrerat fordon) finns också.
 * **Målmaskiner** är dels en bärbar Windows-dator med AMD Ryzen 7 5800H och NVIDIA RTX 3070 Laptop GPU, dels
   ägarens **iPad Pro 13" (M5)** via PWA / Safari (återaktiverat med fullt multitouch-stöd och GitHub Pages i v0.27 på
   ägarens begäran).
@@ -19,13 +18,13 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 
 | Del | Teknik |
 | --- | --- |
-| Gränssnitt | React 18, TypeScript (strict), Vite 5 |
-| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `cameraConfig.ts`, `models.ts`, `textures.ts` |
-| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`), `src/regulations`, `src/game`, `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester | Vitest: `npm test`, 1 185 tester (51 testfiler), alla gröna i v1.6.0 |
-| Windows-app | Electron 33 i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
-| iPad / PWA | `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (Pages aktiverat med källa *GitHub Actions* 2026-11-30; live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
-| CI | `.github/workflows/ci.yml` kör typkontroll och tester |
+| Gränssnitt | React 18, TypeScript (strict), **Vite 8.4** (Rolldown, modulär `codeSplitting` för PWA + singelfil för Electron) |
+| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `cameraConfig.ts`, `models.ts`, `roadMesh.ts`, `trafficMesh.ts`, `textures.ts` |
+| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `missions.ts` 28 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
+| Tester | **Vitest 5.1**: `npm test`, **1 202 tester (54 testfiler)**, alla gröna i v2.0.0 |
+| Windows-app | **Electron 45.5** + **electron-builder 26.18** i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
+| iPad / PWA | `vite-plugin-pwa 2.0`, `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
+| CI | `.github/workflows/ci.yml` kör typkontroll och tester (Node ≥ 22) |
 
 **Kommandon:**
 
@@ -47,8 +46,9 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
    * Källan sparas i `docs/sources/` och siffrorna jämförs med texten i tester, till exempel
      `tests/regulations-source.test.ts` och `tests/securing-source.test.ts`.
    * Verifierade källor hittills:
-     * trafikförordningen 4 kap. (BK1–BK4)
-     * lag (2001:559) om vägtrafikdefinitioner 2 § (boggi < 2 m, trippelaxel < 5 m), testad i
+     * trafikförordningen 4 kap. 11–14 §§ (BK1–BK4 viktregler) samt **4 kap. 15–17 f §§ (längd 24 / 25,25 / 34,5 m, lastlängd, bredd, vändcirkel)**
+     * **TSFS 2025:17** (ikraft 2025-04-15, ersatte TSFS 2023:42: fordonståg > 25,25 m upp till 34,5 m, 12 § ≥ 2 drivaxlar & ≥ 310 kW över 64 t), testad i `tests/hct-regulations-source.test.ts`
+     * lag (2001:559) om vägtrafikdefinitioner 2 § (boggi < 2 m, trippelaxel < 5 m, bruttovikt på väg), testad i
        `tests/regulations-source.test.ts`
      * lag (1972:435) om överlastavgift med förarbeten
      * TSFS 2017:25 om lastsäkring

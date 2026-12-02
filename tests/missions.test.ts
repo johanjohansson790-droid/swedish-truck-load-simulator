@@ -4,20 +4,44 @@
  */
 import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
-import { coachTip, MISSIONS, missionExtraLoads, missionItems, missionScenario, missionSecuring, missionState, missionTrailerItems, recordResult, scoreMission, type Mission } from '../src/game/missions';
+import { coachTip, MISSIONS, missionExtraLoads, missionHctUnitItems, missionItems, missionScenario, missionSecuring, missionState, missionTrailerItems, recordResult, scoreMission, type Mission } from '../src/game/missions';
 import { isCylinderKind, type CargoItem } from '../src/cargo/types';
 import { generateCandidates } from '../src/optimizer/optimize';
-import { analyzeEkipage } from '../src/trailerUnit';
+import { analyzeEkipage, analyzeHctCombination } from '../src/trailerUnit';
 import { unloadingPlan } from '../src/unloading';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
+import { BUILTIN_PROFILES, findProfile } from '../src/vehicles/registry';
 
 const mission = (id: string) => MISSIONS.find((m) => m.id === id)!;
-const stateOf = (m: Mission, items: CargoItem[], lifted: string[] = m.lifted, trailerItems?: CargoItem[]) => {
-  const extraLoads = missionExtraLoads(m, CMO123);
+const vehicleOf = (m: Mission) => findProfile(BUILTIN_PROFILES, m.vehicleId) ?? CMO123;
+const stateOf = (
+  m: Mission,
+  items: CargoItem[],
+  lifted: string[] = m.lifted,
+  trailerItems?: CargoItem[],
+  hctUnitItems?: Record<string, CargoItem[]>,
+) => {
+  const v = vehicleOf(m);
+  const extraLoads = missionExtraLoads(m, v);
   const trItems = trailerItems ?? (m.trailerId ? missionTrailerItems(m) : []);
+  if (m.hctPresetId) {
+    const unitItems = hctUnitItems ?? missionHctUnitItems(m);
+    const hctAn = analyzeHctCombination({
+      tractor: v,
+      tractorItems: items,
+      presetId: m.hctPresetId,
+      unitItems,
+      roadClass: m.roadClass,
+      routeAllowance: 'hct_345m',
+      lifted,
+      samples: 0,
+    });
+    const o = { roadClass: m.roadClass, lifted };
+    return missionState(m, v, items, hctAn.tractorAnalysis, unloadingPlan(v, items, o), lifted, null, undefined, hctAn, unitItems);
+  }
   if (m.trailerId) {
     const { truckAnalysis, ekipage } = analyzeEkipage({
-      truck: CMO123,
+      truck: v,
       truckItems: items,
       trailerId: m.trailerId,
       trailerItems: trItems,
@@ -28,10 +52,10 @@ const stateOf = (m: Mission, items: CargoItem[], lifted: string[] = m.lifted, tr
       otherExtraLoads: extraLoads,
     });
     const o = { roadClass: m.roadClass, lifted, extraLoads: [...extraLoads, ...ekipage.couplingExtraLoads] };
-    return missionState(m, CMO123, items, truckAnalysis, unloadingPlan(CMO123, items, o), lifted, ekipage, trItems);
+    return missionState(m, v, items, truckAnalysis, unloadingPlan(v, items, o), lifted, ekipage, trItems);
   }
   const o = { roadClass: m.roadClass, lifted, ...(extraLoads.length ? { extraLoads } : {}) };
-  return missionState(m, CMO123, items, analyze(CMO123, items, { ...o, samples: 0 }), unloadingPlan(CMO123, items, o), lifted);
+  return missionState(m, v, items, analyze(v, items, { ...o, samples: 0 }), unloadingPlan(v, items, o), lifted);
 };
 /** Lägg kollin i rader om 3 (längsgående EUR-pallar) bakifrån i given ordning, med start på rad `row0`. */
 const rows = (items: CargoItem[], row0 = 0): CargoItem[] =>
@@ -42,7 +66,7 @@ describe('Uppdrag – data', () => {
     expect(new Set(MISSIONS.map((m) => m.id)).size).toBe(MISSIONS.length);
     for (const m of MISSIONS) {
       const s = missionScenario(m);
-      expect(s.vehicleId).toBe('CMO123');
+      expect(findProfile(BUILTIN_PROFILES, s.vehicleId)).toBeDefined();
       expect(s.items.every((i) => !i.loaded)).toBe(true);
       expect(s.items.length).toBe(m.cargo.reduce((a, c) => a + c.count, 0));
       expect(missionItems(m).map((i) => i.id)).toEqual(s.items.map((i) => i.id));
@@ -51,7 +75,26 @@ describe('Uppdrag – data', () => {
 
   it('varje uppdrag går att klara (lösning finns bland optimerarens kandidater; för lastsäkring även rader om tre från framstammen)', () => {
     for (const m of MISSIONS) {
+      const v = vehicleOf(m);
       const all = missionItems(m);
+      // För HCT-uppdrag (m27, m28): placera HCT-enheternas kollin balanserat i rader om tre kring mitten av 13,6 m-skåpet
+      const hctSolved: Record<string, CargoItem[]> | undefined = m.hctPresetId
+        ? Object.fromEntries(
+            Object.entries(missionHctUnitItems(m)).map(([uid, list]) => [
+              uid,
+              list.map((it, k) => ({
+                ...it,
+                loaded: true,
+                u: 2.0 + Math.floor(k / 3) * 1.2,
+                v: 0.05 + (k % 3) * 0.8,
+              })),
+            ]),
+          )
+        : undefined;
+      if (v.category === 'tractor') {
+        expect(stateOf(m, [], m.lifted, undefined, hctSolved).passed, `${m.id} ${m.title}`).toBe(true);
+        continue;
+      }
       const subsets: CargoItem[][] = [];
       if (m.goals.minPayload_kg) {
         const heavy = all.filter((i) => i.name.startsWith('Tung'));
@@ -71,7 +114,7 @@ describe('Uppdrag – data', () => {
           loaded: ids.has(i.id),
           ...(m.securing && isCylinderKind(i.kind) && i.kind !== 'ROLL_ST' ? { wedgeHeight_mm: 140 } : {}),
         }));
-        const cands = generateCandidates({ vehicle: CMO123, items, roadClass: m.roadClass, lifted: m.lifted }).map((c) => c.items);
+        const cands = generateCandidates({ vehicle: v, items, roadClass: m.roadClass, lifted: m.lifted }).map((c) => c.items);
         // Optimeraren känner inte till lastsäkring: pröva också den täta uppställningen från framstammen
         if (m.securing || m.goals.startGrade) cands.push(rows(items.filter((i) => i.loaded)));
         // För uppdrag med lastbart typsläp (t.ex. m23): placera släpgodset balanserat kring släpets mitt
@@ -86,7 +129,7 @@ describe('Uppdrag – data', () => {
         // Vinterbacken: stödaxeln får lyftas (dragkraftshjälp)
         const liftOptions = m.goals.startGrade && !m.liftLocked ? [m.lifted, ['A3']] : [m.lifted];
         for (const c of cands.flatMap((c) => liftOptions.map((l) => [c, l] as const)))
-          if (stateOf(m, c[0], c[1], trSolved).passed) {
+          if (stateOf(m, c[0], c[1], trSolved, hctSolved).passed) {
             found = true;
             break;
           }

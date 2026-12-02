@@ -17,6 +17,12 @@ import { TEMP_ZONES, thermoWallSpan, type ThermoWallConfig } from '../../cargo/t
 import { isCylinderKind, type CargoItem } from '../../cargo/types';
 import { BLOWOUT_ZONE, DOWNHILL_FADE_ZONE, HILL_CLIMB_ZONE, SPLIT_MU_ZONE, SWEPT_TURN_ZONE, TRAILER_DOCK_ZONE, WATER_POOL_ZONE } from '../../game/drivingTests';
 import type { ForkliftKind } from '../../physics/forklift';
+import {
+  HCT_PRESETS,
+  type ArticulatedUnitSpec,
+  type HctPresetId,
+  type MultiArticulationState,
+} from '../../physics/multiArticulation';
 import type { TrailerLoadPreset, TrailerSpec } from '../../physics/trailer';
 import { parseTyreSize } from '../../physics/tyres';
 import type { MaterialLibrary } from '../../rendering/materials/MaterialLibrary';
@@ -659,7 +665,7 @@ export function buildTruck(
     body.add(noPick(wb));
   }
 
-  // --- Skåp ---
+  // --- Skåp ELLER Dragbilschassi med skjutbar vändskiva (v.category === 'tractor') ---
   const xb0 = front - 0.08;
   const xb1 = rearEnd;
   const bl = xb1 - xb0;
@@ -673,6 +679,74 @@ export function buildTruck(
     );
   const ghost = cache.std(0xcfe0f0, { transparent: true, opacity: 0.1, depthWrite: false, roughness: 0.3 });
   const panels: CutPanel[] = [];
+  const doubleDeckGroup = new THREE.Group();
+  const thermoWallGroup = new THREE.Group();
+  body.add(doubleDeckGroup, thermoWallGroup);
+  const doors = { left: new THREE.Group(), right: new THREE.Group() };
+  let sideWallFold: TruckModel['sideWallFold'] = null;
+
+  if (v.category === 'tractor') {
+    // 6×4 Tandemdragbil: gångbord i durkaluminium bakom hytten, skjutbar vändskiva vid coupling.position_mm,
+    // luft-/EBS-spiralslangar (röd/gul/svart) och dubbla bakskärmar.
+    const fwX = (v.coupling?.position_mm ?? 3585) / 1000;
+    const catStart = Math.max(1.05, geo.cabBack + 0.1);
+    const catEnd = Math.max(catStart + 0.6, fwX - 0.62);
+    const checkerTex = cache.texture('tractorCatwalk', checkerPlateTexture);
+    const catMat = cache.m('tractorCatwalkMat', () => new THREE.MeshStandardMaterial({ map: checkerTex, metalness: 0.62, roughness: 0.42 }));
+    body.add(mesh(cache.box(catEnd - catStart, 0.04, railSpan + 0.34), catMat, (catStart + catEnd) / 2, 1.07, 0));
+
+    // Skjutskenor för flyttbar vändskiva längs rambalkarna (synlig slaglängd i Axellabbet)
+    const railSlideLen = 1.35;
+    for (const s of [-1, 1]) {
+      body.add(mesh(cache.box(railSlideLen, 0.07, 0.12), frameMat, Math.max(2.9, fwX + 0.1), 1.09, s * (railSpan / 2)));
+    }
+
+    // Gjutjärns-vändskiva (JOST-typ) exakt vid coupling.position_mm
+    const fwMat = cache.std(0x23272d, { metalness: 0.68, roughness: 0.46 });
+    const fwGroup = new THREE.Group();
+    fwGroup.position.set(fwX, 1.19, 0);
+    // Vändskiveplatta (cirkelskiva med avfasad bakre V-öppning + fästbockar)
+    fwGroup.add(mesh(cache.cyl(0.49, 0.075, 28), fwMat, 0, 0.03, 0));
+    // V-käft bakåt (+X)
+    fwGroup.add(mesh(cache.box(0.42, 0.072, 0.24), fwMat, 0.3, 0.03, -0.26));
+    fwGroup.add(mesh(cache.box(0.42, 0.072, 0.24), fwMat, 0.3, 0.03, 0.26));
+    // Låshandtag åt höger (−Z)
+    fwGroup.add(mesh(cache.cyl(0.018, 0.48, 8).clone().rotateX(Math.PI / 2), chrome, 0.02, 0.0, -0.52, false));
+    // Vaggningsfästen ned mot skenorna
+    for (const s of [-1, 1]) {
+      fwGroup.add(mesh(cache.box(0.28, 0.14, 0.12), dark, 0, -0.06, s * (railSpan / 2)));
+    }
+    body.add(fwGroup);
+
+    // Slangbåge bakom hytten med suzie-spiralslangar (röd nödbroms, gul manöver, svart EBS)
+    const gantryX = catStart + 0.16;
+    for (const s of [-1, 1]) {
+      body.add(mesh(cache.cyl(0.03, 1.45, 10), frameMat, gantryX, 1.78, s * 0.48, false));
+    }
+    body.add(mesh(cache.cyl(0.03, 1.0, 10).clone().rotateX(Math.PI / 2), frameMat, gantryX, 2.48, 0, false));
+    const hoseSpecs: [number, number][] = [
+      [0xc92a2a, -0.24],
+      [0xeab308, 0],
+      [0x1e2228, 0.24],
+    ];
+    for (const [col, hz] of hoseSpecs) {
+      const hMat = cache.std(col, { roughness: 0.45, metalness: 0.15 });
+      for (let k = 0; k < 7; k++) {
+        body.add(noPick(mesh(cache.cyl(0.045, 0.022, 10), hMat, gantryX + 0.14 + k * 0.03, 2.28 - k * 0.14, hz, false)));
+      }
+    }
+
+    // Skärmar över drivboggin på dragbilen
+    const rearW = geo.wheels.slice(1);
+    if (rearW.length >= 2) {
+      const x0 = rearW[0]!.x - rearW[0]!.R - 0.12;
+      const x1 = rearW[rearW.length - 1]!.x + rearW[rearW.length - 1]!.R + 0.12;
+      const topY = Math.max(...rearW.map((w) => w.R * 2)) + 0.09;
+      for (const s of [-1, 1]) {
+        body.add(mesh(cache.box(x1 - x0, 0.04, 0.68), dark, (x0 + x1) / 2, topY, s * (EW / 2 - 0.36)));
+      }
+    }
+  } else {
   const panel = (g: THREE.BufferGeometry, x: number, y: number, z: number, normal: THREE.Vector3 | null) => {
     const m = mesh(g, boxPaint, x, y, z);
     body.add(m);
@@ -732,7 +806,6 @@ export function buildTruck(
       body.add(smTop, smBot);
       if (side === 1) leftSeamMeshes.push(smTop, smBot);
     }
-  let sideWallFold: TruckModel['sideWallFold'] = null;
   if (v.bodyAccess?.left === true) {
     const foldGroup = new THREE.Group();
     foldGroup.position.set(xb0, floorY + wallH / 2, EW / 2 - tWall / 2);
@@ -755,10 +828,6 @@ export function buildTruck(
     body.add(noPick(foldGroup));
     sideWallFold = { leftPanel: leftWallPanel, seamMeshes: leftSeamMeshes, group: foldGroup, leaves };
   }
-  // Grupper för dynamiska 3D-bomplan (Plan 2) & 2-zons termomellanvägg
-  const doubleDeckGroup = new THREE.Group();
-  const thermoWallGroup = new THREE.Group();
-  body.add(doubleDeckGroup, thermoWallGroup);
   // Bakportal
   const portal = cache.std(0x7d868f, { metalness: 0.6, roughness: 0.35 });
   for (const s of [-1, 1]) body.add(mesh(cache.box(0.1, wallH, 0.1), portal, xb1 - 0.05, floorY + wallH / 2, s * (EW / 2 - 0.05)));
@@ -766,7 +835,6 @@ export function buildTruck(
   body.add(mesh(cache.box(0.12, 0.1, EW), portal, xb1 - 0.06, floorY - 0.05, 0));
   // Bakdörrar (gångjärn ytterst, öppnas 270° mot sidorna)
   const doorH = wallH - 0.25;
-  const doors = { left: new THREE.Group(), right: new THREE.Group() };
   for (const [g, s] of [
     [doors.left, 1],
     [doors.right, -1],
@@ -777,6 +845,7 @@ export function buildTruck(
     // Låsstänger
     for (const k of [0.25, 0.7]) g.add(mesh(cache.cyl(0.018, doorH - 0.1, 10), chrome, 0.04, 0, -s * (EW / 2 - 0.04) * k));
     body.add(g);
+  }
   }
 
   // --- Hjul, axelbalkar, diffklump, luftbälgar / bladfjädrar, bromsklockor & bromsok ---
@@ -3087,4 +3156,167 @@ export function buildYard(
 
   noPick(g);
   return { group: g, scaleX, display, groundMat, windowMat, obstacles, course, cones, bumps, forklift };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 1–3-ledade 3D-enheter för vändskiveekipage & svenska 34,5 m HCT-fordonståg (Semi, Nordisk, B-dubbel, A-dubbel)
+
+export interface HctUnitRig {
+  spec: ArticulatedUnitSpec;
+  root: THREE.Group;
+  body: THREE.Group;
+  wheelSpinners: THREE.Object3D[];
+}
+
+export interface HctUnitsModel {
+  presetId: HctPresetId;
+  group: THREE.Group;
+  units: HctUnitRig[];
+  brakeMat: THREE.MeshStandardMaterial;
+  sync: (
+    state: MultiArticulationState,
+    terrainYAt?: (x: number, z: number) => number,
+    wheelSpinRad?: number,
+    braking?: boolean,
+  ) => void;
+}
+
+/**
+ * Bygger samtliga 1–3 kopplade 3D-enheter (påhängsvagn 13,6 m, 2-axlig dolly, link-trailer med bakre vändskiva)
+ * för vändskive- och HCT-ekipage i provkörning och ruttläge.
+ */
+export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: MaterialLibrary): HctUnitsModel {
+  const preset = HCT_PRESETS[presetId];
+  const group = new THREE.Group();
+  const frameMat = cache.std(0x282d34, { metalness: 0.6, roughness: 0.45 });
+  const dark = cache.std(0x1b1e23, { roughness: 0.78 });
+  const alu = cache.std(0xbcc3cb, { metalness: 0.72, roughness: 0.34 });
+  const boxMat =
+    matLib?.boxPaint ??
+    cache.m(
+      'hctBoxPaint',
+      () => new THREE.MeshPhysicalMaterial({ color: 0xf4f5f2, metalness: 0.12, roughness: 0.34, clearcoat: 0.85, clearcoatRoughness: 0.14 }),
+    );
+  const stripeBlue = cache.std(0x1f4e79, { roughness: 0.38, metalness: 0.25 });
+  const reflSide = cache.std(0xf3f5f8, { emissive: 0xd0d8e0, emissiveIntensity: 0.2, roughness: 0.25 });
+  const reflRear = cache.std(0xdc2626, { emissive: 0xb91c1c, emissiveIntensity: 0.28, roughness: 0.25 });
+  const brakeMat = new THREE.MeshStandardMaterial({
+    color: 0xb81414,
+    emissive: 0xff1e18,
+    emissiveIntensity: 0.3,
+    roughness: 0.25,
+    toneMapped: false,
+  });
+
+  const units: HctUnitRig[] = [];
+
+  for (const spec of preset.units) {
+    const root = new THREE.Group();
+    const body = new THREE.Group();
+    root.add(body);
+    const wheelSpinners: THREE.Object3D[] = [];
+
+    const wheelR = 0.5;
+    const wheelW = 0.38;
+    const halfSpan = ((spec.axleCount - 1) * spec.axleSpread_m) / 2;
+
+    // Axlar & hjul (lokalt X = 0 vid främre kopplingspunkt / kingpin, +X bakåt!)
+    for (let i = 0; i < spec.axleCount; i++) {
+      const axX = spec.hitchToAxle_m - halfSpan + i * spec.axleSpread_m;
+      root.add(mesh(cache.cyl(0.06, spec.trackWidth_m - 0.2, 12).clone().rotateX(Math.PI / 2), frameMat, axX, wheelR, 0, false));
+      for (const s of [-1, 1]) {
+        const sp = new THREE.Group();
+        sp.position.set(axX, wheelR, s * (spec.trackWidth_m / 2));
+        const wh = wheel(cache, wheelR, wheelW, true, matLib, false);
+        if (s < 0) wh.rotation.y = Math.PI;
+        sp.add(wh);
+        root.add(sp);
+        wheelSpinners.push(sp);
+      }
+    }
+
+    if (spec.kind === 'dolly') {
+      // 2-axlig dolly: A-formad dragstång från dragögla (x = 0) till boggiram + gjutjärnsvändskiva
+      const ld = spec.hitchToAxle_m;
+      body.add(mesh(cache.cyl(0.06, 0.16, 12), frameMat, 0, 0.72, 0, false)); // dragögla
+      for (const s of [-1, 1]) {
+        const barLen = Math.hypot(ld - 0.5, 0.45);
+        const bar = mesh(cache.box(barLen, 0.1, 0.08), frameMat, (ld - 0.5) / 2, 0.76, s * 0.24);
+        bar.rotation.y = s * Math.atan2(0.45, ld - 0.5);
+        body.add(bar);
+        body.add(mesh(cache.box(spec.axleSpread_m + 0.9, 0.2, 0.12), frameMat, ld, 0.96, s * 0.48));
+      }
+      // Vändskiva mitt över dollyboggin
+      body.add(mesh(cache.cyl(0.48, 0.08, 24), dark, spec.hitchToRearCoupling_m ?? ld, 1.18, 0));
+    } else {
+      // Påhängsvagn (13,6 m) eller Link-trailer (7,8 m med utskjutbar bakre vändskiva)
+      const boxFront = -spec.frontOverhangFromHitch_m;
+      const boxRear = boxFront + spec.boxLength_m;
+      const boxCenterX = (boxFront + boxRear) / 2;
+      const boxH = spec.height_m - spec.floorHeight_m;
+      const rearFrameEnd = Math.max(boxRear, (spec.hitchToRearCoupling_m ?? boxRear) + 0.55);
+
+      // Chassibalkar & underrede
+      for (const s of [-1, 1]) {
+        body.add(mesh(cache.box(rearFrameEnd - boxFront - 0.2, 0.24, 0.12), frameMat, (boxFront + rearFrameEnd) / 2, spec.floorHeight_m - 0.16, s * 0.52));
+        // Sidoskydd mellan stödben och axelgrupp
+        const guard0 = 2.6;
+        const guard1 = Math.max(guard0 + 0.8, spec.hitchToAxle_m - halfSpan - 0.7);
+        body.add(mesh(cache.box(guard1 - guard0, 0.1, 0.05), alu, (guard0 + guard1) / 2, 0.55, s * (spec.boxWidth_m / 2 - 0.08), false));
+        body.add(mesh(cache.box(guard1 - guard0, 0.1, 0.05), alu, (guard0 + guard1) / 2, 0.82, s * (spec.boxWidth_m / 2 - 0.08), false));
+        // Uppvevade stödben (landing gear)
+        body.add(mesh(cache.box(0.16, 0.72, 0.16), dark, 2.35, spec.floorHeight_m - 0.54, s * 0.82, false));
+      }
+      // Kingpin-tapp under framändan vid x = 0
+      body.add(mesh(cache.cyl(0.055, 0.14, 12), dark, 0, spec.floorHeight_m - 0.22, 0, false));
+
+      // Isolerat skåp + nordisk blå dekorlinje + ECE 104-reflexband
+      body.add(mesh(cache.box(spec.boxLength_m, boxH, spec.boxWidth_m), boxMat, boxCenterX, spec.floorHeight_m + boxH / 2, 0));
+      for (const s of [-1, 1]) {
+        body.add(noPick(mesh(cache.box(spec.boxLength_m - 0.2, 0.28, 0.014), stripeBlue, boxCenterX, spec.floorHeight_m + boxH * 0.35, s * (spec.boxWidth_m / 2 + 0.008), false)));
+        body.add(noPick(mesh(cache.box(spec.boxLength_m - 0.2, 0.05, 0.014), reflSide, boxCenterX, spec.floorHeight_m + 0.08, s * (spec.boxWidth_m / 2 + 0.008), false)));
+        // Bakre röd reflexram + bromsljus
+        body.add(noPick(mesh(cache.box(0.014, boxH - 0.2, 0.05), reflRear, boxRear + 0.01, spec.floorHeight_m + boxH / 2, s * (spec.boxWidth_m / 2 - 0.05), false)));
+        body.add(mesh(cache.box(0.06, 0.16, 0.42), brakeMat, rearFrameEnd - 0.08, 0.72, s * (spec.boxWidth_m / 2 - 0.38), false));
+      }
+      // Bakre underkörningsskydd
+      body.add(mesh(cache.box(0.12, 0.14, spec.boxWidth_m - 0.25), frameMat, rearFrameEnd - 0.12, 0.52, 0, false));
+
+      // Link-trailer (B-dubbel): bakre vändskiva vid hitchToRearCoupling_m
+      if (spec.kind === 'link_trailer' && spec.hitchToRearCoupling_m !== null) {
+        body.add(mesh(cache.cyl(0.48, 0.08, 24), dark, spec.hitchToRearCoupling_m, 1.18, 0));
+      }
+      // Främre A-dubbel-semi: bakre VBG-kopplingsbalk vid hitchToRearCoupling_m
+      if (spec.kind === 'semi_trailer' && spec.hitchToRearCoupling_m !== null) {
+        body.add(mesh(cache.box(0.18, 0.2, 1.1), frameMat, spec.hitchToRearCoupling_m - 0.12, 0.72, 0, false));
+      }
+    }
+
+    noPick(root);
+    group.add(root);
+    units.push({ spec, root, body, wheelSpinners });
+  }
+
+  const sync = (
+    state: MultiArticulationState,
+    terrainYAt?: (x: number, z: number) => number,
+    wheelSpinRad = 0,
+    braking = false,
+  ) => {
+    brakeMat.emissiveIntensity = braking ? 2.4 : 0.3;
+    for (let i = 0; i < units.length; i++) {
+      const rig = units[i]!;
+      const pose = state.units[i];
+      if (!pose) continue;
+      const y = terrainYAt ? terrainYAt(pose.hitchX, pose.hitchZ) : 0;
+      rig.root.position.set(pose.hitchX, y, pose.hitchZ);
+      rig.root.rotation.set(0, pose.heading, 0);
+      rig.body.rotation.x = pose.roll;
+      for (const sp of rig.wheelSpinners) {
+        sp.rotation.z = wheelSpinRad;
+      }
+    }
+  };
+
+  return { presetId, group, units, brakeMat, sync };
 }

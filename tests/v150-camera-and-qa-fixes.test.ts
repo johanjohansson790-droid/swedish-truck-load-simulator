@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   clampDockTarget,
   computeDockCameraPose,
+  computeDriveHudBounds,
   computePipLayout,
   DEFAULT_CAMERA_SETTINGS,
   sanitizeCameraSettings,
@@ -278,5 +279,26 @@ describe('Mellanväggens märkta kapacitet, svensk decimalpunkt och släpvägnin
     expect(src).toContain('updateControlsSilent(false);');
     // render() använder cachade viewW/viewH från ResizeObserver (ingen synkron mount.clientWidth-reflow i varje frame)
     expect(src).toMatch(/const render = \(\) => \{[\s\S]{0,260}const cwNow = viewW;\s*const chNow = viewH;/);
+  });
+
+  it('computeDriveHudBounds hindrar .test-hud och .pt-hud från att överlappa .track-stack vid 1280×800 och 4 rader BK4', () => {
+    // 1280×800 med BK4 38 t + banner (.track-stack slutar vid y = 232 px)
+    const b800 = computeDriveHudBounds(800, 232, false, 150);
+    expect(b800.safeTopPx).toBeGreaterThanOrEqual(240);
+    // Överkanten på .test-hud (800 - 16 - maxHeight) hamnar strikt nedanför .track-stack (232 px)
+    expect(800 - 16 - b800.testHudMaxHeightPx).toBeGreaterThanOrEqual(232 + 8);
+    expect(b800.compact).toBe(true);
+    // Överkanten på .pt-hud (800 - 150 - ptHudMaxHeightPx) hamnar också strikt nedanför .track-stack
+    expect(800 - 150 - b800.ptHudMaxHeightPx).toBeGreaterThanOrEqual(232 + 8);
+
+    // 1920×1080 har gott om utrymme och behöver inte kompaktläge
+    const b1080 = computeDriveHudBounds(1080, 120, false, 150);
+    expect(b1080.compact).toBe(false);
+    expect(1080 - 16 - b1080.testHudMaxHeightPx).toBeGreaterThanOrEqual(128);
+
+    // Pekskärm (iPad 1366×1024): .test-hud.touch-top lämnar fritt utrymme för nedre skärmpedaler
+    const bTouch = computeDriveHudBounds(1024, 160, true, 196);
+    expect(bTouch.testHudTopPx).toBe(62);
+    expect(bTouch.testHudTopPx! + bTouch.testHudMaxHeightPx).toBeLessThanOrEqual(1024 - 200);
   });
 });

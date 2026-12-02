@@ -89,6 +89,18 @@ export function requiredDValue_kN(truck_kg: number, trailer_kg: number): number 
 export const requiredDcValue_kN = (truck_kg: number, trailerAxleSum_kg: number): number => requiredDValue_kN(truck_kg, trailerAxleSum_kg);
 
 /**
+ * Erforderligt D-värde [kN] för vändskiva + påhängsvagn enligt UNECE R55 § 2.6.1:
+ *     D = g · (0,6 · T · R) / (T + R − U)
+ * där T är dragbilens bruttovikt inklusive vändskivelast U [ton], R är påhängsvagnens (eller bakomvarande
+ * påhängsvagnstågs) totala bruttovikt [ton] och U är den vertikala belastningen på vändskivan [ton].
+ */
+export function requiredFifthWheelDValue_kN(tractorGrossInclU_kg: number, semiTotal_kg: number, fifthWheelLoadU_kg: number): number {
+  const denom = tractorGrossInclU_kg + semiTotal_kg - fifthWheelLoadU_kg;
+  if (!(tractorGrossInclU_kg > 0) || !(semiTotal_kg > 0) || !(denom > 0)) return 0;
+  return (G * 0.6 * tractorGrossInclU_kg * semiTotal_kg) / (1000 * denom);
+}
+
+/**
  * Erforderligt V-värde [kN] (dynamisk vertikal kopplingskraft för centralaxelsläp / släpkärra) enligt UNECE R55
  * bilaga 7 § 2.11.4:
  *     V = a · max(1, X² / L²) · C
@@ -454,4 +466,216 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
     legal,
     technical,
   };
+}
+
+/** En kopplad släpenhet i ett flerlänkat fordonståg (t.ex. semitrailer, dolly, link-trailer). */
+export interface ChainedUnitSpec {
+  id: string;
+  label: string;
+  kind: 'semi_trailer' | 'dolly' | 'full_trailer' | 'center_axle_trailer';
+  /** Enhetens totala bruttovikt [kg] (inkl. ev. kingpin-/stödlast som överförs framåt) */
+  gross_kg: number;
+  /** Vertikal last som överförs framåt till framförvarande enhets vändskiva/dragkrok [kg] */
+  transferredLoadForward_kg: number;
+  /** Avstånd mellan föregående enhets sista axel och denna enhets första axel [m] */
+  couplingAxleSpacing_m: number;
+  /** Axelpositioner [m] räknat bakåt från denna enhets första axel */
+  axlePositions_m: number[];
+  /** Axellaster [kg] per axel (längd = axlePositions_m.length) */
+  axleLoads_kg: number[];
+  frontGroupKind: AxleGroupKind;
+  rearGroupKind: AxleGroupKind;
+}
+
+export interface MultiUnitCombinationInput {
+  vehicle: VehicleProfile;
+  roadClass: RoadClass;
+  lifted: string[];
+  /** Dragfordonets axellaster INKLUSIVE vändskivelast U eller stödlast S [kg] */
+  tractorAxleLoads_kg: Record<string, number>;
+  /** Dragfordonets egen vikt EXKLUSIVE vändskivelast/stödlast [kg] */
+  tractorOwnGross_kg: number;
+  /** Kopplade enheter i ordning framifrån och bakåt (1–3 st) */
+  units: ChainedUnitSpec[];
+}
+
+export interface MultiUnitCombinationResult {
+  trainGross_kg: number;
+  totalWheelbase_m: number;
+  requiredFifthWheelD_kN: number | null;
+  worstSub: AxleSubCombination | null;
+  checks: CombinationCheck[];
+  legal: CheckStatus;
+  technical: CheckStatus;
+}
+
+/**
+ * Kombinationskontroll för 2–4 sammankopplade enheter (t.ex. dragbil + semitrailer, B-dubbel, 34,5 m A-dubbel
+ * och Nordisk kombination) enligt TrF 4 kap. 12–13 §§, bilaga 1–4 (upp till 74 t i BK4) och UNECE R55 § 2.6.1.
+ */
+export function evaluateMultiUnitCombination(inp: MultiUnitCombinationInput): MultiUnitCombinationResult {
+  const { vehicle: v, roadClass: bk, lifted, tractorAxleLoads_kg, tractorOwnGross_kg, units } = inp;
+  const activeTruck = v.axles.filter((a) => !lifted.includes(a.id)).sort((a, b) => a.position_mm - b.position_mm);
+  const firstX = (activeTruck[0]?.position_mm ?? 0) / 1000;
+
+  const rearGroup = v.groups[v.groups.length - 1];
+  const rearActive = rearGroup
+    ? rearGroup.axleIds
+        .map((id) => v.axles.find((a) => a.id === id))
+        .filter((a): a is NonNullable<typeof a> => a !== undefined && !lifted.includes(a.id))
+        .sort((a, b) => a.position_mm - b.position_mm)
+    : [];
+  const rearSpanM =
+    rearActive.length >= 2 ? (rearActive[rearActive.length - 1]!.position_mm - rearActive[0]!.position_mm) / 1000 : 0;
+  let prevRearKind: AxleGroupKind =
+    rearActive.length >= 3 && rearSpanM < AXLE_GROUP_DEFINITION.tripleSpanBelow_m - 1e-9
+      ? 'triple'
+      : rearActive.length >= 2 && rearSpanM < AXLE_GROUP_DEFINITION.bogieSpacingBelow_m - 1e-9
+        ? 'bogie'
+        : 'single';
+
+  const allAxles: { label: string; x: number; kg: number }[] = activeTruck.map((a) => ({
+    label: a.id,
+    x: a.position_mm / 1000,
+    kg: tractorAxleLoads_kg[a.id] ?? 0,
+  }));
+
+  let prevLastX = allAxles[allAxles.length - 1]?.x ?? 0;
+  const checks: CombinationCheck[] = [];
+  let spacingShortfall = false;
+
+  for (let uIdx = 0; uIdx < units.length; uIdx++) {
+    const u = units[uIdx]!;
+    const originX = prevLastX + u.couplingAxleSpacing_m;
+    const pair = coupledPairKind(prevRearKind, u.frontGroupKind);
+    const row13 = COUPLED_AXLE_MIN_SPACING[pair];
+    const minSp = row13.min_m[bk];
+    const ok1st = minSp !== null && u.couplingAxleSpacing_m >= minSp - 1e-9;
+    if (!ok1st) spacingShortfall = true;
+
+    checks.push({
+      id: `multi.legal.spacing.${u.id}`,
+      category: 'legal',
+      label: `Kopplingsavstånd före ${u.label} (${bk})`,
+      value: u.couplingAxleSpacing_m,
+      limit: minSp,
+      unit: 'm',
+      status: ok1st ? 'ok' : 'near', // omprövas mot 13 § 2 st nedan
+      message: ok1st
+        ? `Uppfyller minst ${minSp} m enligt 4 kap. 13 § första stycket.`
+        : `Under första styckets gräns – prövas mot 4 kap. 13 § andra stycket.`,
+      source: row13.source.ref,
+    });
+
+    for (let i = 0; i < u.axlePositions_m.length; i++) {
+      allAxles.push({
+        label: `${u.id}·A${i + 1}`,
+        x: originX + u.axlePositions_m[i]!,
+        kg: u.axleLoads_kg[i] ?? 0,
+      });
+    }
+    prevLastX = allAxles[allAxles.length - 1]?.x ?? prevLastX;
+    prevRearKind = u.rearGroupKind;
+  }
+
+  const totalWheelbase_m = Math.max(0, (allAxles[allAxles.length - 1]?.x ?? 0) - firstX);
+  const trainGross_kg = allAxles.reduce((s, a) => s + a.kg, 0);
+
+  // 1. Bruttovikt hela fordonståget mot bilaga 1–4 (upp till 74 000 kg i BK4)
+  const trainTable = grossTableLimit(bk, totalWheelbase_m);
+  checks.push({
+    id: 'multi.legal.gross',
+    category: 'legal',
+    label: `Tågvikt ${bk} (${totalWheelbase_m.toFixed(2).replace('.', ',')} m)`,
+    value: trainGross_kg,
+    limit: trainTable.limit,
+    unit: 'kg',
+    status: maxStatus(trainGross_kg, trainTable.limit),
+    message: trainTable.limit === null ? 'Tabellvärde saknas – kan inte fastställas.' : '',
+    source: trainTable.source?.ref ?? `TrF bilaga (${bk})`,
+  });
+
+  // 2. 4 kap. 13 § andra stycket: pröva varje sammanhängande axeldelmängd när något kopplingsavstånd understiger 1 st
+  let worstSub: AxleSubCombination | null = null;
+  if (spacingShortfall) {
+    let subOk = true;
+    let subIndet = false;
+    for (let i = 0; i < allAxles.length; i++) {
+      let w = allAxles[i]!.kg;
+      for (let j = i + 1; j < allAxles.length; j++) {
+        w += allAxles[j]!.kg;
+        const dist = allAxles[j]!.x - allAxles[i]!.x;
+        const lim = combinationSubLimit(bk, dist);
+        if (lim === null) {
+          subIndet = true;
+          continue;
+        }
+        const over = w - lim;
+        const cand: AxleSubCombination = {
+          fromLabel: allAxles[i]!.label,
+          toLabel: allAxles[j]!.label,
+          distance_m: dist,
+          weight_kg: w,
+          limit_kg: lim,
+          over_kg: over,
+        };
+        if (!worstSub || over > worstSub.over_kg) worstSub = cand;
+        if (over > 1e-6) subOk = false;
+      }
+    }
+    const subStatus: CheckStatus = !subOk ? 'over' : subIndet ? 'indeterminate' : 'ok';
+    for (const c of checks) {
+      if (c.id.startsWith('multi.legal.spacing.') && c.status === 'near') {
+        c.status = subStatus;
+        c.message =
+          subStatus === 'ok'
+            ? 'Tillåtet enligt 4 kap. 13 § andra stycket (samtliga axelkombinationer klarar bilaga 1–4).'
+            : `Delkombination ${worstSub?.fromLabel}–${worstSub?.toLabel} (${worstSub?.distance_m.toFixed(2).replace('.', ',')} m) överskrider tabellen.`;
+      }
+    }
+  }
+
+  // 3. UNECE R55 § 2.6.1 D-värde på dragbilens vändskiva (om vändskivedragbil + påhängsvagn)
+  let requiredFifthWheelD_kN: number | null = null;
+  const firstUnit = units[0];
+  if (v.coupling?.kind === 'fifth_wheel' && firstUnit && firstUnit.kind === 'semi_trailer') {
+    const uLoad = Math.max(0, firstUnit.transferredLoadForward_kg);
+    const tractorWithU = tractorOwnGross_kg + uLoad;
+    const trailedTotal = trainGross_kg - tractorOwnGross_kg;
+    requiredFifthWheelD_kN = requiredFifthWheelDValue_kN(tractorWithU, trailedTotal, uLoad);
+    const dLim = v.coupling.dValue_kN ?? null;
+    checks.push({
+      id: 'multi.tech.fifthWheelD',
+      category: 'technical',
+      label: 'Vändskivans D-värde (UNECE R55 § 2.6.1)',
+      value: requiredFifthWheelD_kN,
+      limit: dLim,
+      unit: 'kN',
+      status: maxStatus(requiredFifthWheelD_kN, dLim),
+      message: dLim === null ? 'Vändskivans D-värde saknas i profilen – kan inte fastställas.' : '',
+      source: 'UNECE R55 § 2.6.1: D = g·0,6·T·R/(T + R − U)',
+    });
+  }
+
+  // 4. Teknisk tågvikt
+  const maxTrain = v.coupling?.maxTrain_kg ?? null;
+  checks.push({
+    id: 'multi.tech.train',
+    category: 'technical',
+    label: 'Teknisk tågvikt',
+    value: trainGross_kg,
+    limit: maxTrain,
+    unit: 'kg',
+    status: maxStatus(trainGross_kg, maxTrain),
+    message: maxTrain === null ? 'Max tågvikt saknas i profilen – kan inte fastställas.' : '',
+    source: 'Fordonsprofil (coupling.maxTrain_kg)',
+  });
+
+  let legal: CheckStatus = 'ok';
+  let technical: CheckStatus = 'ok';
+  for (const c of checks) {
+    if (c.category === 'legal') legal = worst(legal, c.status);
+    else technical = worst(technical, c.status);
+  }
+  return { trainGross_kg, totalWheelbase_m, requiredFifthWheelD_kN, worstSub, checks, legal, technical };
 }

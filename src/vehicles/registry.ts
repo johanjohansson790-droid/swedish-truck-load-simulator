@@ -5,11 +5,12 @@
  */
 import { CMO123 } from './profiles/CMO123';
 import { EAO533 } from './profiles/EAO533';
+import { TYP_DRAGBIL_6X4 } from './profiles/TYP_DRAGBIL_6X4';
 import type { VehicleProfile } from './types';
 import { validateProfile } from './adapter';
 
 /** Första profilen är standardfordon. */
-export const BUILTIN_PROFILES: VehicleProfile[] = [CMO123, EAO533];
+export const BUILTIN_PROFILES: VehicleProfile[] = [CMO123, EAO533, TYP_DRAGBIL_6X4];
 
 /** Registreringsnummer som är förberedda men ännu saknar data. */
 export const PLANNED_REGISTRATIONS = ['EJM75C', 'TUN52A', 'RJW454', 'DNL393', 'AFG089'];

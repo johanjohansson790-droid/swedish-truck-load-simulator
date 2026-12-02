@@ -247,20 +247,26 @@ export function evaluate(inp: EvalInput): Evaluation {
   const distance = (active[active.length - 1]!.position_mm - active[0]!.position_mm) / 1000;
   {
     const isTrailer = v.category === 'full_trailer' || v.category === 'center_axle_trailer' || v.category === 'semi_trailer';
+    // Lag (2001:559) 2 §: för påhängsvagn är bruttovikten på vägen summan av axeltrycken på påhängsvagnens
+    // egna axlar (kopplingstrycket U på vändskivan bärs av dragbilens/dollyns axlar och ingår i tågvikten).
+    const roadGross =
+      v.category === 'semi_trailer' ? add(active.map((a) => inp.axleLoads[a.id]!)) : inp.gross;
     // Bilaga 1: för en släpvagn med minst 6,6 m mellan första och sista axel gäller i stället den särskilda släpvagnstabellen.
     const trailerTable = isTrailer && bk === 'BK1' ? bk1TrailerTableLimit(distance) : null;
     const base = grossTableLimit(bk, distance);
     const tableLimit = trailerTable ?? base.limit;
     const tableSource = trailerTable !== null ? src1('bilaga 1, släpvagnstabellen (≥ 6,6 m)') : base.source;
-    const s = statusFor(inp.gross, tableLimit, wf);
+    const s = statusFor(roadGross, tableLimit, wf);
     checks.push({
       id: 'legal.gross.table',
       category: 'legal',
       label:
         trailerTable !== null
           ? `Bruttovikt enligt släpvagnstabellen BK1 (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`
-          : `Bruttovikt enligt bruttoviktstabell ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`,
-      value: inp.gross,
+          : v.category === 'semi_trailer'
+            ? `Påhängsvagnens axelgrupp på väg ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`
+            : `Bruttovikt enligt bruttoviktstabell ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`,
+      value: roadGross,
       limit: tableLimit,
       ...s,
       message: tableLimit === null ? 'Tabellvärde saknas – kan inte fastställas.' : '',

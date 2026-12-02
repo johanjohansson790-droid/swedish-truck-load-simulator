@@ -1,4 +1,5 @@
 import type { PointLoad } from '../physics/types';
+import type { HctPresetId } from '../physics/multiArticulation';
 import type { PowertrainOverride } from '../physics/powertrain';
 import { kgToN, mmToM } from '../physics/units';
 import type { ChassisLabState } from '../vehicles/chassisLab';
@@ -24,6 +25,10 @@ export interface Scenario {
   trailerId?: 'box12' | 'box18' | 'full32' | 'full38' | null;
   /** Kollin i släpets lastutrymme (u/v/w i släpets koordinater) samt släpets kollin på kajen */
   trailerItems?: CargoItem[];
+  /** Tillkopplat vändskive-/HCT-ekipage (semi136, nordic27, bdouble32, adouble34). */
+  hctPresetId?: HctPresetId | null;
+  /** Kollin per lastbar enhet i HCT-ekipaget (t.ex. { S1: [...], S2: [...] }) */
+  hctUnitItems?: Record<string, CargoItem[]>;
   /** Dragkrokens läge bakom A1 [m] (spelpremiss när fordonsprofilen saknar uppmätt läge) */
   couplingPos_m?: number | null;
   /** Chassi- & axellabb (icke-förstörande axel- och axelgruppsflytt i fritt läge) */

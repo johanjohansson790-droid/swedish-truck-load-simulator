@@ -282,6 +282,18 @@ precis enligt 4 kap. 13 § andra stycket andra meningen.
   släptypen är släpkärra (v0.39).
 * Saknas en teknisk uppgift i dragbilens profil (t.ex. D-värde på EAO533) blir kontrollen **"kan inte fastställas"**,
   aldrig ett falskt godkännande.
+* **Vändskivans D-värde (UNECE R55 § 2.6.1, v2.0.0):** För dragbil med vändskiva och påhängsvagn/HCT räknas
+  `D = g · 0,6 · T · R / (T + R − U)` (`requiredFifthWheelDValue_kN` i `src/regulations/combination.ts`), där `T` är dragbilens vikt inkl. vändskivelast `U`, `R` är det dragna ekipagets totala massa och `U` är vertikal kingpin-last.
+
+## Längd- och HCT-bestämmelser (TrF 4 kap. 15–17 f §§ & TSFS 2025:17, v2.0.0)
+
+* **Primärkällor:**
+  * Ordagrant utdrag av **Trafikförordning (1998:1276) 4 kap. 15–17 f §§** sparat i [`sources/trafikforordningen_4kap_langd_utdrag_2026-12-02.txt`](sources/trafikforordningen_4kap_langd_utdrag_2026-12-02.txt).
+  * Utdrag av **TSFS 2025:17** (ikraft 2025-04-15; ersatte TSFS 2023:42) sparat i [`sources/tsfs_2025_17_hct_utdrag_2026-12-02.txt`](sources/tsfs_2025_17_hct_utdrag_2026-12-02.txt).
+  * Samtliga gränsvärden i `src/regulations/hct.ts` kontrolleras automatiskt mot källutdragen i `tests/hct-regulations-source.test.ts`.
+* **Längd- och breddgränser (`TRF_LENGTH_LIMITS`):** allmän väg **24,0 m** (4 kap. 17 §), EMS1-modulsystem **25,25 m** (lastlängd ≤ **21,86 m**, ytteravstånd ≤ **22,90 m**), utpekat HCT-vägnät **34,5 m** (4 kap. 17 f §, sammanlagd lastlängd ≤ **29,25 m**), fordonsbredd **2,55 m** (standard) resp. **2,60 m** (temperaturkontrollerat, 4 kap. 15 §), samt vändcirkel **12,50 / 5,30 m** (4 kap. 17 e §).
+* **TSFS 2025:17 (> 25,25 m fordonståg):** godkända kombinationer är **A-dubbel**, **AB-dubbel**, **B-dubbel** (link ≤ 12,0 m), **C-dubbel** och **Nordisk kombination**. Enligt **12 §** krävs minst **2 drivande axlar** och minst **310 kW** motoreffekt på dragfordonet när bruttovikten överstiger **64 ton** (upp till **74 ton** i BK4). Det innebär bl.a. att `CMO123` (`6×2`, 1 drivaxel) lagligt begränsas till **64 ton** i Nordisk kombination, medan `TYP6X4` (`6×4`, 2 drivaxlar, antagen 441 kW) klarar 74 ton i BK4.
+* **Påhängsvagnens bruttovikt på vägen (`Lag (2001:559) 2 §`):** i `evaluate.ts` prövas en påhängsvagns bruttovikt mot axelavståndstabellen som summan av de laster som överförs till vägbanan via påhängsvagnens egna axlar (`B1+B2+B3`), medan kingpin-lasten `U` bärs av dragbilens/dollyns axlar och räknas med i hela fordonstågets bruttovikt (`evaluateMultiUnitCombination`).
 
 ## Inte implementerat
 

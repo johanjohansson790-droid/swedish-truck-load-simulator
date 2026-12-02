@@ -45,6 +45,8 @@ export interface TruckChassisOverride {
   axlePositions_mm?: Record<string, number>;
   /** Överskrivning av medstyrning på icke-drivande stödaxel (t.ex. A3 medstyrande vs stel). */
   steeredOverride?: Record<string, boolean>;
+  /** Skjutbar vändskiva: ny längsposition [mm] bakom A1 (gäller dragbil med coupling.kind === 'fifth_wheel'). */
+  fifthWheelPos_mm?: number;
 }
 
 export interface TrailerChassisOverride {
@@ -233,10 +235,21 @@ export function pruneTruckOverride(base: VehicleProfile, ov?: TruckChassisOverri
   }
   const hasPos = Object.keys(pos).length > 0;
   const hasSteer = Object.keys(steered).length > 0;
-  if (!hasPos && !hasSteer) return undefined;
+  let fifthWheelPos_mm: number | undefined;
+  if (
+    base.coupling?.kind === 'fifth_wheel' &&
+    base.coupling.position_mm != null &&
+    typeof ov.fifthWheelPos_mm === 'number' &&
+    Number.isFinite(ov.fifthWheelPos_mm)
+  ) {
+    const r = Math.round(ov.fifthWheelPos_mm);
+    if (Math.abs(r - base.coupling.position_mm) >= 1) fifthWheelPos_mm = r;
+  }
+  if (!hasPos && !hasSteer && fifthWheelPos_mm === undefined) return undefined;
   return {
     ...(hasPos ? { axlePositions_mm: pos } : {}),
     ...(hasSteer ? { steeredOverride: steered } : {}),
+    ...(fifthWheelPos_mm !== undefined ? { fifthWheelPos_mm } : {}),
   };
 }
 
@@ -493,6 +506,63 @@ export function setTruckAxleSteered(
   return pruneTruckOverride(base, { ...current, steeredOverride: nextSteered });
 }
 
+export interface FifthWheelBoundsMm {
+  min_mm: number;
+  max_mm: number;
+  base_mm: number;
+  current_mm: number;
+  /** Aktuellt läge framför (+) eller bakom (−) bakre axelgruppens centrum [mm] */
+  leadAheadOfBogie_mm: number;
+}
+
+/**
+ * Tillåtet slaglängdsintervall för skjutbar vändskiva [mm] bakom A1.
+ * Returnerar null för fordon utan vändskiva (t.ex. skåpbil med dragkrok).
+ */
+export function fifthWheelBoundsMm(
+  base: VehicleProfile,
+  ov?: TruckChassisOverride | null,
+): FifthWheelBoundsMm | null {
+  if (base.coupling?.kind !== 'fifth_wheel' || base.coupling.position_mm == null) return null;
+  const pos = truckAxlePositions(base, ov);
+  const frontGroup = base.groups[0];
+  const rearGroup = base.groups[base.groups.length - 1];
+  const frontPos = (frontGroup?.axleIds ?? []).map((id) => pos[id]!).filter(Number.isFinite);
+  const rearPos = (rearGroup?.axleIds ?? []).map((id) => pos[id]!).filter(Number.isFinite);
+  if (!frontPos.length || !rearPos.length) return null;
+  const frontMax = Math.max(...frontPos);
+  const rearFirst = Math.min(...rearPos);
+  const rearLast = Math.max(...rearPos);
+  const rearCenter = Math.round((rearFirst + rearLast) / 2);
+  const base_mm = Math.round(base.coupling.position_mm);
+  const min_mm = Math.round(Math.min(base_mm, Math.max(frontMax + 2400, rearCenter - 900)));
+  const max_mm = Math.round(Math.max(base_mm, Math.min(rearLast - 350, rearCenter + 250)));
+  const rawCur =
+    typeof ov?.fifthWheelPos_mm === 'number' && Number.isFinite(ov.fifthWheelPos_mm)
+      ? Math.round(ov.fifthWheelPos_mm)
+      : base_mm;
+  const current_mm = Math.min(max_mm, Math.max(min_mm, rawCur));
+  return {
+    min_mm,
+    max_mm,
+    base_mm,
+    current_mm,
+    leadAheadOfBogie_mm: rearCenter - current_mm,
+  };
+}
+
+/** Flytta skjutbar vändskiva till ny position [mm] bakom A1 (klipps mot fysiskt slaglängdsintervall). */
+export function setTruckFifthWheelPos(
+  base: VehicleProfile,
+  current: TruckChassisOverride | undefined,
+  target_mm: number,
+): TruckChassisOverride | undefined {
+  const b = fifthWheelBoundsMm(base, current);
+  if (!b) return pruneTruckOverride(base, current);
+  const clamped = Math.round(Math.min(b.max_mm, Math.max(b.min_mm, target_mm)));
+  return pruneTruckOverride(base, { ...current, fifthWheelPos_mm: clamped });
+}
+
 /** Bygg färdigt experimentsnabbval för dragbilens chassi. */
 export function truckPresetOverride(base: VehicleProfile, presetId: ChassisPresetId): TruckChassisOverride | undefined {
   if (presetId === 'original') return undefined;
@@ -634,6 +704,22 @@ export function applyTruckChassisOverride(base: VehicleProfile, override?: Truck
       source: 'Axellabb (experimentläge)',
       note: 'Omräknat bakre överhäng vid oförändrad skåp- och ramlängd.',
     };
+  }
+
+  // 4. Skjutbar vändskiva (på dragbil med coupling.kind === 'fifth_wheel')
+  if (clean.fifthWheelPos_mm !== undefined && out.coupling?.kind === 'fifth_wheel' && base.coupling?.position_mm != null) {
+    const fwBounds = fifthWheelBoundsMm(base, clean);
+    const nextPos = fwBounds ? fwBounds.current_mm : Math.round(clean.fifthWheelPos_mm);
+    const dx = nextPos - base.coupling.position_mm;
+    if (Math.abs(dx) >= 1) {
+      out.coupling.position_mm = nextPos;
+      const sign = dx > 0 ? '+' : '';
+      out.provenance['coupling.position_mm'] = {
+        status: 'preliminary',
+        source: 'Axellabb (skjutbar vändskiva)',
+        note: `Vändskiva flyttad ${sign}${dx} mm (${base.coupling.position_mm} mm → ${nextPos} mm bakom A1).`,
+      };
+    }
   }
 
   return out;

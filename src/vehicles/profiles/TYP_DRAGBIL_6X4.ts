@@ -1,0 +1,171 @@
+/**
+ * Typdragbil 6×4 Tandem med vändskiva (TYP6X4).
+ *
+ * VIKTIGT – proveniens: Detta är ett ANTAGET TYPFORDON för simulering av vändskiveekipage (semitrailer),
+ * B-dubbel och 34,5 m / 74 t HCT-fordonståg (A-dubbel enligt TSFS 2025:17). Det representerar INTE något
+ * enskilt registrerat fordon hos Transportstyrelsen. Samtliga mått, vikter och drivlinevärden är märkta
+ * status: 'estimated', och fordonsspecifika tekniska maxgränser lämnas null ("kan inte fastställas") så att
+ * inga registreringsuppgifter hittas på.
+ *
+ * Två drivande axlar (A2 + A3 tandem) och antagen motoreffekt ≥ 310 kW uppfyller TSFS 2025:17 12 § för
+ * fordonståg > 25,25 m med bruttovikt över 64 ton (upp till 74 ton i BK4).
+ */
+import type { VehicleProfile } from '../types';
+
+const EST_SRC = 'Typfordon 6×4 tandemdragbil för vändskive-/HCT-simulering – ej registrerat fordon';
+
+export const TYP_DRAGBIL_6X4: VehicleProfile = {
+  schemaVersion: 1,
+  revision: 1,
+  id: 'typ-tractor-6x4',
+  registration: 'TYP6X4',
+  category: 'tractor',
+  make: 'Typdragbil',
+  model: '6×4 Tandem (vändskiva · typfordon)',
+  modelYear: null,
+  axleConfiguration: '6×4',
+  bodyType: 'Dragbil med skjutbar vändskiva (typfordon)',
+  vin: null,
+  manufactured: null,
+  bodyAccess: { rear: false, left: false, right: false, tailLift: false },
+  dimensions: { length_mm: 6950, width_mm: 2550, height_mm: 3850 },
+  powertrain: {
+    engine: 'Typmotor 16 l Rak-6/V8 (antagen, 441 kW / 600 hk)',
+    power_kW: 441,
+    torque_Nm: 3000,
+    engineBrake_kW: 420,
+    auxBrake: 'VEB+ / Retarder (antagen)',
+    gearbox: '12-stegs överväxel (antagen)',
+    rearAxle: 'Tandemdrivning 6×4 (antagen)',
+    rearAxleRatio: 3.4,
+    fuelTank_l: 650,
+    adBlueTank_l: 65,
+  },
+  dynamics: {
+    rollRate_degPerG: null,
+    rollAxisHeight_mm: null,
+    brakeShares: null,
+  },
+  axles: [
+    {
+      id: 'A1',
+      label: 'Framaxel',
+      position_mm: 0,
+      role: 'steer',
+      driven: false,
+      steered: true,
+      liftable: false,
+      twinTyres: false,
+      airSuspension: true,
+      trackWidth_mm: 2050,
+      tare_kg: 5800,
+      technicalMax_kg: null,
+      tyre: { size: '385/65 R22.5', loadIndex: null },
+    },
+    {
+      id: 'A2',
+      label: 'Drivaxel 1 (tandem)',
+      position_mm: 3400,
+      role: 'drive',
+      driven: true,
+      steered: false,
+      liftable: false,
+      twinTyres: true,
+      airSuspension: true,
+      trackWidth_mm: 1850,
+      tare_kg: 2150,
+      technicalMax_kg: null,
+      tyre: { size: '315/80 R22.5', loadIndex: null },
+    },
+    {
+      id: 'A3',
+      label: 'Drivaxel 2 (tandem)',
+      position_mm: 4770,
+      role: 'drive',
+      driven: true,
+      steered: false,
+      liftable: false,
+      twinTyres: true,
+      airSuspension: true,
+      trackWidth_mm: 1850,
+      tare_kg: 2050,
+      technicalMax_kg: null,
+      tyre: { size: '315/80 R22.5', loadIndex: null },
+    },
+  ],
+  groups: [
+    {
+      id: 'front',
+      label: 'Framaxel',
+      kind: 'single',
+      axleIds: ['A1'],
+      share: { kind: 'fixed', shares: { A1: 1 } },
+      shareBasis: 'total',
+      shareUncertainty: 0,
+      technicalMax_kg: null,
+    },
+    {
+      id: 'bogie',
+      label: 'Tandemboggi (6×4)',
+      kind: 'bogie',
+      axleIds: ['A2', 'A3'],
+      share: { kind: 'fixed', shares: { A2: 0.5, A3: 0.5 } },
+      shareBasis: 'total',
+      shareUncertainty: 0.03,
+      technicalMax_kg: null,
+    },
+  ],
+  weights: {
+    kerb_kg: 10000,
+    grossTechnical_kg: null,
+    payloadMax_kg: null,
+    tareMeasuredWithLifted: [],
+    tareCogHeight_mm: 980,
+    tareCogLateral_mm: 0,
+  },
+  rearOverhang_mm: 850,
+  // Dragbilen bär gods via vändskivan (påhängsvagn); nominell ramyta för schema-kompatibilitet
+  cargoSpace: {
+    front_mm: 3100,
+    length_mm: 1000,
+    width_mm: 2400,
+    height_mm: null,
+    floorHeight_mm: 1200,
+  },
+  coupling: {
+    kind: 'fifth_wheel',
+    // 500 mm framför boggimitten (4 085 mm) = klassisk skjutbar vändskiva för tung 6×4
+    position_mm: 3585,
+    dValue_kN: null,
+    dcValue_kN: null,
+    vValue_kN: null,
+    maxVertical_kg: null,
+    maxTrailer_kg: null,
+    maxTrain_kg: null,
+  },
+  uncertainty: { tarePerAxle_kg: 150, axlePosition_mm: 20, cargoMassFraction: 0.02, cargoPosition_mm: 30 },
+  provenance: {
+    'axles.A1.position_mm': { status: 'estimated', source: EST_SRC },
+    'axles.A2.position_mm': { status: 'estimated', source: EST_SRC },
+    'axles.A3.position_mm': { status: 'estimated', source: EST_SRC },
+    'axles.A1.tare_kg': { status: 'estimated', source: EST_SRC, uncertainty: 150 },
+    'axles.A2.tare_kg': { status: 'estimated', source: EST_SRC, uncertainty: 150 },
+    'axles.A3.tare_kg': { status: 'estimated', source: EST_SRC, uncertainty: 150 },
+    'groups.bogie.share': { status: 'estimated', source: EST_SRC, note: 'Symmetrisk 50/50 luftfjädrad tandemboggi', uncertainty: 0.03 },
+    'weights.kerb_kg': { status: 'estimated', source: EST_SRC, uncertainty: 250 },
+    'weights.grossTechnical_kg': { status: 'unknown', note: 'Typfordon – teknisk totalvikt ej fastställd.' },
+    'coupling.position_mm': { status: 'estimated', source: EST_SRC, note: 'Skjutbar vändskiva (500 mm framför boggimitt; justerbar i Axellabb)' },
+    'coupling.dValue_kN': { status: 'unknown', note: 'Typfordon – kontrollera vändskivans typskylt.' },
+    'coupling.maxTrain_kg': { status: 'unknown', note: 'Typfordon – juridisk BK4-gräns 74 t prövas mot TrF bilaga 4 & TSFS 2025:17.' },
+    'powertrain.power_kW': { status: 'estimated', source: EST_SRC, note: 'Antagen 441 kW (600 hk) för 74 t BK4-fjärrtåg' },
+    'dimensions.length_mm': { status: 'estimated', source: EST_SRC },
+    'dimensions.width_mm': { status: 'estimated', source: EST_SRC },
+    'dimensions.height_mm': { status: 'estimated', source: EST_SRC },
+    'rearOverhang_mm': { status: 'estimated', source: EST_SRC },
+  },
+  notes: [
+    'Antaget typfordon (6×4 tandemdragbil med vändskiva) – representerar INTE ett registrerat fordon.',
+    'Skjutbar vändskiva kan justeras i Chassi- & axellabb för att balansera kingpin-trycket mellan framaxel A1 och tandemboggin.',
+    'Två drivande axlar (6×4) och ≥ 310 kW uppfyller TSFS 2025:17 12 § för > 25,25 m HCT-fordonståg över 64 ton (upp till 74 ton i BK4).',
+  ],
+};

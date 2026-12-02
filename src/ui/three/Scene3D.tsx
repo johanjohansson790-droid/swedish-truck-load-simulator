@@ -103,6 +103,29 @@ import {
   type TrackRecords,
   type TrackStartPreset,
 } from '../../game/drivingTests';
+import {
+  buildRouteReport,
+  evaluateFlyingInspection,
+  executeStop1Unload,
+  initRouteRunState,
+  projectOntoRoute,
+  routeWorldPoint,
+  SWEDISH_ROUTE,
+  type RouteRunState,
+} from '../../game/route';
+import {
+  HCT_PRESETS,
+  initMultiArticulationState,
+  stepMultiArticulation,
+  type HctPresetId,
+  type MultiArticulationState,
+  type MultiArticulationStepOutput,
+} from '../../physics/multiArticulation';
+import { initTrafficState, stepTraffic, type TrafficDensity, type TrafficPlayerObstacle, type TrafficState } from '../../physics/traffic';
+import type { HctEvaluationResult } from '../../regulations/hct';
+import { RouteHud, type RouteHudSnapshot } from '../components/RouteHud';
+import { buildRouteWorld, type RouteWorld } from './roadMesh';
+import { buildTrafficMeshes, type TrafficMeshRig } from './trafficMesh';
 import { ackermannAngles, rearSteerAngle } from '../../physics/turning';
 import { KEYS, readJson, writeJson } from '../../state/store';
 import { capacityProfile, type CapacityResult } from '../../capacity';
@@ -127,6 +150,7 @@ import { createDriveAudio, sfx } from '../sound';
 import {
   clampDockTarget,
   computeDockCameraPose,
+  computeDriveHudBounds,
   computePipLayout,
   DEFAULT_CAMERA_SETTINGS,
   type CameraSettings,
@@ -135,6 +159,7 @@ import {
   buildAxleLabHandles,
   buildDock,
   buildDrivableForklift,
+  buildHctUnits,
   buildPallet,
   buildPalletJack,
   buildTrailer,
@@ -158,6 +183,7 @@ import {
   type AxleHandleTag,
   type DockModel,
   type DrivableForkliftModel,
+  type HctUnitsModel,
   type TrailerModel,
   type TruckModel,
   type YardModel,
@@ -237,6 +263,20 @@ export interface TestDriveSpec {
   couplingIncludedInTruckMass_kg?: number;
   /** Verklig lastad släpspecifikation från ekipagelastning vid Kajport B (ersätter förvalspreset i provkörningen) */
   loadedTrailerSpec?: TrailerSpec | null;
+  /** Ruttläge "Från kaj till kund" (~3,4 km landsväg, Stopp 1, flygande kontroll, Stopp 2 & AI-trafik) */
+  routeMode?: boolean;
+  /** Förvald AI-trafiktäthet i ruttläget */
+  trafficDensity?: TrafficDensity;
+  /** Aktivt 1–3-ledat vändskive-/HCT-ekipage (semi136, nordic27, bdouble32, adouble34) */
+  hctPresetId?: HctPresetId | null;
+  /** Enhetsmassor [kg] i ordning framifrån → bakåt för HCT-ekipaget */
+  hctUnitMasses_kg?: number[];
+  /** Totallängd för fordon/ekipage [m] (för BK2-bro och 24 m / 34,5 m längdkontroll) */
+  hctTotalLength_m?: number;
+  /** HCT-regelutvärdering (TSFS 2025:17) för Polisens flygande kontroll */
+  hctEvalResult?: HctEvaluationResult | null;
+  /** Kopia av lastade kollin (inkl. stoppnummer) för live-delavlastning vid Stopp 1 i ruttläget */
+  routeCargoItems?: CargoItem[];
 }
 
 export interface CompanionUnitView {
@@ -585,6 +625,8 @@ export default function Scene3D(props: Scene3DProps) {
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 720,
   }));
+  const trackStackRef = useRef<HTMLDivElement>(null);
+  const [trackBottomPx, setTrackBottomPx] = useState(124);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [axleHoverKey, setAxleHoverKey] = useState<string | null>(null);
@@ -628,6 +670,10 @@ export default function Scene3D(props: Scene3DProps) {
     resetTipped: false,
   });
   const [departRunning, setDepartRunning] = useState(false);
+  const [routeHudSnap, setRouteHudSnap] = useState<RouteHudSnapshot | null>(null);
+  const routeUnloadPendingRef = useRef(false);
+  const routeRestartPendingRef = useRef(false);
+  const routeTrafficCycleRef = useRef(false);
   const [testHud, setTestHud] = useState<{
     v: number;
     ax: number;
@@ -2394,6 +2440,23 @@ export default function Scene3D(props: Scene3DProps) {
     if (engineHudOpen) ptHistFlushRef.current?.();
   }, [engineHudOpen]);
 
+  // ---------- Mät toppanelens faktiska nederkant i Provkörning (0 DOM-läsningar i renderloopen) ----------
+  const driveHudMounted = Boolean(props.testDrive && testHud);
+  useEffect(() => {
+    if (!driveHudMounted) return;
+    const el = trackStackRef.current;
+    if (!el) return;
+    const measure = () => {
+      const bottom = Math.ceil(el.offsetTop + el.offsetHeight);
+      if (bottom > 0) setTrackBottomPx((prev) => (Math.abs(prev - bottom) <= 1 ? prev : bottom));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [driveHudMounted, viewportSize.w, viewportSize.h]);
+
   // ---------- Tangentbord: 1–4 vyer, 0/Home centrera, Q/E rotera, +/− zooma; under vägning hoppar Enter/Esc/Mellanslag till slutet ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -3181,7 +3244,77 @@ export default function Scene3D(props: Scene3DProps) {
         for (const lz of [-hw, hw]) pts.push([refX + lx * tc + lz * tsn, refZ - lx * tsn + lz * tc]);
       return pts;
     };
+    // --- v2.0.0: Ruttläge ("Från kaj till kund"), IDM AI-trafik & 1–3-leds HCT-ekipage ---
+    const isRouteMode = Boolean(td.routeMode);
+    const activeHctPresetId: HctPresetId | null = td.hctPresetId ?? null;
+    const prevCamFar = t.camera.far;
+    const prevFogFar = t.scene.fog instanceof THREE.Fog ? t.scene.fog.far : null;
+    const prevFogNear = t.scene.fog instanceof THREE.Fog ? t.scene.fog.near : null;
+    let routeWorld: RouteWorld | null = null;
+    let trafficRig: TrafficMeshRig | null = null;
+    let hctModel: HctUnitsModel | null = null;
+    let hctState: MultiArticulationState | null = null;
+    let hctOut: MultiArticulationStepOutput | null = null;
+    const hctUnitMasses: number[] =
+      activeHctPresetId
+        ? td.hctUnitMasses_kg ?? HCT_PRESETS[activeHctPresetId].units.map((u) => u.tare_kg)
+        : [];
+    let routeItems: CargoItem[] = (td.routeCargoItems ?? propsRef.current.items).map((it) => ({ ...it }));
+    let routeRun: RouteRunState = initRouteRunState(routeItems.some((it) => it.loaded && it.stop === 1));
+    let routeReport: ReturnType<typeof buildRouteReport> | null = null;
+    let routeToastMsg: string | null = null;
+    let routeToastUntil = 0;
+    let routeElevY = 0;
+    let routeSlopePct = 0;
+    let trafficDensityNow: TrafficDensity = td.trafficDensity ?? 'normal';
+    let trafficState: TrafficState = isRouteMode
+      ? initTrafficState(SWEDISH_ROUTE, trafficDensityNow)
+      : { density: 'none', vehicles: [], collisionCooldown_s: 0 };
+
+    const showRouteToast = (msg: string, ms = 6500) => {
+      routeToastMsg = msg;
+      routeToastUntil = performance.now() + ms;
+    };
+
+    const hctHitchArmFromA1 = () => {
+      const vNow = propsRef.current.vehicle;
+      if (vNow.coupling?.kind === 'fifth_wheel' && vNow.coupling.position_mm != null) {
+        return vNow.coupling.position_mm / 1000;
+      }
+      return g.rearEnd;
+    };
+    const hctHitchWorldNow = (s: DriveState): [number, number] => {
+      const [hfx, hfz] = forwardVector(s.heading);
+      const a1x = s.x + refOffset() * hfx;
+      const a1z = s.z + refOffset() * hfz;
+      const arm = hctHitchArmFromA1();
+      return [a1x - arm * hfx, a1z - arm * hfz];
+    };
+    const routeElevAt = (wx: number, wz: number) =>
+      isRouteMode ? projectOntoRoute(SWEDISH_ROUTE, wx, wz, routeRun.s).sample.y : 0;
+
+    if (isRouteMode) {
+      t.camera.far = Math.max(t.camera.far, 900);
+      t.camera.updateProjectionMatrix();
+      if (t.scene.fog instanceof THREE.Fog) {
+        t.scene.fog.near = 180;
+        t.scene.fog.far = 720;
+      }
+      routeWorld = buildRouteWorld(t.cache, SWEDISH_ROUTE);
+      trafficRig = buildTrafficMeshes(t.cache, 24);
+      t.scene.add(routeWorld.group, trafficRig.group);
+    }
+    if (activeHctPresetId) {
+      hctModel = buildHctUnits(t.cache, activeHctPresetId, t.matLib);
+      t.scene.add(hctModel.group);
+    }
+
     const hits = (s: DriveState, trSt: TrailerState | null = null) => {
+      if (isRouteMode) {
+        const [hfx, hfz] = forwardVector(s.heading);
+        const proj = projectOntoRoute(SWEDISH_ROUTE, s.x + refOffset() * hfx, s.z + refOffset() * hfz, routeRun.s);
+        return Math.abs(proj.lateralOffset_m) > 27;
+      }
       const pts = [...corners(s), ...trailerCorners(trSt)];
       const obs = [...t.yard.obstacles, { x0: t.dock.area.x0 + 0.05, x1: t.dock.area.x1, z0: t.dock.area.z0, z1: t.dock.area.z1 }];
       return pts.some(([x, z]) => x < -175 || x > 115 || Math.abs(z) > 142 || obs.some((o) => x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1));
@@ -3333,7 +3466,64 @@ export default function Scene3D(props: Scene3DProps) {
       camTgt.set(rx + fx0 * 4, 1.6, rz + fz0 * 4);
       sfx.air();
     };
-    if (td.defaultTrack && td.defaultTrack !== 'dock') {
+    const spawnAtRouteStart = () => {
+      const startS = activeHctPresetId === 'adouble34' || activeHctPresetId === 'bdouble32' ? 42 : 16;
+      const sp = routeWorldPoint(SWEDISH_ROUTE, startS, SWEDISH_ROUTE.laneOffset_m);
+      st = makeStart({
+        id: 'dock',
+        label: 'Ruttstart',
+        short: 'Rutt',
+        frontX: sp.x,
+        frontZ: sp.z,
+        heading: sp.heading,
+        startV: 0,
+        hint: '',
+      });
+      routeItems = (td.routeCargoItems ?? propsRef.current.items).map((it) => ({ ...it }));
+      for (const it of routeItems) {
+        const pal = t.pallets.get(it.id);
+        if (pal) pal.visible = it.loaded;
+      }
+      routeRun = initRouteRunState(routeItems.some((it) => it.loaded && it.stop === 1));
+      routeRun.s = startS;
+      routeReport = null;
+      routeElevY = sp.y;
+      routeSlopePct = sp.gradePct;
+      trafficState = initTrafficState(SWEDISH_ROUTE, trafficDensityNow);
+      trafficRig?.update(trafficState, (propsRef.current.timeOfDay ?? 'day') !== 'day');
+      if (activeHctPresetId) {
+        const [hx, hz] = hctHitchWorldNow(st);
+        hctState = initMultiArticulationState(activeHctPresetId, hx, hz, st.heading);
+        hctOut = null;
+        hctModel?.sync(hctState, routeElevAt, 0, false);
+      }
+      const [fx0, fz0] = forwardVector(st.heading);
+      const hctExtra =
+        activeHctPresetId === 'adouble34' || activeHctPresetId === 'bdouble32'
+          ? 24
+          : activeHctPresetId === 'nordic27'
+            ? 18
+            : activeHctPresetId === 'semi136'
+              ? 12
+              : 0;
+      const behind = g.rearEnd + 11 + hctExtra;
+      camPos.set(sp.x - fx0 * behind, sp.y + 6.2 + (hctExtra > 0 ? 2.4 : 0), sp.z - fz0 * behind);
+      camTgt.set(sp.x + fx0 * 4, sp.y + 1.6, sp.z + fz0 * 4);
+      showRouteToast('Från kaj till kund: kör ut mot landsvägen, håll koll på BK2-bron och Polisens kontrollplats!');
+    };
+
+    if (isRouteMode) {
+      spawnAtRouteStart();
+    } else if (activeHctPresetId) {
+      // Ställ HCT-ekipaget på fri yta framåt från kajen så alla 34,5 m går fritt
+      const safeFrontX = activeHctPresetId === 'adouble34' || activeHctPresetId === 'bdouble32' ? -36 : -22;
+      if (st.x > safeFrontX + 1 && Math.abs(st.z) < 8) {
+        st = makeStart({ id: 'dock', label: '', short: '', frontX: safeFrontX, frontZ: 0, heading: 0, startV: 0, hint: '' });
+      }
+      const [hx, hz] = hctHitchWorldNow(st);
+      hctState = initMultiArticulationState(activeHctPresetId, hx, hz, st.heading);
+      hctModel?.sync(hctState, undefined, 0, false);
+    } else if (td.defaultTrack && td.defaultTrack !== 'dock') {
       setActiveTrack(td.defaultTrack);
       applyTrackPreset(td.defaultTrack);
     }
@@ -3392,6 +3582,11 @@ export default function Scene3D(props: Scene3DProps) {
           e.preventDefault();
           e.stopImmediatePropagation();
           recenterDriveCam();
+          return;
+        }
+        if (isRouteMode && k === 'u' && !e.repeat) {
+          e.preventDefault();
+          routeUnloadPendingRef.current = true;
           return;
         }
         if (k === 'r' && !e.repeat) {
@@ -3883,13 +4078,23 @@ export default function Scene3D(props: Scene3DProps) {
         const rearWaterStep = Math.max(sampleWaterDepth(rlX, rlZ), sampleWaterDepth(rrX, rrZ));
         if (frontWaterStep >= 4 || rearWaterStep >= 4) inWaterPoolNow = true;
 
+        // I ruttläget: mata vägbanans exakta lutning (+7 % / −8 %) in i drivlinan & färdbromsarna!
+        if (isRouteMode) {
+          const [rfx, rfz] = forwardVector(st.heading);
+          const rpStep = projectOntoRoute(SWEDISH_ROUTE, st.x + off * rfx, st.z + off * rfz, routeRun.s);
+          routeElevY = rpStep.sample.y;
+          routeSlopePct = rpStep.sample.gradePct;
+          gradePctRef.current = routeSlopePct;
+        }
+
         const r = stepDrive(
           st,
           {
             ...baseInp,
+            gradePct: isRouteMode ? routeSlopePct : baseInp.gradePct,
             manualGear: manualGearRef.current,
             usePneumatics: true,
-            hasTrailer: activeTrailerId !== 'none',
+            hasTrailer: activeTrailerId !== 'none' || activeHctPresetId !== null,
             muLeft: muLeftStep,
             muRight: muRightStep,
             diffLock: diffLockRef.current,
@@ -3909,15 +4114,23 @@ export default function Scene3D(props: Scene3DProps) {
             pitchImpulse_Nms: pendingPitchImp,
             rollTorque_Nm: slosh.rollTorque_Nm + wTruck.rollTorque_Nm + suspOut.rollTorque_Nm,
             pitchTorque_Nm: slosh.pitchTorque_Nm + suspOut.pitchTorque_Nm,
-            externalMass_kg: trSpec ? Math.max(0, trSpec.mass_kg - (td.couplingIncludedInTruckMass_kg ?? 0)) : 0,
-            externalLongForce_N: (trailerOut ? trailerOut.hitchLongForce_N : 0) + wTruck.longForce_N,
+            externalMass_kg: activeHctPresetId
+              ? Math.max(0, (hctOut?.trailedMass_kg ?? hctUnitMasses.reduce((a, b) => a + b, 0)) - (td.couplingIncludedInTruckMass_kg ?? 0))
+              : trSpec
+                ? Math.max(0, trSpec.mass_kg - (td.couplingIncludedInTruckMass_kg ?? 0))
+                : 0,
+            externalLongForce_N:
+              (activeHctPresetId ? (hctOut?.hitchLongForce_N ?? 0) : trailerOut ? trailerOut.hitchLongForce_N : 0) +
+              wTruck.longForce_N,
             externalHoldForce_N: trailerOut ? trailerOut.hitchHoldForce_N : 0,
             externalLatMass_kg: trailerOut ? trailerOut.hitchLatMass_kg : 0,
-            externalHitchArm_m: g.rearEnd - off,
+            externalHitchArm_m: activeHctPresetId ? hctHitchArmFromA1() - off : g.rearEnd - off,
             externalHitchVertForce_N: trailerOut ? trailerOut.hitchVertForce_N : 0,
-            externalLatForce_N: (trailerOut ? trailerOut.hitchLatForceNonInertial_N : 0) + wTruck.latForce_N,
+            externalLatForce_N:
+              (activeHctPresetId ? (hctOut?.hitchLatForce_N ?? 0) : trailerOut ? trailerOut.hitchLatForceNonInertial_N : 0) +
+              wTruck.latForce_N,
             externalYawTorque_Nm: (trailerOut ? trailerOut.hitchYawTorqueNonInertial_Nm : 0) + wTruck.yawTorque_Nm,
-            externalRollThreat: trailerOut ? trailerOut.rollRatio : 0,
+            externalRollThreat: activeHctPresetId ? (hctOut?.maxRollThreat ?? 0) : trailerOut ? trailerOut.rollRatio : 0,
           },
           curParams,
           subDt,
@@ -4006,6 +4219,211 @@ export default function Scene3D(props: Scene3DProps) {
             lastClunkAudio = now;
             sfx.couplingClunk();
           }
+        }
+
+        // Stega 1–3-leds vändskive-/HCT-ekipage (Semi, Nordisk, B-dubbel, 34,5 m A-dubbel)
+        if (activeHctPresetId && hctState) {
+          const [hx, hz] = hctHitchWorldNow(st);
+          const hStep = stepMultiArticulation(
+            hctState,
+            {
+              hitchX: hx,
+              hitchZ: hz,
+              tractorHeading: st.heading,
+              tractorSpeed_ms: st.v,
+              tractorAy_ms2: out.ay,
+              tractorYawRate_rads: st.yawRate ?? 0,
+              brake: baseInp.brake,
+              mu: curParams.mu,
+              dollyLocked: dollyLockRef.current,
+            },
+            hctUnitMasses,
+            subDt,
+          );
+          hctState = hStep.state;
+          hctOut = hStep;
+        }
+
+        // Stega ruttläge "Från kaj till kund" & IDM AI-trafik
+        if (isRouteMode && !routeRun.completed) {
+          const [rfx, rfz] = forwardVector(st.heading);
+          const frontXNow = st.x + off * rfx;
+          const frontZNow = st.z + off * rfz;
+          const proj = projectOntoRoute(SWEDISH_ROUTE, frontXNow, frontZNow, routeRun.s);
+          routeRun.s = proj.s;
+          if (proj.s > routeRun.maxS) routeRun.maxS = proj.s;
+          routeRun.lateralOffset_m = proj.lateralOffset_m;
+          routeRun.elapsed_s += subDt;
+          routeRun.distanceDriven_m += stepDs;
+          // Enkel fysikbaserad förbrukningsmodell (diesel/LNG-ekvivalent i liter)
+          const pwrKw = Math.max(12, out.enginePower_kW ?? 45);
+          routeRun.fuelUsed_l += (pwrKw * 0.215 / 835) * subDt;
+          if (out.brakeTemp_C > routeRun.peakBrakeTemp_C) routeRun.peakBrakeTemp_C = out.brakeTemp_C;
+          const rRatio = out.rollRatio ?? 0;
+          if (rRatio > routeRun.peakRollRatio) routeRun.peakRollRatio = rRatio;
+          if (routeRun.speedViolationCooldown_s > 0) routeRun.speedViolationCooldown_s -= subDt;
+
+          // Fortkörningskontroll (+8 km/h tolerans)
+          const kmhNow = Math.abs(st.v) * 3.6;
+          if (kmhNow > proj.sample.speedLimit_kmh + 8 && routeRun.speedViolationCooldown_s <= 0) {
+            routeRun.violations.push({
+              s: proj.s,
+              kind: 'speeding',
+              message: `Fortkörning ${Math.round(kmhNow)} km/h på ${proj.sample.speedLimit_kmh}-sträcka.`,
+            });
+            routeRun.speedViolationCooldown_s = 12;
+            showRouteToast(`Hastighetsöverträdelse (${Math.round(kmhNow)} / ${proj.sample.speedLimit_kmh} km/h)`, 4000);
+          }
+
+          // BK2-brokontroll (s ∈ [1485, 1615], ej på BK4-omfarten)
+          if (proj.s >= 1485 && proj.s <= 1615 && !proj.onBk4Bypass && !routeRun.bk2ViolationLogged) {
+            const vNow = propsRef.current.vehicle;
+            const bk2An = analyze(vNow, routeItems, { roadClass: 'BK2', lifted: propsRef.current.lifted, samples: 0 });
+            const trainLen = td.hctTotalLength_m ?? (activeTrailerId !== 'none' ? 24.5 : (vNow.dimensions?.length_mm ?? 9900) / 1000);
+            const tooHeavy = bk2An.evaluation?.legal === 'over' || (activeHctPresetId != null && hctUnitMasses.reduce((a, b) => a + b, 0) > 28000);
+            const tooLong = trainLen > 24.05;
+            if (tooHeavy || tooLong) {
+              routeRun.bk2ViolationLogged = true;
+              const reason = tooLong
+                ? `Fordonståg ${trainLen.toFixed(1).replace('.', ',')} m körde över BK2-bron (max 24 m) – ta BK4-omfarten till höger!`
+                : 'Överlast på BK2-bron – ta BK4-omfarten till höger!';
+              routeRun.violations.push({ s: proj.s, kind: 'bk2_bridge', message: reason });
+              sfx.fail();
+              showRouteToast(`BROÖVERTRÄDELSE: ${reason}`, 8000);
+            }
+          }
+
+          // Polisens flygande kontrollplats (s ≥ 2635 m)
+          if (proj.s >= 2635 && !routeRun.inspectionDone) {
+            routeRun.inspectionDone = true;
+            const vNow = propsRef.current.vehicle;
+            const curAn = analyze(vNow, routeItems, {
+              roadClass: propsRef.current.roadClass,
+              lifted: propsRef.current.lifted,
+              samples: 0,
+            });
+            const insp = evaluateFlyingInspection({
+              vehicle: vNow,
+              remainingItems: routeItems,
+              currentAnalysis: curAn,
+              lifted: propsRef.current.lifted,
+              hctResult: td.hctEvalResult ?? null,
+            });
+            routeRun.inspectionResult = insp;
+            if (insp.passed) {
+              sfx.success();
+              showRouteToast('Polisens flygande kontroll: GODKÄND ✓ – lagliga axeltryck och säkrad last!', 7500);
+            } else {
+              sfx.fail();
+              showRouteToast(
+                `Polisens kontroll UNDERKÄND ✕${insp.overloadFee_kr > 0 ? ` · Överlastavgift ${insp.overloadFee_kr.toLocaleString('sv-SE')} kr` : ''} – ${insp.findings[0] ?? insp.securingNote}`,
+                9500,
+              );
+            }
+          }
+
+          // Stopp 1 live-delavlastning (knapp eller tangent U när stillastående i Stopp 1-fickan)
+          if (routeUnloadPendingRef.current) {
+            routeUnloadPendingRef.current = false;
+            const inStop1 = proj.s >= 1955 && proj.s <= 2055;
+            if (inStop1 && Math.abs(st.v) < 0.9 && routeRun.hasStop1Cargo && !routeRun.stop1Done) {
+              const vNow = propsRef.current.vehicle;
+              const outcome = executeStop1Unload(vNow, routeItems);
+              routeItems = outcome.remainingItems;
+              routeRun.stop1Done = true;
+              routeRun.stop1Outcome = outcome;
+              for (const uid of outcome.unloadedIds) {
+                const pal = t.pallets.get(uid);
+                if (pal) pal.visible = false;
+              }
+              if (outcome.blockedNames.length > 0) {
+                routeRun.violations.push({
+                  s: proj.s,
+                  kind: 'blocked_stop1',
+                  message: `${outcome.blockedNames.length} kolli till Stopp 1 var blockerade vid kundgården.`,
+                });
+              }
+              // Räkna om fordonets massa och framaxeltryck live efter delavlastningen!
+              const newAn = analyze(vNow, routeItems, {
+                roadClass: propsRef.current.roadClass,
+                lifted: propsRef.current.lifted,
+                samples: 0,
+              });
+              curParams = { ...curParams, mass_kg: Math.max(4000, newAn.gross.nominal) };
+              const a1New = newAn.axles.find((a) => a.id === 'A1')?.load ?? 0;
+              sfx.place();
+              showRouteToast(
+                `Stopp 1 lossat (−${Math.round(outcome.unloadedMass_kg).toLocaleString('sv-SE')} kg) · Nytt A1-tryck: ${Math.round(a1New).toLocaleString('sv-SE')} kg${newAn.evaluation?.legal === 'over' || newAn.evaluation?.technical === 'over' ? ' ⚠ FRAMAXELÖVERLAST!' : ' ✓'}`,
+                8500,
+              );
+            }
+          }
+
+          // Stopp 2 målgång (Logistiknav)
+          if (proj.s >= SWEDISH_ROUTE.totalLength_m - 125 && Math.abs(st.v) < 0.8) {
+            routeRun.completed = true;
+            const avgPayloadTon = Math.max(
+              1,
+              (curParams.mass_kg - propsRef.current.vehicle.weights.kerb_kg + hctUnitMasses.reduce((a, b) => a + b, 0) * 0.65) / 1000,
+            );
+            routeReport = buildRouteReport(routeRun, avgPayloadTon, SWEDISH_ROUTE);
+            if (routeReport.passed) sfx.success();
+            else sfx.fail();
+          }
+
+          // IDM AI-trafiksteg + kollisionskontroll mot hela fordonståget
+          const trainLenNow =
+            td.hctTotalLength_m ??
+            (activeTrailerId !== 'none' ? 24.5 : (propsRef.current.vehicle.dimensions?.length_mm ?? 9900) / 1000);
+          const worldBoxes: { x: number; z: number; halfLen: number; halfWid: number; heading: number }[] = [
+            { x: st.x, z: st.z, halfLen: Math.max(3.2, g.rearEnd * 0.5), halfWid: g.extWidth * 0.48, heading: st.heading },
+          ];
+          if (hctState && activeHctPresetId) {
+            const specs = HCT_PRESETS[activeHctPresetId].units;
+            for (let ui = 0; ui < hctState.units.length; ui++) {
+              const up = hctState.units[ui]!;
+              const us = specs[ui]!;
+              if (us.boxLength_m <= 0) continue;
+              const [ufx, ufz] = forwardVector(up.heading);
+              const midDist = us.boxLength_m * 0.5 - us.frontOverhangFromHitch_m;
+              worldBoxes.push({
+                x: up.hitchX - ufx * midDist,
+                z: up.hitchZ - ufz * midDist,
+                halfLen: us.boxLength_m * 0.48,
+                halfWid: us.boxWidth_m * 0.48,
+                heading: up.heading,
+              });
+            }
+          }
+          const playerObs: TrafficPlayerObstacle = {
+            sFront: proj.s + g.frontOverhang,
+            sRear: proj.s - Math.max(6, trainLenNow - g.frontOverhang),
+            lateralOffset_m: proj.lateralOffset_m,
+            speed_ms: Math.max(0, st.v),
+            worldBoxes,
+          };
+          const tfStep = stepTraffic(trafficState, SWEDISH_ROUTE, playerObs, subDt);
+          trafficState = tfStep.state;
+          if (tfStep.collision) {
+            routeRun.violations.push({
+              s: proj.s,
+              kind: 'ai_collision',
+              message: `Kollision med ${tfStep.collision.label} (${tfStep.collision.relativeSpeed_kmh} km/h).`,
+            });
+            st = { ...st, v: st.v * 0.35 };
+            sfx.fail();
+            showRouteToast(`Kollision med ${tfStep.collision.label}! Håll avstånd i körfältet.`, 6000);
+          }
+        }
+        if (isRouteMode && routeTrafficCycleRef.current) {
+          routeTrafficCycleRef.current = false;
+          const order: TrafficDensity[] = ['none', 'normal', 'dense'];
+          trafficDensityNow = order[(order.indexOf(trafficDensityNow) + 1) % order.length]!;
+          trafficState = initTrafficState(SWEDISH_ROUTE, trafficDensityNow);
+        }
+        if (isRouteMode && routeRestartPendingRef.current) {
+          routeRestartPendingRef.current = false;
+          spawnAtRouteStart();
         }
 
         // Stega realtids-lastfysiken i skåpet och Housners vätskeskvalp (tvåvägskopplade tillbaka in i chassit!)
@@ -4146,13 +4564,22 @@ export default function Scene3D(props: Scene3DProps) {
         }
       }
 
-      // Bilen (och ev. 3D-släp) i scenen: bilens rigg har origo i A1, släpets rigg i kopplingsöglan
+      // Bilen (och ev. 3D-släp / HCT-tåg / AI-trafik) i scenen: bilens rigg har origo i A1
       const [fx, fz] = forwardVector(st.heading);
       const offNow = refOffset();
       slipVis += (out.slipRad - slipVis) * Math.min(1, dt * 8);
-      t.truck.rig.position.set(st.x + offNow * fx, 0, st.z + offNow * fz);
+      t.truck.rig.position.set(st.x + offNow * fx, isRouteMode ? routeElevY : 0, st.z + offNow * fz);
+      t.truck.rig.rotation.order = 'YXZ';
       t.truck.rig.rotation.y = curParams.chassis ? st.heading : st.heading + slipVis;
+      t.truck.rig.rotation.z = isRouteMode ? -Math.atan(routeSlopePct / 100) : 0;
       t.follow(t.truck.rig.position.x, t.truck.rig.position.z);
+
+      if (hctModel && hctState) {
+        hctModel.sync(hctState, isRouteMode ? routeElevAt : undefined, travelled / 0.5, baseInp.brake > 0);
+      }
+      if (trafficRig && isRouteMode) {
+        trafficRig.update(trafficState, (propsRef.current.timeOfDay ?? 'day') !== 'day');
+      }
 
       if (trailerModel && trailerState) {
         setTrailerAxleLiftVisual(trailerModel, lastTrailerAxleLifted ? 0 : null);
@@ -4856,9 +5283,17 @@ export default function Scene3D(props: Scene3DProps) {
       } else if (camMode === 'top') {
         const isFullTr = trailerModel?.isFullTrailer ?? false;
         const isBk4Tr = (trailerModel?.rearAxles ?? 2) >= 3;
-        const topH = (isBk4Tr ? 44 : isFullTr ? 40 : activeTrailerId !== 'none' ? 32 : 26) * freeZoom;
-        const topBack = isBk4Tr ? 12.5 : isFullTr ? 11 : activeTrailerId !== 'none' ? 7 : 3;
-        const look = new THREE.Vector3(rp.x - fx * topBack, 1.2, rp.z - fz * topBack);
+        const hctTopExtra =
+          activeHctPresetId === 'adouble34' || activeHctPresetId === 'bdouble32'
+            ? 24
+            : activeHctPresetId === 'nordic27'
+              ? 18
+              : activeHctPresetId === 'semi136'
+                ? 8
+                : 0;
+        const topH = (isBk4Tr ? 44 : isFullTr ? 40 : activeTrailerId !== 'none' ? 32 : 26 + hctTopExtra) * freeZoom;
+        const topBack = isBk4Tr ? 12.5 : isFullTr ? 11 : activeTrailerId !== 'none' ? 7 : 3 + hctTopExtra * 0.48;
+        const look = new THREE.Vector3(rp.x - fx * topBack, rp.y + 1.2, rp.z - fz * topBack);
         const tiltOff = new THREE.Vector3(0, topH, 0.01);
         if (freeYaw !== 0) {
           tiltOff.x = Math.sin(freeYaw) * topH * 0.28;
@@ -4877,9 +5312,17 @@ export default function Scene3D(props: Scene3DProps) {
         t.camera.up.set(0, 1, 0);
         const isFullTr = trailerModel?.isFullTrailer ?? false;
         const isBk4Tr = (trailerModel?.rearAxles ?? 2) >= 3;
+        const hctBehindExtra =
+          activeHctPresetId === 'adouble34' || activeHctPresetId === 'bdouble32'
+            ? 24
+            : activeHctPresetId === 'nordic27'
+              ? 18
+              : activeHctPresetId === 'semi136'
+                ? 11
+                : 0;
         const distScale = csNow.chaseDistanceScale * freeZoom;
-        const behind = (g.rearEnd + (isBk4Tr ? 24.5 : isFullTr ? 22 : activeTrailerId !== 'none' ? 16.5 : 10)) * distScale;
-        const chaseY = (isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.4) * Math.sqrt(distScale);
+        const behind = (g.rearEnd + (isBk4Tr ? 24.5 : isFullTr ? 22 : activeTrailerId !== 'none' ? 16.5 : 10 + hctBehindExtra)) * distScale;
+        const chaseY = (isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.4 + (hctBehindExtra > 0 ? 2.4 : 0)) * Math.sqrt(distScale);
         let lookX: number;
         let lookZ: number;
         let baseOff: THREE.Vector3;
@@ -4928,7 +5371,7 @@ export default function Scene3D(props: Scene3DProps) {
           baseOff.z *= scaleH;
           baseOff.y = Math.sin(nextPitch) * rad;
         }
-        const look = new THREE.Vector3(lookX, 1.6, lookZ);
+        const look = new THREE.Vector3(lookX, rp.y + 1.6, lookZ);
         const desired = look.clone().add(baseOff);
         camPos.lerp(desired, k);
         camTgt.lerp(look, k);
@@ -5264,6 +5707,33 @@ export default function Scene3D(props: Scene3DProps) {
                 }
               : null,
         });
+        if (isRouteMode) {
+          const [hfx, hfz] = forwardVector(st.heading);
+          const projHud = projectOntoRoute(SWEDISH_ROUTE, st.x + offNow * hfx, st.z + offNow * hfz, routeRun.s);
+          const toastActive = routeToastMsg && now < routeToastUntil ? routeToastMsg : null;
+          setRouteHudSnap({
+            s: projHud.s,
+            totalLength_m: SWEDISH_ROUTE.totalLength_m,
+            segmentLabel: projHud.sample.segmentLabel,
+            speedLimit_kmh: projHud.sample.speedLimit_kmh,
+            effectiveRoadClass: projHud.effectiveRoadClass,
+            onBk4Bypass: projHud.onBk4Bypass,
+            gradePct: projHud.sample.gradePct,
+            nextLandmarkLabel: projHud.nextLandmark?.landmark.short ?? null,
+            nextLandmarkDist_m: projHud.nextLandmark?.distance_m ?? null,
+            inStop1Zone: projHud.s >= 1955 && projHud.s <= 2055,
+            stopped: Math.abs(st.v) < 0.9,
+            hasStop1Cargo: routeRun.hasStop1Cargo,
+            stop1Done: routeRun.stop1Done,
+            inspectionDone: routeRun.inspectionDone,
+            inspectionResult: routeRun.inspectionResult,
+            lastToast: toastActive,
+            violationCount: routeRun.violations.length,
+            trafficDensity: trafficDensityNow,
+            hctLabel: activeHctPresetId ? HCT_PRESETS[activeHctPresetId].short : null,
+            report: routeReport,
+          });
+        }
       }
       raf = requestAnimationFrame(step);
     };
@@ -5274,6 +5744,31 @@ export default function Scene3D(props: Scene3DProps) {
       driveAudio.dispose();
       disposeTrailer();
       disposeParkedTrailer();
+      if (routeWorld) {
+        t.scene.remove(routeWorld.group);
+        routeWorld.dispose();
+        routeWorld = null;
+      }
+      if (trafficRig) {
+        t.scene.remove(trafficRig.group);
+        trafficRig = null;
+      }
+      if (hctModel) {
+        t.scene.remove(hctModel.group);
+        hctModel.brakeMat.dispose();
+        hctModel = null;
+      }
+      if (isRouteMode) {
+        t.camera.far = prevCamFar;
+        t.camera.updateProjectionMatrix();
+        if (t.scene.fog instanceof THREE.Fog && prevFogNear !== null && prevFogFar !== null) {
+          t.scene.fog.near = prevFogNear;
+          t.scene.fog.far = prevFogFar;
+        }
+        t.truck.rig.rotation.set(0, 0, 0);
+        for (const pal of t.pallets.values()) pal.visible = true;
+      }
+      setRouteHudSnap(null);
       resetPalletsAndCones();
       // Återställ samtliga axlars visuella höjd till scenariot
       for (const ax of t.truck.axles) {
@@ -6834,6 +7329,7 @@ export default function Scene3D(props: Scene3DProps) {
           testHud.mirrorRightVisible,
           testHud.backupCamVisible,
         );
+        const hudBounds = computeDriveHudBounds(viewportSize.h, trackBottomPx, touchUi, pip.ptHudBottomPx);
         const bindHold = (key: 'left' | 'right' | 'throttle' | 'brake' | 'panicBrake' | 'retarder' | 'stretchBrake') => ({
           onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
             e.preventDefault();
@@ -6891,7 +7387,11 @@ export default function Scene3D(props: Scene3DProps) {
                   : '';
         return (
           <>
-          <div className={`track-stack ${touchUi ? 'touch-stack' : ''}`}>
+          <div
+            ref={trackStackRef}
+            className={`track-stack ${touchUi ? 'touch-stack' : ''}`}
+            style={props.testDrive.routeMode ? { display: 'none' } : undefined}
+          >
           <div className={`track-bar ${touchUi ? 'touch-bar' : ''}`} role="region" aria-label="Provbana och körhjälpmedel">
             <div className="tb-group" role="group" aria-label="Snabbstart provmoment">
               {TRACK_PRESETS.map((p) => {
@@ -7274,7 +7774,14 @@ export default function Scene3D(props: Scene3DProps) {
               </div>
             </div>
           )}
-          <div className={`test-hud num ${touchUi ? 'touch-top' : ''}`} aria-live="off">
+          <div
+            className={`test-hud num ${touchUi ? 'touch-top' : ''} ${hudBounds.compact ? 'compact' : ''}`}
+            style={{
+              maxHeight: `${hudBounds.testHudMaxHeightPx}px`,
+              ...(hudBounds.testHudTopPx !== null ? { top: `${hudBounds.testHudTopPx}px` } : {}),
+            }}
+            aria-live="off"
+          >
             <div className="th-head">
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="th-speed">
@@ -7994,12 +8501,28 @@ export default function Scene3D(props: Scene3DProps) {
                 : 'W/S gas/broms · R back · T koppla VBG · P boggipress · 1 kryp · 2 Eco/Pwr · 3 släpaxel · 6 motor · ,/. blink · I/O ljus · Y tuta · C kamera · dra/hjul fri kamera · 0 centrera'}
             </div>
           </div>
+          {routeHudSnap && (
+            <RouteHud
+              snap={routeHudSnap}
+              onUnloadStop1={() => {
+                routeUnloadPendingRef.current = true;
+              }}
+              onCycleTraffic={() => {
+                routeTrafficCycleRef.current = true;
+              }}
+              onRestartRoute={() => {
+                routeRestartPendingRef.current = true;
+              }}
+              onExitRoute={() => props.onDriveEnd?.()}
+            />
+          )}
           {engineHudOpen && (
             <PowertrainHud
               spec={props.testDrive.params.powertrain ?? resolvePowertrain(vehicle)}
               telemetry={testHud.powertrain}
               history={ptHistory}
               bottomPx={pip.ptHudBottomPx}
+              maxHeightPx={hudBounds.ptHudMaxHeightPx}
               onClose={() => setEngineHudOpen(false)}
             />
           )}

@@ -1,0 +1,12 @@
+Källa: Transportstyrelsens föreskrifter och allmänna råd (TSFS 2025:17) om tekniska krav på fordonståg med längd över 25,25 meter (ikraft 2025-04-15; ersatte TSFS 2023:42).
+Referens: https://www.transportstyrelsen.se/sv/vagar/lagar-och-regler/tsfs/tsfs-202517/ (hämtad 2026-12-02).
+
+Utdrag – tillåtna HCT-fordonskombinationer (> 25,25 m upp till 34,5 m enligt TrF 4 kap. 17 f §):
+- A-dubbelkombination: Fordonståg bestående av en dragbil sammankopplad med en påhängsvagn och en dolly med tillkopplad påhängsvagn.
+- AB-dubbelkombination: Fordonståg bestående av en lastbil sammankopplad med en dolly med en tillkopplad link-påhängsvagn som i sin tur är sammankopplad med en påhängsvagn.
+- B-dubbelkombination: Fordonståg bestående av en dragbil sammankopplad med en link-påhängsvagn som i sin tur är sammankopplad med en påhängsvagn, där avståndet mellan link-påhängsvagnens främre kopplingsanordning och bakkant är högst 12,0 meter.
+- C-dubbelkombination: Fordonståg bestående av en lastbil sammankopplad med två släpkärror.
+- Nordisk kombination: Fordonståg bestående av en lastbil sammankopplad med en dolly med en tillkopplad påhängsvagn.
+
+Utdrag – tekniska krav på dragfordon över 64 ton (TSFS 2025:17 12 §):
+"Om fordonstågets bruttovikt överstiger 64 ton ska lastbilen ha minst två drivande axlar och en motoreffekt på minst 310 kW."
