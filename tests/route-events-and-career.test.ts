@@ -12,6 +12,7 @@ import {
   buildRouteReport,
   E4_HCT_ROUTE,
   initRouteRunState,
+  NORRLAND_SKOG_ROUTE,
   routeWorldPoint,
   SWEDISH_ROUTE,
   VINTERFJALL_ROUTE,
@@ -343,7 +344,7 @@ describe('v2.2.0 Åkeriekonomi (SEK), Körjournal, Ruttbästa & Certifikat', () 
     st = r2.next;
     expect(st.badges).toContain('winter_pro');
 
-    // Körning 3: E4 Högbron med HCT (låser upp hct_master, clean_streak_3 och sweden_tour!)
+    // Körning 3: E4 Högbron med HCT (låser upp hct_master & clean_streak_3)
     const r3 = recordCompletedRoute(st, makeCleanReport(E4_HCT_ROUTE, 40, 2.5), {
       vehicleLabel: 'TYP6X4 + A-dubbel 32,3 m',
       isHct: true,
@@ -353,9 +354,21 @@ describe('v2.2.0 Åkeriekonomi (SEK), Körjournal, Ruttbästa & Certifikat', () 
     expect(st.cleanStreak).toBe(3);
     expect(st.badges).toContain('hct_master');
     expect(st.badges).toContain('clean_streak_3');
+
+    // Körning 4: Norrlands Skogsled med HVO100 (låser upp norrland_pro, green_haulier & sweden_tour – alla 8 certifikat!)
+    const r4 = recordCompletedRoute(st, makeCleanReport(NORRLAND_SKOG_ROUTE, 14, 1.9), {
+      vehicleId: 'EAO533',
+      vehicleLabel: 'EAO533',
+      isHct: false,
+      fuelBlend: 'hvo100',
+      timestampIso: '2026-12-02T11:30:00Z',
+    });
+    st = r4.next;
+    expect(st.badges).toContain('norrland_pro');
+    expect(st.badges).toContain('green_haulier');
     expect(st.badges).toContain('sweden_tour');
-    expect(st.badges.length).toBe(6);
-    expect(st.logbook.length).toBe(3);
+    expect(st.badges.length).toBe(8);
+    expect(st.logbook.length).toBe(4);
 
     // Körjournalen takas till CAREER_LOGBOOK_LIMIT (40)
     for (let k = 0; k < 45; k++) {

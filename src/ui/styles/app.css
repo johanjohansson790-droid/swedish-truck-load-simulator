@@ -2539,3 +2539,198 @@ td > kbd { margin-left: 0; }
   justify-content: flex-end;
   gap: 8px;
 }
+
+
+/* ===== v2.3.0 Åkeri 2.0: Frakttavla, Flotta & Verkstad, Färdskrivare & Vågsedel ===== */
+.cm-dispatch-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  margin-bottom: 10px;
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+}
+.cm-active-contract {
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+}
+.cm-contract-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(275px, 1fr));
+  gap: 10px;
+}
+.cm-contract-card {
+  background: rgba(30, 41, 59, 0.52);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 10px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.cm-contract-card.sel {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+}
+.cm-contract-card.locked {
+  opacity: 0.78;
+}
+.cm-scenery.gravel_forest {
+  background: rgba(217, 119, 6, 0.22);
+  color: #fde68a;
+}
+.cm-fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+}
+.cm-fleet-card {
+  background: rgba(30, 41, 59, 0.52);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cm-wear-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cm-wear-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cm-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.85);
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.cm-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+}
+.cm-fuel-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cm-fuel-pills,
+.cm-ws-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.dock-contract-banner {
+  position: fixed;
+  bottom: 178px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 360px));
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e2e8f0;
+  font-size: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+}
+.route-live-slip {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+}
+.route-live-slip.ok {
+  border-color: rgba(74, 222, 128, 0.5);
+}
+.route-live-slip.err {
+  border-color: rgba(248, 113, 113, 0.6);
+}
+.rls-item em {
+  font-style: normal;
+}
+.rls-item em.warn,
+.cm-rc-meta .warn {
+  color: #fbbf24;
+}
+.rls-item em.ok,
+.cm-rc-meta .ok,
+.cm-dispatch-bar .ok {
+  color: #4ade80;
+}
+.rls-item.err {
+  color: #f87171;
+}
+.rr-eco-box,
+.rr-contract-box {
+  background: rgba(30, 41, 59, 0.52);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 9px;
+  padding: 9px 11px;
+  margin-bottom: 10px;
+}
+.rr-contract-box.ok {
+  border-color: rgba(74, 222, 128, 0.45);
+}
+.rr-contract-box.err {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+.rr-eco-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 6px 0;
+}
+.rr-eco-tips {
+  margin: 6px 0 8px;
+  padding-left: 16px;
+  color: #cbd5e1;
+}
+.rr-tacho-box {
+  margin-top: 6px;
+}
+.rr-tacho-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+  font-size: 12px;
+}
+.rr-tacho-tabs {
+  display: flex;
+  gap: 4px;
+}
+.rr-tacho-svg {
+  width: 100%;
+  height: 86px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 6px;
+}

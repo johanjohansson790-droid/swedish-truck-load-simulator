@@ -332,6 +332,13 @@ lastbilen iväg och resultatet visas.
   * `Rutter & Åkeri`-dialogen har tre flikar (*Svenska rutter (3)* med SVG-höjdprofiler och väghändelse-växlare, *Åkeri & Certifikat*, *Körjournal*). Beständig lagring i `stls.career.v1` (startkassa `150 000 kr`, 40 körningar, ruttbästa och 6 förarcertifikat). **Transportrapport 2.0** visar resultaträkning i SEK där lagstadgad överlastavgift enligt lag (1972:435) hålls skild från spelets kommersiella frakttariffer.
   * Två nya uppdrag (totalt **30 uppdrag**): **#29 Vinterfjället: Snöbacke ±9 %** (`CMO123`, `vinterfjall`) och **#30 E4 Högbron: 34,5 m / 74 t i sidvind** (`TYP6X4 + adouble34`, `e4_hct`).
 
+### Infört i v2.3.0 – "Åkeri 2.0: Frakttavla, Flotta, Färdskrivare & Norrlands Skogsled"
+
+* **Frakttavla & Åkerikontrakt (`src/game/contracts.ts`, `CareerModal.tsx`, `RouteHud.tsx`, `App.tsx`):** 6 varierade svenska kontrakt med kund, lastspecifikation, ETA-mål, max G-gräns för bräckligt gods, miljöbonus och åkerirykte (0–100 %). *"Acceptera & lasta"* placerar kontraktets gods direkt vid kajen med kontraktsremsa och live ETA/G-vakt i `.route-hud`.
+* **Flotta, Verkstad & Drivmedelsval (`src/game/fleet.ts`, `career.ts`):** per-fordon däckmönsterdjup (`10,0 → 1,2 mm`, kopplat direkt till NASA TN D-2056 vattenplaning i ruttläget) och bromsbelägg (`100 → 0 %`, sparas med VEB+), drivmedelsval (`Diesel EN 590 / HVO100 / LNG / Bio-LNG`), verkstadstjänster, 5 utrustnings-/ekipagepaket för Frakttavlan samt **8 förarcertifikat** (nya: *Norrlandsproffs* & *Grön Transportör*).
+* **Digital Färdskrivare & Eco-Coach (`src/game/telemetry.ts`, `RouteHud.tsx`):** `RouteTelemetryRecorder` + 0–100 Eco-betyg över 4 delmått, 3 datadrivna svenska km-tips och interaktiv 3-kanals SVG-färdskrivare (*Fart vs gräns*, *Bromstemp & VEB+*, *G-kraft & Backe*) i Transportrapport 3.0.
+* **Rutt #4 (*Norrlands Timmer- & Gruvled*, 4,2 km), Väderfronter, LGF-traktor, Tjälskott, Stopp 1 & Uppdrag #31–32 (`route.ts`, `routeEvents.ts`, `roadMesh.ts`, `missions.ts`):** 1,4 km packad grusväg (`μ = 0,55`, ISO C), `±8,5 %`, timmerupplag, dynamiska väderfronter (snödrev, kustregnskur, älvdalsdimma), 3D LGF-traktor (`30 km/h`) med roterande varningsljus, tjälskott i 2-DOF-fjädringen, animerad 3D-kundtruck + live axeltrycks-diff vid Stopp 1, Polisens vågsedel-banner samt uppdrag **#31–32** (totalt **32 uppdrag**).
+
 | Steg | Innehåll |
 | --- | --- |
 | Mer surrning | Direktsurrning, surrning med grimma (formeln finns) och spärrbalkar. Överfallssurrning finns sedan v0.13. |

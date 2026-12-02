@@ -886,6 +886,57 @@ export const MISSIONS: Mission[] = [
     parSeconds: 420,
     parMoves: 40,
   },
+  {
+    id: 'm31',
+    title: 'Norrlands skogsled: 64 t grusbacke',
+    difficulty: 'Svår',
+    road: 'dry',
+    trailerId: 'full38',
+    defaultTrailer: 'full38',
+    defaultRoute: true,
+    routeId: 'norrland_skog',
+    trafficDensity: 'normal',
+    briefing:
+      'Inlandskörning längs Norrlands Timmer- & Gruvled (4,2 km): 1,4 km smal packad grusväg (μ ≈ 0,55), ±8,5 % backar, tjälskott, LGF-traktor i högerfilen och älvdalsdimma! ' +
+      'Lasta 8 × 850 kg på CMO123 (Kajport A) och 16 × 950 kg på 25,25 m BK4-fullsläpet (Kajport B) med minst 5 % marginal, och ta ekipaget helt fram till Massabruket.',
+    summary: '25,25 m BK4-ekipage längs 4,2 km Norrlands skogsled: lasta 8 + 16 pallar och bemästra 1,4 km grusväg, ±8,5 % & tjälskott.',
+    tip: 'Sänk farten under 40 km/h över tjälskotten på grusvägen och håll koll på LGF-traktorn före omkörning!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK4',
+    lifted: [],
+    liftLocked: false,
+    cargo: [{ kind: 'EUR', mass: 850, count: 8, name: 'Skogspall Bil' }],
+    trailerCargo: [{ kind: 'EUR', mass: 950, count: 16, name: 'Skogspall Släp' }],
+    goals: { allLoaded: true, requireTrailerLoaded: true, minMargin: 0.05 },
+    parSeconds: 360,
+    parMoves: 24,
+  },
+  {
+    id: 'm32',
+    title: 'Bräcklig kyla på Vinterfjället',
+    difficulty: 'Svår',
+    road: 'snow',
+    defaultRoute: true,
+    routeId: 'vinterfjall',
+    trafficDensity: 'normal',
+    briefing:
+      'Tvåstopps vinterleverans i snödrev över Vinterfjället: 5 kylpallar (Stopp 1) och 5 fryspallar (Stopp 2) à 750 kg på CMO123. ' +
+      'Lasta i lossningsordning (vänstersida eller bakdörrar för Stopp 1), håll sidobalansen inom 30 mm och se till att bilen kan starta i 8 % snöbacke!',
+    summary: 'Tvåstopps kyl-/frysleverans (10 × 750 kg) i snö och snödrev över Vinterfjället med lossningsordning och 8 % startförmåga.',
+    tip: 'Efter delavlastning vid Stopp 1 kliver framaxeln upp — kontrollera lossningsförloppet i 3D innan du ger dig ut i fjällpasset!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [
+      { kind: 'EUR', mass: 750, count: 5, stop: 1, name: 'Kyl Stopp 1' },
+      { kind: 'EUR', mass: 750, count: 5, stop: 2, name: 'Frys Stopp 2' },
+    ],
+    unloadAt: { 1: ['left', 'rear'], 2: ['rear'] },
+    goals: { allLoaded: true, unloadOrder: true, maxLateralCog_mm: 30, startGrade: { pct: 8, surface: 'snow' } },
+    parSeconds: 260,
+    parMoves: 12,
+  },
 ];
 
 export interface Objective {

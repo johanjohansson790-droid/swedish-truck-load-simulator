@@ -1,11 +1,11 @@
-# Överlämning – Lastsimulator (v2.2.0, 2026-12-02)
+# Överlämning – Lastsimulator (v2.3.0, 2026-12-02)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 
 ## Vad projektet är
 
-* Ett **Windows-spel i 3D** för lastplanering, axeltryck, kontrollvägning, lastsäkring, provkörning, **tre svenska 3D-rutter** (*Från kaj till kund* 3,4 km, *Vinterfjället* 3,8 km och *E4 Fjärrexpressen* 4,5 km) med väghändelser, 2D-minikarta och beständig **åkeriekonomi i SEK** med svenska tunga lastbilar och 34,5 m / 74 t HCT-fordonståg.
+* Ett **Windows-spel i 3D** för lastplanering, axeltryck, kontrollvägning, lastsäkring, provkörning, **fyra svenska 3D-rutter** (*Från kaj till kund* 3,4 km, *Vinterfjället* 3,8 km, *E4 Fjärrexpressen* 4,5 km och *Norrlands Timmer- & Gruvled* 4,2 km) med väghändelser, väderfronter, 2D-minikarta, **Frakttavla**, **Flotta & Verkstad** (däckslitage in i NASA TN D-2056 vattenplaning + HVO100/Bio-LNG) och **digital färdskrivare / Eco-Coach** med svenska tunga lastbilar och 34,5 m / 74 t HCT-fordonståg.
 * Spelet bygger på en verklig fysikmotor och verifierade svenska regler.
 * Standardfordonet är **CMO123**: en Volvo FM 6×2 med lyftbar stödaxel och isolerat skåp med öppningsbar
   vänstersida. **EAO533** (Scania R520 6×2*4) samt antagen typdragbil **TYP6X4** (6×4 tandem med skjutbar vändskiva för semitrailer/HCT, uttryckligen `estimated` – ej registrerat fordon) finns också.
@@ -20,8 +20,8 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | --- | --- |
 | Gränssnitt | React 18, TypeScript (strict), **Vite 8.4** (Rolldown, modulär `codeSplitting` för PWA + singelfil för Electron) |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `cameraConfig.ts`, `models.ts`, `roadMesh.ts`, `trafficMesh.ts`, `textures.ts` |
-| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `routeEvents.ts`, `career.ts`, `missions.ts` 30 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester | **Vitest 5.1**: `npm test`, **1 234 tester (55 testfiler)**, alla gröna i v2.2.0 |
+| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `routeEvents.ts`, `contracts.ts`, `fleet.ts`, `telemetry.ts`, `career.ts`, `missions.ts` 32 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
+| Tester | **Vitest 5.1**: `npm test`, **1 241 tester (56 testfiler)**, alla gröna i v2.3.0 |
 | Windows-app | **Electron 45.5** + **electron-builder 26.18** i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `vite-plugin-pwa 2.0`, `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester (Node ≥ 22) |
@@ -170,8 +170,8 @@ Alla är märkta i koden:
 | Väglag, backe, kurva, motorbroms, bromsfördelning | `src/physics/road.ts` |
 | Tippgräns, inbromsning, kombinerade hjullaster | `src/physics/stability.ts` |
 | Provkörning | `src/physics/drive.ts`, där scenen ligger i `Scene3D.tsx` under "Provkörning" |
-| Uppdrag, poäng, instruktör | `src/game/missions.ts` (30 uppdrag) |
-| Sverigerutter, väghändelser & åkeri | `src/game/route.ts`, `src/game/routeEvents.ts`, `src/game/career.ts`, `src/ui/components/CareerModal.tsx`, `src/ui/components/RouteHud.tsx` |
+| Uppdrag, poäng, instruktör | `src/game/missions.ts` (32 uppdrag) |
+| Sverigerutter, väghändelser, frakttavla, flotta & färdskrivare | `src/game/route.ts`, `src/game/routeEvents.ts`, `src/game/contracts.ts`, `src/game/fleet.ts`, `src/game/telemetry.ts`, `src/game/career.ts`, `src/ui/components/CareerModal.tsx`, `src/ui/components/RouteHud.tsx` |
 | Vägning och överlastavgift | `src/game/weighing.ts` |
 | Fordonsprofiler och migrering | `src/vehicles/` |
 | Chassi- och axellabb | `src/vehicles/chassisLab.ts`, `src/ui/components/AxleLabPanel.tsx` |

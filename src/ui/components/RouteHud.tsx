@@ -1,9 +1,10 @@
 /**
- * Navigations- och händelse-HUD för ruttläget (3 svenska rutter + väghändelser + AI-trafik).
+ * Navigations- och händelse-HUD för ruttläget (4 svenska rutter + väghändelser + AI-trafik + aktivt kontrakt).
  *
  * Innehåller integrerad hopfällbar SVG-minikarta & höjdprofil inne i .route-hud (0 px överlapp
- * mot <header>, .test-hud, .pt-hud eller backspeglar vid 1280 × 800) samt Transportrapport 2.0
- * med komplett SEK-fraktekonomi och åkerisaldo.
+ * mot <header>, .test-hud, .pt-hud eller backspeglar vid 1280 × 800), live ETA/G-vakt,
+ * kompakt Stopp 1 axeltrycks-diff & Polisens vågsedel-banner samt Transportrapport 3.0
+ * med 3-kanals SVG-färdskrivare, Eco-Coach (0–100) och komplett SEK-fraktekonomi.
  */
 import { useMemo, useState } from 'react';
 import {
@@ -12,13 +13,16 @@ import {
   type CareerBadgeId,
   type RouteEconomics,
 } from '../../game/career';
+import type { ContractCompletionResult } from '../../game/contracts';
 import {
   getRouteById,
   routeWorldPoint,
   type FlyingInspectionResult,
   type RouteId,
   type RouteReport,
+  type Stop1AxleSnapshot,
 } from '../../game/route';
+import type { EcoCoachReport } from '../../game/telemetry';
 import type { TrafficDensity } from '../../physics/traffic';
 
 export interface RouteHudSnapshot {
@@ -45,8 +49,20 @@ export interface RouteHudSnapshot {
   hctLabel: string | null;
   activeEventBadge: string | null;
   aiMarkers: { s: number; direction: 1 | -1 }[];
+  /** Aktivt kontrakt: ETA-nedräkning & ev. G-gräns (v2.3.0) */
+  contractTitle?: string | null;
+  contractEtaRemaining_s?: number | null;
+  contractMaxPeakG?: number | null;
+  livePeakG?: number;
+  /** Tillfällig Stopp 1 axeltrycks-diff (visas i ~8 s efter [U]) */
+  stop1Diff?: { before: Stop1AxleSnapshot[]; after: Stop1AxleSnapshot[]; unloadedKg: number } | null;
+  /** Tillfällig Polisens vågsedel-banner (visas i ~9 s efter kontrollplats) */
+  policeSlipVisible?: boolean;
   report: RouteReport | null;
   economics: RouteEconomics | null;
+  contractEval?: ContractCompletionResult | null;
+  ecoCoach?: EcoCoachReport | null;
+  wearSummary?: { tyreWear_mm: number; brakeWear_pct: number } | null;
   careerBalance_kr: number | null;
   isNewBest: boolean;
   newlyUnlockedBadges: CareerBadgeId[];
@@ -61,6 +77,110 @@ const DENSITY_LABELS: Record<TrafficDensity, string> = {
 const fmt1 = (x: number) => x.toFixed(1).replace('.', ',');
 const fmt0 = (x: number) => Math.round(x).toLocaleString('sv-SE');
 const fmtKr = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(Math.round(x)).toLocaleString('sv-SE')} kr`;
+const fmtClock = (sec: number) => {
+  const neg = sec < 0;
+  const a = Math.abs(Math.round(sec));
+  return `${neg ? '−' : ''}${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
+};
+
+type TachoChannel = 'speed' | 'brake' | 'gforce';
+
+function TachographChart({
+  eco,
+  totalLength_m,
+  report,
+}: {
+  eco: EcoCoachReport;
+  totalLength_m: number;
+  report: RouteReport;
+}) {
+  const [ch, setCh] = useState<TachoChannel>('speed');
+  const samples = eco.samples;
+  const maxS = Math.max(100, totalLength_m);
+  const toX = (s: number) => 28 + (Math.max(0, Math.min(maxS, s)) / maxS) * 444;
+
+  const { primaryPts, secondaryPts, yMaxLabel, yMidLabel, primaryColor, secondaryLabel } = useMemo(() => {
+    if (ch === 'speed') {
+      const p1 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.speed_kmh / 100) * 64).toFixed(1)}`).join(' ');
+      const p2 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.speedLimit_kmh / 100) * 64).toFixed(1)}`).join(' ');
+      return {
+        primaryPts: p1,
+        secondaryPts: p2,
+        yMaxLabel: '100 km/h',
+        yMidLabel: '50',
+        primaryColor: '#38bdf8',
+        secondaryLabel: 'Streckad: hastighetsgräns',
+      };
+    }
+    if (ch === 'brake') {
+      const maxT = Math.max(400, report.peakBrakeTemp_C + 40);
+      const p1 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.brakeTemp_C / maxT) * 64).toFixed(1)}`).join(' ');
+      const p2 = samples.map((p) => `${toX(p.s).toFixed(1)},${(p.vebActive ? 16 : 72).toFixed(1)}`).join(' ');
+      return {
+        primaryPts: p1,
+        secondaryPts: p2,
+        yMaxLabel: `${Math.round(maxT)} °C`,
+        yMidLabel: `${Math.round(maxT / 2)}`,
+        primaryColor: '#f97316',
+        secondaryLabel: 'Grön linje: VEB+ aktiv',
+      };
+    }
+    const maxG = Math.max(0.6, eco.peakCombinedG + 0.1);
+    const p1 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.combinedG / maxG) * 64).toFixed(1)}`).join(' ');
+    const p2 = samples.map((p) => `${toX(p.s).toFixed(1)},${(42 - Math.max(-1, Math.min(1, p.gradePct / 10)) * 26).toFixed(1)}`).join(' ');
+    return {
+      primaryPts: p1,
+      secondaryPts: p2,
+      yMaxLabel: `${maxG.toFixed(2).replace('.', ',')} g`,
+      yMidLabel: '0,3 g',
+      primaryColor: '#a855f7',
+      secondaryLabel: 'Streckad: backlutning (±10 %)',
+    };
+  }, [ch, samples, maxS, report.peakBrakeTemp_C, eco.peakCombinedG]);
+
+  return (
+    <div className="rr-tacho-box">
+      <div className="rr-tacho-head">
+        <strong>Digital färdskrivare ({samples.length} mätpunkter)</strong>
+        <div className="rr-tacho-tabs">
+          <button type="button" className={`btn ghost small ${ch === 'speed' ? 'sel' : ''}`} onClick={() => setCh('speed')}>
+            Fart vs gräns
+          </button>
+          <button type="button" className={`btn ghost small ${ch === 'brake' ? 'sel' : ''}`} onClick={() => setCh('brake')}>
+            Bromstemp &amp; VEB+
+          </button>
+          <button type="button" className={`btn ghost small ${ch === 'gforce' ? 'sel' : ''}`} onClick={() => setCh('gforce')}>
+            G-kraft &amp; Backe
+          </button>
+        </div>
+      </div>
+      <svg className="rr-tacho-svg" viewBox="0 0 480 86" preserveAspectRatio="none" aria-label="Färdskrivargraf">
+        <line x1="28" y1="10" x2="472" y2="10" stroke="rgba(148,163,184,0.18)" strokeWidth="1" />
+        <line x1="28" y1="42" x2="472" y2="42" stroke="rgba(148,163,184,0.18)" strokeWidth="1" strokeDasharray="3 3" />
+        <line x1="28" y1="74" x2="472" y2="74" stroke="rgba(148,163,184,0.28)" strokeWidth="1" />
+        {samples.length >= 2 && (
+          <>
+            <polyline
+              points={secondaryPts}
+              fill="none"
+              stroke={ch === 'brake' ? 'rgba(74,222,128,0.55)' : 'rgba(226,232,240,0.45)'}
+              strokeWidth="1.2"
+              strokeDasharray={ch === 'brake' ? undefined : '4 3'}
+            />
+            <polyline points={primaryPts} fill="none" stroke={primaryColor} strokeWidth="2.0" />
+          </>
+        )}
+        {report.violations.map((v, i) => (
+          <line key={i} x1={toX(v.s)} y1="10" x2={toX(v.s)} y2="74" stroke="#f87171" strokeWidth="1.2" opacity="0.8" />
+        ))}
+        <text x="2" y="13" fontSize="7.5" fill="#94a3b8">{yMaxLabel}</text>
+        <text x="2" y="45" fontSize="7.5" fill="#94a3b8">{yMidLabel}</text>
+        <text x="28" y="84" fontSize="7.5" fill="#94a3b8">0 km</text>
+        <text x="472" y="84" textAnchor="end" fontSize="7.5" fill="#94a3b8">{fmt1(maxS / 1000)} km · {secondaryLabel}</text>
+      </svg>
+    </div>
+  );
+}
 
 export function RouteHud({
   snap,
@@ -136,6 +256,10 @@ export function RouteHud({
     const camXs = route.speedCameras.map((c) => toElev(c.s, 0)[0]);
     const rwXs = route.roadworks.map((r) => toElev((r.sStart + r.sEnd) / 2, 0)[0]);
     const mooseXs = route.wildlifeZones.map((w) => toElev(w.s, 0)[0]);
+    const gravelBoxes = route.gravelSpans.map((gs) => ({
+      x0: toElev(gs.sStart, 0)[0],
+      w: Math.max(2, toElev(gs.sEnd, 0)[0] - toElev(gs.sStart, 0)[0]),
+    }));
 
     return {
       mapPolyline: mapPts.join(' '),
@@ -149,6 +273,7 @@ export function RouteHud({
       camXs,
       rwXs,
       mooseXs,
+      gravelBoxes,
       maxY: Math.round(maxY),
     };
   }, [route]);
@@ -187,6 +312,22 @@ export function RouteHud({
           </div>
           <div className="route-pills">
             {snap.hctLabel && <span className="route-pill hct">{snap.hctLabel}</span>}
+            {snap.contractEtaRemaining_s != null && (
+              <span
+                className={`route-pill num ${snap.contractEtaRemaining_s < 0 ? 'err' : snap.contractEtaRemaining_s < 45 ? 'warn' : 'ok'}`}
+                title={snap.contractTitle ?? 'Aktivt kontrakt · ETA'}
+              >
+                ⏱ ETA {fmtClock(snap.contractEtaRemaining_s)}
+              </span>
+            )}
+            {snap.contractMaxPeakG != null && (
+              <span
+                className={`route-pill num ${(snap.livePeakG ?? 0) > snap.contractMaxPeakG ? 'err' : ''}`}
+                title="Bräckligt gods · max tillåten toppkraft"
+              >
+                G {(snap.livePeakG ?? 0).toFixed(2).replace('.', ',')}/{snap.contractMaxPeakG.toFixed(2).replace('.', ',')}
+              </span>
+            )}
             {snap.activeEventBadge && <span className="route-pill warn">{snap.activeEventBadge}</span>}
             {snap.hasStop1Cargo && (
               <span className={`route-pill ${snap.stop1Done ? 'ok' : ''}`}>
@@ -248,6 +389,9 @@ export function RouteHud({
               </text>
             </svg>
             <svg className="route-elev-svg" viewBox="0 0 300 42" preserveAspectRatio="none">
+              {mapGeo.gravelBoxes.map((gb, i) => (
+                <rect key={`gr-${i}`} x={gb.x0} y="34" width={gb.w} height="5" fill="rgba(217,119,6,0.45)" />
+              ))}
               <polygon points={mapGeo.elevArea} fill="rgba(56,189,248,0.14)" />
               <polyline points={mapGeo.elevPolyline} fill="none" stroke="#38bdf8" strokeWidth="1.6" />
               {mapGeo.bridgeX != null && (
@@ -285,6 +429,45 @@ export function RouteHud({
           </div>
         )}
 
+        {snap.stop1Diff && (
+          <div className="route-live-slip num">
+            <strong>📦 Stopp 1 lossat (−{fmt0(snap.stop1Diff.unloadedKg)} kg):</strong>{' '}
+            {snap.stop1Diff.after.map((ax) => {
+              const b = snap.stop1Diff!.before.find((x) => x.id === ax.id);
+              const d = b ? ax.load_kg - b.load_kg : 0;
+              return (
+                <span key={ax.id} className="rls-item">
+                  {ax.id}: {b ? `${fmt0(b.load_kg)} → ` : ''}<b>{fmt0(ax.load_kg)} kg</b>{' '}
+                  <em className={d > 150 ? 'warn' : 'ok'}>({d >= 0 ? '+' : '−'}{fmt0(Math.abs(d))})</em>
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        {snap.policeSlipVisible && snap.inspectionResult && (
+          <div className={`route-live-slip num ${snap.inspectionResult.passed ? 'ok' : 'err'}`}>
+            <strong>🚓 Polisens vågsedel ({snap.inspectionResult.passed ? 'GODKÄND ✓' : 'UNDERKÄND ✕'}):</strong>{' '}
+            {snap.inspectionResult.axleReadings?.map((ax) => (
+              <span key={ax.id} className={`rls-item ${ax.over ? 'err' : ''}`}>
+                {ax.id} <b>{fmt1(ax.load_kg / 1000)} t</b>
+                {ax.limit_kg ? `/${fmt1(ax.limit_kg / 1000)}` : ''}
+              </span>
+            ))}
+            {snap.inspectionResult.gross_kg != null && (
+              <span className="rls-item">Brutto <b>{fmt1(snap.inspectionResult.gross_kg / 1000)} t</b></span>
+            )}
+            {snap.inspectionResult.treadDepth_mm != null && (
+              <span className={`rls-item ${snap.inspectionResult.treadOk === false ? 'err' : ''}`}>
+                Däck <b>{fmt1(snap.inspectionResult.treadDepth_mm)} mm</b>
+              </span>
+            )}
+            {snap.inspectionResult.overloadFee_kr > 0 && (
+              <span className="rls-item err">Avgift <b>{fmt0(snap.inspectionResult.overloadFee_kr)} kr</b></span>
+            )}
+          </div>
+        )}
+
         {snap.lastToast && <div className="route-toast">{snap.lastToast}</div>}
       </div>
 
@@ -306,7 +489,7 @@ export function RouteHud({
 
             <div className="route-report-grid">
               <div className="rr-stat">
-                <span>Körd sträcka & nyttolast</span>
+                <span>Körd sträcka &amp; nyttolast</span>
                 <strong>
                   {fmt1(snap.report.distance_km)} km · {fmt1(snap.report.avgPayloadTon)} t ({fmt1(reportEcon.tonKm)} tonkm)
                 </strong>
@@ -340,17 +523,74 @@ export function RouteHud({
               </div>
               <div className="rr-stat">
                 <span>Utsläpp CO₂</span>
-                <strong title={snap.report.co2Note}>{fmt1(snap.report.co2_kg)} kg</strong>
+                <strong title={snap.report.co2Note}>{fmt1(reportEcon.effectiveCo2_kg)} kg</strong>
               </div>
               <div className="rr-stat">
-                <span>Max bromstemp</span>
-                <strong>{snap.report.peakBrakeTemp_C} °C</strong>
+                <span>Max bromstemp / G-kraft</span>
+                <strong>
+                  {snap.report.peakBrakeTemp_C} °C · {(snap.report.peakCombinedG ?? 0).toFixed(2).replace('.', ',')} g
+                </strong>
               </div>
               <div className="rr-stat">
                 <span>Max krängningskvot</span>
                 <strong>{Math.round(snap.report.peakRollRatio * 100)} %</strong>
               </div>
             </div>
+
+            {snap.ecoCoach && (
+              <div className="rr-eco-box">
+                <div className="rr-econ-head">
+                  <strong>Eco- &amp; Säkerhetscoach</strong>
+                  <span className={`rr-net ${snap.ecoCoach.ecoScore >= 72 ? 'ok' : 'err'}`}>
+                    {snap.ecoCoach.ecoScore} / 100 · {snap.ecoCoach.gradeLabel}
+                  </span>
+                </div>
+                <div className="rr-eco-bars small num">
+                  <div>
+                    <span>Hastighet ({snap.ecoCoach.speedDiscipline}/25)</span>
+                    <div className="cm-bar"><i style={{ width: `${snap.ecoCoach.speedDiscipline * 4}%`, background: '#38bdf8' }} /></div>
+                  </div>
+                  <div>
+                    <span>VEB+/Backe ({snap.ecoCoach.downhillTechnique}/25)</span>
+                    <div className="cm-bar"><i style={{ width: `${snap.ecoCoach.downhillTechnique * 4}%`, background: '#4ade80' }} /></div>
+                  </div>
+                  <div>
+                    <span>Grönt fält ({snap.ecoCoach.greenZoneDrivetrain}/25)</span>
+                    <div className="cm-bar"><i style={{ width: `${snap.ecoCoach.greenZoneDrivetrain * 4}%`, background: '#34d399' }} /></div>
+                  </div>
+                  <div>
+                    <span>Lastskonsam ({snap.ecoCoach.cargoSmoothness}/25)</span>
+                    <div className="cm-bar"><i style={{ width: `${snap.ecoCoach.cargoSmoothness * 4}%`, background: '#a855f7' }} /></div>
+                  </div>
+                </div>
+                {snap.ecoCoach.tips.length > 0 && (
+                  <ul className="rr-eco-tips small">
+                    {snap.ecoCoach.tips.map((tip, idx) => (
+                      <li key={idx}>{tip}</li>
+                    ))}
+                  </ul>
+                )}
+                {snap.ecoCoach.samples.length >= 2 && (
+                  <TachographChart eco={snap.ecoCoach} totalLength_m={snap.totalLength_m} report={snap.report} />
+                )}
+              </div>
+            )}
+
+            {snap.contractEval && (
+              <div className={`rr-contract-box ${snap.contractEval.netAdjustment_kr >= 0 ? 'ok' : 'err'}`}>
+                <div className="rr-econ-head">
+                  <strong>Kontrakt: {snap.contractEval.contractTitle}</strong>
+                  <span className={`rr-net ${snap.contractEval.netAdjustment_kr >= 0 ? 'ok' : 'err'}`}>
+                    {fmtKr(snap.contractEval.netAdjustment_kr)} · Rykte {snap.contractEval.reputationDelta >= 0 ? '+' : ''}{snap.contractEval.reputationDelta} %
+                  </span>
+                </div>
+                <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 16 }}>
+                  {snap.contractEval.notes.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="rr-econ-box">
               <div className="rr-econ-head">
@@ -364,6 +604,11 @@ export function RouteHud({
                 {reportEcon.ecoBonus_kr > 0 && (
                   <span className="ok">Eko-/viltbonus: <b>+{fmt0(reportEcon.ecoBonus_kr)} kr</b></span>
                 )}
+                {reportEcon.contractAdjustment_kr !== 0 && (
+                  <span className={reportEcon.contractAdjustment_kr > 0 ? 'ok' : 'err'}>
+                    Kontrakt: <b>{fmtKr(reportEcon.contractAdjustment_kr)}</b>
+                  </span>
+                )}
                 <span>Drivmedel: <b>−{fmt0(reportEcon.fuelCost_kr)} kr</b></span>
                 {reportEcon.overloadFee_kr > 0 && (
                   <span className="err">Överlastavgift (1972:435): <b>−{fmt0(reportEcon.overloadFee_kr)} kr</b></span>
@@ -373,6 +618,11 @@ export function RouteHud({
                 )}
                 {reportEcon.damageCost_kr > 0 && (
                   <span className="err">Skada / bromsservice: <b>−{fmt0(reportEcon.damageCost_kr)} kr</b></span>
+                )}
+                {snap.wearSummary && (
+                  <span className="muted">
+                    Slitage: däck −{snap.wearSummary.tyreWear_mm.toFixed(2).replace('.', ',')} mm · bromsar −{fmt1(snap.wearSummary.brakeWear_pct)} %
+                  </span>
                 )}
                 {snap.careerBalance_kr != null && (
                   <span>Nytt åkerisaldo: <b>{fmt0(snap.careerBalance_kr)} kr</b></span>
@@ -427,7 +677,7 @@ export function RouteHud({
             <div className="route-report-actions">
               {onOpenCareer && (
                 <button type="button" className="btn ghost" onClick={onOpenCareer}>
-                  Körjournal & Åkeri
+                  Frakttavla &amp; Åkeri
                 </button>
               )}
               <button type="button" className="btn" onClick={onRestartRoute}>

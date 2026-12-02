@@ -30,8 +30,8 @@ import type { VehicleProfile } from '../vehicles/types';
 import { openSides, unloadSequence } from './access';
 import { fullTrainOverloadFee, overloadFee, trainOverloadFee, type OverloadUnit } from './weighing';
 
-export type RouteId = 'kaj_till_kund' | 'vinterfjall' | 'e4_hct';
-export type RouteScenery = 'summer_rural' | 'alpine_winter' | 'highway_coast';
+export type RouteId = 'kaj_till_kund' | 'vinterfjall' | 'e4_hct' | 'norrland_skog';
+export type RouteScenery = 'summer_rural' | 'alpine_winter' | 'highway_coast' | 'gravel_forest';
 
 export type RouteSegmentId =
   | 'terminal_exit'
@@ -140,6 +140,52 @@ export interface IcePatchSpec {
   label: string;
 }
 
+export interface GravelSpanSpec {
+  sStart: number;
+  sEnd: number;
+  /** Uppskattad rullgrusfriktion μ (spelpremiss, t.ex. 0,55 på packad skogsbilväg) */
+  mu: number;
+  label: string;
+}
+
+export type WeatherFrontKind = 'rain_squall' | 'snow_squall' | 'dense_fog';
+
+export interface WeatherZoneSpec {
+  id: string;
+  sStart: number;
+  sEnd: number;
+  kind: WeatherFrontKind;
+  /** Ytväta 0..1 (driver AsphaltMaterial uWetness lokalt) */
+  wetness: number;
+  /** Vattenfilm [mm] vid regnskur (driver NASA TN D-2056 vattenplaning i realtid) */
+  waterDepth_mm: number;
+  /** Extra dimtäthet 0..1 (sänker siktsträckan i 3D-scenen) */
+  fogDensityBoost: number;
+  label: string;
+}
+
+export interface SlowVehicleSpec {
+  id: string;
+  sStart: number;
+  sEnd: number;
+  /** Fart [km/h] (t.ex. 30 km/h för svensk LGF-traktor) */
+  speed_kmh: number;
+  /** Sidoläge i höger körfält [m] */
+  lateralOffset_m: number;
+  label: string;
+}
+
+export interface FrostHeaveSpec {
+  id: string;
+  sStart: number;
+  sEnd: number;
+  /** Toppamplitud på tjälskott/vägskada [m] (matas in i 2-DOF-fjädringen) */
+  depth_m: number;
+  /** Rekommenderad maxfart över skadan [km/h] */
+  recommendedMax_kmh: number;
+  label: string;
+}
+
 export interface RouteDefinition {
   id: RouteId;
   name: string;
@@ -177,6 +223,10 @@ export interface RouteDefinition {
   wildlifeZones: readonly WildlifeZoneSpec[];
   windZones: readonly WindZoneSpec[];
   icePatches: readonly IcePatchSpec[];
+  gravelSpans: readonly GravelSpanSpec[];
+  weatherZones: readonly WeatherZoneSpec[];
+  slowVehicles: readonly SlowVehicleSpec[];
+  frostHeaves: readonly FrostHeaveSpec[];
 }
 
 interface SegmentMeta {
@@ -220,6 +270,10 @@ interface RouteBuildInput {
   wildlifeZones: readonly WildlifeZoneSpec[];
   windZones: readonly WindZoneSpec[];
   icePatches: readonly IcePatchSpec[];
+  gravelSpans?: readonly GravelSpanSpec[];
+  weatherZones?: readonly WeatherZoneSpec[];
+  slowVehicles?: readonly SlowVehicleSpec[];
+  frostHeaves?: readonly FrostHeaveSpec[];
 }
 
 /** Catmull-Rom-interpolering i 2D för mjuk C¹-väggeometri. */
@@ -350,6 +404,10 @@ function buildRouteFromSpec(spec: RouteBuildInput): RouteDefinition {
     wildlifeZones: spec.wildlifeZones,
     windZones: spec.windZones,
     icePatches: spec.icePatches,
+    gravelSpans: spec.gravelSpans ?? [],
+    weatherZones: spec.weatherZones ?? [],
+    slowVehicles: spec.slowVehicles ?? [],
+    frostHeaves: spec.frostHeaves ?? [],
   };
 }
 
@@ -480,6 +538,12 @@ export const SWEDISH_ROUTE: RouteDefinition = buildRouteFromSpec({
   ],
   windZones: [],
   icePatches: [],
+  slowVehicles: [
+    { id: 'kaj-lgf-1', sStart: 820, sEnd: 1360, speed_kmh: 30, lateralOffset_m: 1.95, label: 'LGF-traktor (30 km/h) i högerfilen' },
+  ],
+  frostHeaves: [
+    { id: 'kaj-frost-1', sStart: 2220, sEnd: 2285, depth_m: 0.036, recommendedMax_kmh: 50, label: 'Tjälskott & ojämn vägbana (rek. ≤ 50 km/h)' },
+  ],
 });
 
 // ============================================================================
@@ -612,6 +676,21 @@ export const VINTERFJALL_ROUTE: RouteDefinition = buildRouteFromSpec({
   icePatches: [
     { sStart: 1430, sEnd: 1560, mu: 0.15, label: 'Skuggig blankis i dalgången (μ ≈ 0,15)' },
   ],
+  weatherZones: [
+    {
+      id: 'vinter-squall-1',
+      sStart: 1180,
+      sEnd: 2150,
+      kind: 'snow_squall',
+      wetness: 0.45,
+      waterDepth_mm: 0.4,
+      fogDensityBoost: 0.55,
+      label: 'Snödrev över fjällpasset – nedsatt sikt',
+    },
+  ],
+  frostHeaves: [
+    { id: 'vinter-frost-1', sStart: 2040, sEnd: 2105, depth_m: 0.04, recommendedMax_kmh: 45, label: 'Tjälskott i dalgången (rek. ≤ 45 km/h)' },
+  ],
 });
 
 // ============================================================================
@@ -731,28 +810,192 @@ export const E4_HCT_ROUTE: RouteDefinition = buildRouteFromSpec({
     { id: 'e4-wind-1', sStart: 1700, sEnd: 2220, windSpeed_ms: 18, windDir_rad: Math.PI / 2, label: 'Hårda sidvindsbyar på Högbron (18 m/s)' },
   ],
   icePatches: [],
+  weatherZones: [
+    {
+      id: 'e4-squall-1',
+      sStart: 1740,
+      sEnd: 2360,
+      kind: 'rain_squall',
+      wetness: 0.95,
+      waterDepth_mm: 2.2,
+      fogDensityBoost: 0.35,
+      label: 'Kustregnskur över Högbron – vattenplaningsrisk',
+    },
+  ],
+});
+
+// ============================================================================
+// Rutt 4: Norrlands Timmer- & Gruvled (4,2 km) — grusväg, ±8,5 % & BK4 74 t
+// ============================================================================
+const NORRLAND_CONTROL_POINTS: readonly [number, number][] = [
+  [-36, 0],
+  [-280, 0],
+  [-560, -16],
+  [-840, -56],
+  [-1120, -108],
+  [-1410, -142],
+  [-1700, -140],
+  [-1990, -102],
+  [-2280, -54],
+  [-2570, -22],
+  [-2870, -18],
+  [-3160, -40],
+  [-3450, -76],
+  [-3740, -90],
+  [-4010, -76],
+  [-4210, -55],
+];
+
+/** C¹ Norrlandsprofil: +8,50 % grusstigning 1150..1450 m (A = 16,234 m, L = 300 m), platå 1450..1550 m, −8,50 % 1550..1850 m, svagt brovalv 2560..2760 m. */
+function norrlandElevation(s: number): number {
+  if (s >= 1150 && s <= 1450) {
+    const t = (s - 1150) / 300;
+    return 16.234 * 0.5 * (1 - Math.cos(Math.PI * t));
+  }
+  if (s > 1450 && s < 1550) return 16.234;
+  if (s >= 1550 && s <= 1850) {
+    const t = (s - 1550) / 300;
+    return 16.234 * 0.5 * (1 + Math.cos(Math.PI * t));
+  }
+  if (s >= 2560 && s <= 2760) {
+    const t = (s - 2560) / 200;
+    return 2.4 * Math.sin(Math.PI * t);
+  }
+  return 0;
+}
+
+export const NORRLAND_SKOG_ROUTE: RouteDefinition = buildRouteFromSpec({
+  id: 'norrland_skog',
+  name: 'Norrlands Timmer- & Gruvled (4,2 km)',
+  shortName: 'Norrlands Skogsled',
+  description: 'Smal BK4-korridor i inlandet: 1,4 km packad grus-/skogsbilväg (μ ≈ 0,55), ±8,5 % backar, tjälskott, LGF-traktor, dalgångsdimma och timmerupplag.',
+  scenery: 'gravel_forest',
+  defaultRoad: 'dry',
+  recommendedVehicleHint: 'Utmanar grepp, fjädring och svepbredd – CMO123/EAO533 + full38 BK4 eller 64–74 t tungtransport.',
+  maxClimbPct: 8.5,
+  maxDescentPct: -8.5,
+  roadWidth_m: 7.4,
+  laneOffset_m: 1.85,
+  controlPoints: NORRLAND_CONTROL_POINTS,
+  elevationFn: norrlandElevation,
+  segmentMetaFn: (s) => {
+    if (s < 460) return { id: 'terminal_exit', label: 'Sågverksterminal · Utfart', speedLimit_kmh: 50, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1080) return { id: 'roundabout_approach', label: 'Inlandsvägen 70 · BK4', speedLimit_kmh: 70, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1550) return { id: 'highway_climb', label: 'Skogsbilväg Grus · +8,5 %', speedLimit_kmh: 60, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 2080) return { id: 'highway_descent', label: 'Skogsbilväg Grus · −8,5 % & Tjälskott', speedLimit_kmh: 60, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 2480) return { id: 'customer_stop1', label: 'Stopp 1 · Timmerupplag (Grusplan)', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 2820) return { id: 'bridge_split', label: 'Indalsbron · BK4 Tungbro', speedLimit_kmh: 70, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 3750) return { id: 'inspection_highway', label: 'Inlandsvägen · Kontrollplats', speedLimit_kmh: 70, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    return { id: 'logistics_stop2', label: 'Stopp 2 · Massabruket (Mål)', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+  },
+  buildLandmarks: (totalLength_m) => [
+    { id: 'start', label: 'Sågverksterminalen', short: 'Start', sStart: 0, sEnd: 40, lateralCenter_m: 1.85, lateralHalfWidth_m: 4.5, signText: '50 · SÅGVERK' },
+    { id: 'hill_climb', label: 'Grusbacke +8,5 %', short: 'Grus +8,5 %', sStart: 1150, sEnd: 1450, lateralCenter_m: 1.85, lateralHalfWidth_m: 4.5, signText: 'GRUSVÄG +8,5 %' },
+    { id: 'hill_descent', label: 'Grusbacke −8,5 % & Tjälskott', short: 'Grus −8,5 %', sStart: 1550, sEnd: 1850, lateralCenter_m: 1.85, lateralHalfWidth_m: 4.5, signText: '−8,5 % · VEB+' },
+    { id: 'stop1', label: 'Stopp 1 · Timmerupplag', short: 'Stopp 1', sStart: 2280, sEnd: 2360, lateralCenter_m: 6.2, lateralHalfWidth_m: 6.0, signText: 'STOPP 1 · TIMMER' },
+    { id: 'inspection', label: 'Polisens tungtrafikkontroll', short: 'Kontroll', sStart: 3380, sEnd: 3470, lateralCenter_m: 4.0, lateralHalfWidth_m: 6.0, signText: 'TUNGKONTROLL' },
+    { id: 'stop2', label: 'Stopp 2 · Massabruket', short: 'Massabruk', sStart: totalLength_m - 115, sEnd: totalLength_m - 10, lateralCenter_m: 3.5, lateralHalfWidth_m: 7.5, signText: 'MASSABRUK · MÅL' },
+  ],
+  bridgeSpan: { sStart: 2580, sEnd: 2740, style: 'cable_stay_bk4', localMaxLength_m: null, waterY: -3.2, riverBedY: -7.5 },
+  bk4Bypass: null,
+  bridgeJoints_s: [2580, 2740],
+  isoZones: [
+    { sStart: 0, sEnd: 120, cls: 'A' },
+    { sStart: 1080, sEnd: 2460, cls: 'C' },
+  ],
+  stop1S: 2320,
+  stop1Label: 'Stopp 1 · Timmerupplag',
+  inspectionS: 3425,
+  stop2OffsetFromEnd_m: 65,
+  stop2Label: 'Stopp 2 · Massabruket',
+  guardrailSpans: [
+    [1140, 1880],
+    [2560, 2760],
+  ],
+  buildSigns: (totalLength_m, halfW) => [
+    { s: 45, lat: halfW + 1.5, text: '50 · BK4 74T' },
+    { s: 520, lat: halfW + 1.5, text: '70 · LGF-TRAFIK' },
+    { s: 1050, lat: halfW + 1.5, text: 'GRUSVÄG 1,4 KM' },
+    { s: 1140, lat: halfW + 1.5, text: 'STIGNING +8,5 %' },
+    { s: 1540, lat: halfW + 1.5, text: 'BACKE -8,5 % · VEB+' },
+    { s: 1595, lat: halfW + 1.5, text: 'OJÄMN VÄG · TJÄLSKOTT' },
+    { s: 2245, lat: halfW + 1.6, text: 'STOPP 1 · TIMMER ->' },
+    { s: 2530, lat: halfW + 1.6, text: 'INDALSBRON · BK4' },
+    { s: 2860, lat: halfW + 1.6, text: 'VARNING ÄLG' },
+    { s: 3120, lat: halfW + 1.6, text: '70 · FARTKAMERA' },
+    { s: 3340, lat: halfW + 1.6, text: 'TUNGKONTROLL' },
+    { s: totalLength_m - 150, lat: halfW + 1.6, text: 'MASSABRUK · MÅL' },
+  ],
+  buildLampSites: (totalLength_m) => [
+    { s: 60, side: 1 },
+    { s: 2300, side: -1 },
+    { s: 2340, side: -1 },
+    { s: 2570, side: -1 },
+    { s: 2750, side: -1 },
+    { s: 3405, side: -1 },
+    { s: 3445, side: -1 },
+    { s: totalLength_m - 90, side: -1 },
+    { s: totalLength_m - 40, side: -1 },
+  ],
+  speedCameras: [
+    { id: 'norr-atk-1', s: 3180, limit_kmh: 70, label: 'ATK-kamera Inlandsvägen (70 km/h)' },
+  ],
+  roadworks: [
+    { id: 'norr-rw-1', sStart: 3640, sEnd: 3730, limit_kmh: 50, maxSafeLat_m: 2.75, label: 'Vägarbete · Trumbyte TMA (50 km/h)' },
+  ],
+  wildlifeZones: [
+    { id: 'norr-moose-1', s: 2940, startSide: -1, speed_ms: 3.4, label: 'Älg vid skogskanten – bromsa!' },
+  ],
+  windZones: [
+    { id: 'norr-wind-1', sStart: 2580, sEnd: 2740, windSpeed_ms: 11, windDir_rad: Math.PI / 2, label: 'Älvdalsvind på Indalsbron (11 m/s)' },
+  ],
+  icePatches: [],
+  gravelSpans: [
+    { sStart: 1080, sEnd: 2460, mu: 0.55, label: 'Packad grus-/skogsbilväg (μ ≈ 0,55)' },
+  ],
+  weatherZones: [
+    {
+      id: 'norr-fog-1',
+      sStart: 2460,
+      sEnd: 3140,
+      kind: 'dense_fog',
+      wetness: 0.35,
+      waterDepth_mm: 0.3,
+      fogDensityBoost: 0.5,
+      label: 'Tät älvdalsdimma – sänk farten',
+    },
+  ],
+  slowVehicles: [
+    { id: 'norr-lgf-1', sStart: 560, sEnd: 1040, speed_kmh: 30, lateralOffset_m: 1.75, label: 'Skogstraktor LGF (30 km/h)' },
+  ],
+  frostHeaves: [
+    { id: 'norr-frost-1', sStart: 1620, sEnd: 1710, depth_m: 0.044, recommendedMax_kmh: 40, label: 'Grovt tjälskott på grusvägen (rek. ≤ 40 km/h)' },
+  ],
 });
 
 export const ROUTES: Record<RouteId, RouteDefinition> = {
   kaj_till_kund: SWEDISH_ROUTE,
   vinterfjall: VINTERFJALL_ROUTE,
   e4_hct: E4_HCT_ROUTE,
+  norrland_skog: NORRLAND_SKOG_ROUTE,
 };
 
 export const ROUTE_LIST: readonly RouteDefinition[] = [
   SWEDISH_ROUTE,
   VINTERFJALL_ROUTE,
   E4_HCT_ROUTE,
+  NORRLAND_SKOG_ROUTE,
 ];
 
 export function getRouteById(id?: string | null): RouteDefinition {
   if (id === 'vinterfjall') return VINTERFJALL_ROUTE;
   if (id === 'e4_hct') return E4_HCT_ROUTE;
+  if (id === 'norrland_skog') return NORRLAND_SKOG_ROUTE;
   return SWEDISH_ROUTE;
 }
 
 /**
- * Kontinuerliga korta vägimpulser [m] längs rutten: broexpansionsfogar vid brons ändar.
+ * Kontinuerliga korta vägimpulser [m] längs rutten: broexpansionsfogar och tjälskott.
  * Matas in i 2-DOF-fjädringen (`stepSuspension`) så man både känner och ser fjädring + 4-punkts hyttfjädring arbeta!
  */
 export function routeRoadSurfaceImpulse_m(s: number, route: RouteDefinition = SWEDISH_ROUTE): number {
@@ -764,29 +1007,98 @@ export function routeRoadSurfaceImpulse_m(s: number, route: RouteDefinition = SW
       if (h > maxH) maxH = h;
     }
   }
+  // Tjälskott / grova vägskador: fler-vågs guppprofil med mjuk in-/utgång
+  for (const fh of route.frostHeaves) {
+    if (s >= fh.sStart && s <= fh.sEnd) {
+      const span = Math.max(1, fh.sEnd - fh.sStart);
+      const u = (s - fh.sStart) / span;
+      const env = Math.sin(Math.PI * u);
+      const wave = 0.5 * (1 - Math.cos(2 * Math.PI * ((s - fh.sStart) / 9.0)));
+      const h = fh.depth_m * env * wave;
+      if (h > maxH) maxH = h;
+    }
+  }
   return maxH;
 }
 
-/** Effektiv ISO 8608-vägklass längs rutten (datadriven per rutt: A vid utfart, C på grusig kundgård, B på landsväg). */
+/** Effektiv ISO 8608-vägklass längs rutten (datadriven per rutt: A vid utfart, C på grus/tjälskott, B på landsväg). */
 export function routeIsoClassAt(s: number, route: RouteDefinition = SWEDISH_ROUTE): IsoRoadClass {
+  for (const fh of route.frostHeaves) {
+    if (s >= fh.sStart && s <= fh.sEnd) return 'C';
+  }
   for (const z of route.isoZones) {
     if (s >= z.sStart && s <= z.sEnd) return z.cls;
   }
   return 'B';
 }
 
-/** Lokal vägfriktion μ med hänsyn till ruttens eventuella isfläckar (t.ex. skuggig dalgång på Vinterfjället). */
+/** Kontrollera om positionen s ligger på en grus-/skogsbilvägssträcka. */
+export function routeGravelAt(
+  s: number,
+  route: RouteDefinition = SWEDISH_ROUTE,
+): { isGravel: boolean; mu: number | null; label: string | null } {
+  for (const gs of route.gravelSpans) {
+    if (s >= gs.sStart && s <= gs.sEnd) {
+      return { isGravel: true, mu: gs.mu, label: gs.label };
+    }
+  }
+  return { isGravel: false, mu: null, label: null };
+}
+
+/** Lokal vägfriktion μ med hänsyn till ruttens eventuella isfläckar och grussträckor. */
 export function routeLocalMuAt(
   s: number,
   baseMu: number,
   route: RouteDefinition = SWEDISH_ROUTE,
-): { mu: number; iceLabel: string | null } {
-  for (const ip of route.icePatches) {
-    if (s >= ip.sStart && s <= ip.sEnd) {
-      return { mu: Math.min(baseMu, ip.mu), iceLabel: ip.label };
+): { mu: number; iceLabel: string | null; gravelLabel: string | null } {
+  let mu = baseMu;
+  let iceLabel: string | null = null;
+  let gravelLabel: string | null = null;
+  for (const gs of route.gravelSpans) {
+    if (s >= gs.sStart && s <= gs.sEnd) {
+      mu = Math.min(mu, gs.mu);
+      gravelLabel = gs.label;
+      break;
     }
   }
-  return { mu: baseMu, iceLabel: null };
+  for (const ip of route.icePatches) {
+    if (s >= ip.sStart && s <= ip.sEnd) {
+      mu = Math.min(mu, ip.mu);
+      iceLabel = ip.label;
+      break;
+    }
+  }
+  return { mu, iceLabel, gravelLabel };
+}
+
+/** Lokal dynamisk väderfront längs rutten (blandas mjukt vid zonens ändar ±35 m). */
+export function routeWeatherAt(
+  s: number,
+  route: RouteDefinition = SWEDISH_ROUTE,
+): {
+  kind: WeatherFrontKind | null;
+  wetness: number;
+  waterDepth_mm: number;
+  fogDensityBoost: number;
+  label: string | null;
+  id: string | null;
+} {
+  for (const wz of route.weatherZones) {
+    if (s >= wz.sStart - 35 && s <= wz.sEnd + 35) {
+      let blend = 1;
+      if (s < wz.sStart) blend = Math.max(0, (s - (wz.sStart - 35)) / 35);
+      else if (s > wz.sEnd) blend = Math.max(0, (wz.sEnd + 35 - s) / 35);
+      return {
+        kind: wz.kind,
+        wetness: wz.wetness * blend,
+        waterDepth_mm: wz.waterDepth_mm * blend,
+        fogDensityBoost: wz.fogDensityBoost * blend,
+        label: wz.label,
+        id: wz.id,
+      };
+    }
+  }
+  return { kind: null, wetness: 0, waterDepth_mm: 0, fogDensityBoost: 0, label: null, id: null };
 }
 
 /** Lokal bro- eller fjällvindzon längs rutten (blandas mjukt vid zonens ändar ±25 m). */
@@ -984,6 +1296,13 @@ export function executeStop1Unload(
   return { unloadedIds, unloadedMass_kg, blockedNames, remainingItems };
 }
 
+export interface InspectionAxleReading {
+  id: string;
+  load_kg: number;
+  limit_kg: number | null;
+  over: boolean;
+}
+
 export interface FlyingInspectionResult {
   passed: boolean;
   /** Juridisk axel-/boggi-/bruttostatus för kvarvarande gods vid kontrollplatsen */
@@ -996,6 +1315,30 @@ export interface FlyingInspectionResult {
   /** HCT-status (längd & > 64 t krav) om tillämpligt */
   hctOk: boolean;
   findings: string[];
+  /** Uppmätta axeltryck för Polisens vågsedel-banner (v2.3.0) */
+  axleReadings?: InspectionAxleReading[];
+  /** Uppmätt bruttovikt på dragbil/fordonståg [kg] */
+  gross_kg?: number;
+  /** Kontrollerat däckmönsterdjup i åkeriläget [mm] (spelpremiss) */
+  treadDepth_mm?: number | null;
+  treadOk?: boolean;
+}
+
+function extractAxleReadings(an: Analysis): InspectionAxleReading[] {
+  const ev = an.evaluation;
+  return an.axles
+    .filter((a) => !a.lifted)
+    .map((a) => {
+      const checks =
+        ev?.checks.filter((c) => c.category !== 'advisory' && (c.id.includes(`.${a.id}`) || c.label.includes(a.id))) ?? [];
+      let minLim: number | null = null;
+      let over = false;
+      for (const c of checks) {
+        if (c.limit != null && (minLim == null || c.limit < minLim)) minLim = c.limit;
+        if (c.status === 'over') over = true;
+      }
+      return { id: a.id, load_kg: Math.round(a.load), limit_kg: minLim != null ? Math.round(minLim) : null, over };
+    });
 }
 
 /**
@@ -1080,6 +1423,8 @@ export function evaluateFlyingInspection(p: {
     }
   }
 
+  const axleReadings = extractAxleReadings(p.currentAnalysis);
+  const gross_kg = Math.round(p.currentAnalysis.gross.nominal);
   const passed = axleLegalStatus !== 'over' && !(p.extraTrainOverKg && p.extraTrainOverKg > 1) && securingOk && hctOk;
   return {
     passed,
@@ -1089,6 +1434,8 @@ export function evaluateFlyingInspection(p: {
     securingNote,
     hctOk,
     findings,
+    axleReadings,
+    gross_kg,
   };
 }
 
@@ -1112,6 +1459,8 @@ export interface RouteInspectionInput {
   frictionId?: string;
   bodyStrength?: BodyStrength;
   securingResultOverride?: SecuringResult;
+  /** Aktivt däckmönsterdjup i åkeriläget [mm] (spelpremiss; < 1,6 mm underkänner däckskick) */
+  treadDepth_mm?: number | null;
 }
 
 /**
@@ -1207,7 +1556,14 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       }
     }
 
-    const passed = worstStatus !== 'over' && securingOk && hctOk;
+    const treadOk = inp.treadDepth_mm == null || inp.treadDepth_mm >= 1.6;
+    if (!treadOk) {
+      findings.push(
+        `Däckskick (spelpremiss): uppmätt mönsterdjup ${inp.treadDepth_mm!.toFixed(1).replace('.', ',')} mm (< 1,6 mm) – kör till verkstad och byt däck!`,
+      );
+    }
+
+    const passed = worstStatus !== 'over' && securingOk && hctOk && treadOk;
     return {
       passed,
       axleLegalStatus: worstStatus,
@@ -1216,6 +1572,10 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       securingNote,
       hctOk,
       findings,
+      axleReadings: extractAxleReadings(hctAn.tractorAnalysis),
+      gross_kg: Math.round(hctAn.multiCombination.trainGross_kg),
+      treadDepth_mm: inp.treadDepth_mm ?? null,
+      treadOk,
     };
   }
 
@@ -1285,7 +1645,14 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       axleAndGroupUnits: axleUnits,
     });
 
-    const passed = worstStatus !== 'over' && securingOk;
+    const treadOk = inp.treadDepth_mm == null || inp.treadDepth_mm >= 1.6;
+    if (!treadOk) {
+      findings.push(
+        `Däckskick (spelpremiss): uppmätt mönsterdjup ${inp.treadDepth_mm!.toFixed(1).replace('.', ',')} mm (< 1,6 mm) – kör till verkstad och byt däck!`,
+      );
+    }
+
+    const passed = worstStatus !== 'over' && securingOk && treadOk;
     return {
       passed,
       axleLegalStatus: worstStatus,
@@ -1294,6 +1661,10 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       securingNote,
       hctOk: true,
       findings,
+      axleReadings: extractAxleReadings(truckAnalysis),
+      gross_kg: Math.round(truckAnalysis.gross.nominal + ekipage.trailerAnalysis.gross.nominal - ekipage.couplingLoad_kg),
+      treadDepth_mm: inp.treadDepth_mm ?? null,
+      treadOk,
     };
   }
 
@@ -1303,7 +1674,7 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
     lifted: inp.lifted,
     samples: 0,
   });
-  return evaluateFlyingInspection({
+  const soloRes = evaluateFlyingInspection({
     vehicle: inp.vehicle,
     remainingItems: inp.remainingTruckItems,
     currentAnalysis: soloAn,
@@ -1312,6 +1683,23 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
     bodyStrength: inp.bodyStrength,
     securingResultOverride: inp.securingResultOverride,
   });
+  const treadOk = inp.treadDepth_mm == null || inp.treadDepth_mm >= 1.6;
+  if (!treadOk) {
+    soloRes.findings.push(
+      `Däckskick (spelpremiss): uppmätt mönsterdjup ${inp.treadDepth_mm!.toFixed(1).replace('.', ',')} mm (< 1,6 mm) – kör till verkstad och byt däck!`,
+    );
+    soloRes.passed = false;
+  }
+  return {
+    ...soloRes,
+    treadDepth_mm: inp.treadDepth_mm ?? null,
+    treadOk,
+  };
+}
+
+export interface Stop1AxleSnapshot {
+  id: string;
+  load_kg: number;
 }
 
 export interface Stop1LiveResult {
@@ -1319,6 +1707,9 @@ export interface Stop1LiveResult {
   newMass_kg: number;
   newA1Load_kg: number;
   frontAxleOver: boolean;
+  /** Axeltryck före och efter Stopp 1-lossning för live axeltrycks-diff i HUD:en (v2.3.0) */
+  beforeAxles: Stop1AxleSnapshot[];
+  afterAxles: Stop1AxleSnapshot[];
 }
 
 /**
@@ -1331,6 +1722,12 @@ export function evaluateStop1Live(p: {
   lifted: string[];
   extraLoads?: import('../physics/types').PointLoad[];
 }): Stop1LiveResult {
+  const beforeAn = analyze(p.vehicle, p.items, {
+    roadClass: p.roadClass,
+    lifted: p.lifted,
+    samples: 0,
+    ...(p.extraLoads?.length ? { extraLoads: p.extraLoads } : {}),
+  });
   const outcome = executeStop1Unload(p.vehicle, p.items);
   const newAn = analyze(p.vehicle, outcome.remainingItems, {
     roadClass: p.roadClass,
@@ -1340,11 +1737,15 @@ export function evaluateStop1Live(p: {
   });
   const newA1Load_kg = newAn.axles.find((a) => a.id === 'A1')?.load ?? 0;
   const frontAxleOver = newAn.evaluation?.legal === 'over' || newAn.evaluation?.technical === 'over';
+  const beforeAxles = beforeAn.axles.filter((a) => !a.lifted).map((a) => ({ id: a.id, load_kg: Math.round(a.load) }));
+  const afterAxles = newAn.axles.filter((a) => !a.lifted).map((a) => ({ id: a.id, load_kg: Math.round(a.load) }));
   return {
     outcome,
     newMass_kg: Math.max(4000, newAn.gross.nominal),
     newA1Load_kg,
     frontAxleOver,
+    beforeAxles,
+    afterAxles,
   };
 }
 
@@ -1478,6 +1879,7 @@ export interface RouteViolation {
     | 'ai_collision'
     | 'roadwork_hit'
     | 'wildlife_collision'
+    | 'frost_heave_speed'
     | 'cargo_shift'
     | 'blocked_stop1'
     | 'trailer_rollover';
@@ -1543,6 +1945,8 @@ export interface RouteRunState {
   lngUsed_kg: number;
   peakBrakeTemp_C: number;
   peakRollRatio: number;
+  /** Högsta sammanlagda horisontella G-kraft √(a_x² + a_y²)/g under körningen (bräckligt gods & Eco-coach) */
+  peakCombinedG?: number;
   /** Har Stopp 1 genomförts (eller ej tillämpligt om inga Stopp 1-kollin finns)? */
   hasStop1Cargo: boolean;
   stop1Done: boolean;
@@ -1580,6 +1984,7 @@ export function initRouteRunState(
     lngUsed_kg: 0,
     peakBrakeTemp_C: 60,
     peakRollRatio: 0,
+    peakCombinedG: 0,
     hasStop1Cargo,
     stop1Done: !hasStop1Cargo,
     stop1Outcome: null,
@@ -1619,6 +2024,7 @@ export interface RouteReport {
   co2Note: string;
   peakBrakeTemp_C: number;
   peakRollRatio: number;
+  peakCombinedG?: number;
   hasStop1Cargo: boolean;
   stop1Done: boolean;
   inspection: FlyingInspectionResult | null;
@@ -1668,6 +2074,7 @@ export function buildRouteReport(
       v.kind === 'speeding' ||
       v.kind === 'speed_camera' ||
       v.kind === 'roadwork_hit' ||
+      v.kind === 'frost_heave_speed' ||
       v.kind === 'blocked_stop1' ||
       v.kind === 'cargo_shift',
   ).length;
@@ -1706,6 +2113,7 @@ export function buildRouteReport(
     co2Note,
     peakBrakeTemp_C: Math.round(st.peakBrakeTemp_C),
     peakRollRatio: Math.round(st.peakRollRatio * 100) / 100,
+    peakCombinedG: Math.round((st.peakCombinedG ?? 0) * 100) / 100,
     hasStop1Cargo: st.hasStop1Cargo,
     stop1Done: st.stop1Done,
     inspection: st.inspectionResult,

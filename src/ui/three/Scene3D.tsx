@@ -119,6 +119,7 @@ import {
   type RouteId,
   type RouteReport,
   type RouteRunState,
+  type Stop1AxleSnapshot,
 } from '../../game/route';
 import {
   initRouteEventsState,
@@ -127,6 +128,14 @@ import {
   type RouteEventsStepResult,
 } from '../../game/routeEvents';
 import type { CareerBadgeId, RouteEconomics } from '../../game/career';
+import type { ContractCompletionResult, FreightContract } from '../../game/contracts';
+import {
+  analyzeRouteTelemetry,
+  createTelemetryRecorder,
+  recordTelemetrySample,
+  type EcoCoachReport,
+  type RouteTelemetryRecorder,
+} from '../../game/telemetry';
 import {
   HCT_PRESETS,
   initMultiArticulationState,
@@ -307,6 +316,10 @@ export interface TestDriveSpec {
   routeTrailerOverride?: import('../../vehicles/chassisLab').TrailerChassisOverride | null;
   /** Kopia av lastade kollin (inkl. stoppnummer) för live-delavlastning vid Stopp 1 i ruttläget */
   routeCargoItems?: CargoItem[];
+  /** Aktivt åkerikontrakt från Frakttavlan (ETA-mål & ev. max G-kraft, v2.3.0) */
+  activeContract?: FreightContract | null;
+  /** Aktivt däckmönsterdjup från åkeriflottan [mm] (matas direkt in i vattenplaning/grepp, v2.3.0) */
+  fleetTreadDepth_mm?: number | null;
 }
 
 export interface CompanionUnitView {
@@ -358,8 +371,11 @@ export interface Scene3DProps {
   /** Anropas vid målgång (Stopp 2) i ruttläget för att logga körningen i åkeriets körjournal */
   onRouteCompleted?: (
     report: RouteReport,
+    extra?: { ecoCoach: EcoCoachReport; grossTon: number },
   ) => {
     economics: RouteEconomics;
+    contractEval?: ContractCompletionResult | null;
+    wearSummary?: { tyreWear_mm: number; brakeWear_pct: number } | null;
     balance_kr: number;
     isNewBest: boolean;
     newlyUnlockedBadges: CareerBadgeId[];
@@ -853,8 +869,8 @@ export default function Scene3D(props: Scene3DProps) {
   const gradePctRef = useRef(0);
   const [isoRoadClass, setIsoRoadClass] = useState<IsoRoadClass>('A');
   const isoRoadClassRef = useRef<IsoRoadClass>('A');
-  const [treadDepthMm, setTreadDepthMm] = useState<10 | 2>(10);
-  const treadDepthRef = useRef<10 | 2>(10);
+  const [treadDepthMm, setTreadDepthMm] = useState<number>(10);
+  const treadDepthRef = useRef<number>(10);
   const [blowoutWheel, setBlowoutWheel] = useState<BlowoutWheel>('none');
   const blowoutRef = useRef<BlowoutWheel>('none');
   const [trailerBrakeMode, setTrailerBrakeMode] = useState<TrailerBrakeMode>('ebs');
@@ -3321,11 +3337,21 @@ export default function Scene3D(props: Scene3DProps) {
     );
     let routeEvents: RouteEventsState = initRouteEventsState(activeRoute, routeEventsOn);
     let lastRouteEvt: RouteEventsStepResult | null = null;
+    let routeTel: RouteTelemetryRecorder = createTelemetryRecorder(30);
     let routeReport: ReturnType<typeof buildRouteReport> | null = null;
     let lastRouteEconomics: RouteEconomics | null = null;
+    let lastContractEval: ContractCompletionResult | null = null;
+    let lastEcoCoach: EcoCoachReport | null = null;
+    let lastWearSummary: { tyreWear_mm: number; brakeWear_pct: number } | null = null;
     let lastRouteBalance_kr: number | null = null;
     let lastRouteNewBest = false;
     let lastRouteBadges: CareerBadgeId[] = [];
+    let stop1DiffSlip: { before: Stop1AxleSnapshot[]; after: Stop1AxleSnapshot[]; unloadedKg: number; until: number } | null = null;
+    let policeSlipUntil = 0;
+    const prevTreadBeforeRoute = treadDepthRef.current;
+    if (isRouteMode && td.fleetTreadDepth_mm != null && Number.isFinite(td.fleetTreadDepth_mm)) {
+      treadDepthRef.current = td.fleetTreadDepth_mm;
+    }
     let routeToastMsg: string | null = null;
     let routeToastUntil = 0;
     let routeElevY = 0;
@@ -3578,11 +3604,17 @@ export default function Scene3D(props: Scene3DProps) {
       routeRun.s = startS;
       routeEvents = initRouteEventsState(activeRoute, routeEventsOn);
       lastRouteEvt = null;
+      routeTel = createTelemetryRecorder(30);
       routeReport = null;
       lastRouteEconomics = null;
+      lastContractEval = null;
+      lastEcoCoach = null;
+      lastWearSummary = null;
       lastRouteBalance_kr = null;
       lastRouteNewBest = false;
       lastRouteBadges = [];
+      stop1DiffSlip = null;
+      policeSlipUntil = 0;
       routeElevY = sp.y;
       routeSlopePct = sp.gradePct;
       trafficState = initTrafficState(activeRoute, trafficDensityNow);
@@ -4183,8 +4215,9 @@ export default function Scene3D(props: Scene3DProps) {
         const routeMuCap = isRouteMode ? (lastRouteEvt?.effectiveMu ?? curParams.mu) : curParams.mu;
         const muLeftStep = Math.min(sampleSurfaceMu(flX, flZ), sampleSurfaceMu(rlX, rlZ), routeMuCap);
         const muRightStep = Math.min(sampleSurfaceMu(frX, frZ), sampleSurfaceMu(rrX, rrZ), routeMuCap);
-        const frontWaterStep = Math.max(sampleWaterDepth(flX, flZ), sampleWaterDepth(frX, frZ));
-        const rearWaterStep = Math.max(sampleWaterDepth(rlX, rlZ), sampleWaterDepth(rrX, rrZ));
+        const weatherWater = isRouteMode ? (lastRouteEvt?.weatherWaterDepth_mm ?? 0) : 0;
+        const frontWaterStep = Math.max(sampleWaterDepth(flX, flZ), sampleWaterDepth(frX, frZ), weatherWater);
+        const rearWaterStep = Math.max(sampleWaterDepth(rlX, rlZ), sampleWaterDepth(rrX, rrZ), weatherWater);
         if (frontWaterStep >= 4 || rearWaterStep >= 4) inWaterPoolNow = true;
 
         // I ruttläget: mata vägbanans exakta lutning in i drivlinan & färdbromsarna!
@@ -4438,9 +4471,11 @@ export default function Scene3D(props: Scene3DProps) {
           if (out.brakeTemp_C > routeRun.peakBrakeTemp_C) routeRun.peakBrakeTemp_C = out.brakeTemp_C;
           const rRatio = out.rollRatio ?? 0;
           if (rRatio > routeRun.peakRollRatio) routeRun.peakRollRatio = rRatio;
+          const combGNow = Math.hypot(out.ax, out.ay) / G;
+          if (combGNow > (routeRun.peakCombinedG ?? 0)) routeRun.peakCombinedG = combGNow;
           if (routeRun.speedViolationCooldown_s > 0) routeRun.speedViolationCooldown_s -= subDt;
 
-          // R2: Stega dynamiska väghändelser (ATK-kameror, TMA-vägarbeten, korsande älg, vind/blankis)
+          // R2/D4: Stega dynamiska väghändelser (ATK, TMA, LGF-traktor, tjälskott, korsande älg, vind/blankis/grus/väderfronter)
           const trainLenForEvt =
             td.hctTotalLength_m ??
             (activeTrailerId !== 'none' ? 24.5 : (propsRef.current.vehicle.dimensions?.length_mm ?? 9900) / 1000);
@@ -4461,12 +4496,30 @@ export default function Scene3D(props: Scene3DProps) {
           );
           routeEvents = evtRes.state;
           lastRouteEvt = evtRes;
+          recordTelemetrySample(routeTel, {
+            s: proj.s,
+            t_s: routeRun.elapsed_s,
+            speed_kmh: Math.abs(st.v) * 3.6,
+            speedLimit_kmh: evtRes.effectiveSpeedLimit_kmh,
+            brakeTemp_C: out.brakeTemp_C,
+            latG: Math.abs(out.ay) / G,
+            longG: Math.abs(out.ax) / G,
+            combinedG: combGNow,
+            rpm: out.rpm,
+            gear: out.gear,
+            vebActive: out.retarderActive,
+            gradePct: routeSlopePct,
+            throttle: baseInp.throttle,
+          });
           for (const ci of evtRes.flashedCameraIndices) routeWorld?.triggerCameraFlash(ci);
           if (evtRes.newViolations.length > 0) routeRun.violations.push(...evtRes.newViolations);
           if (evtRes.cameraFineAdded_kr > 0) routeRun.cameraFines_kr += evtRes.cameraFineAdded_kr;
           if (evtRes.wildlifeSavedAdded > 0) routeRun.wildlifeSavedCount += evtRes.wildlifeSavedAdded;
           if (evtRes.wildlifeCollision) {
             st = { ...st, v: st.v * 0.25 };
+            sfx.fail();
+          } else if (evtRes.slowVehicleCollision) {
+            st = { ...st, v: st.v * 0.35 };
             sfx.fail();
           } else if (evtRes.alertKind === 'camera_flash') {
             sfx.cameraFlash();
@@ -4531,7 +4584,7 @@ export default function Scene3D(props: Scene3DProps) {
             }
           }
 
-          // Polisens flygande kontrollplats (datadrivet s) – väger HELA fordonståget live
+          // Polisens flygande kontrollplats (datadrivet s) – väger HELA fordonståget live + däckskick
           if (proj.s >= activeRoute.inspectionS - 20 && !routeRun.inspectionDone) {
             routeRun.inspectionDone = true;
             const vNow = propsRef.current.vehicle;
@@ -4540,6 +4593,7 @@ export default function Scene3D(props: Scene3DProps) {
               remainingTruckItems: routeItems,
               roadClass: propsRef.current.roadClass,
               lifted: propsRef.current.lifted,
+              treadDepth_mm: td.fleetTreadDepth_mm ?? null,
               hct: activeHctPresetId
                 ? {
                     presetId: activeHctPresetId,
@@ -4559,6 +4613,7 @@ export default function Scene3D(props: Scene3DProps) {
                   : null,
             });
             routeRun.inspectionResult = insp;
+            policeSlipUntil = now + 9500;
             if (insp.passed) {
               sfx.success();
               showRouteToast('Polisens flygande kontroll: GODKÄND ✓ – lagliga axeltryck och säkrad last!', 7500);
@@ -4571,7 +4626,7 @@ export default function Scene3D(props: Scene3DProps) {
             }
           }
 
-          // Stopp 1 live-delavlastning (datadrivet s)
+          // Stopp 1 live-delavlastning (datadrivet s) + animerad 3D-kundtruck + axeltrycks-diff
           if (routeUnloadPendingRef.current) {
             routeUnloadPendingRef.current = false;
             const inStop1 = Math.abs(proj.s - activeRoute.stop1S) <= 55;
@@ -4587,6 +4642,13 @@ export default function Scene3D(props: Scene3DProps) {
               routeItems = outcome.remainingItems;
               routeRun.stop1Done = true;
               routeRun.stop1Outcome = outcome;
+              routeWorld?.triggerStop1Forklift();
+              stop1DiffSlip = {
+                before: stop1Res.beforeAxles,
+                after: stop1Res.afterAxles,
+                unloadedKg: outcome.unloadedMass_kg,
+                until: now + 9000,
+              };
               for (const uid of outcome.unloadedIds) {
                 const pal = t.pallets.get(uid);
                 if (pal) pal.visible = false;
@@ -4607,17 +4669,42 @@ export default function Scene3D(props: Scene3DProps) {
             }
           }
 
-          // Stopp 2 målgång (datadrivet s) → Transportrapport 2.0 + Åkeri/Körjournal
+          // Stopp 2 målgång (datadrivet s) → Transportrapport 3.0 + Färdskrivare + Åkeri/Körjournal
           if (proj.s >= activeRoute.totalLength_m - (activeRoute.stop2OffsetFromEnd_m + 65) && Math.abs(st.v) < 0.8) {
             routeRun.completed = true;
+            recordTelemetrySample(
+              routeTel,
+              {
+                s: proj.s,
+                t_s: routeRun.elapsed_s,
+                speed_kmh: Math.abs(st.v) * 3.6,
+                speedLimit_kmh: evtRes.effectiveSpeedLimit_kmh,
+                brakeTemp_C: out.brakeTemp_C,
+                latG: Math.abs(out.ay) / G,
+                longG: Math.abs(out.ax) / G,
+                combinedG: combGNow,
+                rpm: out.rpm,
+                gear: out.gear,
+                vebActive: out.retarderActive,
+                gradePct: routeSlopePct,
+                throttle: baseInp.throttle,
+              },
+              true,
+            );
             const endPayloadTon = currentRoutePayloadTon();
             const avgPayloadTon = routeRun.hasStop1Cargo
               ? 0.6 * routeStartPayloadTon + 0.4 * endPayloadTon
               : endPayloadTon;
             routeReport = buildRouteReport(routeRun, avgPayloadTon, activeRoute);
-            const careerRes = propsRef.current.onRouteCompleted?.(routeReport);
+            lastEcoCoach = analyzeRouteTelemetry(routeTel.samples, routeReport);
+            const careerRes = propsRef.current.onRouteCompleted?.(routeReport, {
+              ecoCoach: lastEcoCoach,
+              grossTon: curParams.mass_kg / 1000,
+            });
             if (careerRes) {
               lastRouteEconomics = careerRes.economics;
+              lastContractEval = careerRes.contractEval ?? null;
+              lastWearSummary = careerRes.wearSummary ?? null;
               lastRouteBalance_kr = careerRes.balance_kr;
               lastRouteNewBest = careerRes.isNewBest;
               lastRouteBadges = careerRes.newlyUnlockedBadges;
@@ -4845,6 +4932,18 @@ export default function Scene3D(props: Scene3DProps) {
         for (let wi = 0; wi < routeEvents.wildlife.length; wi++) {
           const wa = routeEvents.wildlife[wi]!;
           routeWorld?.syncWildlife(wi, wa.x, wa.y, wa.z, wa.heading, wa.walkPhase, wa.visible);
+        }
+        for (let si = 0; si < routeEvents.slowVehicles.length; si++) {
+          const sv = routeEvents.slowVehicles[si]!;
+          routeWorld?.syncSlowVehicle(si, sv.x, sv.y, sv.z, sv.heading, sv.pitchRad, sv.visible);
+        }
+        // D4: Dynamisk väderfront (regnskur/snödrev/dimma) justerar asfaltsväta & siktdimma lokalt
+        const baseWet = (propsRef.current.road ?? 'dry') === 'wet' ? 1.0 : 0.0;
+        t.asphaltPbr.wetnessUniform.value = Math.max(baseWet, lastRouteEvt?.weatherWetness ?? 0);
+        if (t.scene.fog instanceof THREE.Fog) {
+          const fogBoost = lastRouteEvt?.weatherFogBoost ?? 0;
+          t.scene.fog.near = 180 * (1 - 0.65 * fogBoost);
+          t.scene.fog.far = 720 * (1 - 0.62 * fogBoost);
         }
         if (trafficRig) trafficRig.update(trafficState, isDarkNow);
       }
@@ -6029,13 +6128,26 @@ export default function Scene3D(props: Scene3DProps) {
           const activeEventBadge =
             lastRouteEvt?.activeWildlifeLabel
               ? '🦌 Vilt på väg'
-              : lastRouteEvt?.activeRoadworkLabel
-                ? '🚧 Vägarbete'
-                : lastRouteEvt?.activeIceLabel
-                  ? '❄ Blankis'
-                  : lastRouteEvt?.activeWindLabel
-                    ? `💨 Vind ${Math.round(lastRouteEvt.extraWindSpeed_ms)} m/s`
-                    : null;
+              : lastRouteEvt?.activeSlowVehicleLabel
+                ? '🚜 LGF 30 km/h'
+                : lastRouteEvt?.activeFrostHeaveLabel
+                  ? '⚠ Tjälskott'
+                  : lastRouteEvt?.activeRoadworkLabel
+                    ? '🚧 Vägarbete'
+                    : lastRouteEvt?.activeIceLabel
+                      ? '❄ Blankis'
+                      : lastRouteEvt?.activeWeatherKind === 'rain_squall'
+                        ? '🌧 Regnskur'
+                        : lastRouteEvt?.activeWeatherKind === 'snow_squall'
+                          ? '🌨 Snödrev'
+                          : lastRouteEvt?.activeWeatherKind === 'dense_fog'
+                            ? '🌫 Dimma'
+                            : lastRouteEvt?.activeGravelLabel
+                              ? '🪨 Grusväg'
+                              : lastRouteEvt?.activeWindLabel
+                                ? `💨 Vind ${Math.round(lastRouteEvt.extraWindSpeed_ms)} m/s`
+                                : null;
+          const curContract = td.activeContract ?? null;
           setRouteHudSnap({
             routeId: activeRoute.id,
             s: projHud.s,
@@ -6060,8 +6172,17 @@ export default function Scene3D(props: Scene3DProps) {
             hctLabel: activeHctPresetId ? HCT_PRESETS[activeHctPresetId].short : null,
             activeEventBadge,
             aiMarkers: trafficState.vehicles.slice(0, 12).map((v) => ({ s: v.s, direction: v.direction })),
+            contractTitle: curContract?.title ?? null,
+            contractEtaRemaining_s: curContract ? curContract.targetTime_s - routeRun.elapsed_s : null,
+            contractMaxPeakG: curContract?.maxPeakG ?? null,
+            livePeakG: routeRun.peakCombinedG ?? 0,
+            stop1Diff: stop1DiffSlip && now < stop1DiffSlip.until ? { before: stop1DiffSlip.before, after: stop1DiffSlip.after, unloadedKg: stop1DiffSlip.unloadedKg } : null,
+            policeSlipVisible: Boolean(routeRun.inspectionResult && now < policeSlipUntil),
             report: routeReport,
             economics: lastRouteEconomics,
+            contractEval: lastContractEval,
+            ecoCoach: lastEcoCoach,
+            wearSummary: lastWearSummary,
             careerBalance_kr: lastRouteBalance_kr,
             isNewBest: lastRouteNewBest,
             newlyUnlockedBadges: lastRouteBadges,
@@ -6074,6 +6195,7 @@ export default function Scene3D(props: Scene3DProps) {
     raf = requestAnimationFrame(step);
     return () => {
       cancelAnimationFrame(raf);
+      treadDepthRef.current = prevTreadBeforeRoute;
       driveAudio.dispose();
       disposeTrailer();
       disposeParkedTrailer();

@@ -10,20 +10,25 @@ import {
   evaluateBridgeCrossing,
   evaluateFlyingInspection,
   evaluateRouteInspection,
+  evaluateStop1Live,
   executeStop1Unload,
   getRouteById,
   initRouteRunState,
+  NORRLAND_SKOG_ROUTE,
   projectOntoRoute,
   ROUTE_LIST,
+  routeGravelAt,
   routeIsoClassAt,
   routeLocalMuAt,
   routeRoadSurfaceImpulse_m,
+  routeWeatherAt,
   routeWindAt,
   routeWorldPoint,
   sampleRouteAt,
   SWEDISH_ROUTE,
   VINTERFJALL_ROUTE,
 } from '../src/game/route';
+import { initRouteEventsState, stepRouteEvents } from '../src/game/routeEvents';
 import { initTrafficState, stepTraffic, type TrafficPlayerObstacle } from '../src/physics/traffic';
 import { Cache } from '../src/ui/three/models';
 import { buildRouteWorld, computeRoadSurfaceNormal } from '../src/ui/three/roadMesh';
@@ -450,10 +455,11 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
     expect(oOut.pitchRad).toBeLessThan(-0.05);
   });
 
-  it('v2.2.0 R1/R3 orakel: alla 3 rutter har C¹-geometri, R_min ≥ 145 m, exakta lutningar, vind/iszoner & cross.y > 0 på all FrontSide-väggeometri', () => {
-    expect(ROUTE_LIST.length).toBe(3);
+  it('v2.2.0–v2.3.0 R1/R3/D4 orakel: alla 4 rutter har C¹-geometri, R_min ≥ 145 m, exakta lutningar, vind/is/grus/väderfronter & cross.y > 0 på all FrontSide-väggeometri', () => {
+    expect(ROUTE_LIST.length).toBe(4);
     expect(getRouteById('vinterfjall')).toBe(VINTERFJALL_ROUTE);
     expect(getRouteById('e4_hct')).toBe(E4_HCT_ROUTE);
+    expect(getRouteById('norrland_skog')).toBe(NORRLAND_SKOG_ROUTE);
     expect(getRouteById('okand')).toBe(SWEDISH_ROUTE);
 
     // 1. Vinterfjället: exakt +9,0 % / −9,0 %, 16 m/s fjällvind på krönet och μ = 0,15 blankis i dalgången
@@ -471,7 +477,7 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
     expect(routeLocalMuAt(1490, 0.25, VINTERFJALL_ROUTE).mu).toBeCloseTo(0.15, 3);
     expect(routeRoadSurfaceImpulse_m(1680, VINTERFJALL_ROUTE)).toBeGreaterThan(0.01);
 
-    // 2. E4 Högbron: exakt +5,5 % / −5,5 %, 18 m/s brovind och BK4/hct_345m rakt över Högbron (ingen BK2-spärr!)
+    // 2. E4 Högbron: exakt +5,5 % / −5,5 %, 18 m/s brovind, kustregnskur och BK4/hct_345m rakt över Högbron
     let eMax = -Infinity;
     let eMin = Infinity;
     for (const sp of E4_HCT_ROUTE.samples) {
@@ -483,13 +489,33 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
     expect(eMin).toBeGreaterThanOrEqual(-5.7);
     expect(eMin).toBeLessThanOrEqual(-5.3);
     expect(routeWindAt(1960, E4_HCT_ROUTE).windSpeed_ms).toBeCloseTo(18, 1);
+    expect(routeWeatherAt(2000, E4_HCT_ROUTE).kind).toBe('rain_squall');
+    expect(routeWeatherAt(2000, E4_HCT_ROUTE).waterDepth_mm).toBeGreaterThanOrEqual(2.0);
     const ptHogbro = routeWorldPoint(E4_HCT_ROUTE, 1960, E4_HCT_ROUTE.laneOffset_m);
     const projHogbro = projectOntoRoute(E4_HCT_ROUTE, ptHogbro.x, ptHogbro.z, 1950);
     expect(projHogbro.effectiveRoadClass).toBe('BK4');
     expect(projHogbro.effectiveAllowance).toBe('hct_345m');
     expect(projHogbro.onBk4Bypass).toBe(false);
 
-    // 3. Samtliga 3 rutter: minsta krökningsradie R_min ≥ 145 m + uppåtriktad winding (cross.y > 0) i buildRouteWorld
+    // 3. Norrlands Skogsled: exakt +8,5 % / −8,5 %, 1,4 km grusväg (μ = 0,55, ISO C), tjälskott & dalgångsdimma
+    let nMax = -Infinity;
+    let nMin = Infinity;
+    for (const sp of NORRLAND_SKOG_ROUTE.samples) {
+      if (sp.gradePct > nMax) nMax = sp.gradePct;
+      if (sp.gradePct < nMin) nMin = sp.gradePct;
+    }
+    expect(nMax).toBeGreaterThanOrEqual(8.3);
+    expect(nMax).toBeLessThanOrEqual(8.7);
+    expect(nMin).toBeGreaterThanOrEqual(-8.7);
+    expect(nMin).toBeLessThanOrEqual(-8.3);
+    expect(routeGravelAt(1500, NORRLAND_SKOG_ROUTE).isGravel).toBe(true);
+    expect(routeLocalMuAt(1500, 0.8, NORRLAND_SKOG_ROUTE).mu).toBeCloseTo(0.55, 3);
+    expect(routeIsoClassAt(1500, NORRLAND_SKOG_ROUTE)).toBe('C');
+    // Topp på tjälskottsvågen vid sStart + 5,5·9 m = 1669,5 m (0,044 m · sin(π·49,5/90) ≈ 0,043 m)
+    expect(routeRoadSurfaceImpulse_m(1669.5, NORRLAND_SKOG_ROUTE)).toBeGreaterThan(0.04);
+    expect(routeWeatherAt(2800, NORRLAND_SKOG_ROUTE).kind).toBe('dense_fog');
+
+    // 4. Samtliga 4 rutter: minsta krökningsradie R_min ≥ 145 m + uppåtriktad winding (cross.y > 0) i buildRouteWorld
     const v0 = new THREE.Vector3();
     const v1 = new THREE.Vector3();
     const v2 = new THREE.Vector3();
@@ -541,10 +567,83 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
       }
       expect(stripCount).toBeGreaterThanOrEqual(18);
       world.triggerCameraFlash(0);
+      world.triggerStop1Forklift();
       world.updateDynamic(1.2, true);
       world.syncWildlife(0, -100, 0, 0, 0, 1.5, true);
+      world.syncSlowVehicle(0, -120, 0, 0, 0, 0, true);
       world.dispose();
     }
     cache.dispose();
+  });
+
+  it('v2.3.0 D4 orakel: LGF-traktor (30 km/h), tjälskott i hög fart, Stopp 1 axeltrycks-diff och polisens vågsedel med däckkontroll', () => {
+    // 1. LGF-traktor startar på Norrlands Skogsled när lastbilen närmar sig och rullar framåt i 30 km/h
+    const sv = NORRLAND_SKOG_ROUTE.slowVehicles[0]!;
+    let st = initRouteEventsState(NORRLAND_SKOG_ROUTE, true);
+    const approachS = sv.sStart - 100;
+    const ptA = routeWorldPoint(NORRLAND_SKOG_ROUTE, approachS, NORRLAND_SKOG_ROUTE.laneOffset_m);
+    const res1 = stepRouteEvents(
+      st,
+      NORRLAND_SKOG_ROUTE,
+      {
+        sFront: approachS,
+        sRear: approachS - 10,
+        lateralOffset_m: NORRLAND_SKOG_ROUTE.laneOffset_m,
+        speed_ms: 18,
+        halfWidth_m: 1.28,
+        frontX: ptA.x,
+        frontZ: ptA.z,
+        baseMu: 0.8,
+      },
+      0.1,
+    );
+    st = res1.state;
+    expect(st.slowVehicles[0]!.active).toBe(true);
+    expect(st.slowVehicles[0]!.s).toBeGreaterThan(sv.sStart);
+    expect(res1.activeSlowVehicleLabel).toMatch(/LGF/i);
+
+    // 2. Tjälskott i för hög fart (65 km/h > rek. 40 + 8 km/h) loggar frost_heave_speed
+    const fh = NORRLAND_SKOG_ROUTE.frostHeaves[0]!;
+    const ptFh = routeWorldPoint(NORRLAND_SKOG_ROUTE, fh.sStart + 20, NORRLAND_SKOG_ROUTE.laneOffset_m);
+    const resFh = stepRouteEvents(
+      st,
+      NORRLAND_SKOG_ROUTE,
+      {
+        sFront: fh.sStart + 20,
+        sRear: fh.sStart + 10,
+        lateralOffset_m: NORRLAND_SKOG_ROUTE.laneOffset_m,
+        speed_ms: 65 / 3.6,
+        halfWidth_m: 1.28,
+        frontX: ptFh.x,
+        frontZ: ptFh.z,
+        baseMu: 0.8,
+      },
+      0.05,
+    );
+    expect(resFh.newViolations.some((v) => v.kind === 'frost_heave_speed')).toBe(true);
+
+    // 3. Stopp 1 live-lossning returnerar före/efter-axeltryck (A1 ökar när bakre pallar tas ut!)
+    const items = [
+      { ...makePallet('EUR', 1100, 0.2, 0.8, 'Fram S2'), id: 'f1', loaded: true, stop: 2 },
+      { ...makePallet('EUR', 1100, 5.8, 0.8, 'Bak S1'), id: 'b1', loaded: true, stop: 1 },
+    ];
+    const s1 = evaluateStop1Live({ vehicle: CMO123, items, roadClass: 'BK1', lifted: [] });
+    expect(s1.beforeAxles.length).toBe(3);
+    expect(s1.afterAxles.length).toBe(3);
+    const a1Before = s1.beforeAxles.find((a) => a.id === 'A1')!.load_kg;
+    const a1After = s1.afterAxles.find((a) => a.id === 'A1')!.load_kg;
+    expect(a1After).toBeGreaterThan(a1Before);
+
+    // 4. Polisens vågsedel inkluderar axeltryck och underkänner utslitna däck (< 1,6 mm, spelpremiss)
+    const inspWorn = evaluateRouteInspection({
+      vehicle: CMO123,
+      remainingTruckItems: s1.outcome.remainingItems,
+      roadClass: 'BK1',
+      lifted: [],
+      treadDepth_mm: 1.3,
+    });
+    expect(inspWorn.axleReadings?.length).toBe(3);
+    expect(inspWorn.treadOk).toBe(false);
+    expect(inspWorn.passed).toBe(false);
   });
 });

@@ -21,9 +21,20 @@ import {
   saveCareerState,
   type CareerState,
 } from '../game/career';
+import { contractSpecsToItems, type FreightContract } from '../game/contracts';
+import {
+  applyWorkshopService,
+  getVehicleMaintenance,
+  purchaseFleetUpgrade,
+  setVehicleFuelBlend,
+  type FleetUpgradeId,
+  type FuelBlendId,
+  type WorkshopServiceId,
+} from '../game/fleet';
+import type { EcoCoachReport } from '../game/telemetry';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { mergeWeighings, weigh, type Weighing } from '../game/weighing';
-import { CareerModal } from './components/CareerModal';
+import { CareerModal, type CareerTab } from './components/CareerModal';
 import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
 import {
   DEFAULT_CAMERA_SETTINGS,
@@ -106,7 +117,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh' | 'career';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -285,7 +296,8 @@ export function App() {
   const [selectedRouteId, setSelectedRouteId] = useState<RouteId>(() => readJson<RouteId>('stls.routeId.v1', 'kaj_till_kund'));
   const [routeEventsEnabled, setRouteEventsEnabled] = useState<boolean>(() => readJson<boolean>('stls.routeEvents.v1', true));
   const [career, setCareer] = useState<CareerState>(() => loadCareerState());
-  const [careerTab, setCareerTab] = useState<'routes' | 'company' | 'logbook'>('routes');
+  const [careerTab, setCareerTab] = useState<CareerTab>('contracts');
+  const [activeContract, setActiveContract] = useState<FreightContract | null>(null);
   const [activeUnit, setActiveUnit] = useState<string>('truck');
   const [forkliftMode, setForkliftMode] = useState<'off' | ForkliftKind>('off');
   const [printOpen, setPrintOpen] = useState(false);
@@ -1076,12 +1088,19 @@ export function App() {
       routeTrailerItems: !scenario.hctPresetId && scenario.trailerId ? scenario.trailerItems : undefined,
       routeTrailerOverride: !scenario.hctPresetId && scenario.trailerId ? (scenario.chassisLab?.trailer?.[scenario.trailerId] ?? null) : null,
       routeCargoItems: scenario.items,
+      activeContract:
+        routeMode && !mission && activeContract && activeContract.routeId === (routeIdOverride ?? selectedRouteId)
+          ? activeContract
+          : null,
+      fleetTreadDepth_mm: routeMode && !mission ? getVehicleMaintenance(careerRef.current.fleet, vehicle.registration).treadDepth_mm : null,
     };
     return { spec, handling: cur.handling };
   };
 
   const careerRef = useRef(career);
   careerRef.current = career;
+  const activeContractRef = useRef(activeContract);
+  activeContractRef.current = activeContract;
   const selectRouteId = (id: RouteId) => {
     setSelectedRouteId(id);
     writeJson('stls.routeId.v1', id);
@@ -1090,21 +1109,115 @@ export function App() {
     setRouteEventsEnabled(enabled);
     writeJson('stls.routeEvents.v1', enabled);
   };
-  const handleRouteCompleted = (report: RouteReport) => {
+  const commitCareer = (next: CareerState) => {
+    careerRef.current = next;
+    saveCareerState(next);
+    setCareer(next);
+  };
+  const handleWorkshopService = (vehicleId: string, serviceId: WorkshopServiceId) => {
+    const res = applyWorkshopService(careerRef.current.balance_kr, careerRef.current.fleet, vehicleId, serviceId);
+    if (!res.ok) {
+      sfx.error();
+      setNotice(res.message, 'warn');
+      return;
+    }
+    commitCareer({ ...careerRef.current, balance_kr: res.balance_kr, fleet: res.fleet });
+    sfx.place();
+    setNotice(res.message, 'ok');
+  };
+  const handleBuyUpgrade = (upgradeId: FleetUpgradeId) => {
+    const res = purchaseFleetUpgrade(careerRef.current.balance_kr, careerRef.current.ownedUpgrades, upgradeId);
+    if (!res.ok) {
+      sfx.error();
+      setNotice(res.message, 'warn');
+      return;
+    }
+    commitCareer({ ...careerRef.current, balance_kr: res.balance_kr, ownedUpgrades: res.ownedUpgrades });
+    sfx.success();
+    setNotice(res.message, 'ok');
+  };
+  const handleChangeFuelBlend = (vehicleId: string, blend: FuelBlendId) => {
+    const nextFleet = setVehicleFuelBlend(careerRef.current.fleet, vehicleId, blend);
+    commitCareer({ ...careerRef.current, fleet: nextFleet });
+  };
+  const handleRefreshContracts = () => {
+    commitCareer({ ...careerRef.current, contractBoardSeed: careerRef.current.contractBoardSeed + 1 });
+  };
+  const acceptContract = (contract: FreightContract) => {
+    setGame({ kind: 'free' });
+    setDepart(null);
+    setTestDrive(null);
+    setForkliftMode('off');
+    setMenu(null);
+    setActiveUnit('truck');
+    selectRouteId(contract.routeId);
+    setRoad(contract.road);
+    writeJson('stls.road.v1', contract.road);
+    setTimeOfDay(contract.timeOfDay);
+    writeJson('stls.tod.v1', contract.timeOfDay);
+
+    const truckItems = contractSpecsToItems(contract.cargo, `c-${contract.id}`);
+    const trItems = contract.trailerCargo ? contractSpecsToItems(contract.trailerCargo, `ctr-${contract.id}`) : undefined;
+    let hctItems: Record<string, CargoItem[]> | undefined;
+    if (contract.hctUnitCargo) {
+      hctItems = {};
+      for (const [uid, specs] of Object.entries(contract.hctUnitCargo)) {
+        hctItems[uid] = contractSpecsToItems(specs, `chct-${contract.id}-${uid}`);
+      }
+    }
+    const nextScen: Scenario = {
+      schemaVersion: 1,
+      id: `contract-${contract.id}`,
+      name: contract.title,
+      vehicleId: contract.vehicleId,
+      roadClass: contract.roadClass,
+      liftedAxles: [],
+      items: truckItems,
+      ...(contract.trailerId ? { trailerId: contract.trailerId, trailerItems: trItems } : {}),
+      ...(contract.hctPresetId ? { hctPresetId: contract.hctPresetId, hctUnitItems: hctItems } : {}),
+      ...(contract.requireThermoWall
+        ? { bodyEquip: { truck: { thermoWall: { enabled: true, u_m: 3.3, locked: true, frontZone: 'frozen', rearZone: 'chilled' } } } }
+        : {}),
+      notes: `${contract.customer}: ${contract.description}`,
+      updatedAt: new Date().toISOString(),
+    };
+    dispatch({ type: 'load', scenario: nextScen });
+    setActiveContract(contract);
+    sfx.success();
+    setNotice(
+      `Kontrakt accepterat (${contract.customer}): lasta godset på kajen och tryck "Kör rutt" → ${getRouteById(contract.routeId).shortName}!`,
+      'ok',
+    );
+  };
+  const handleRouteCompleted = (
+    report: RouteReport,
+    extra?: { ecoCoach: EcoCoachReport; grossTon: number },
+  ) => {
     const vehLabel = scenario.hctPresetId
       ? `${vehicle.registration} + ${HCT_PRESETS[scenario.hctPresetId].short}`
       : scenario.trailerId
         ? `${vehicle.registration} + ${TRAILER_PRESETS[scenario.trailerId].short}`
         : vehicle.registration;
+    const maint = getVehicleMaintenance(careerRef.current.fleet, vehicle.registration);
+    const curContract =
+      !mission && activeContractRef.current?.routeId === report.routeId ? activeContractRef.current : null;
     const res = recordCompletedRoute(careerRef.current, report, {
+      vehicleId: vehicle.registration,
       vehicleLabel: vehLabel,
       isHct: Boolean(scenario.hctPresetId),
+      grossTon: extra?.grossTon,
+      fuelBlend: maint.fuelBlend,
+      contract: curContract,
+      ecoScore: extra?.ecoCoach?.ecoScore ?? null,
     });
-    careerRef.current = res.next;
-    saveCareerState(res.next);
-    setCareer(res.next);
+    commitCareer(res.next);
+    if (curContract && report.passed) {
+      setActiveContract(null);
+    }
     return {
       economics: res.economics,
+      contractEval: res.contractEval,
+      wearSummary: { tyreWear_mm: res.tyreWear_mm, brakeWear_pct: res.brakeWear_pct },
       balance_kr: res.next.balance_kr,
       isNewBest: res.isNewBest,
       newlyUnlockedBadges: res.newlyUnlockedBadges,
@@ -2083,11 +2196,11 @@ export function App() {
                   <button
                     className="btn"
                     onClick={() => {
-                      setCareerTab('routes');
+                      setCareerTab('contracts');
                       setMenu('career');
                     }}
                     disabled={!!depart || !!testDrive}
-                    title={`Välj mellan 3 svenska rutter, se åkerisaldo (${career.balance_kr.toLocaleString('sv-SE')} kr), certifikat och körjournal`}
+                    title={`Frakttavla, 4 svenska rutter, flotta/verkstad & åkerisaldo (${career.balance_kr.toLocaleString('sv-SE')} kr)`}
                   >
                     Rutter &amp; Åkeri
                   </button>
@@ -2938,23 +3051,54 @@ export function App() {
           </div>
         </Overlay>
       )}
+      {activeContract && !mission && !testDrive && !depart && menu === null && (
+        <div className="dock-contract-banner" role="region" aria-label="Aktivt kontrakt">
+          <span>
+            <strong>📋 {activeContract.title}</strong> ({activeContract.customer}) ·{' '}
+            {getRouteById(activeContract.routeId).shortName} · ETA{' '}
+            {Math.floor(activeContract.targetTime_s / 60)}:{String(activeContract.targetTime_s % 60).padStart(2, '0')}
+            {activeContract.maxPeakG != null ? ` · ≤ ${activeContract.maxPeakG.toFixed(2).replace('.', ',')} g` : ''}
+          </span>
+          <button
+            type="button"
+            className="btn primary small"
+            onClick={() => startRouteDrive(activeContract.routeId)}
+          >
+            Kör kontrakt
+          </button>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => setActiveContract(null)}
+            title="Avbryt aktivt kontrakt"
+          >
+            Avbryt
+          </button>
+        </div>
+      )}
       {menu === 'career' && (
         <CareerModal
           initialTab={careerTab}
           selectedRouteId={selectedRouteId}
           routeEventsEnabled={routeEventsEnabled}
           career={career}
+          activeContract={activeContract}
           onSelectRoute={selectRouteId}
           onToggleEvents={toggleRouteEvents}
           onStartRoute={(id) => {
             selectRouteId(id);
             startRouteDrive(id);
           }}
+          onAcceptContract={acceptContract}
+          onRefreshContracts={handleRefreshContracts}
+          onWorkshopService={handleWorkshopService}
+          onBuyUpgrade={handleBuyUpgrade}
+          onChangeFuelBlend={handleChangeFuelBlend}
           onResetCareer={() => {
             const fresh = resetCareerState();
-            careerRef.current = fresh;
-            setCareer(fresh);
-            setNotice('Åkerisaldo, certifikat och körjournal nollställda.', 'info');
+            commitCareer(fresh);
+            setActiveContract(null);
+            setNotice('Åkerisaldo, flotta, certifikat och körjournal nollställda.', 'info');
           }}
           onClose={() => setMenu(null)}
         />

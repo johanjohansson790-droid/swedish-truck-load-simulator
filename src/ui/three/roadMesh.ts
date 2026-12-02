@@ -35,6 +35,16 @@ export interface RouteWorld {
     walkPhase: number,
     visible: boolean,
   ) => void;
+  syncSlowVehicle: (
+    index: number,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    pitchRad: number,
+    visible: boolean,
+  ) => void;
+  triggerStop1Forklift: () => void;
   dispose: () => void;
 }
 
@@ -284,7 +294,126 @@ function buildMooseRig(cache: Cache, coatMat: THREE.Material, antlerMat: THREE.M
   return { root, legs };
 }
 
-/** Bygg komplett datadriven 3D-ruttmiljö för vald svensk rutt (sommar, vinterfjäll eller E4 Högbro). */
+interface SlowTractorRig {
+  root: THREE.Group;
+  beaconMesh: THREE.Mesh;
+}
+
+/** 3D-LGF-traktor (30 km/h) med släpvagn, röd-orange LGF-triangel och roterande gult varningsljus. */
+function buildSlowTractorRig(cache: Cache, beaconMat: THREE.Material): SlowTractorRig {
+  const root = new THREE.Group();
+  const tractorGreen = cache.std(0x2a6a38, { roughness: 0.45, metalness: 0.25 });
+  const darkMetal = cache.std(0x232830, { roughness: 0.65, metalness: 0.45 });
+  const tyreMat = cache.std(0x1b1e22, { roughness: 0.9 });
+  const glassMat = cache.std(0x1f2d3d, { roughness: 0.18, metalness: 0.35 });
+  const trailerWood = cache.std(0x7c5d3f, { roughness: 0.85 });
+  const lgfRed = cache.std(0xe11d48, { roughness: 0.35, emissive: 0x991b1b, emissiveIntensity: 0.4 });
+  const lgfOrange = cache.std(0xf97316, { roughness: 0.35, emissive: 0xea580c, emissiveIntensity: 0.5 });
+
+  // Traktor: framåt = −X enligt DriveState-konventionen
+  const hood = new THREE.Mesh(cache.box(1.9, 1.05, 1.15), tractorGreen);
+  hood.position.set(-2.35, 1.25, 0);
+  hood.castShadow = true;
+  const cab = new THREE.Mesh(cache.box(1.35, 1.45, 1.4), glassMat);
+  cab.position.set(-0.95, 2.05, 0);
+  const cabRoof = new THREE.Mesh(cache.box(1.5, 0.16, 1.5), tractorGreen);
+  cabRoof.position.set(-0.95, 2.82, 0);
+  const beaconMesh = new THREE.Mesh(cache.cyl(0.11, 0.22, 8), beaconMat);
+  beaconMesh.position.set(-0.95, 3.01, 0);
+
+  // Stora bakhjul + mindre framhjul på traktorn
+  const rearWheelGeo = cache.cyl(0.72, 0.42, 10);
+  rearWheelGeo.rotateX(Math.PI / 2);
+  const frontWheelGeo = cache.cyl(0.46, 0.3, 10);
+  frontWheelGeo.rotateX(Math.PI / 2);
+  for (const s of [-1, 1]) {
+    const rw = new THREE.Mesh(rearWheelGeo, tyreMat);
+    rw.position.set(-1.0, 0.72, s * 0.92);
+    const fw = new THREE.Mesh(frontWheelGeo, tyreMat);
+    fw.position.set(-2.85, 0.46, s * 0.82);
+    root.add(rw, fw);
+  }
+
+  // Dragstång + lantbruks-/timmersläp bakom traktorn (+X)
+  const drawbar = new THREE.Mesh(cache.box(1.25, 0.14, 0.14), darkMetal);
+  drawbar.position.set(0.25, 0.65, 0);
+  const bed = new THREE.Mesh(cache.box(4.2, 0.25, 2.15), darkMetal);
+  bed.position.set(2.55, 0.92, 0);
+  const load = new THREE.Mesh(cache.box(3.8, 1.1, 1.95), trailerWood);
+  load.position.set(2.55, 1.58, 0);
+  load.castShadow = true;
+  for (const s of [-1, 1]) {
+    const tw = new THREE.Mesh(frontWheelGeo, tyreMat);
+    tw.position.set(2.65, 0.46, s * 0.98);
+    root.add(tw);
+  }
+
+  // Svensk LGF-triangel baktill på släpet (+X-gaveln, synlig för upphinnande förare)
+  const lgfOuter = new THREE.Mesh(cache.cone(0.36, 0.08, 3), lgfRed);
+  lgfOuter.rotation.z = -Math.PI / 2;
+  lgfOuter.position.set(4.66, 1.32, 0);
+  const lgfInner = new THREE.Mesh(cache.cone(0.24, 0.09, 3), lgfOrange);
+  lgfInner.rotation.z = -Math.PI / 2;
+  lgfInner.position.set(4.67, 1.32, 0);
+
+  root.add(hood, cab, cabRoof, beaconMesh, drawbar, bed, load, lgfOuter, lgfInner);
+  return { root, beaconMesh };
+}
+
+interface Stop1ForkliftRig {
+  root: THREE.Group;
+  forks: THREE.Group;
+  baseZ: number;
+  timer_s: number;
+}
+
+/** Enkel 3D-kundtruck parkerad vid Stopp 1 som rullar ut och lossar när spelaren trycker [U]. */
+function buildStop1ForkliftRig(cache: Cache): Stop1ForkliftRig {
+  const root = new THREE.Group();
+  const bodyOrange = cache.std(0xea580c, { roughness: 0.45, metalness: 0.25 });
+  const darkSteel = cache.std(0x1e293b, { roughness: 0.55, metalness: 0.6 });
+  const tyreMat = cache.std(0x16181c, { roughness: 0.92 });
+  const woodMat = cache.std(0xc8a46e, { roughness: 0.88 });
+
+  const body = new THREE.Mesh(cache.box(1.25, 0.92, 2.05), bodyOrange);
+  body.position.set(0, 0.62, 0);
+  body.castShadow = true;
+  const roof = new THREE.Mesh(cache.box(1.18, 0.08, 1.25), darkSteel);
+  roof.position.set(0, 2.05, -0.15);
+  for (const [px, pz] of [[-0.52, -0.7], [0.52, -0.7], [-0.52, 0.42], [0.52, 0.42]] as const) {
+    const p = new THREE.Mesh(cache.box(0.07, 1.1, 0.07), darkSteel);
+    p.position.set(px, 1.5, pz);
+    root.add(p);
+  }
+  const mastL = new THREE.Mesh(cache.box(0.1, 2.35, 0.12), darkSteel);
+  mastL.position.set(-0.42, 1.32, 1.12);
+  const mastR = new THREE.Mesh(cache.box(0.1, 2.35, 0.12), darkSteel);
+  mastR.position.set(0.42, 1.32, 1.12);
+
+  const forks = new THREE.Group();
+  const forkL = new THREE.Mesh(cache.box(0.11, 0.05, 1.15), darkSteel);
+  forkL.position.set(-0.28, 0.25, 1.65);
+  const forkR = new THREE.Mesh(cache.box(0.11, 0.05, 1.15), darkSteel);
+  forkR.position.set(0.28, 0.25, 1.65);
+  const pallet = new THREE.Mesh(cache.box(0.85, 0.72, 1.1), woodMat);
+  pallet.position.set(0, 0.64, 1.68);
+  pallet.visible = false;
+  pallet.name = 'unloadPallet';
+  forks.add(forkL, forkR, pallet);
+
+  const wh = cache.cyl(0.28, 0.22, 8);
+  wh.rotateZ(Math.PI / 2);
+  for (const [wx, wz] of [[-0.65, 0.65], [0.65, 0.65], [-0.62, -0.7], [0.62, -0.7]] as const) {
+    const w = new THREE.Mesh(wh, tyreMat);
+    w.position.set(wx, 0.28, wz);
+    root.add(w);
+  }
+
+  root.add(body, roof, mastL, mastR, forks);
+  return { root, forks, baseZ: -3.8, timer_s: 0 };
+}
+
+/** Bygg komplett datadriven 3D-ruttmiljö för vald svensk rutt (sommar, vinterfjäll, E4 Högbro eller Norrlands skogsled). */
 export function buildRouteWorld(
   cache: Cache,
   route: RouteDefinition = SWEDISH_ROUTE,
@@ -309,12 +438,15 @@ export function buildRouteWorld(
 
   const isWinter = route.scenery === 'alpine_winter';
   const isCoast = route.scenery === 'highway_coast';
+  const isGravelForest = route.scenery === 'gravel_forest';
   const eventsEnabled = opts?.eventsEnabled ?? true;
 
   const asphaltMat = opts?.asphaltMat ?? cache.std(0x2a2e35, { roughness: 0.9, metalness: 0.04 });
-  const gravelMat = cache.std(isWinter ? 0xb4c0cc : 0x6e6a62, { roughness: 0.94, metalness: 0.0 });
-  const shoulderMat = cache.std(isWinter ? 0xdbe5ef : isCoast ? 0x485b42 : 0x43523d, { roughness: 0.95, metalness: 0.0 });
-  const ditchMat = cache.std(isWinter ? 0xc5d3e0 : 0x364431, { roughness: 0.96, metalness: 0.0 });
+  const gravelMat = cache.std(isWinter ? 0xb4c0cc : isGravelForest ? 0x7c6f5e : 0x6e6a62, { roughness: 0.94, metalness: 0.0 });
+  const gravelRoadMat = cache.std(0x8e7c66, { roughness: 0.96, metalness: 0.0 });
+  const frostPatchMat = cache.std(0x23262c, { roughness: 0.97, metalness: 0.0 });
+  const shoulderMat = cache.std(isWinter ? 0xdbe5ef : isCoast ? 0x485b42 : isGravelForest ? 0x394b34 : 0x43523d, { roughness: 0.95, metalness: 0.0 });
+  const ditchMat = cache.std(isWinter ? 0xc5d3e0 : isGravelForest ? 0x2e3b2a : 0x364431, { roughness: 0.96, metalness: 0.0 });
   const lineWhite = cache.std(0xe8edf2, { roughness: 0.58 });
   const railMat = cache.std(0x9aa4ae, { metalness: 0.65, roughness: 0.4, side: THREE.DoubleSide });
   const steelBlue = cache.std(0x284e73, { metalness: 0.58, roughness: 0.4 });
@@ -374,6 +506,15 @@ export function buildRouteWorld(
       emissive: 0xff9800,
       emissiveIntensity: 2.4,
       roughness: 0.25,
+      toneMapped: false,
+    }),
+  );
+  const lgfBeaconMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffc107,
+      emissive: 0xff9800,
+      emissiveIntensity: 3.0,
+      roughness: 0.2,
       toneMapped: false,
     }),
   );
@@ -455,6 +596,26 @@ export function buildRouteWorld(
   const road = new THREE.Mesh(trackGeo(buildStripGeometry(route.samples, -halfW, halfW, 0.035)), asphaltMat);
   road.receiveShadow = true;
   g.add(road);
+
+  // Grus-/skogsbilvägssektioner (t.ex. Norrlands Skogsled, täcker linjer med korrekt uppåtriktad winding)
+  for (const gs of route.gravelSpans) {
+    const gravelRoad = new THREE.Mesh(
+      trackGeo(buildStripGeometry(route.samples, -halfW, halfW, 0.058, gs.sStart, gs.sEnd)),
+      gravelRoadMat,
+    );
+    gravelRoad.receiveShadow = true;
+    g.add(gravelRoad);
+  }
+
+  // Tjälskott / grova vägskador (synliga mörka lappningar/sprickor över vägbanan)
+  for (const fh of route.frostHeaves) {
+    const patch = new THREE.Mesh(
+      trackGeo(buildStripGeometry(route.samples, -halfW + 0.35, halfW - 0.35, 0.064, fh.sStart, fh.sEnd)),
+      frostPatchMat,
+    );
+    patch.receiveShadow = true;
+    g.add(patch);
+  }
 
   // 2. Vita heldragna kantlinjer + streckad svensk mittlinje
   for (const edgeLat of [-halfW + 0.32, halfW - 0.32]) {
@@ -659,14 +820,15 @@ export function buildRouteWorld(
     }
   }
 
-  // 6. Stopp 1: Kundgård / Skogsterminal / Omlastningsplats (datadrivet s)
+  // 6. Stopp 1: Kundgård / Skogsterminal / Timmerupplag / Omlastningsplats (datadrivet s)
+  const stop1Forklift = buildStop1ForkliftRig(cache);
   {
     const pt = routeWorldPoint(route, route.stop1S, halfW + 4.3);
     const yard = new THREE.Group();
     yard.position.set(pt.x, pt.y, pt.z);
     yard.rotation.y = pt.heading;
 
-    const pad = new THREE.Mesh(cache.box(74, 0.08, 16), concreteMat);
+    const pad = new THREE.Mesh(cache.box(74, 0.08, 16), isGravelForest ? gravelRoadMat : concreteMat);
     pad.position.set(0, 0.02, 0);
     pad.receiveShadow = true;
     yard.add(pad);
@@ -682,6 +844,27 @@ export function buildRouteWorld(
     const roof = new THREE.Mesh(cache.box(25, 0.45, 10.8), roofDark);
     roof.position.set(0, 5.55, -8.5);
     yard.add(roof);
+
+    // Extra timmertravar på Norrlands Timmerupplag
+    if (isGravelForest) {
+      const logMat = cache.std(0x6b4728, { roughness: 0.92 });
+      const logGeo = cache.cyl(0.28, 7.2, 8);
+      logGeo.rotateZ(Math.PI / 2);
+      for (const stackX of [-19, 19]) {
+        for (let row = 0; row < 3; row++) {
+          for (let col = 0; col < 4 - row; col++) {
+            const log = new THREE.Mesh(logGeo, logMat);
+            log.position.set(stackX, 0.35 + row * 0.48, -6.2 + (col + row * 0.5) * 0.62);
+            log.castShadow = true;
+            yard.add(log);
+          }
+        }
+      }
+    }
+
+    // Kundens 3D-motviktstruck väntar vid hallen och kör ut mot lastbilen vid [U]
+    stop1Forklift.root.position.set(0, 0.06, stop1Forklift.baseZ);
+    yard.add(stop1Forklift.root);
     g.add(yard);
   }
 
@@ -1029,6 +1212,21 @@ export function buildRouteWorld(
     }
   }
 
+  // 13d. 3D LGF-traktorer (30 km/h) längs ruttens långsamt-fordon-sträckor
+  const slowRigs: SlowTractorRig[] = [];
+  if (eventsEnabled) {
+    for (const sv of route.slowVehicles) {
+      const rig = buildSlowTractorRig(cache, lgfBeaconMat);
+      const pt = routeWorldPoint(route, sv.sStart, sv.lateralOffset_m);
+      rig.root.position.set(pt.x, pt.y + 0.04, pt.z);
+      rig.root.rotation.order = 'YXZ';
+      rig.root.rotation.y = pt.heading;
+      rig.root.visible = true;
+      g.add(rig.root);
+      slowRigs.push(rig);
+    }
+  }
+
   // Avaktivera raycast på all ruttgeometri så lastningsklick aldrig störs
   g.traverse((o) => (o.raycast = () => undefined));
 
@@ -1051,11 +1249,34 @@ export function buildRouteWorld(
     const tmaOn = Math.floor(elapsed_s * 4) % 2 === 0;
     tmaArrowMat.emissiveIntensity = tmaOn ? (isDark ? 3.4 : 2.4) : 0.25;
 
+    // Roterande gult varningsljus på LGF-traktorer
+    const lgfPulse = 0.5 + 0.5 * Math.sin(elapsed_s * 12);
+    lgfBeaconMat.emissiveIntensity = (isDark ? 4.2 : 2.8) * (0.25 + 0.75 * lgfPulse);
+
     // Kvardröjande ATK-kamerablixt (0,4 s avklingning)
     for (let i = 0; i < camFlashTimers.length; i++) {
       if (camFlashTimers[i]! > 0) {
         camFlashTimers[i] = Math.max(0, camFlashTimers[i]! - dt);
         camFlashMats[i]!.emissiveIntensity = (camFlashTimers[i]! / 0.4) * 14.0;
+      }
+    }
+
+    // Animerad 3D-kundtruck vid Stopp 1 (kör fram 1,1 s → hämtar pall → backar 1,7 s)
+    if (stop1Forklift.timer_s > 0) {
+      stop1Forklift.timer_s = Math.max(0, stop1Forklift.timer_s - dt);
+      const totalAnim = 2.8;
+      const p = 1 - stop1Forklift.timer_s / totalAnim; // 0..1
+      const palletMesh = stop1Forklift.forks.getObjectByName('unloadPallet');
+      if (p < 0.4) {
+        const u = p / 0.4;
+        stop1Forklift.root.position.z = stop1Forklift.baseZ + u * 3.1;
+        stop1Forklift.forks.position.y = u * 0.7;
+        if (palletMesh) palletMesh.visible = false;
+      } else {
+        const u = (p - 0.4) / 0.6;
+        stop1Forklift.root.position.z = stop1Forklift.baseZ + (1 - u) * 3.1;
+        stop1Forklift.forks.position.y = (1 - u) * 0.7 + 0.08;
+        if (palletMesh) palletMesh.visible = u < 0.92;
       }
     }
   };
@@ -1091,12 +1312,37 @@ export function buildRouteWorld(
     }
   };
 
+  const syncSlowVehicle = (
+    index: number,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    pitchRad: number,
+    visible: boolean,
+  ) => {
+    const rig = slowRigs[index];
+    if (!rig) return;
+    rig.root.visible = visible;
+    if (!visible) return;
+    rig.root.position.set(x, y + 0.04, z);
+    rig.root.rotation.order = 'YXZ';
+    rig.root.rotation.y = heading;
+    rig.root.rotation.z = -pitchRad;
+  };
+
+  const triggerStop1Forklift = () => {
+    stop1Forklift.timer_s = 2.8;
+  };
+
   return {
     group: g,
     setNightMode,
     updateDynamic,
     triggerCameraFlash,
     syncWildlife,
+    syncSlowVehicle,
+    triggerStop1Forklift,
     dispose: () => {
       for (const inst of ownedInsts) inst.dispose();
       for (const geo of ownedGeos) geo.dispose();
