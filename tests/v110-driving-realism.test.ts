@@ -104,11 +104,11 @@ describe('v1.1.0 – Smarta förarkontroller, drivlinefysik & släpdynamik', () 
 
     expect(lowAuth).toBeCloseTo(1.0, 5);
     expect(roundAuth).toBeCloseTo(1.0, 5);
-    // Vid 70 km/h (19,44 m/s): atan(4,9·7,8 / 378,1) + 0,19 = 0,10079 + 0,19 = 0,29079 rad ≈ 16,66° → ~0,4165 av 40°
-    const expected70Rad = Math.atan((4.9 * 7.8) / (70 / 3.6) ** 2) + 0.19;
+    // Vid 70 km/h (19,44 m/s): atan(4,9·6,8 / 378,1) + 0,08 = 0,08795 + 0,08 = 0,16795 rad ≈ 9,62° → ~0,2406 av 40°
+    const expected70Rad = Math.atan((4.9 * 6.8) / (70 / 3.6) ** 2) + 0.08;
     expect(hwy70).toBeCloseTo(expected70Rad / DRIVE_TEST.maxSteer, 4);
-    // Vid 85 km/h slår golvet 0,28 rad (~16,0°) in
-    expect(hwy85).toBeCloseTo(0.28 / DRIVE_TEST.maxSteer, 4);
+    // Vid 85 km/h slår realistiska landsvägsgolvet 0,14 rad (~8,0°) in
+    expect(hwy85).toBeCloseTo(0.14 / DRIVE_TEST.maxSteer, 4);
   });
 
   it('back-ratthållning håller kvar styrvinkeln vid släppt tangent i krypback men självcentrerar snabbt i landsvägsfart', () => {

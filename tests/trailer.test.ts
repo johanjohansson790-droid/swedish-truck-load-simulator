@@ -187,8 +187,8 @@ describe('Centralaxelsläp – realtidssimulering (ledvinkel, knäckning, RWA & 
     const dt = 0.005;
     for (let k = 0; k < 600; k++) {
       const t = k * dt;
-      // 1 hel sinusperiod (2,0 s = 0,5 Hz) dubbel undanmanöver följt av upprätning
-      const steer = t <= 2.0 ? 0.08 * Math.sin(Math.PI * t) : 0;
+      // 1 hel sinusperiod (2,0 s = 0,5 Hz) dubbel undanmanöver följt av upprätning (3,8° hjulutslag med 22,5"-lastbilsdäck)
+      const steer = t <= 2.0 ? 0.095 * Math.sin(Math.PI * t) : 0;
       const dr = stepDrive(
         st,
         {

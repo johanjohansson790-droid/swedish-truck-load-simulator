@@ -96,7 +96,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '1.5.1';
+const VERSION = '1.6.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -885,13 +885,11 @@ export function App() {
       const kR = rearOf(acc) - rearOf(a);
       const wheelbase = (a.theoreticalWheelbase ?? (vehicle.axles.at(-1)!.position_mm - a1.position_mm)) / 1000;
 
+      // I 4-DOF-provkörningen är lastfall och 3D-tyngdpunkt kända: frikoppla okänt externt 0,46/0,41 g-tak
+      // (rolloverEstimate behålls i profilen och i statiska curveLimit/Dynamikfliken).
       const rollFor = rolloverThreshold(vehicle, scenario.items, opts);
-      const est = vehicle.dynamics?.rolloverEstimate ?? null;
-      const tagUp = vehicle.axles.some((x) => x.liftable && liftedList.includes(x.id));
-      const estRange = est ? (tagUp ? est.tagLifted : est.tagDown) : null;
-      const estChosen = estRange ? (dynAdj.rollG === null ? estRange.g : Math.min(estRange.max, Math.max(estRange.min, dynAdj.rollG))) : null;
-      const rollLeft = rollFor.leftTurn === null ? null : estChosen !== null ? Math.min(rollFor.leftTurn, estChosen * G) : rollFor.leftTurn;
-      const rollRight = rollFor.rightTurn === null ? null : estChosen !== null ? Math.min(rollFor.rightTurn, estChosen * G) : rollFor.rightTurn;
+      const rollLeft = rollFor.leftTurn;
+      const rollRight = rollFor.rightTurn;
       const rolloverAy = rollLeft === null || rollRight === null ? null : Math.min(rollLeft, rollRight);
 
       const handling = computeHandlingMetrics(vehicle, scenario.items, a, liftedList);
@@ -914,7 +912,7 @@ export function App() {
         rolloverAy,
         rolloverLeftAy: rollLeft,
         rolloverRightAy: rollRight,
-        wheelLiftAy: tagUp && est?.tagLifted.firstWheelLift_g != null ? est.tagLifted.firstWheelLift_g * G : null,
+        wheelLiftAy: null,
         cargoAy: cargoAyLim,
         cargoLeftAy: cLeft?.accel ?? null,
         cargoRightAy: cRight?.accel ?? null,

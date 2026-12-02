@@ -155,8 +155,8 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     rollAxisHeight_m: 0.72,
     izz_kgm2: 68_000,
     ixx_kgm2: 24_000,
-    rollStiffness_NmPerRad: 1_150_000,
-    rollDamping_NmsPerRad: 52_000,
+    rollStiffness_NmPerRad: 1_450_000,
+    rollDamping_NmsPerRad: 98_000,
     extraAeroArea_m2: 2.2,
     note: 'Typsläp (antagna provdata): 12 t centralaxelkärra med 1 000 kg stödlast på kroken.',
   },
@@ -182,8 +182,8 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     rollAxisHeight_m: 0.72,
     izz_kgm2: 112_000,
     ixx_kgm2: 46_000,
-    rollStiffness_NmPerRad: 1_220_000,
-    rollDamping_NmsPerRad: 56_000,
+    rollStiffness_NmPerRad: 1_950_000,
+    rollDamping_NmsPerRad: 160_000,
     extraAeroArea_m2: 2.6,
     note: 'Typsläp (antagna provdata): 18 t tung centralaxelkärra med hög tyngdpunkt – tydlig bakåtförstärkning (RWA) i älgtest.',
   },
@@ -212,8 +212,8 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     rollAxisHeight_m: 0.72,
     izz_kgm2: 390_000,
     ixx_kgm2: 92_000,
-    rollStiffness_NmPerRad: 2_350_000,
-    rollDamping_NmsPerRad: 110_000,
+    rollStiffness_NmPerRad: 3_500_000,
+    rollDamping_NmsPerRad: 285_000,
     extraAeroArea_m2: 3.4,
     note: 'Typsläp (antagna provdata, ej registrerad profil): 32 t svenskt 4-axligt vändskivesläp (2-axlig dolly + 2-axlig bakboggi, 24 m / ~55–60 t ekipage, 0 kg stödlast på kroken).',
   },
@@ -242,8 +242,8 @@ export const TRAILER_PRESETS: Record<Exclude<TrailerPresetId, 'none'>, TrailerSp
     rollAxisHeight_m: 0.72,
     izz_kgm2: 560_000,
     ixx_kgm2: 115_000,
-    rollStiffness_NmPerRad: 2_950_000,
-    rollDamping_NmsPerRad: 135_000,
+    rollStiffness_NmPerRad: 4_300_000,
+    rollDamping_NmsPerRad: 360_000,
     extraAeroArea_m2: 3.8,
     note: 'Typsläp (antagna provdata, ej registrerad profil): 38 t svenskt 5-axligt BK4-vändskivesläp (2-axlig dolly + 3-axlig trippelboggi bak, 13,6 m skåp → 25,25 m / ~64 t BK4-tågvikt, 0 kg stödlast på kroken).',
   },
@@ -302,6 +302,9 @@ export interface TrailerState {
   alphaFrontEff?: number;
   alphaRearEff?: number;
   prevDrawbarSign?: -1 | 0 | 1;
+  /** Hystereslåsning och mjuk övergång (0–1) för pneumatisk vändkrans-/dollyspärr */
+  dollyLockedLatched?: boolean;
+  dollyLockBlend?: number;
 }
 
 export interface TrailerOutput {
@@ -776,7 +779,7 @@ export function stepTrailer(
         hydroplaning: false,
         couplingCompressive_kN: 0,
         hitchVertForce_N: 0,
-        dollyLockedActive: false,
+        dollyLockedActive: Boolean(prev.dollyLockedLatched),
         couplingClunk: false,
       },
     };
@@ -804,11 +807,12 @@ export function stepTrailer(
   let emergencyBrakeActive = false;
   // Släpsträckbroms (H): moduleras som verklig Volvo Stretch Brake (~38 % bromstryck) så dragstången sträcks med >92 % bibehållet sidogrepp
   const stretchCmd = 0.38 * clamp(trk.stretchBrakeInput ?? 0, 0, 1);
-  let effBrakeCmd = clamp(Math.max(trk.brakeInput, stretchCmd), 0, 1);
+  let effBrakeCmd: number;
   if (trk.usePneumatics) {
+    const rawBrakeCmd = clamp(Math.max(trk.brakeInput, stretchCmd), 0, 1);
     const pneu = stepTrailerPneumatics(
       { tankPressure_bar: airPressure_bar, chamberDemand: brakeChamber },
-      effBrakeCmd,
+      rawBrakeCmd,
       trk.supplyPressure_bar ?? TRAILER_PNEUMATIC_MODEL.nominalTank_bar,
       trk.brakeMode ?? 'ebs',
       dt,
@@ -817,6 +821,12 @@ export function stepTrailer(
     brakeChamber = pneu.state.chamberDemand;
     emergencyBrakeActive = pneu.emergencyBrakeActive;
     effBrakeCmd = pneu.effectiveBrake;
+  } else {
+    // Första ordningens EBS-tryckramp (τ = 0,075 s) även i förenklat läge så RSP-/färdbroms inte ger steg-hopp i dragkrokskraft
+    const svcTarget = clamp(trk.brakeInput, 0, 1);
+    const svcAlpha = dt > 0 ? 1 - Math.exp(-dt / 0.075) : 1;
+    brakeChamber = clamp(brakeChamber + (svcTarget - brakeChamber) * svcAlpha, 0, 1);
+    effBrakeCmd = clamp(Math.max(brakeChamber, stretchCmd), 0, 1);
   }
 
   // Släpets termiska bromsfading (> 320 °C)
@@ -859,18 +869,19 @@ export function stepTrailer(
   let rollRate = prev.rollRate;
   const hArm = Math.max(0.2, spec.cogHeight_m - spec.rollAxisHeight_m);
   const calcLoads = (phi: number, phiDot: number, ayT: number) => {
-    const mSusp = spec.rollStiffness_NmPerRad * phi + spec.rollDamping_NmsPerRad * phiDot;
-    const mUnsprung = spec.mass_kg * ayT * spec.rollAxisHeight_m;
+    const mElastic = spec.rollStiffness_NmPerRad * phi;
+    const mSusp = mElastic + spec.rollDamping_NmsPerRad * phiDot;
+    const mUnsprung = axleLoad_kg * ayT * spec.rollAxisHeight_m;
     const mTot = mSusp + mUnsprung;
     const dN = mTot / Math.max(0.5, G * spec.trackWidth_m);
     const rawL = axleLoad_kg / 2 - dN;
     const rawR = axleLoad_kg / 2 + dN;
     const mRestore = (axleLoad_kg * G * spec.trackWidth_m) / 2;
     return {
-      left_kg: Math.max(0, rawL),
-      right_kg: Math.max(0, rawR),
+      left_kg: clamp(rawL, 0, axleLoad_kg),
+      right_kg: clamp(rawR, 0, axleLoad_kg),
       wheelLift: rawL <= 0 || rawR <= 0,
-      rollRatio: mRestore > 1 ? Math.abs(mTot) / mRestore : 0,
+      rollRatio: mRestore > 1 ? Math.abs(mElastic + mUnsprung) / mRestore : 0,
     };
   };
 
@@ -879,7 +890,6 @@ export function stepTrailer(
   let heading = prev.heading;
   let rT = prev.yawRate;
   let fyT = 0;
-  let fyDolly = 0;
   let skidding = false;
   let ayT = 0;
   let jackknife = false;
@@ -889,10 +899,50 @@ export function stepTrailer(
   let turntableZ = hitchZ;
   let vTLong = vDLong;
   let aTLong = aDLong;
-  let mHitchLatLocal = 0;
+  let kRearForMass = 0;
+  let mDollySelf = 0;
+  let mBoxFull = spec.mass_kg;
+  let fRearLong_N = 0;
+  let fDollyLong_N = 0;
   let alphaFrontEff = prev.alphaFrontEff;
   let alphaRearEff = prev.alphaRearEff;
   let dollyLockedActive = false;
+  let dollyLockedLatched = false;
+  let dollyLockBlend = prev.dollyLockBlend ?? 0;
+  let bLock = 0;
+  let fullBranchData: {
+    ld: number;
+    cRear: number;
+    lockW: number;
+    rDDot_L: number;
+    aTLong_L: number;
+    ayT_L: number;
+    fyDolly_L: number;
+    fyT_L: number;
+    cosP2Pre_L: number;
+    sinP2Pre_L: number;
+    psi2Out_L: number;
+    kDolly_L: number;
+    d_rDDot_L: number;
+    d_rDDotDLat_L: number;
+    rDDot_U: number;
+    aTLong_U: number;
+    ayT_U: number;
+    fyDolly_U: number;
+    fyT_U: number;
+    cosP2Pre_U: number;
+    sinP2Pre_U: number;
+    psi2Out_U: number;
+    kDolly_U: number;
+    d_rDDot_U: number;
+    d_rDDotDLat_U: number;
+    kRear_U: number;
+    jkPen1_U: number;
+    jkPen2_U: number;
+    wR_U: number;
+  } | null = null;
+  const jkSoftStart = TRAILER_MODEL.maxArticulation_rad - (4 * Math.PI) / 180;
+  const jkMinCloseRate = 0.035;
 
   if (isFull) {
     // =========================================================================
@@ -903,171 +953,484 @@ export function stepTrailer(
     const frontShare = spec.frontAxleShare ?? 0.48;
     const frontLoad_kg = axleLoad_kg * frontShare;
     const rearLoad_kg = axleLoad_kg * (1 - frontShare);
+    const dollyOwnShare = 0.06;
+    mDollySelf = spec.mass_kg * dollyOwnShare;
+    mBoxFull = spec.mass_kg - mDollySelf;
     const mDollyEff = spec.mass_kg * frontShare;
-    const mRearEff = spec.mass_kg - mDollyEff;
-    const cRear = clamp(spec.hitchToCog_m - ld, lw * 0.18, lw * 0.85);
+    const cRear = clamp((lw * (1 - frontShare)) / (1 - dollyOwnShare), lw * 0.15, lw * 0.92);
 
     const wl0 = calcLoads(roll, rollRate, prev.yawRate * vDLong);
     const sumL = wl0.left_kg + wl0.right_kg;
     const asym = sumL > 1 ? Math.abs(wl0.right_kg - wl0.left_kg) / sumL : 0;
     const gripFac = Math.max(0.76, 1 - 0.18 * asym * asym);
 
-    // --- LED 1: Främre 2-axlig dolly kring dragkroken ---
+    // --- LED 1 & 2 hålls 100 % åtskilda mellan låst (_L) och olåst (_U) över hela dollyLockBlend ---
     const prevPsi2Early = wrapAngle(prev.heading - prevDollyHeading);
-    const canLockDolly = Boolean(trk.dollyLocked) && Math.abs(trk.v) < 4.2 && Math.abs(prevPsi2Early) <= (15 * Math.PI) / 180;
-    const lEffKin = canLockDolly
-      ? (frontShare * ld * ld + (1 - frontShare) * (ld + lw) * (ld + lw)) /
-        Math.max(0.5, frontShare * ld + (1 - frontShare) * (ld + lw))
-      : ld;
-    let rDDot = 0;
-    const rDKin = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vDLatHitch / lEffKin, -2.5, 2.5) : 0;
-    if (vDLong >= 1.0) {
-      const capD = muEff * gripFac * frontLoad_kg * G;
-      const brakeFD = brakeF * frontShare;
-      const fyMaxD = Math.sqrt(Math.max(0, capD * capD - Math.min(capD * 0.92, brakeFD) ** 2));
-      const caD = axleCorneringStiffness(frontLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
-      const iHD = Math.max(14_000, mDollyEff * ld * ld + 12_000);
-      const scrubArmD = frontLoad_kg * (spec.bogieSpread_m / 2);
-      const sub = 2;
-      const h = dt / sub;
-      for (let k = 0; k < sub; k++) {
-        const vxD = Math.max(1.5, vDLong);
-        const vDLatAxle = vDLatHitch - ld * rD;
-        const alphaDRaw = -Math.atan2(vDLatAxle, vxD);
-        const tauD = DRIVE_TEST.tyreRelaxationLength_m / Math.max(2.0, vxD);
-        const blendD = h > 0 ? 1 - Math.exp(-h / Math.max(0.008, tauD)) : 1;
-        alphaFrontEff = alphaFrontEff === undefined ? alphaDRaw : alphaFrontEff + (alphaDRaw - alphaFrontEff) * blendD;
-        const fyD = fyMaxD > 1 ? fyMaxD * Math.tanh((caD * alphaFrontEff) / fyMaxD) : 0;
-        const mScrubD = -Math.tanh(rD * 4) * muEff * G * scrubArmD;
-        const psi1Dot = rD - trk.yawRate;
-        const mTsmD = trk.escEnabled && Math.abs(psi1Dot) > 0.14 && vDLong > 7 ? clamp(-psi1Dot * 110_000, -140_000, 140_000) : 0;
-        rDDot = (-ld * fyD + mDollyEff * ld * aDLatHitch + mScrubD + mTsmD) / iHD;
-        rD = clamp(rD + rDDot * h, -2.5, 2.5);
-        fyDolly = fyD;
-        if (fyMaxD > 1 && Math.abs(fyD) / fyMaxD > 0.88) skidding = true;
-      }
-      if (vDLong < 2.4) {
-        const wD = smoothstep(1.0, 2.4, vDLong);
-        rD = wD * rD + (1 - wD) * rDKin;
-        fyDolly = wD * fyDolly + (1 - wD) * (mDollyEff * (vDLong * rDKin));
-      }
-    } else {
-      rD = rDKin;
-      fyDolly = mDollyEff * (vDLong * rD);
-      alphaFrontEff = 0;
-    }
+    const prevLatched = Boolean(prev.dollyLockedLatched);
+    const canLockDolly =
+      Boolean(trk.dollyLocked) &&
+      (prevLatched
+        ? Math.abs(trk.v) < 4.55 && Math.abs(prevPsi2Early) <= (18 * Math.PI) / 180
+        : Math.abs(trk.v) < 3.95 && Math.abs(prevPsi2Early) <= (15 * Math.PI) / 180);
+    dollyLockedLatched = canLockDolly;
+    dollyLockedActive = canLockDolly;
+    const targetLockBlend = canLockDolly ? 1 : 0;
+    const prevLockBlend = prev.dollyLockBlend ?? targetLockBlend;
+    const lockStep = dt / 0.25;
+    dollyLockBlend =
+      prevLockBlend < targetLockBlend
+        ? Math.min(targetLockBlend, prevLockBlend + lockStep)
+        : Math.max(targetLockBlend, prevLockBlend - lockStep);
+    bLock = smoothstep(0, 1, dollyLockBlend);
 
-    dollyHeading = wrapAngle(prevDollyHeading + rD * dt);
-    psi1 = wrapAngle(dollyHeading - trk.heading);
-    if (Math.abs(psi1) >= TRAILER_MODEL.maxArticulation_rad) {
-      jackknife = true;
-      psi1 = Math.sign(psi1) * TRAILER_MODEL.maxArticulation_rad;
-      dollyHeading = wrapAngle(trk.heading + psi1);
-      rD = trk.yawRate;
-    }
+    const hasKinVel = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4;
+    const lEffKinLocked =
+      (frontShare * ld * ld + (1 - frontShare) * (ld + lw) * (ld + lw)) /
+      Math.max(0.5, frontShare * ld + (1 - frontShare) * (ld + lw));
+    const rDKinLocked = hasKinVel ? clamp(vDLatHitch / lEffKinLocked, -2.5, 2.5) : 0;
+    const rDKinUnlocked = hasKinVel ? clamp(vDLatHitch / ld, -2.5, 2.5) : 0;
 
-    // Vändkransens läge, hastighet och acceleration i dollyns lokala ram
-    const [dfx, dfz] = forwardVector(dollyHeading);
-    turntableX = hitchX - ld * dfx;
-    turntableZ = hitchZ - ld * dfz;
-    const vTtLongD = vDLong;
-    const vTtLatD = vDLatHitch - ld * rD;
-    const aTtLongD = aDLong + ld * rD * rD;
-    const aTtLatD = aDLatHitch - ld * rDDot;
+    const rD0 = rD;
+    const alphaFront0 = alphaFrontEff;
+    const alphaRear0 = alphaRearEff;
+    const windLatFull = trk.windLatForce_N ?? 0;
+    const wD = vDLong >= 2.4 ? 1 : vDLong >= 1.0 ? smoothstep(1.0, 2.4, vDLong) : 0;
+    const lockW = wD;
 
-    // --- LED 2: Släpskåp med bakre 2- eller 3-axlig boggi/trippelboggi kring vändkransen ---
-    const prevPsi2 = prevPsi2Early;
-    psi2 = wrapAngle(prev.heading - dollyHeading);
-    const cosP2 = Math.cos(psi2);
-    const sinP2 = Math.sin(psi2);
-    vTLong = vTtLongD * cosP2 + vTtLatD * sinP2;
-    const vTLatTt = -vTtLongD * sinP2 + vTtLatD * cosP2;
-    aTLong = aTtLongD * cosP2 + aTtLatD * sinP2;
-    const aTLatTt = -aTtLongD * sinP2 + aTtLatD * cosP2;
+    const capD = muEff * gripFac * frontLoad_kg * G;
+    const brakeFD = brakeF * frontShare;
+    const fyMaxD = Math.sqrt(Math.max(0, capD * capD - Math.min(capD * 0.92, brakeFD) ** 2));
+    const caD = axleCorneringStiffness(frontLoad_kg / 2, spec.twinTyres) * 2 * gripFac;
+    const scrubArmD = frontLoad_kg * (spec.bogieSpread_m / 2);
 
-    if (canLockDolly) {
-      // Pneumatisk vändkransspärr aktiv (< 15 km/h): låser skåpet mot dollyn och centrerar ψ_2 → 0 utan släpfördröjning!
-      dollyLockedActive = true;
-      const nextPsi2 = prevPsi2 * Math.exp(-dt * 11.0);
-      heading = wrapAngle(dollyHeading + nextPsi2);
-      psi2 = nextPsi2;
-      rT = rD;
-      ayT = aTLatTt - cRear * rDDot;
-      const windLat = trk.windLatForce_N ?? 0;
-      fyT = (cRear / lw) * mRearEff * ayT - 0.5 * windLat;
-      alphaRearEff = 0;
-      const iHDForMass = Math.max(14_000, mDollyEff * ld * ld + 12_000);
-      const kDolly = vDLong >= 1.5 ? clamp(1 - (mDollyEff * ld * ld) / iHDForMass, 0, 1) : 1;
-      mHitchLatLocal = spec.mass_kg * kDolly * 0.65;
-    } else {
-      let rTDot = 0;
-      const rTKin = Math.abs(vTLong) > 1e-4 || Math.abs(vTLatTt) > 1e-4 ? clamp(vTLatTt / lw, -2.5, 2.5) : 0;
-      if (vTLong >= 1.0) {
+    // === LÅST GREN (_L): dolly + skåpvagn som EN sammanhållen stel 1-ledsenhet kring dragkroken ===
+    let dollyHeading_L = prevDollyHeading;
+    let rD_L = rD0;
+    let rDDot_L = 0;
+    let fyDollyDyn_L = 0;
+    let fyDolly_L = 0;
+    let fyTDyn_L = 0;
+    let fyT_L = 0;
+    let alphaFront_L = alphaFront0;
+    let alphaRear_L = alphaRear0;
+    let skid_L = false;
+    let kDolly_L = 1;
+    let d_rDDot_L = 0;
+    let d_rDDotDLat_L = 0;
+    let jkPen1_L = 0;
+    let jackknife_L = false;
+    let heading_L = prev.heading;
+    let rT_L = rD0;
+    let vTLong_L = vDLong;
+    let aTLong_L = aDLong;
+    let ayT_L = 0;
+    let cosP2Pre_L = Math.cos(prevPsi2Early);
+    let sinP2Pre_L = Math.sin(prevPsi2Early);
+    let psi2Out_L = prevPsi2Early;
+
+    if (bLock > 0) {
+      if (vDLong >= 1.0) {
+        const cDolly = 0.6 * ld;
+        const cBox = ld + cRear;
+        const mArmLocked = mDollySelf * cDolly + mBoxFull * cBox;
+        const iHLocked = Math.max(
+          20_000,
+          12_000 + mDollySelf * cDolly * cDolly + 0.55 * spec.izz_kgm2 + mBoxFull * cBox * cBox,
+        );
         const capR = muEff * gripFac * rearLoad_kg * G;
         const brakeFR = brakeF * (1 - frontShare);
         const fyMaxR = Math.sqrt(Math.max(0, capR * capR - Math.min(capR * 0.92, brakeFR) ** 2));
         const caR = axleCorneringStiffness(rearLoad_kg / rearAxles, spec.twinTyres) * rearAxles * gripFac;
-        const iTT = 0.55 * spec.izz_kgm2 + mRearEff * cRear * cRear;
-        // Exakt Coulomb-skrubbarm: 2-axlig boggi = N·(s/2), symmetrisk 3-axlig trippelboggi = (2/3)·N·s
         const scrubArmR = rearAxles >= 3 ? (2 / 3) * rearLoad_kg * spec.bogieSpread_m : rearLoad_kg * (spec.bogieSpread_m / 2);
-        const windLat = trk.windLatForce_N ?? 0;
         const windCpTt = Math.max(1.5, spec.boxLength_m * 0.5 - (ld - spec.drawbarLength_m));
-        const mWindTt = -windCpTt * windLat;
+        const mWindLocked = -(ld + windCpTt) * windLatFull;
 
         const sub = 2;
         const h = dt / sub;
         for (let k = 0; k < sub; k++) {
-          const vxR = Math.max(1.5, vTLong);
-          const vRearLat = vTLatTt - lw * rT;
+          const vxL = Math.max(1.5, vDLong);
+          const vDLatAxle = vDLatHitch - ld * rD_L;
+          const alphaDRaw = -Math.atan2(vDLatAxle, vxL);
+          const tauD = DRIVE_TEST.tyreRelaxationLength_m / Math.max(2.0, vxL);
+          const blendD = h > 0 ? 1 - Math.exp(-h / Math.max(0.008, tauD)) : 1;
+          alphaFront_L = alphaFront_L === undefined ? alphaDRaw : alphaFront_L + (alphaDRaw - alphaFront_L) * blendD;
+          const fyD = fyMaxD > 1 ? fyMaxD * Math.tanh((caD * alphaFront_L) / fyMaxD) : 0;
+
+          const vRearLat = vDLatHitch - (ld + lw) * rD_L;
+          const alphaRRaw = -Math.atan2(vRearLat, vxL);
+          alphaRear_L = alphaRear_L === undefined ? alphaRRaw : alphaRear_L + (alphaRRaw - alphaRear_L) * blendD;
+          const fyR = fyMaxR > 1 ? fyMaxR * Math.tanh((caR * alphaRear_L) / fyMaxR) : 0;
+
+          const mScrubD = -Math.tanh(rD_L * 4) * muEff * G * scrubArmD;
+          const mScrubR = -Math.tanh(rD_L * 4) * muEff * G * scrubArmR;
+          const psi1Dot = rD_L - trk.yawRate;
+          const mTsmD = trk.escEnabled && Math.abs(psi1Dot) > 0.14 && vDLong > 7 ? clamp(-psi1Dot * 110_000, -140_000, 140_000) : 0;
+          rDDot_L = (-ld * fyD - (ld + lw) * fyR + mArmLocked * aDLatHitch + mScrubD + mScrubR + mTsmD + mWindLocked) / iHLocked;
+          rD_L = clamp(rD_L + rDDot_L * h, -2.5, 2.5);
+          fyDollyDyn_L = fyD;
+          fyTDyn_L = fyR;
+          if ((fyMaxD > 1 && Math.abs(fyD) / fyMaxD > 0.88) || (fyMaxR > 1 && Math.abs(fyR) / fyMaxR > 0.88)) skid_L = true;
+        }
+        if (vDLong < 2.4) {
+          rD_L = lockW * rD_L + (1 - lockW) * rDKinLocked;
+          rDDot_L = lockW * rDDot_L;
+        }
+        kDolly_L = lockW * (1 - (ld * mArmLocked) / iHLocked) + (1 - lockW);
+        d_rDDotDLat_L = lockW * (mArmLocked / iHLocked);
+        d_rDDot_L = d_rDDotDLat_L * cosP1;
+      } else {
+        rD_L = rDKinLocked;
+        alphaFront_L = 0;
+        alphaRear_L = 0;
+      }
+
+      const psi1Tent_L = wrapAngle(prevDollyHeading + rD_L * dt - trk.heading);
+      const rel1_L = rD_L - trk.yawRate;
+      const closeRate1_L = Math.sign(psi1Tent_L) * rel1_L;
+      const geoPen1_L =
+        Math.abs(psi1Tent_L) > jkSoftStart
+          ? smoothstep(jkSoftStart, TRAILER_MODEL.maxArticulation_rad, Math.abs(psi1Tent_L))
+          : 0;
+      if (geoPen1_L > 0) {
+        if (closeRate1_L > jkMinCloseRate) {
+          const rDCap_L = trk.yawRate + Math.sign(rel1_L) * jkMinCloseRate;
+          const dampBlend = vDLong < 1.0 ? geoPen1_L : dt > 0 ? 1 - Math.exp(-dt * 28 * geoPen1_L) : 1;
+          rD_L = rD_L + (rDCap_L - rD_L) * dampBlend;
+        }
+        const pen1_L = geoPen1_L * smoothstep(-0.12, 0.0, closeRate1_L);
+        rDDot_L = (1 - pen1_L) * rDDot_L + pen1_L * trk.yawAcc;
+        kDolly_L = (1 - pen1_L) * kDolly_L + pen1_L;
+        d_rDDot_L = (1 - pen1_L) * d_rDDot_L;
+        d_rDDotDLat_L = (1 - pen1_L) * d_rDDotDLat_L;
+        jkPen1_L = pen1_L;
+      }
+
+      dollyHeading_L = wrapAngle(prevDollyHeading + rD_L * dt);
+      const psi1_L = wrapAngle(dollyHeading_L - trk.heading);
+      if (Math.abs(psi1_L) >= TRAILER_MODEL.maxArticulation_rad) {
+        jackknife_L = true;
+        jkPen1_L = 1;
+        dollyHeading_L = wrapAngle(trk.heading + Math.sign(psi1_L) * TRAILER_MODEL.maxArticulation_rad);
+        rD_L = trk.yawRate;
+        rDDot_L = trk.yawAcc;
+        kDolly_L = 1;
+        d_rDDot_L = 0;
+        d_rDDotDLat_L = 0;
+      }
+
+      // Lågfartsblandning (1,0–2,4 m/s) utförs exakt EN gång efter jackknife-begränsning
+      if (vDLong >= 1.0) {
+        const rDEffKin_L = jkPen1_L * rD_L + (1 - jkPen1_L) * rDKinLocked;
+        fyDolly_L = lockW * fyDollyDyn_L + (1 - lockW) * (mDollyEff * (vDLong * rDEffKin_L));
+      } else {
+        fyDolly_L = mDollyEff * (vDLong * rD_L);
+      }
+
+      const vTtLatD_L = vDLatHitch - ld * rD_L;
+      const aTtLongD_L = aDLong + ld * rD_L * rD_L;
+      const aTtLatD_L = aDLatHitch - ld * rDDot_L;
+      const psi2Pre_L = wrapAngle(prev.heading - dollyHeading_L);
+      cosP2Pre_L = Math.cos(psi2Pre_L);
+      sinP2Pre_L = Math.sin(psi2Pre_L);
+      vTLong_L = vDLong * cosP2Pre_L + vTtLatD_L * sinP2Pre_L;
+      aTLong_L = aTtLongD_L * cosP2Pre_L + aTtLatD_L * sinP2Pre_L;
+      const aTLatTt_L = -aTtLongD_L * sinP2Pre_L + aTtLatD_L * cosP2Pre_L;
+
+      const nextPsi2_L = prevPsi2Early * Math.exp(-dt * 11.0);
+      heading_L = wrapAngle(dollyHeading_L + nextPsi2_L);
+      psi2Out_L = wrapAngle(heading_L - dollyHeading_L);
+      rT_L = rD_L;
+      if (vDLong >= 1.0) {
+        const rDEffKin_L = jkPen1_L * rD_L + (1 - jkPen1_L) * rDKinLocked;
+        const ayKin_L = vTLong_L * rDEffKin_L;
+        ayT_L = lockW * (aTLatTt_L - cRear * rDDot_L) + (1 - lockW) * ayKin_L;
+        fyT_L = lockW * fyTDyn_L + (1 - lockW) * ((cRear / lw) * mBoxFull * ayKin_L - 0.5 * windLatFull);
+      } else {
+        ayT_L = vTLong_L * rT_L;
+        fyT_L = (cRear / lw) * mBoxFull * ayT_L - 0.5 * windLatFull;
+      }
+    }
+
+    // === OLÅST GREN (_U): fri dolly (LED 1) + fritt vändkranssläp (LED 2) ===
+    let dollyHeading_U = prevDollyHeading;
+    let rD_U = rD0;
+    let rDDot_U = 0;
+    let fyDollyDyn_U = 0;
+    let fyDolly_U = 0;
+    let alphaFront_U = alphaFront0;
+    let skid_U = false;
+    let kDolly_U = 1;
+    let d_rDDot_U = 0;
+    let d_rDDotDLat_U = 0;
+    let jkPen1_U = 0;
+    let jackknife_U = false;
+    let heading_U = prev.heading;
+    let rT_U = prev.yawRate;
+    let vTLong_U = vDLong;
+    let aTLong_U = aDLong;
+    let ayT_U = 0;
+    let fyTDyn_U = 0;
+    let fyT_U = 0;
+    let alphaRear_U = alphaRear0;
+    let kRear_U = 0;
+    let jkPen2_U = 0;
+    let wR_U = 0;
+    let skidR_U = false;
+    let cosP2Pre_U = Math.cos(prevPsi2Early);
+    let sinP2Pre_U = Math.sin(prevPsi2Early);
+    let psi2Out_U = prevPsi2Early;
+
+    if (bLock < 1) {
+      if (vDLong >= 1.0) {
+        const iHD = Math.max(14_000, mDollyEff * ld * ld + 12_000);
+        const sub = 2;
+        const h = dt / sub;
+        for (let k = 0; k < sub; k++) {
+          const vxD = Math.max(1.5, vDLong);
+          const vDLatAxle = vDLatHitch - ld * rD_U;
+          const alphaDRaw = -Math.atan2(vDLatAxle, vxD);
+          const tauD = DRIVE_TEST.tyreRelaxationLength_m / Math.max(2.0, vxD);
+          const blendD = h > 0 ? 1 - Math.exp(-h / Math.max(0.008, tauD)) : 1;
+          alphaFront_U = alphaFront_U === undefined ? alphaDRaw : alphaFront_U + (alphaDRaw - alphaFront_U) * blendD;
+          const fyD = fyMaxD > 1 ? fyMaxD * Math.tanh((caD * alphaFront_U) / fyMaxD) : 0;
+          const mScrubD = -Math.tanh(rD_U * 4) * muEff * G * scrubArmD;
+          const psi1Dot = rD_U - trk.yawRate;
+          const mTsmD = trk.escEnabled && Math.abs(psi1Dot) > 0.14 && vDLong > 7 ? clamp(-psi1Dot * 110_000, -140_000, 140_000) : 0;
+          rDDot_U = (-ld * fyD + mDollyEff * ld * aDLatHitch + mScrubD + mTsmD) / iHD;
+          rD_U = clamp(rD_U + rDDot_U * h, -2.5, 2.5);
+          fyDollyDyn_U = fyD;
+          if (fyMaxD > 1 && Math.abs(fyD) / fyMaxD > 0.88) skid_U = true;
+        }
+        if (vDLong < 2.4) {
+          rD_U = wD * rD_U + (1 - wD) * rDKinUnlocked;
+          rDDot_U = wD * rDDot_U;
+        }
+        kDolly_U = wD * clamp(1 - (mDollyEff * ld * ld) / iHD, 0, 1) + (1 - wD);
+        d_rDDotDLat_U = wD * ((mDollyEff * ld) / iHD);
+        d_rDDot_U = d_rDDotDLat_U * cosP1;
+      } else {
+        rD_U = rDKinUnlocked;
+        alphaFront_U = 0;
+      }
+
+      const psi1Tent_U = wrapAngle(prevDollyHeading + rD_U * dt - trk.heading);
+      const rel1_U = rD_U - trk.yawRate;
+      const closeRate1_U = Math.sign(psi1Tent_U) * rel1_U;
+      const geoPen1_U =
+        Math.abs(psi1Tent_U) > jkSoftStart
+          ? smoothstep(jkSoftStart, TRAILER_MODEL.maxArticulation_rad, Math.abs(psi1Tent_U))
+          : 0;
+      if (geoPen1_U > 0) {
+        if (closeRate1_U > jkMinCloseRate) {
+          const rDCap_U = trk.yawRate + Math.sign(rel1_U) * jkMinCloseRate;
+          const dampBlend = vDLong < 1.0 ? geoPen1_U : dt > 0 ? 1 - Math.exp(-dt * 28 * geoPen1_U) : 1;
+          rD_U = rD_U + (rDCap_U - rD_U) * dampBlend;
+        }
+        const pen1_U = geoPen1_U * smoothstep(-0.12, 0.0, closeRate1_U);
+        rDDot_U = (1 - pen1_U) * rDDot_U + pen1_U * trk.yawAcc;
+        kDolly_U = (1 - pen1_U) * kDolly_U + pen1_U;
+        d_rDDot_U = (1 - pen1_U) * d_rDDot_U;
+        d_rDDotDLat_U = (1 - pen1_U) * d_rDDotDLat_U;
+        jkPen1_U = pen1_U;
+      }
+
+      dollyHeading_U = wrapAngle(prevDollyHeading + rD_U * dt);
+      const psi1_U = wrapAngle(dollyHeading_U - trk.heading);
+      if (Math.abs(psi1_U) >= TRAILER_MODEL.maxArticulation_rad) {
+        jackknife_U = true;
+        jkPen1_U = 1;
+        dollyHeading_U = wrapAngle(trk.heading + Math.sign(psi1_U) * TRAILER_MODEL.maxArticulation_rad);
+        rD_U = trk.yawRate;
+        rDDot_U = trk.yawAcc;
+        kDolly_U = 1;
+        d_rDDot_U = 0;
+        d_rDDotDLat_U = 0;
+      }
+
+      // Lågfartsblandning (1,0–2,4 m/s) utförs exakt EN gång efter jackknife-begränsning
+      if (vDLong >= 1.0) {
+        const rDEffKin_U = jkPen1_U * rD_U + (1 - jkPen1_U) * rDKinUnlocked;
+        fyDolly_U = wD * fyDollyDyn_U + (1 - wD) * (mDollyEff * (vDLong * rDEffKin_U));
+      } else {
+        fyDolly_U = mDollyEff * (vDLong * rD_U);
+      }
+
+      const vTtLatD_U = vDLatHitch - ld * rD_U;
+      const aTtLongD_U = aDLong + ld * rD_U * rD_U;
+      const aTtLatD_U = aDLatHitch - ld * rDDot_U;
+      const psi2Pre_U = wrapAngle(prev.heading - dollyHeading_U);
+      cosP2Pre_U = Math.cos(psi2Pre_U);
+      sinP2Pre_U = Math.sin(psi2Pre_U);
+      vTLong_U = vDLong * cosP2Pre_U + vTtLatD_U * sinP2Pre_U;
+      const vTLatTt_U = -vDLong * sinP2Pre_U + vTtLatD_U * cosP2Pre_U;
+      aTLong_U = aTtLongD_U * cosP2Pre_U + aTtLatD_U * sinP2Pre_U;
+      const aTLatTt_U = -aTtLongD_U * sinP2Pre_U + aTtLatD_U * cosP2Pre_U;
+
+      let rTDot_U = 0;
+      const rTKin_U = Math.abs(vTLong_U) > 1e-4 || Math.abs(vTLatTt_U) > 1e-4 ? clamp(vTLatTt_U / lw, -2.5, 2.5) : 0;
+      wR_U = vTLong_U >= 2.4 ? 1 : vTLong_U >= 1.0 ? smoothstep(1.0, 2.4, vTLong_U) : 0;
+      if (vTLong_U >= 1.0) {
+        const capR = muEff * gripFac * rearLoad_kg * G;
+        const brakeFR = brakeF * (1 - frontShare);
+        const fyMaxR = Math.sqrt(Math.max(0, capR * capR - Math.min(capR * 0.92, brakeFR) ** 2));
+        const caR = axleCorneringStiffness(rearLoad_kg / rearAxles, spec.twinTyres) * rearAxles * gripFac;
+        const iTT = 0.55 * spec.izz_kgm2 + mBoxFull * cRear * cRear;
+        // Exakt Coulomb-skrubbarm: 2-axlig boggi = N·(s/2), symmetrisk 3-axlig trippelboggi = (2/3)·N·s
+        const scrubArmR = rearAxles >= 3 ? (2 / 3) * rearLoad_kg * spec.bogieSpread_m : rearLoad_kg * (spec.bogieSpread_m / 2);
+        const windCpTt = Math.max(1.5, spec.boxLength_m * 0.5 - (ld - spec.drawbarLength_m));
+        const mWindTt = -windCpTt * windLatFull;
+
+        const sub = 2;
+        const h = dt / sub;
+        for (let k = 0; k < sub; k++) {
+          const vxR = Math.max(1.5, vTLong_U);
+          const vRearLat = vTLatTt_U - lw * rT_U;
           const alphaRRaw = -Math.atan2(vRearLat, vxR);
           const tauR = DRIVE_TEST.tyreRelaxationLength_m / Math.max(2.0, vxR);
           const blendR = h > 0 ? 1 - Math.exp(-h / Math.max(0.008, tauR)) : 1;
-          alphaRearEff = alphaRearEff === undefined ? alphaRRaw : alphaRearEff + (alphaRRaw - alphaRearEff) * blendR;
-          const fyR = fyMaxR > 1 ? fyMaxR * Math.tanh((caR * alphaRearEff) / fyMaxR) : 0;
-          const mScrubR = -Math.tanh(rT * 4) * muEff * G * scrubArmR;
-          const psi2Dot = rT - rD;
-          const mTsmR = trk.escEnabled && Math.abs(psi2Dot) > 0.12 && vTLong > 7 ? clamp(-psi2Dot * 210_000, -260_000, 260_000) : 0;
-          rTDot = (-lw * fyR + mRearEff * cRear * aTLatTt + mScrubR + mTsmR + mWindTt) / Math.max(5000, iTT);
-          rT = clamp(rT + rTDot * h, -2.5, 2.5);
-          fyT = fyR;
-          if (fyMaxR > 1 && Math.abs(fyR) / fyMaxR > 0.88) skidding = true;
+          alphaRear_U = alphaRear_U === undefined ? alphaRRaw : alphaRear_U + (alphaRRaw - alphaRear_U) * blendR;
+          const fyR = fyMaxR > 1 ? fyMaxR * Math.tanh((caR * alphaRear_U) / fyMaxR) : 0;
+          const mScrubR = -Math.tanh(rT_U * 4) * muEff * G * scrubArmR;
+          const psi2Dot = rT_U - rD_U;
+          const mTsmR = trk.escEnabled && Math.abs(psi2Dot) > 0.12 && vTLong_U > 7 ? clamp(-psi2Dot * 210_000, -260_000, 260_000) : 0;
+          rTDot_U = (-lw * fyR + mBoxFull * cRear * aTLatTt_U + mScrubR + mTsmR + mWindTt) / Math.max(5000, iTT);
+          rT_U = clamp(rT_U + rTDot_U * h, -2.5, 2.5);
+          fyTDyn_U = fyR;
+          if (fyMaxR > 1 && Math.abs(fyR) / fyMaxR > 0.88) skidR_U = true;
         }
-        ayT = aTLatTt - cRear * rTDot;
-        if (vTLong < 2.4) {
-          const wR = smoothstep(1.0, 2.4, vTLong);
-          const ayKin = vTLong * rTKin;
-          rT = wR * rT + (1 - wR) * rTKin;
-          ayT = wR * ayT + (1 - wR) * ayKin;
-          fyT = wR * fyT + (1 - wR) * ((cRear / lw) * mRearEff * ayKin - 0.5 * windLat);
+        ayT_U = aTLatTt_U - cRear * rTDot_U;
+        if (vTLong_U < 2.4) {
+          const ayKin = vTLong_U * rTKin_U;
+          rT_U = wR_U * rT_U + (1 - wR_U) * rTKin_U;
+          ayT_U = wR_U * ayT_U + (1 - wR_U) * ayKin;
         }
-        const iHDForMass = Math.max(14_000, mDollyEff * ld * ld + 12_000);
-        const kDolly = vDLong >= 1.5 ? clamp(1 - (mDollyEff * ld * ld) / iHDForMass, 0, 1) : 1;
-        const kRear = clamp(1 - (mRearEff * cRear * cRear) / Math.max(5000, iTT), 0, 1);
-        mHitchLatLocal = spec.mass_kg * kDolly * Math.max(0, cosP2) * kRear;
+        kRear_U = wR_U * clamp(1 - (mBoxFull * cRear * cRear) / Math.max(5000, iTT), 0, 1);
       } else {
-        rT = rTKin;
-        ayT = vTLong * rT;
-        const windLat = trk.windLatForce_N ?? 0;
-        fyT = (cRear / lw) * mRearEff * ayT - 0.5 * windLat;
-        alphaRearEff = 0;
+        rT_U = rTKin_U;
+        ayT_U = vTLong_U * rT_U;
+        alphaRear_U = 0;
+        kRear_U = 0;
       }
 
-      heading = wrapAngle(prev.heading + rT * dt);
-      psi2 = wrapAngle(heading - dollyHeading);
-      if (Math.abs(psi2) >= TRAILER_MODEL.maxArticulation_rad) {
-        jackknife = true;
-        psi2 = Math.sign(psi2) * TRAILER_MODEL.maxArticulation_rad;
-        heading = wrapAngle(dollyHeading + psi2);
-        rT = rD;
+      const psi2Tent_U = wrapAngle(prev.heading + rT_U * dt - dollyHeading_U);
+      const rel2_U = rT_U - rD_U;
+      const closeRate2_U = Math.sign(psi2Tent_U) * rel2_U;
+      const geoPen2_U =
+        Math.abs(psi2Tent_U) > jkSoftStart
+          ? smoothstep(jkSoftStart, TRAILER_MODEL.maxArticulation_rad, Math.abs(psi2Tent_U))
+          : 0;
+      if (geoPen2_U > 0) {
+        if (closeRate2_U > jkMinCloseRate) {
+          const rTCap_U = rD_U + Math.sign(rel2_U) * jkMinCloseRate;
+          const dampBlend = vTLong_U < 1.0 ? geoPen2_U : dt > 0 ? 1 - Math.exp(-dt * 28 * geoPen2_U) : 1;
+          rT_U = rT_U + (rTCap_U - rT_U) * dampBlend;
+        }
+        const pen2_U = geoPen2_U * smoothstep(-0.12, 0.0, closeRate2_U);
+        if (vTLong_U >= 1.0) {
+          const ayLocked2_U = wR_U * (aTLatTt_U - cRear * rDDot_U) + (1 - wR_U) * (vTLong_U * rT_U);
+          ayT_U = (1 - pen2_U) * ayT_U + pen2_U * ayLocked2_U;
+          kRear_U = (1 - pen2_U) * kRear_U + pen2_U * wR_U;
+          jkPen2_U = pen2_U;
+        } else {
+          ayT_U = vTLong_U * rT_U;
+          kRear_U = 0;
+        }
+      }
+
+      heading_U = wrapAngle(prev.heading + rT_U * dt);
+      psi2Out_U = wrapAngle(heading_U - dollyHeading_U);
+      if (Math.abs(psi2Out_U) >= TRAILER_MODEL.maxArticulation_rad) {
+        jackknife_U = true;
+        jkPen2_U = 1;
+        psi2Out_U = Math.sign(psi2Out_U) * TRAILER_MODEL.maxArticulation_rad;
+        heading_U = wrapAngle(dollyHeading_U + psi2Out_U);
+        rT_U = rD_U;
+        if (vTLong_U >= 1.0) {
+          const ayKinLocked = vTLong_U * rT_U;
+          ayT_U = wR_U * (aTLatTt_U - cRear * rDDot_U) + (1 - wR_U) * ayKinLocked;
+          kRear_U = wR_U;
+        } else {
+          ayT_U = vTLong_U * rT_U;
+          kRear_U = 0;
+        }
+      }
+
+      // Lågfartsblandning (1,0–2,4 m/s) för bakvagnens sidokraft utförs exakt EN gång efter jackknife-begränsning
+      if (vTLong_U >= 1.0) {
+        const rTEffKin_U = jkPen2_U * rT_U + (1 - jkPen2_U) * rTKin_U;
+        const ayKin_U = vTLong_U * rTEffKin_U;
+        fyT_U = wR_U * fyTDyn_U + (1 - wR_U) * ((cRear / lw) * mBoxFull * ayKin_U - 0.5 * windLatFull);
+      } else {
+        fyT_U = (cRear / lw) * mBoxFull * (vTLong_U * rT_U) - 0.5 * windLatFull;
       }
     }
+
+    // === SAMMANVÄGNING AV FÄRDIGA GRENRESULTAT (_L / _U) ===
+    rD = bLock >= 1 ? rD_L : bLock <= 0 ? rD_U : bLock * rD_L + (1 - bLock) * rD_U;
+    dollyHeading =
+      bLock >= 1 ? dollyHeading_L : bLock <= 0 ? dollyHeading_U : wrapAngle(dollyHeading_U + bLock * wrapAngle(dollyHeading_L - dollyHeading_U));
+    psi1 = wrapAngle(dollyHeading - trk.heading);
+    const [dfx, dfz] = forwardVector(dollyHeading);
+    turntableX = hitchX - ld * dfx;
+    turntableZ = hitchZ - ld * dfz;
+
+    rT = bLock >= 1 ? rT_L : bLock <= 0 ? rT_U : bLock * rT_L + (1 - bLock) * rT_U;
+    heading = bLock >= 1 ? heading_L : bLock <= 0 ? heading_U : wrapAngle(heading_U + bLock * wrapAngle(heading_L - heading_U));
+    psi2 = wrapAngle(heading - dollyHeading);
+    vTLong = bLock >= 1 ? vTLong_L : bLock <= 0 ? vTLong_U : bLock * vTLong_L + (1 - bLock) * vTLong_U;
+    aTLong = bLock >= 1 ? aTLong_L : bLock <= 0 ? aTLong_U : bLock * aTLong_L + (1 - bLock) * aTLong_U;
+    ayT = bLock >= 1 ? ayT_L : bLock <= 0 ? ayT_U : bLock * ayT_L + (1 - bLock) * ayT_U;
+    fyT = bLock >= 1 ? fyT_L : bLock <= 0 ? fyT_U : bLock * fyT_L + (1 - bLock) * fyT_U;
+    alphaFrontEff =
+      bLock >= 1 ? alphaFront_L : bLock <= 0 ? alphaFront_U : (alphaFront_L ?? 0) * bLock + (alphaFront_U ?? 0) * (1 - bLock);
+    alphaRearEff =
+      bLock >= 1 ? alphaRear_L : bLock <= 0 ? alphaRear_U : (alphaRear_L ?? 0) * bLock + (alphaRear_U ?? 0) * (1 - bLock);
+    if ((bLock >= 0.5 && skid_L) || (bLock < 0.5 && (skid_U || skidR_U))) skidding = true;
+    jackknife = bLock >= 0.5 ? jackknife_L : jackknife_U;
     jackknifeWarn = Math.abs(psi1) >= TRAILER_MODEL.jackknifeWarn_rad || Math.abs(psi2) >= TRAILER_MODEL.jackknifeWarn_rad;
+
+    fullBranchData = {
+      ld,
+      cRear,
+      lockW,
+      rDDot_L,
+      aTLong_L,
+      ayT_L,
+      fyDolly_L,
+      fyT_L,
+      cosP2Pre_L,
+      sinP2Pre_L,
+      psi2Out_L,
+      kDolly_L,
+      d_rDDot_L,
+      d_rDDotDLat_L,
+      rDDot_U,
+      aTLong_U,
+      ayT_U,
+      fyDolly_U,
+      fyT_U,
+      cosP2Pre_U,
+      sinP2Pre_U,
+      psi2Out_U,
+      kDolly_U,
+      d_rDDot_U,
+      d_rDDotDLat_U,
+      kRear_U,
+      jkPen1_U,
+      jkPen2_U,
+      wR_U,
+    };
   } else {
     // =========================================================================
     // 1-LEDS CENTRALAXELKÄRRA (MED DÄCKRELAXATION & MJUK LÅGFARTSÖVERGÅNG)
     // =========================================================================
     let rTDot = 0;
+    let fyTDynC = 0;
+    let jkPenC = 0;
     const rTKin = Math.abs(trk.v) > 1e-4 || Math.abs(trk.yawRate) > 1e-4 ? clamp(vDLatHitch / spec.hitchToAxle_m, -2.5, 2.5) : 0;
+    const wC = vDLong >= 2.4 ? 1 : vDLong >= 1.0 ? smoothstep(1.0, 2.4, vDLong) : 0;
+    const windLatC = trk.windLatForce_N ?? 0;
+    const windCpDistC = spec.drawbarLength_m + spec.boxLength_m * 0.5;
     if (vDLong >= 1.0) {
       const wl0 = calcLoads(roll, rollRate, prev.yawRate * vDLong);
       const sumL = wl0.left_kg + wl0.right_kg;
@@ -1080,9 +1443,7 @@ export function stepTrailer(
       const iH = spec.izz_kgm2 + spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m;
 
       const scrubArm = axleLoad_kg * (spec.bogieSpread_m / 2);
-      const windLat = trk.windLatForce_N ?? 0;
-      const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
-      const mWindHitch = -windCpDist * windLat;
+      const mWindHitch = -windCpDistC * windLatC;
 
       const sub = 2;
       const h = dt / sub;
@@ -1099,61 +1460,296 @@ export function stepTrailer(
         const mTsm = trk.escEnabled && Math.abs(psiDot) > 0.12 && vDLong > 7 ? clamp(-psiDot * 140_000, -180_000, 180_000) : 0;
         rTDot = (-spec.hitchToAxle_m * fy + spec.mass_kg * spec.hitchToCog_m * aDLatHitch + mScrub + mTsm + mWindHitch) / Math.max(2000, iH);
         rT = clamp(rT + rTDot * h, -2.5, 2.5);
-        fyT = fy;
+        fyTDynC = fy;
         if (fyMax > 1 && Math.abs(fy) / fyMax > 0.88) skidding = true;
       }
       ayT = aDLatHitch - spec.hitchToCog_m * rTDot;
       if (vDLong < 2.4) {
-        const wC = smoothstep(1.0, 2.4, vDLong);
         const ayKin = vDLong * rTKin;
         rT = wC * rT + (1 - wC) * rTKin;
         ayT = wC * ayT + (1 - wC) * ayKin;
-        fyT =
-          wC * fyT +
-          (1 - wC) * ((spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * ayKin - (windCpDist / spec.hitchToAxle_m) * windLat);
       }
-      mHitchLatLocal = spec.mass_kg * clamp(1 - (spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m) / Math.max(2000, iH), 0, 1);
+      kRearForMass = wC * clamp(1 - (spec.mass_kg * spec.hitchToCog_m * spec.hitchToCog_m) / Math.max(2000, iH), 0, 1);
     } else {
       rT = rTKin;
       ayT = vDLong * rT;
-      const windLat = trk.windLatForce_N ?? 0;
-      const windCpDist = spec.drawbarLength_m + spec.boxLength_m * 0.5;
-      fyT = (spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * ayT - (windCpDist / spec.hitchToAxle_m) * windLat;
       alphaRearEff = 0;
+      kRearForMass = 0;
+    }
+
+    const psi1TentativeC = wrapAngle(prev.heading + rT * dt - trk.heading);
+    const relC = rT - trk.yawRate;
+    const closeRateC = Math.sign(psi1TentativeC) * relC;
+    const geoPenC =
+      Math.abs(psi1TentativeC) > jkSoftStart
+        ? smoothstep(jkSoftStart, TRAILER_MODEL.maxArticulation_rad, Math.abs(psi1TentativeC))
+        : 0;
+    if (geoPenC > 0) {
+      if (closeRateC > jkMinCloseRate) {
+        const rTCap = trk.yawRate + Math.sign(relC) * jkMinCloseRate;
+        const dampBlend = vDLong < 1.0 ? geoPenC : dt > 0 ? 1 - Math.exp(-dt * 28 * geoPenC) : 1;
+        rT = rT + (rTCap - rT) * dampBlend;
+      }
+      const penC = geoPenC * smoothstep(-0.12, 0.0, closeRateC);
+      if (vDLong >= 1.0) {
+        const ayLockedC = wC * (aDLatHitch - spec.hitchToCog_m * trk.yawAcc) + (1 - wC) * (vDLong * rT);
+        ayT = (1 - penC) * ayT + penC * ayLockedC;
+        kRearForMass = (1 - penC) * kRearForMass + penC * wC;
+        jkPenC = penC;
+      } else {
+        ayT = vDLong * rT;
+        kRearForMass = 0;
+      }
     }
 
     heading = wrapAngle(prev.heading + rT * dt);
     psi1 = wrapAngle(heading - trk.heading);
     if (Math.abs(psi1) >= TRAILER_MODEL.maxArticulation_rad) {
       jackknife = true;
+      jkPenC = 1;
       psi1 = Math.sign(psi1) * TRAILER_MODEL.maxArticulation_rad;
       heading = wrapAngle(trk.heading + psi1);
       rT = trk.yawRate;
+      const rTDotEff = trk.yawAcc;
+      if (vDLong >= 1.0) {
+        const ayKinLocked = vDLong * rT;
+        ayT = wC * (aDLatHitch - spec.hitchToCog_m * rTDotEff) + (1 - wC) * ayKinLocked;
+        kRearForMass = wC;
+      } else {
+        ayT = vDLong * rT;
+        kRearForMass = 0;
+      }
+    }
+    // Lågfartsblandning (1,0–2,4 m/s) för centralaxelsläp utförs exakt EN gång efter jackknife-begränsning
+    if (vDLong >= 1.0) {
+      const rTEffKinC = jkPenC * rT + (1 - jkPenC) * rTKin;
+      const ayKinC = vDLong * rTEffKinC;
+      fyT =
+        wC * fyTDynC +
+        (1 - wC) * ((spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * ayKinC - (windCpDistC / spec.hitchToAxle_m) * windLatC);
+    } else {
+      fyT = (spec.hitchToCog_m / spec.hitchToAxle_m) * spec.mass_kg * (vDLong * rT) - (windCpDistC / spec.hitchToAxle_m) * windLatC;
     }
     dollyHeading = heading;
     rD = rT;
     jackknifeWarn = Math.abs(psi1) >= TRAILER_MODEL.jackknifeWarn_rad;
   }
 
-  // Släpets 1-DOF krängningspendel (P-delta + eventuell sidvind på skåpet)
+  // Släpets 1-DOF krängningspendel (P-delta + eventuell sidvind på skåpet + post-lyft-tippning kring ytterhjulen)
+  const mUnsprungRoll = axleLoad_kg * ayT * spec.rollAxisHeight_m;
+  const mRestoreRoll = (axleLoad_kg * G * spec.trackWidth_m) / 2;
+  const mGroundElastic = spec.rollStiffness_NmPerRad * roll + mUnsprungRoll;
+  const isFullLift = mRestoreRoll > 1 && Math.abs(mGroundElastic) > mRestoreRoll;
+  const rollSuspRestore = isFullLift
+    ? Math.sign(mGroundElastic) * Math.max(0, mRestoreRoll * Math.cos(roll)) -
+      axleLoad_kg * G * spec.rollAxisHeight_m * Math.sin(roll) -
+      mUnsprungRoll * Math.cos(roll)
+    : spec.rollStiffness_NmPerRad * roll;
+  const rollDampEff = (isFullLift ? 0.4 * spec.rollDamping_NmsPerRad : spec.rollDamping_NmsPerRad) * rollRate;
   const mRoll =
     spec.mass_kg * hArm * (ayT * Math.cos(roll) + G * Math.sin(roll)) +
     (trk.windRollTorque_Nm ?? 0) -
-    spec.rollStiffness_NmPerRad * roll -
-    spec.rollDamping_NmsPerRad * rollRate;
+    rollSuspRestore -
+    rollDampEff;
   rollRate = clamp(rollRate + (mRoll / Math.max(500, spec.ixx_kgm2)) * dt, -3.5, 3.5);
   roll = clamp(roll + rollRate * dt, -0.6, 0.6);
 
   const wl = calcLoads(roll, rollRate, ayT);
-  const tipped = wl.rollRatio >= 1.0 || Math.abs(roll) >= 0.24;
+  const tipped = (wl.rollRatio >= 1.0 && Math.abs(roll) >= 0.21 && roll * rollRate >= 0) || Math.abs(roll) >= 0.30;
 
   // Krafter som släpet skickar tillbaka på dragbilens dragkrok (roterade via främre ledvinkeln ψ_1).
   // fTLongOnTruck saknar −m_t·a_t,long eftersom drive.ts adderar externalMass_kg till mLong i längsled;
   // i sidled ger dock den faktiska dragstångskraften fDrawbarLong_N = −m_t·a_t,long + fTLongOnTruck
   // påskjutande knäckkraft (+F_push·sin ψ_1) vid fördröjd/överhettad släpbroms och sträckande stabilisering vid släpsträckbroms!
-  const dirSign = Math.abs(vTLong) > 0.05 ? Math.sign(vTLong) : 0;
-  const fTLongOnTruck = -gradeF + (trk.windLongForce_N ?? 0) - dirSign * (resistF + brakeF);
-  const fDrawbarLong_N = -spec.mass_kg * aTLong + fTLongOnTruck;
+  // Vid krypstopp (|vTLong| < 0,15 m/s) rampar rullmotståndet mjukt ned mot noll medan ansatt broms övergår till statisk hållkraft
+  // mot retardationströghet, lutning och vind så att bromskraften inte klipper tvärt vid stillastående.
+  const velRamp = clamp(vTLong / 0.15, -1, 1);
+  const sVel = Math.abs(velRamp);
+  const windLong = trk.windLongForce_N ?? 0;
+  const fResistApplied = velRamp * resistF;
+  const fBrkKin = Math.sign(vTLong) * brakeF;
+  const fBrkStatic = clamp(-spec.mass_kg * aTLong - gradeF + windLong - fResistApplied, -brakeF, brakeF);
+  const fBrkApplied = sVel * fBrkKin + (1 - sVel) * fBrkStatic;
+  const fHoldApplied = fResistApplied + fBrkApplied;
+  const fTLongOnTruck = -gradeF + windLong - fHoldApplied;
+  const cosOut = Math.cos(psi1);
+  const sinOut = Math.sin(psi1);
+  const hitchLatLim = spec.mass_kg * G * 0.65;
+  const windLatAll = trk.windLatForce_N ?? 0;
+
+  let fDrawbarLong_N: number;
+  let rawHitchLat: number;
+  let rawHitchLatNoHl: number;
+  let hitchLongForce_N: number;
+  let hitchLatMassLinear: number;
+
+  const softClampLat = (x: number, lim: number): { val: number; deriv: number } => {
+    const axAbs = Math.abs(x);
+    const knee = lim * 0.9;
+    if (axAbs <= knee) return { val: x, deriv: 1 };
+    const span = Math.max(1, lim - knee);
+    const th = Math.tanh((axAbs - knee) / span);
+    return {
+      val: Math.sign(x) * (knee + span * th),
+      deriv: Math.max(0, 1 - th * th),
+    };
+  };
+
+  // Utvärdering direkt vid ax = 0 (för hitchLongForce_N) och vid aHl = 0 (för hitchLatForceNonInertial_N)
+  // undviker den linjära tangentextrapoleringens −g''(x)·x-spikar över olinjär softClampLat-mättnad.
+  const aHf0 = trk.hitchBehindCog_m * trk.yawRate * trk.yawRate;
+  const aDLongNoAx = aHf0 * cosP1 + aHl * sinP1;
+  const aDLatHitchNoAx = -aHf0 * sinP1 + aHl * cosP1;
+  const aDLongNoHl = aHf * cosP1;
+  const aDLatHitchNoHl = -aHf * sinP1;
+
+  if (isFull && fullBranchData) {
+    // Exakt 2-kropps Newtonsk kraftöverföring per gren (_L och _U) + ren sammanvägning via bLock
+    const fb = fullBranchData;
+    const fShare = spec.frontAxleShare ?? 0.48;
+    const fRearLong = (-gradeF - fHoldApplied) * (1 - fShare) + windLong;
+    const fDollyLong = (-gradeF - fHoldApplied) * fShare;
+    fRearLong_N = fRearLong;
+    fDollyLong_N = fDollyLong;
+    const latLim = spec.mass_kg * G * 0.6;
+    const d_aDLong = sinP1;
+    const d_aDLat = cosP1;
+    const cosP2Out_L = Math.cos(fb.psi2Out_L);
+    const sinP2Out_L = Math.sin(fb.psi2Out_L);
+    const cosP2Out_U = Math.cos(fb.psi2Out_U);
+    const sinP2Out_U = Math.sin(fb.psi2Out_U);
+
+    const evalFullHitch = (aDLongIn: number, aDLatIn: number) => {
+      const dDLong = aDLongIn - aDLong;
+      const dDLat = aDLatIn - aDLatHitch;
+      let fDollyLongD_L = 0;
+      let fDollyLatD_L = 0;
+      let boxDeriv_L = 1;
+      let dollyDeriv_L = 1;
+      if (bLock > 0) {
+        const d_rDDot = fb.d_rDDotDLat_L * dDLat;
+        const rDDot_in = fb.rDDot_L + d_rDDot;
+        const d_aTtLatD = dDLat - fb.ld * d_rDDot;
+        const d_aTLong = dDLong * fb.cosP2Pre_L + d_aTtLatD * fb.sinP2Pre_L;
+        const d_aTLatTt = -dDLong * fb.sinP2Pre_L + d_aTtLatD * fb.cosP2Pre_L;
+        const aTLong_in = fb.aTLong_L + d_aTLong;
+        const ayT_in = vDLong >= 1.0 ? fb.ayT_L + fb.lockW * (d_aTLatTt - fb.cRear * d_rDDot) : fb.ayT_L;
+
+        const fBoxLongT_L = -mBoxFull * aTLong_in + fRearLong;
+        const boxLatSat_L = softClampLat(-(mBoxFull * ayT_in - fb.fyT_L - windLatAll), latLim);
+        boxDeriv_L = boxLatSat_L.deriv;
+        const fBoxLongD_L = fBoxLongT_L * cosP2Out_L - boxLatSat_L.val * sinP2Out_L;
+        const fBoxLatD_L = fBoxLongT_L * sinP2Out_L + boxLatSat_L.val * cosP2Out_L;
+
+        const aDollyCgLat_L = aDLatIn - 0.6 * fb.ld * rDDot_in;
+        fDollyLongD_L = -mDollySelf * aDLongIn + fDollyLong + fBoxLongD_L;
+        const dollyLatSat_L = softClampLat(-(mDollySelf * aDollyCgLat_L - fb.fyDolly_L) + fBoxLatD_L, latLim);
+        fDollyLatD_L = dollyLatSat_L.val;
+        dollyDeriv_L = dollyLatSat_L.deriv;
+      }
+
+      let fDollyLongD_U = 0;
+      let fDollyLatD_U = 0;
+      let boxDeriv_U = 1;
+      let dollyDeriv_U = 1;
+      if (bLock < 1) {
+        const d_rDDot = fb.d_rDDotDLat_U * dDLat;
+        const d_aTtLatD = dDLat - fb.ld * d_rDDot;
+        const d_aTLong = dDLong * fb.cosP2Pre_U + d_aTtLatD * fb.sinP2Pre_U;
+        const d_aTLatTt = -dDLong * fb.sinP2Pre_U + d_aTtLatD * fb.cosP2Pre_U;
+        const aTLong_in = fb.aTLong_U + d_aTLong;
+        const ayT_in = fb.ayT_U + fb.kRear_U * d_aTLatTt - fb.jkPen2_U * fb.wR_U * fb.cRear * d_rDDot;
+
+        const fBoxLongT_U = -mBoxFull * aTLong_in + fRearLong;
+        const boxLatSat_U = softClampLat(-(mBoxFull * ayT_in - fb.fyT_U - windLatAll), latLim);
+        boxDeriv_U = boxLatSat_U.deriv;
+        const fBoxLongD_U = fBoxLongT_U * cosP2Out_U - boxLatSat_U.val * sinP2Out_U;
+        const fBoxLatD_U = fBoxLongT_U * sinP2Out_U + boxLatSat_U.val * cosP2Out_U;
+
+        const aDollyCgLat_U = aDLatIn - 0.6 * fb.ld * (fb.jkPen1_U * trk.yawAcc + fb.d_rDDotDLat_U * aDLatIn);
+        fDollyLongD_U = -mDollySelf * aDLongIn + fDollyLong + fBoxLongD_U;
+        const dollyLatSat_U = softClampLat(-(mDollySelf * aDollyCgLat_U - fb.fyDolly_U) + fBoxLatD_U, latLim);
+        fDollyLatD_U = dollyLatSat_U.val;
+        dollyDeriv_U = dollyLatSat_U.deriv;
+      }
+
+      const fDollyLongD = bLock >= 1 ? fDollyLongD_L : bLock <= 0 ? fDollyLongD_U : bLock * fDollyLongD_L + (1 - bLock) * fDollyLongD_U;
+      const fDollyLatD = bLock >= 1 ? fDollyLatD_L : bLock <= 0 ? fDollyLatD_U : bLock * fDollyLatD_L + (1 - bLock) * fDollyLatD_U;
+      return {
+        fDollyLongD,
+        fDollyLatD,
+        rawLat: fDollyLongD * sinOut + fDollyLatD * cosOut,
+        boxDeriv_L,
+        dollyDeriv_L,
+        boxDeriv_U,
+        dollyDeriv_U,
+      };
+    };
+
+    const actualEval = evalFullHitch(aDLong, aDLatHitch);
+    const noAxEval = evalFullHitch(aDLongNoAx, aDLatHitchNoAx);
+    const noHlEval = evalFullHitch(aDLongNoHl, aDLatHitchNoHl);
+
+    let hitchLatMass_L = 0;
+    if (bLock > 0) {
+      const d_aTtLatD_L = fb.kDolly_L * cosP1;
+      const d_aTLong_L = d_aDLong * cosP2Out_L + d_aTtLatD_L * sinP2Out_L;
+      const d_aTLatTt_L = -d_aDLong * sinP2Out_L + d_aTtLatD_L * cosP2Out_L;
+      const d_ayT_L = fb.lockW * (d_aTLatTt_L - fb.cRear * fb.d_rDDot_L);
+      const neg_d_fBoxLongT_L = mBoxFull * d_aTLong_L;
+      const neg_d_fBoxLatT_L = mBoxFull * d_ayT_L * actualEval.boxDeriv_L;
+      const neg_d_fBoxLongD_L = neg_d_fBoxLongT_L * cosP2Out_L - neg_d_fBoxLatT_L * sinP2Out_L;
+      const neg_d_fBoxLatD_L = neg_d_fBoxLongT_L * sinP2Out_L + neg_d_fBoxLatT_L * cosP2Out_L;
+      const neg_d_fDollyLongD_L = mDollySelf * d_aDLong + neg_d_fBoxLongD_L;
+      const neg_d_fDollyLatD_L = (mDollySelf * (d_aDLat - 0.6 * fb.ld * fb.d_rDDot_L) + neg_d_fBoxLatD_L) * actualEval.dollyDeriv_L;
+      hitchLatMass_L = Math.max(0, neg_d_fDollyLongD_L * sinOut + neg_d_fDollyLatD_L * cosOut);
+    }
+
+    let hitchLatMass_U = 0;
+    if (bLock < 1) {
+      const d_aTtLatD_U = fb.kDolly_U * cosP1;
+      const d_aTLong_U = d_aDLong * cosP2Out_U + d_aTtLatD_U * sinP2Out_U;
+      const d_aTLatTt_U = -d_aDLong * sinP2Out_U + d_aTtLatD_U * cosP2Out_U;
+      const d_ayT_U = fb.kRear_U * d_aTLatTt_U - fb.jkPen2_U * fb.wR_U * fb.cRear * fb.d_rDDot_U;
+      const neg_d_fBoxLongT_U = mBoxFull * d_aTLong_U;
+      const neg_d_fBoxLatT_U = mBoxFull * d_ayT_U * actualEval.boxDeriv_U;
+      const neg_d_fBoxLongD_U = neg_d_fBoxLongT_U * cosP2Out_U - neg_d_fBoxLatT_U * sinP2Out_U;
+      const neg_d_fBoxLatD_U = neg_d_fBoxLongT_U * sinP2Out_U + neg_d_fBoxLatT_U * cosP2Out_U;
+      const neg_d_fDollyLongD_U = mDollySelf * d_aDLong + neg_d_fBoxLongD_U;
+      const neg_d_fDollyLatD_U = (mDollySelf * (d_aDLat - 0.6 * fb.ld * fb.d_rDDot_U) + neg_d_fBoxLatD_U) * actualEval.dollyDeriv_U;
+      hitchLatMass_U = Math.max(0, neg_d_fDollyLongD_U * sinOut + neg_d_fDollyLatD_U * cosOut);
+    }
+
+    hitchLatMassLinear = bLock >= 1 ? hitchLatMass_L : bLock <= 0 ? hitchLatMass_U : bLock * hitchLatMass_L + (1 - bLock) * hitchLatMass_U;
+    fDrawbarLong_N = actualEval.fDollyLongD;
+    rawHitchLat = actualEval.rawLat;
+    rawHitchLatNoHl = noHlEval.rawLat;
+    hitchLongForce_N = fTLongOnTruck * cosOut - noAxEval.fDollyLatD * sinOut;
+    void fRearLong_N;
+    void fDollyLong_N;
+  } else {
+    const latLimC = spec.mass_kg * G * 0.6;
+    const evalCenterHitch = (aDLongIn: number, aDLatIn: number) => {
+      const ayTIn = ayT + kRearForMass * (aDLatIn - aDLatHitch);
+      const drawbarLongIn = -spec.mass_kg * aDLongIn + fTLongOnTruck;
+      const latSatIn = softClampLat(-(spec.mass_kg * ayTIn - fyT - windLatAll), latLimC);
+      return {
+        drawbarLong: drawbarLongIn,
+        fTLat: latSatIn.val,
+        latDeriv: latSatIn.deriv,
+        rawLat: drawbarLongIn * sinOut + latSatIn.val * cosOut,
+      };
+    };
+    const actualC = evalCenterHitch(aDLong, aDLatHitch);
+    const noAxC = evalCenterHitch(aDLongNoAx, aDLatHitchNoAx);
+    const noHlC = evalCenterHitch(aDLongNoHl, aDLatHitchNoHl);
+    fDrawbarLong_N = actualC.drawbarLong;
+    hitchLongForce_N = fTLongOnTruck * cosOut - noAxC.fTLat * sinOut;
+    rawHitchLat = actualC.rawLat;
+    rawHitchLatNoHl = noHlC.rawLat;
+    hitchLatMassLinear = Math.max(0, spec.mass_kg * (sinP1 * sinOut + kRearForMass * actualC.latDeriv * cosP1 * cosOut));
+  }
+
   const couplingCompressive_kN = fDrawbarLong_N / 1000;
   // Dynamisk vertikal nigningslast på dragkroken (centralaxelsläps stela dragstång trycker ned kroken vid broms; ledad fullsläpsstång = 0 N)
   const hitchVertForce_N = isFull
@@ -1168,19 +1764,16 @@ export function stepTrailer(
     Math.abs(couplingCompressive_kN) >= 3.2 ? (couplingCompressive_kN > 0 ? 1 : -1) : prevSign;
   const couplingClunk =
     prevSign !== 0 && nextDrawbarSign !== 0 && nextDrawbarSign !== prevSign && Math.abs(vTLong) > 0.35;
-  const windLatAll = trk.windLatForce_N ?? 0;
-  const totalFyTrailer = isFull ? fyDolly + fyT * Math.cos(psi2) : fyT;
-  const fTLatOnTruck = clamp(-(spec.mass_kg * ayT - totalFyTrailer - windLatAll), -spec.mass_kg * G * 0.6, spec.mass_kg * G * 0.6);
-  const cosOut = Math.cos(psi1);
-  const sinOut = Math.sin(psi1);
-  const hitchLongForce_N = fTLongOnTruck * cosOut - fTLatOnTruck * sinOut;
-  const hitchLatLim = spec.mass_kg * G * 0.65;
-  const rawHitchLat = fDrawbarLong_N * sinOut + fTLatOnTruck * cosOut;
-  const hitchLatForce_N = clamp(rawHitchLat, -hitchLatLim, hitchLatLim);
+  const satActual = softClampLat(rawHitchLat, hitchLatLim);
+  const satNoHl = softClampLat(rawHitchLatNoHl, hitchLatLim);
+  const hitchLatForce_N = satActual.val;
   const hitchYawTorque_Nm = -trk.hitchBehindCog_m * hitchLatForce_N;
-  const hitchLatMass_kg = Math.max(0, mHitchLatLocal * cosP1 * cosOut + (isFull ? 0 : spec.mass_kg * sinP1 * sinOut));
-  const hitchLatForceNonInertial_N = clamp(rawHitchLat + hitchLatMass_kg * aHl, -hitchLatLim, hitchLatLim);
+  const hitchLatForceNonInertial_N = satNoHl.val;
   const hitchYawTorqueNonInertial_Nm = -trk.hitchBehindCog_m * hitchLatForceNonInertial_N;
+  const hitchLatMassDeriv = hitchLatMassLinear * satActual.deriv;
+  const hitchLatMassSecant = Math.abs(aHl) > 1e-4 ? Math.max(0, (satNoHl.val - satActual.val) / aHl) : hitchLatMassDeriv;
+  const wSecant = smoothstep(0.02, 0.12, Math.abs(aHl));
+  const hitchLatMass_kg = (1 - wSecant) * hitchLatMassDeriv + wSecant * hitchLatMassSecant;
 
   // Glidande toppvärden (avklingar långsamt över ~2,2 s) för att visa aktuell RWA-kvot under älgtest/slalom
   const decay = Math.exp(-dt / 2.2);
@@ -1209,6 +1802,8 @@ export function stepTrailer(
       alphaFrontEff,
       alphaRearEff,
       prevDrawbarSign: nextDrawbarSign,
+      dollyLockedLatched,
+      dollyLockBlend,
     },
     out: {
       articulationRad: psi1,

@@ -10,10 +10,10 @@ import { CMO123 } from '../src/vehicles/profiles/CMO123';
 
 describe('Däckets sidostyvhet och lastkänslighet (axleCorneringStiffness)', () => {
   it('följer C_α = c_0·N·g·(1 − λ·N/N_ref) och ger lägre sidostyvhet per ton vid högre axellast', () => {
-    // Enkelmontage 8 000 kg: c0 = 12,5, ref = 8 000, λ = 0,24 → factor = 0,76
-    expect(axleCorneringStiffness(8000, false)).toBeCloseTo(12.5 * 8000 * G * 0.76, 3);
-    // Dubbelmontage 11 500 kg: c0 = 14,5, ref = 11 500, λ = 0,22 → factor = 0,78
-    expect(axleCorneringStiffness(11500, true)).toBeCloseTo(14.5 * 11500 * G * 0.78, 3);
+    // Enkelmontage 8 000 kg: c0 = 8,8, ref = 8 000, λ = 0,24 → factor = 0,76 (C_α/F_z ≈ 6,69 rad⁻¹)
+    expect(axleCorneringStiffness(8000, false)).toBeCloseTo(8.8 * 8000 * G * 0.76, 3);
+    // Dubbelmontage 11 500 kg: c0 = 10,2, ref = 11 500, λ = 0,22 → factor = 0,78 (C_α/F_z ≈ 7,96 rad⁻¹)
+    expect(axleCorneringStiffness(11500, true)).toBeCloseTo(10.2 * 11500 * G * 0.78, 3);
     // Lastkänslighet: sidostyvhet per kg är lägre vid 12 t än vid 6 t
     const perKgLow = axleCorneringStiffness(6000, true) / 6000;
     const perKgHigh = axleCorneringStiffness(12000, true) / 12000;

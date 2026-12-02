@@ -178,18 +178,18 @@ export function initDriverControlState(armHillHold = false): DriverControlState 
 }
 
 /**
- * Hastighetsadaptiv maxstyrfaktor ∈ [0.28, 1.0] av `DRIVE_TEST.maxSteer` (40°):
- *  - Ger 100 % fullt 40° hjulutslag upp till ~26 km/h (kaj, gårdsmanövrering, 24 m-rondell).
- *  - Begränsar mjukt till fysikaliskt meningsfull däckmättnadsvinkel (~16°–25°) i 50–90 km/h
- *    så tangentbordsstyrning inte låser framhjulen 25° förbi greppgränsen (vilket annars fördröjer motstyrning!).
+ * Hastighetsadaptiv maxstyrfaktor ∈ [0.20, 1.0] av `DRIVE_TEST.maxSteer` (40°):
+ *  - Ger 100 % fullt 40° hjulutslag i kryp-/gårdsfart (≤ ~23 km/h) och god marginal för 24 m-rondell.
+ *  - Begränsar mjukt till realistisk tunglastbilskurva (~8°–13,5° i 50–90 km/h) så landsvägskörning
+ *    ger kontrollerad sidoacceleration utan våldsamma ryck eller övermättade framhjul.
  */
 export function computeSpeedSteerAuthority(speed_ms: number, wheelbase_m: number, panicModifier = false): number {
   const vAbs = Math.abs(speed_ms);
   const L = Math.max(3.2, wheelbase_m);
-  const ayComfort = panicModifier ? 9.8 : 7.8;
-  const slipMargin_rad = panicModifier ? 0.24 : 0.19;
-  const maxRad = clamp(Math.atan((L * ayComfort) / Math.max(0.5, vAbs * vAbs)) + slipMargin_rad, 0.28, DRIVE_TEST.maxSteer);
-  return clamp(maxRad / DRIVE_TEST.maxSteer, 0.28, 1.0);
+  const ayComfort = panicModifier ? 8.5 : 6.8;
+  const slipMargin_rad = panicModifier ? 0.12 : 0.08;
+  const maxRad = clamp(Math.atan((L * ayComfort) / Math.max(0.5, vAbs * vAbs)) + slipMargin_rad, 0.14, DRIVE_TEST.maxSteer);
+  return clamp(maxRad / DRIVE_TEST.maxSteer, 0.20, 1.0);
 }
 
 /**
@@ -241,12 +241,12 @@ export function stepDriverControls(
     keySteerHold_s = 0;
     wasTouchAnalog = false;
   } else if (gp && inp.keySteer === 0 && inp.touchSteerDigital === 0 && (activeSource === 'gamepad' || Math.abs(gp.steer) > 0.04)) {
-    // USB-ratt använder direkt vinkel, handkontroll får mjuk fartadaptiv skalning över 40 km/h (blockerar aldrig A/D!)
-    const gpAuth = gp.isWheel ? 1.0 : clamp(authority * 1.18, 0.42, 1.0);
+    // Hastighetsadaptiv fysisk styrgeometri även för USB-ratt/handkontroll och musratt (full 40° i låg fart, ~9°–10° i motorvägsfart)
+    const gpAuth = gp.isWheel ? clamp(authority * 1.15, 0.24, 1.0) : clamp(authority * 1.08, 0.22, 1.0);
     steerNorm = clamp(gp.steer, -1, 1) * gpAuth;
     keySteerHold_s = 0;
   } else if (inp.mouseSteerActive && inp.keySteer === 0 && inp.touchSteerDigital === 0) {
-    const msAuth = clamp(authority * 1.15, 0.38, 1.0);
+    const msAuth = clamp(authority * 1.08, 0.22, 1.0);
     steerNorm = clamp(inp.mouseSteerNorm, -1, 1) * msAuth;
     keySteerHold_s = 0;
   } else {
@@ -255,9 +255,9 @@ export function stepDriverControls(
     if (dig !== 0) {
       const counterSteering = steerNorm * dig < -0.02;
       keySteerHold_s = counterSteering ? 0.12 : Math.min(2.0, keySteerHold_s + h);
-      const prog = inp.panicModifier ? 1.0 : 0.30 + 0.70 * smoothstep(0, 0.25, keySteerHold_s);
-      const counterBoost = counterSteering ? 1.48 : 1.0;
-      const baseRate = 1.45; // normerade enheter/s (begränsas fysikaliskt av DRIVE_TEST.steerRate i stepDrive)
+      const prog = inp.panicModifier ? 1.0 : 0.28 + 0.72 * smoothstep(0, 0.28, keySteerHold_s);
+      const counterBoost = counterSteering ? 1.55 : 1.0;
+      const baseRate = 1.05; // normerade enheter/s (begränsas fysikaliskt av DRIVE_TEST.steerRate i stepDrive)
       const targetNorm = dig * authority;
       const maxDelta = baseRate * prog * counterBoost * h;
       steerNorm = clamp(steerNorm + clamp(targetNorm - steerNorm, -maxDelta, maxDelta), -authority, authority);

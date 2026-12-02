@@ -30,25 +30,25 @@ export const CHASSIS_MODEL = {
   tareLengthGyrationRatio: 0.28,
   /** Standardhöjd på krängaxeln över mark [m] om profilens dynamics.rollAxisHeight_mm saknas */
   defaultRollAxisHeight_m: 0.72,
-  /** Uppskattad krängstyvhet per axelroll [Nm/rad] (fjädring + krängningshämmare + däck i serie) */
+  /** Uppskattad krängstyvhet per axelroll [Nm/rad] (fjädring + krängningshämmare + däck i serie → ~5,5–6,6 °/g lastad) */
   rollStiffness_NmPerRad: {
     front: 380_000,
     drive: 960_000,
     tag: 340_000,
   },
-  /** Uppskattad krängningsdämpning per axelroll [Nms/rad] */
+  /** Uppskattad krängningsdämpning per axelroll [Nms/rad] (stötdämpare → dämpkvot ζ_φ ≈ 0,28–0,35) */
   rollDamping_NmsPerRad: {
-    front: 18_000,
-    drive: 46_000,
-    tag: 16_000,
+    front: 36_000,
+    drive: 84_000,
+    tag: 32_000,
   },
   /** Uppskattad nigningsstyvhet och dämpning (total fjädring fram+bak) */
   pitchStiffness_NmPerRad: 4_800_000,
   pitchDamping_NmsPerRad: 320_000,
-  /** Däckens sidostyvhet (22,5" radialdäck, UMTRI): normerad grundstyvhet [rad⁻¹] och lastkänslighet vid N_ref */
+  /** Däckens sidostyvhet (22,5" lastbilsradialdäck, UMTRI/Gillespie): normerad grundstyvhet [rad⁻¹] och lastkänslighet vid N_ref */
   tyre: {
-    single: { c0: 12.5, refLoad_kg: 8000, loadSensitivity: 0.24 },
-    twin: { c0: 14.5, refLoad_kg: 11500, loadSensitivity: 0.22 },
+    single: { c0: 8.8, refLoad_kg: 8000, loadSensitivity: 0.24 },
+    twin: { c0: 10.2, refLoad_kg: 11500, loadSensitivity: 0.22 },
   },
   source: 'Uppskattade chassiparametrar för tung 22,5"-skåpbil (UMTRI/Gillespie); inga verifierade fordonsdata',
 } as const;

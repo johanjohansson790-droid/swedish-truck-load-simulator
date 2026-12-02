@@ -59,8 +59,8 @@ export const DRIVE_TEST = {
   crr: 0.007,
   /** Största hjulvinkel fram [rad] (ANTAGANDE ≈ 40°, styrgeometrin är okänd) */
   maxSteer: (40 * Math.PI) / 180,
-  /** Hur fort ratten vrids [rad/s hjulvinkel] (servostyrning: ~0,3 s för ±10° undanmanöver) */
-  steerRate: 1.05,
+  /** Hur fort ratten vrids [rad/s hjulvinkel] (tung servostyrning: ~41 °/s, ~0,24 s för 10° undanmanöver) */
+  steerRate: 0.72,
   /** Högsta fart framåt [m/s] (90 km/h), backväxel R1 [m/s] (9 km/h), högback R2 [m/s] (~16,6 km/h) och krypväxel C1/RC1 [m/s] (~3,6 km/h) */
   vMax: 25,
   vReverse: 2.5,
@@ -168,6 +168,9 @@ export interface DriveState {
   /** 4-DOF-tillstånd (initieras automatiskt till 0 / grundvärden om utelämnade) */
   vy?: number;
   yawRate?: number;
+  /** Föregående stegs verkliga sidoacceleration inkl. dv_y/dt [m/s²] och RSP-hysteresstatus */
+  ay?: number;
+  rspActive?: boolean;
   /** Dynamisk krängningsvinkel [rad] (>0 = lutar åt höger i vänsterkurva) */
   roll?: number;
   rollRate?: number;
@@ -275,6 +278,8 @@ export interface DriveInput {
   crawlerGear?: boolean;
   /** ECAS Boggipress / Traktionshjälp (≤ 30 km/h, flyttar upp till +30 % drivaxeltryck från A3 → A2) */
   tractionAssist?: boolean;
+  /** Släpets krängkvot (rollRatio) från föregående steg för kopplad Trailer-RSP när ESC är på */
+  externalRollThreat?: number;
 }
 
 export interface LiveAxleWheels {
@@ -855,39 +860,45 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
   const resist = iRollActive ? resistBase * 0.88 : resistBase;
   const lim = muMean * G * cosG;
 
-  // Ingående sidoacceleration för driv- och bromsfriktionscirkeln
+  // Ingående sidoacceleration för driv- och bromsfriktionscirkeln (använder verklig föregående a_y inkl. dv_y/dt i 4-DOF)
   const yawKin = (vel: number) => (Math.abs(steer) > 1e-6 ? (vel * Math.tan(steer)) / p.wheelbase : 0);
   let skidding = false;
-  let ay0 = ch && speed >= 1.5 ? v * (s.yawRate ?? yawKin(v)) : v * yawKin(v);
+  let ay0 = ch && speed >= 1.5 ? (s.ay ?? v * (s.yawRate ?? yawKin(v))) : v * yawKin(v);
+  const ayForRsp = ay0;
   if (Math.abs(ay0) > lim && speed > 0.1) {
     ay0 = Math.sign(ay0) * lim;
     skidding = true;
   }
 
-  // RSP (Roll Stability Program – vältningsskydd): prediktiv detektering på krängning + krängningshastighet + sidoacc.
-  // Vid ingrepp stryps gasen, färdbromsen ansätts och ytterframhjulet bromsas hårt så dess friktionscirkel mättas
-  // längsgående (kontrollerad understyrning + lägre fart), precis som i verkliga Volvo ESP / WABCO RSC.
+  // RSP (Roll Stability Program – vältningsskydd): prediktiv detektering på verklig a_y (inkl. dv_y/dt),
+  // krängning + krängningshastighet samt ev. släp-RSP-signal, med hysteres både i vältningskvot och hastighet (till vid v > 4,0 m/s, hålls kvar ned till v > 1,2 m/s).
   let rspActive = false;
   let rspIntensity = 0;
   let rspAyCap = Infinity;
-  if (ch && inp.escEnabled && v > 4.0) {
+  if (ch && inp.escEnabled && (v > 4.0 || (Boolean(s.rspActive) && v > 1.2))) {
     const estRoll = s.roll ?? 0;
     const estRollRate = s.rollRate ?? 0;
-    const estSusp = ch.rollStiffness_NmPerRad * estRoll + ch.rollDamping_NmsPerRad * estRollRate;
-    const estUnsprung = m * ay0 * Math.max(0, ch.cogHeight_m - ch.rollArm_m);
+    const estSusp = ch.rollStiffness_NmPerRad * estRoll;
+    const estUnsprung = m * ayForRsp * Math.max(0, ch.cogHeight_m - ch.rollArm_m);
     const estRestore =
       ((baseFront ?? m * 0.32) * ch.frontTrack_m + baseDrive * ch.rearTrack_m + (baseTag ?? 0) * ch.frontTrack_m) * (G / 2);
     const estRatio = estRestore > 1 ? Math.abs(estSusp + estUnsprung) / estRestore : 0;
     const extLim = p.rolloverAy ?? null;
     const estTipAy = Math.min(extLim ?? Infinity, estRestore / Math.max(1, m * ch.cogHeight_m));
-    const safeAy = 0.72 * estTipAy;
-    const predRatio = Math.max(estRatio + 0.18 * Math.abs(estRollRate), Math.abs(ay0) / Math.max(1, estTipAy));
-    if (predRatio >= 0.62 || Math.abs(estRoll) >= 0.1) {
+    const safeAy = 0.68 * estTipAy;
+    const ayRatio = Math.abs(ayForRsp) / Math.max(1, estTipAy);
+    const trThreat = Math.max(0, inp.externalRollThreat ?? 0);
+    const predRatio = Math.max(estRatio + 0.20 * Math.abs(estRollRate), ayRatio + 0.12 * Math.abs(estRollRate), trThreat * 0.92);
+    const keepActive =
+      Boolean(s.rspActive) &&
+      !(predRatio < 0.48 && Math.abs(estRoll) < 0.060 && ayRatio < 0.48 && trThreat < 0.52);
+    if (keepActive || (v > 4.0 && (predRatio >= 0.68 || Math.abs(estRoll) >= 0.095 || trThreat >= 0.72))) {
       rspActive = true;
       rspAyCap = safeAy;
-      rspIntensity = clamp((Math.max(predRatio, Math.abs(estRoll) / 0.15) - 0.58) / 0.32, 0.25, 1);
+      const spdRamp = smoothstep(1.2, 2.2, v);
+      rspIntensity = clamp((Math.max(predRatio, Math.abs(estRoll) / 0.13) - 0.56) / 0.32, 0.20, 1) * spdRamp;
       throttleIn = 0;
-      const rspBrake = clamp(0.38 + 0.46 * rspIntensity, 0.38, 0.84);
+      const rspBrake = clamp(0.28 + 0.62 * rspIntensity, 0.28, 0.90) * spdRamp;
       brakeIn = Math.max(brakeIn, rspBrake);
     }
   }
@@ -1245,7 +1256,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     const extHitchArm = Math.max(0, inp.externalHitchArm_m ?? 0);
 
     const computeWheelLoads = (phi: number, phiDot: number, ayCur: number, yawAccCur = 0) => {
-      const mSusp = ch.rollStiffness_NmPerRad * phi + ch.rollDamping_NmsPerRad * phiDot;
+      const mElastic = ch.rollStiffness_NmPerRad * phi;
+      const mSusp = mElastic + ch.rollDamping_NmsPerRad * phiDot;
       // Markreaktionsmoment under krängaxeln = däckens sidokraft (m·a_y − F_y,yttre,tot) · z_r
       const totalExtLat = extLatF - extLatMass * (ayCur - extHitchArm * yawAccCur);
       const mUnsprung = (m * ayCur - totalExtLat) * Math.max(0, ch.cogHeight_m - ch.rollArm_m);
@@ -1259,15 +1271,16 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         const dN = momentNm / Math.max(0.5, G * track);
         const rawLeft = n / 2 - dN;
         const rawRight = n / 2 + dN;
-        return { rawLeft, rawRight, left_kg: Math.max(0, rawLeft), right_kg: Math.max(0, rawRight) };
+        // Bevara total axellast N vid hjullyft (ytterhjulet tar hela axelvikten, ingen fantomvikt > n)
+        return { rawLeft, rawRight, left_kg: clamp(rawLeft, 0, n), right_kg: clamp(rawRight, 0, n) };
       };
       const fl = split(nFront, mFront, ch.frontTrack_m);
       const dr = split(nDrive, mDrive, ch.rearTrack_m);
       const tg = nTag > 1 ? split(nTag, mTag, ch.frontTrack_m) : null;
       const mRestore = (nFront * ch.frontTrack_m + nDrive * ch.rearTrack_m + nTag * ch.frontTrack_m) * (G / 2);
-      const mOverturn = Math.abs(mSusp + mUnsprung);
+      const mOverturnElastic = Math.abs(mElastic + mUnsprung);
       const anyLift = fl.rawLeft <= 0 || fl.rawRight <= 0 || dr.rawLeft <= 0 || dr.rawRight <= 0 || (tg !== null && (tg.rawLeft <= 0 || tg.rawRight <= 0));
-      return { fl, dr, tg, mRestore, mOverturn, anyLift };
+      return { fl, dr, tg, mRestore, mOverturnElastic, anyLift };
     };
 
     let ay = 0;
@@ -1330,7 +1343,7 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       const shareFL = nFront > 1e-6 ? clamp(wl0.fl.left_kg / nFront, 0, 1) : 0.5;
       const capF = (muLeft * shareFL + muRight * (1 - shareFL)) * frontRelScale * blowoutEff.frontGripScale * nFront * gFront * G;
       // Under RSP-ingrepp bromsas ytterframhjulet hårt → mättar framaxelns friktionscirkel och begränsar sidokraften (kontrollerad understyrning)
-      const fxFrontEff = rspActive ? Math.min(capF * 0.96, Math.max(fxFront, capF * (0.65 + 0.3 * rspIntensity) * airCap)) : fxFront;
+      const fxFrontEff = rspActive ? Math.min(capF * 0.97, Math.max(fxFront, capF * (0.72 + 0.25 * rspIntensity) * airCap)) : fxFront;
       const fyFMax = Math.sqrt(Math.max(0, capF * capF - Math.min(capF, Math.abs(fxFrontEff)) ** 2));
       const shareDL = nDrive > 1e-6 ? clamp(wl0.dr.left_kg / nDrive, 0, 1) : 0.5;
       const capD = (muLeft * shareDL + muRight * (1 - shareDL)) * rearRelScale * blowoutEff.rearGripScale * nDrive * gDrive * G;
@@ -1380,18 +1393,20 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         const mScrub = ch.scrubArm_kgm > 0 ? -Math.tanh(r * 4) * muMean * G * ch.scrubArm_kgm : 0;
         const mDiffLock = diffLockActive ? -Math.tanh(r * 5) * 0.22 * muMean * nDrive * G * (ch.rearTrack_m * 0.5) : 0;
 
-        // ESC antisladd & RSP ytterhjulsbromsning: korrigerar girfel och öppnar kurvradien innan tippgränsen
+        // ESC antisladd & RSP ytterhjulsbromsning: korrigerar överstyrning/sladd och öppnar kurvradien innan tippgränsen,
+        // utan att styra in bilen hårdare vid naturlig understyrning/däckrelaxation i ingången.
         let mEsc = 0;
-        if (inp.escEnabled && vx > 3.5) {
+        if (inp.escEnabled && (vx > 3.5 || (rspActive && vx > 1.2))) {
           const rWanted = (vx * Math.tan(steer)) / (p.wheelbase + (kusRef * vx * vx) / G);
           const ayCap = Math.min(0.95 * lim, rspAyCap);
           const rCap = ayCap / vx;
           const rRef = clamp(rWanted, -rCap, rCap);
           const yawErr = r - rRef;
-          if (Math.abs(yawErr) > (rspActive ? 0.02 : 0.065)) {
+          const isUndersteerLag = r * rRef >= 0 && Math.abs(r) <= Math.abs(rRef);
+          if (!isUndersteerLag && Math.abs(yawErr) > (rspActive ? 0.02 : 0.065)) {
             if (!rspActive) escActive = true;
-            const gain = rspActive ? 680_000 : 380_000;
-            const limM = rspActive ? maxEscMoment * 1.35 : maxEscMoment;
+            const gain = rspActive ? 900_000 : 380_000;
+            const limM = rspActive ? maxEscMoment * 1.85 : maxEscMoment;
             mEsc = clamp(-yawErr * gain, -limM, limM);
           }
         }
@@ -1461,14 +1476,27 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     }
 
     // 1-DOF Krängningsoscillator (P-delta + asymmetrisk last + yttre skvalpmoment + punkteringslutning + sidoacceleration)
+    // Efter fullt innerhjulslyft mättas markens återställande reaktion kring ytterhjulslinjen (fysisk tippprogression runt ytterhjulen).
     const mAsym = -m * G * cogYEff; // y > 0 (vänster) → negativt moment → lutar åt vänster (−)
+    const zRoll = Math.max(0, ch.cogHeight_m - ch.rollArm_m);
+    const totalExtLatNow = extLatF - extLatMass * (ay - extHitchArm * yawAcc);
+    const mUnsprungNow = (m * ay - totalExtLatNow) * zRoll;
+    const mRestorePre = (nFront * ch.frontTrack_m + nDrive * ch.rearTrack_m + nTag * ch.frontTrack_m) * (G / 2);
+    const mGroundElastic = ch.rollStiffness_NmPerRad * roll + mUnsprungNow;
+    const isFullLift = mRestorePre > 1 && Math.abs(mGroundElastic) > mRestorePre;
+    const rollSuspRestore = isFullLift
+      ? Math.sign(mGroundElastic) * Math.max(0, mRestorePre * Math.cos(roll)) -
+        m * G * zRoll * Math.sin(roll) -
+        mUnsprungNow * Math.cos(roll)
+      : ch.rollStiffness_NmPerRad * roll;
+    const rollDampEff = (isFullLift ? 0.4 * ch.rollDamping_NmsPerRad : ch.rollDamping_NmsPerRad) * rollRate;
     const mRoll =
       m * ch.rollArm_m * (ay * Math.cos(roll) + G * Math.sin(roll)) +
       mAsym +
       blowoutEff.rollTorque_Nm +
       (inp.rollTorque_Nm ?? 0) -
-      ch.rollStiffness_NmPerRad * roll -
-      ch.rollDamping_NmsPerRad * rollRate;
+      rollSuspRestore -
+      rollDampEff;
     const rollAcc = mRoll / Math.max(500, ch.ixx_kgm2);
     rollRate = clamp(rollRate + rollAcc * dt, -3.5, 3.5);
     roll = clamp(roll + rollRate * dt, -0.6, 0.6);
@@ -1483,28 +1511,16 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     pitchRate = clamp(pitchRate + pitchAcc * dt, -2.5, 2.5);
     pitch = clamp(pitch + pitchRate * dt, -0.2, 0.2);
 
-    // Slutliga dynamiska hjullaster och dynamisk tippkontroll
+    // Slutliga dynamiska hjullaster och fysisk 4-DOF vältningskontroll (separerat hjullyft från fullbordad vältning)
     const wl = computeWheelLoads(roll, rollRate, ay, yawAcc);
-    const dynRollRatio = wl.mRestore > 1 ? wl.mOverturn / wl.mRestore : 0;
-
-    // Jämför även mot eventuell konservativ extern/statisk tippgräns (så vi aldrig är mildare)
+    const dynRollRatio = wl.mRestore > 1 ? wl.mOverturnElastic / wl.mRestore : 0;
     const aay = Math.abs(ay);
-    const baseRollLim =
-      p.rolloverAy ?? (p.rolloverLeftAy != null && p.rolloverRightAy != null ? Math.min(p.rolloverLeftAy, p.rolloverRightAy) : null);
-    const effRollLim =
-      ay > 1e-9
-        ? p.rolloverLeftAy !== undefined
-          ? p.rolloverLeftAy
-          : p.rolloverAy
-        : ay < -1e-9
-          ? p.rolloverRightAy !== undefined
-            ? p.rolloverRightAy
-            : p.rolloverAy
-          : baseRollLim;
-    const staticRollRatio = effRollLim ? aay / effRollLim : null;
-    const rollRatio = staticRollRatio !== null ? Math.max(dynRollRatio, staticRollRatio) : dynRollRatio;
+    const rollRatio = dynRollRatio;
     const wheelLift = wl.anyLift || (p.wheelLiftAy !== null && aay >= p.wheelLiftAy);
-    const tipped = rollRatio >= 1.0 || Math.abs(roll) >= 0.36;
+    const effHalfTrack =
+      0.5 * ((nFront * ch.frontTrack_m + nDrive * ch.rearTrack_m + nTag * ch.frontTrack_m) / nDynTot);
+    const tipAngleRad = clamp(Math.atan2(effHalfTrack, Math.max(0.5, ch.cogHeight_m)) * 0.52, 0.22, 0.34);
+    const tipped = (dynRollRatio >= 1.0 && Math.abs(roll) >= tipAngleRad * 0.82 && roll * rollRate >= 0) || Math.abs(roll) >= tipAngleRad;
 
     // Integrera läge i världskoordinater (inklusive verklig sidohastighet vy!)
     const heading = s.heading + r * dt;
@@ -1538,6 +1554,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
       steer,
       vy,
       yawRate: r,
+      ay,
+      rspActive,
       roll,
       rollRate,
       pitch,
