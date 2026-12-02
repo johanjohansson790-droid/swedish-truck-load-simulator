@@ -6,17 +6,23 @@ import {
   buildRouteReport,
   computeFuelStep_l,
   computeRoutePayloadTon,
+  E4_HCT_ROUTE,
   evaluateBridgeCrossing,
   evaluateFlyingInspection,
   evaluateRouteInspection,
   executeStop1Unload,
+  getRouteById,
   initRouteRunState,
   projectOntoRoute,
+  ROUTE_LIST,
   routeIsoClassAt,
+  routeLocalMuAt,
   routeRoadSurfaceImpulse_m,
+  routeWindAt,
   routeWorldPoint,
   sampleRouteAt,
   SWEDISH_ROUTE,
+  VINTERFJALL_ROUTE,
 } from '../src/game/route';
 import { initTrafficState, stepTraffic, type TrafficPlayerObstacle } from '../src/physics/traffic';
 import { Cache } from '../src/ui/three/models';
@@ -442,5 +448,103 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
     expect(fOut.pitchRad).toBeGreaterThan(0.05);
     expect(oOut.pitchRad).toBeCloseTo(-Math.atan(spO.gradePct / 100), 4);
     expect(oOut.pitchRad).toBeLessThan(-0.05);
+  });
+
+  it('v2.2.0 R1/R3 orakel: alla 3 rutter har C¹-geometri, R_min ≥ 145 m, exakta lutningar, vind/iszoner & cross.y > 0 på all FrontSide-väggeometri', () => {
+    expect(ROUTE_LIST.length).toBe(3);
+    expect(getRouteById('vinterfjall')).toBe(VINTERFJALL_ROUTE);
+    expect(getRouteById('e4_hct')).toBe(E4_HCT_ROUTE);
+    expect(getRouteById('okand')).toBe(SWEDISH_ROUTE);
+
+    // 1. Vinterfjället: exakt +9,0 % / −9,0 %, 16 m/s fjällvind på krönet och μ = 0,15 blankis i dalgången
+    let vMax = -Infinity;
+    let vMin = Infinity;
+    for (const sp of VINTERFJALL_ROUTE.samples) {
+      if (sp.gradePct > vMax) vMax = sp.gradePct;
+      if (sp.gradePct < vMin) vMin = sp.gradePct;
+    }
+    expect(vMax).toBeGreaterThanOrEqual(8.8);
+    expect(vMax).toBeLessThanOrEqual(9.2);
+    expect(vMin).toBeGreaterThanOrEqual(-9.2);
+    expect(vMin).toBeLessThanOrEqual(-8.8);
+    expect(routeWindAt(1090, VINTERFJALL_ROUTE).windSpeed_ms).toBeCloseTo(16, 1);
+    expect(routeLocalMuAt(1490, 0.25, VINTERFJALL_ROUTE).mu).toBeCloseTo(0.15, 3);
+    expect(routeRoadSurfaceImpulse_m(1680, VINTERFJALL_ROUTE)).toBeGreaterThan(0.01);
+
+    // 2. E4 Högbron: exakt +5,5 % / −5,5 %, 18 m/s brovind och BK4/hct_345m rakt över Högbron (ingen BK2-spärr!)
+    let eMax = -Infinity;
+    let eMin = Infinity;
+    for (const sp of E4_HCT_ROUTE.samples) {
+      if (sp.gradePct > eMax) eMax = sp.gradePct;
+      if (sp.gradePct < eMin) eMin = sp.gradePct;
+    }
+    expect(eMax).toBeGreaterThanOrEqual(5.3);
+    expect(eMax).toBeLessThanOrEqual(5.7);
+    expect(eMin).toBeGreaterThanOrEqual(-5.7);
+    expect(eMin).toBeLessThanOrEqual(-5.3);
+    expect(routeWindAt(1960, E4_HCT_ROUTE).windSpeed_ms).toBeCloseTo(18, 1);
+    const ptHogbro = routeWorldPoint(E4_HCT_ROUTE, 1960, E4_HCT_ROUTE.laneOffset_m);
+    const projHogbro = projectOntoRoute(E4_HCT_ROUTE, ptHogbro.x, ptHogbro.z, 1950);
+    expect(projHogbro.effectiveRoadClass).toBe('BK4');
+    expect(projHogbro.effectiveAllowance).toBe('hct_345m');
+    expect(projHogbro.onBk4Bypass).toBe(false);
+
+    // 3. Samtliga 3 rutter: minsta krökningsradie R_min ≥ 145 m + uppåtriktad winding (cross.y > 0) i buildRouteWorld
+    const v0 = new THREE.Vector3();
+    const v1 = new THREE.Vector3();
+    const v2 = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const cross = new THREE.Vector3();
+    const cache = new Cache();
+
+    for (const rt of ROUTE_LIST) {
+      let minRadius = Infinity;
+      for (let i = 1; i < rt.samples.length; i++) {
+        const a = rt.samples[i - 1]!;
+        const b = rt.samples[i]!;
+        const dHdg = Math.abs(Math.atan2(Math.sin(b.heading - a.heading), Math.cos(b.heading - a.heading)));
+        if (dHdg > 1e-4) {
+          const rCur = rt.step_m / dHdg;
+          if (rCur < minRadius) minRadius = rCur;
+        }
+      }
+      expect(minRadius).toBeGreaterThanOrEqual(145);
+
+      const world = buildRouteWorld(cache, rt, { eventsEnabled: true });
+      let stripCount = 0;
+      for (const child of world.group.children) {
+        if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) continue;
+        if (
+          child.geometry instanceof THREE.BoxGeometry ||
+          child.geometry instanceof THREE.PlaneGeometry ||
+          child.geometry instanceof THREE.CylinderGeometry
+        ) {
+          continue;
+        }
+        const mat = child.material as THREE.MeshStandardMaterial;
+        if (mat.side !== THREE.FrontSide) continue;
+        const pos = child.geometry.getAttribute('position');
+        const idx = child.geometry.getIndex();
+        if (!pos || !idx || idx.count < 3) continue;
+        stripCount++;
+        const step = Math.max(3, Math.floor(idx.count / 60) * 3);
+        for (let i = 0; i + 2 < idx.count; i += step) {
+          v0.fromBufferAttribute(pos, idx.getX(i));
+          v1.fromBufferAttribute(pos, idx.getX(i + 1));
+          v2.fromBufferAttribute(pos, idx.getX(i + 2));
+          e1.subVectors(v1, v0);
+          e2.subVectors(v2, v0);
+          cross.crossVectors(e1, e2);
+          expect(cross.y).toBeGreaterThan(0);
+        }
+      }
+      expect(stripCount).toBeGreaterThanOrEqual(18);
+      world.triggerCameraFlash(0);
+      world.updateDynamic(1.2, true);
+      world.syncWildlife(0, -100, 0, 0, 0, 1.5, true);
+      world.dispose();
+    }
+    cache.dispose();
   });
 });

@@ -22,6 +22,7 @@ import { kgToN } from '../physics/units';
 import type { WindPresetId } from '../physics/wind';
 import { openSides, SIDE_NAME, unloadSequence, type AccessSide } from './access';
 import type { TrackId } from './drivingTests';
+import type { RouteId } from './route';
 
 export type Difficulty = 'Lätt' | 'Medel' | 'Svår';
 
@@ -84,8 +85,10 @@ export interface Mission {
   hctPresetId?: HctPresetId;
   /** Gods per lastbar HCT-enhet (t.ex. { S1: [...], S2: [...] }) */
   hctUnitCargo?: Record<string, CargoSpec[]>;
-  /** Starta direkt i "Från kaj till kund"-ruttläget när provkörning öppnas */
+  /** Starta direkt i ruttläget när provkörning öppnas */
   defaultRoute?: boolean;
+  /** Vald svensk rutt för detta uppdrag (standard 'kaj_till_kund') */
+  routeId?: RouteId;
   /** Förvald AI-trafiktäthet i ruttläget */
   trafficDensity?: TrafficDensity;
   /** Förvald sidvind i 3D-provkörningen för detta uppdrag */
@@ -833,6 +836,55 @@ export const MISSIONS: Mission[] = [
     goals: { requireHctLoaded: true },
     parSeconds: 420,
     parMoves: 42,
+  },
+  {
+    id: 'm29',
+    title: 'Vinterfjället: Snöbacke ±9 %',
+    difficulty: 'Svår',
+    road: 'snow',
+    defaultRoute: true,
+    routeId: 'vinterfjall',
+    trafficDensity: 'normal',
+    briefing:
+      'Vinterkörning längs Vinterfjället & Skogsleden (3,8 km): packad snö, +9 % stigning med kuling i fjällpasset, −9 % utförsbacke med blankis i dalgången och korsande älg! ' +
+      'Lasta 6 EUR-pallar à 800 kg symmetriskt så CMO123 klarar att starta i 9 % snöbacke utan överlast, och kör sedan vinterrutten med boggipress, diffspärr och VEB+.',
+    summary: 'Lasta 6 × 800 kg för 9 % snöstigning och kör 3,8 km längs Vinterfjället med fjällvind, blankis och viltpassage.',
+    tip: 'Placera tyngdpunkten nära drivaxeln för maximalt grepp i +9 % snöbacke, och håll symmetrin inom 25 mm i sidled!',
+    vehicleId: 'CMO123',
+    roadClass: 'BK1',
+    lifted: [],
+    liftLocked: false,
+    cargo: [{ kind: 'EUR', mass: 800, count: 6, name: 'Fjällpall' }],
+    goals: { allLoaded: true, startGrade: { pct: 9, surface: 'snow' }, maxLateralCog_mm: 25 },
+    parSeconds: 210,
+    parMoves: 8,
+  },
+  {
+    id: 'm30',
+    title: 'E4 Högbron: 34,5 m / 74 t i sidvind',
+    difficulty: 'Svår',
+    road: 'dry',
+    hctPresetId: 'adouble34',
+    defaultRoute: true,
+    routeId: 'e4_hct',
+    trafficDensity: 'normal',
+    briefing:
+      'Fjärrexpress längs den 4,5 km breda BK4/HCT-korridoren E4 och 420 m snedkabel-Högbron i 18 m/s sidvind! ' +
+      'Lasta 20 × 950 kg i S1 och 20 × 950 kg i S2 på TYP6X4 + 34,5 m A-dubbel (alla 11 axlar inom BK4-gräns) och kör förbi TMA-vägarbetet, två ATK-kameror, Högbron och HCT-vågstationen till Hamnterminalen.',
+    summary: '34,5 m A-dubbel längs 4,5 km E4-korridoren: lasta 20 + 20 pallar och kör över Högbron i 18 m/s sidvind.',
+    tip: 'Högbron på E4 är klassad BK4/HCT hela vägen (ingen BK2-omfart behövs), men håll koll på TMA-vägarbetet (50 km/h) och de två ATK-kamerorna (80 km/h)!',
+    vehicleId: 'TYP6X4',
+    roadClass: 'BK4',
+    lifted: [],
+    liftLocked: true,
+    cargo: [],
+    hctUnitCargo: {
+      S1: [{ kind: 'EUR', mass: 950, count: 20, name: 'Högbro S1' }],
+      S2: [{ kind: 'EUR', mass: 950, count: 20, name: 'Högbro S2' }],
+    },
+    goals: { requireHctLoaded: true },
+    parSeconds: 420,
+    parMoves: 40,
   },
 ];
 

@@ -1,10 +1,11 @@
 /**
- * 3D-vägkorridor för "Från kaj till kund" (~3,4 km svensk landsväg, Älvbron 2.0, BK4-omfart,
- * Stopp 1 kundgård, Polisens flygande kontrollplats och Stopp 2 logistiknav).
+ * 3D-vägkorridor för samtliga svenska rutter (datadriven utifrån RouteDefinition):
+ *  - Från kaj till kund (3,4 km sommarlandsväg, Älvbron 2.0 BK2 + BK4-omfart)
+ *  - Vinterfjället & Skogsleden (3,8 km snölandskap, ±9 %, blankis & fjällälvsbro)
+ *  - E4 Fjärrexpressen & Högbron (4,5 km bred 10,4 m BK4/HCT-korridor, snedkabel-Högbro & hamnterminal)
  *
- * Prestanda: hela vägbanan, vägmarkeringar, vägräcken, 3D-slänter/diken, svenska reflexstolpar,
- * landmärkesbelysning samt flerskiktad nordisk gran- och björkskog byggs som sammanslagna
- * BufferGeometries / InstancedMesh.
+ * Innehåller även 3D-objekt för dynamiska väghändelser (ATK-fartkameror med HDR-blixt,
+ * TMA-vägarbeten med blinkande LED-pil och koner, korsande 3D-älgar samt blinkande blåljus på polisbilen).
  */
 import * as THREE from 'three';
 import { routeWorldPoint, SWEDISH_ROUTE, type RouteDefinition, type RouteSample } from '../../game/route';
@@ -14,20 +15,31 @@ import { plateTexture } from './textures';
 export interface RouteWorldOptions {
   /** Delat PBR-asfaltmaterial (AsphaltMaterial.material med repeat [36, 36] kalibrerat för 300 m) */
   asphaltMat?: THREE.Material;
-  /** Delat PBR-vattenmaterial för Älvbron */
+  /** Delat PBR-vattenmaterial för älv / havsvik */
   waterMat?: THREE.Material;
+  /** Visa väghändelser (ATK-kameror, TMA-vägarbete, 3D-älg) */
+  eventsEnabled?: boolean;
 }
 
 export interface RouteWorld {
   group: THREE.Group;
   setNightMode: (isDark: boolean) => void;
+  updateDynamic: (elapsed_s: number, isDark: boolean) => void;
+  triggerCameraFlash: (cameraIndex: number) => void;
+  syncWildlife: (
+    index: number,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    walkPhase: number,
+    visible: boolean,
+  ) => void;
   dispose: () => void;
 }
 
 /**
  * Exakt 3D-ytnormal vinkelrätt mot vägbanan vid ruttsample `sp` (tar hänsyn till backlutningen θ = atan(gradePct/100)).
- * Längstangent längs marken är T = (tx·cosθ, sinθ, tz·cosθ) och sidovektor är R = (rx, 0, rz),
- * vilket ger exakt enhetsnormal N = (−sinθ·tx, cosθ, −sinθ·tz).
  */
 export function computeRoadSurfaceNormal(sp: RouteSample): [number, number, number] {
   const theta = Math.atan(sp.gradePct / 100);
@@ -83,7 +95,7 @@ function buildStripGeometry(
 
 /**
  * Bygg en 3D-profilerad slänt-/dikesremsa längs rutten från (latA, yOffA) till (latB, yOffB)
- * med korrekt beräknad tvärfalls- och längdlutningsnormal (garanterat enhetsvektor, noll NaN).
+ * med korrekt beräknad tvärfalls- och längdlutningsnormal och garanterad uppåtriktad winding.
  */
 function buildSlopedVergeGeometry(
   samples: readonly RouteSample[],
@@ -103,7 +115,6 @@ function buildSlopedVergeGeometry(
   const dLat = latB - latA;
   const dY = yOffB - yOffA;
   const crossLen = Math.max(1e-4, Math.hypot(dLat, dY));
-  // Vektor längs tvärsnittet i (R, Y)-planet är (dLat, dY); normal uppåt har komponent (−dY/L·R, +|dLat|/L·Y)
   const crossSign = dLat >= 0 ? 1 : -1;
   const nR = (-dY / crossLen) * crossSign;
   const nYBase = Math.abs(dLat) / crossLen;
@@ -165,7 +176,6 @@ function buildRailGeometry(
     const x = sp.x + sp.rx * lat;
     const z = sp.z + sp.rz * lat;
     positions.push(x, sp.y + yBottom, z, x, sp.y + yTop, z);
-    // Exakt enhetsnormal inåt mot körbanan (aldrig nollvektor → garanterat NaN-fri i HDR Bloom/N8AO!)
     normals.push(sp.rx * nxSign, 0, sp.rz * nxSign, sp.rx * nxSign, 0, sp.rz * nxSign);
     if (i > 0) {
       const a = (i - 1) * 2;
@@ -182,9 +192,10 @@ function buildRailGeometry(
   return geo;
 }
 
-/** Bygg den parallella BK4/HCT-omfarten med mjuk S-in/utfart kring BK2-bron. */
-function buildBk4BypassGeometry(route: RouteDefinition): THREE.BufferGeometry {
+/** Bygg den parallella BK4/HCT-omfarten med mjuk S-in/utfart kring en BK2-bro. */
+function buildBk4BypassGeometry(route: RouteDefinition): THREE.BufferGeometry | null {
   const bp = route.bk4Bypass;
+  if (!bp) return null;
   const sub = route.samples.filter((sp) => sp.s >= bp.sStart && sp.s <= bp.sEnd);
   const halfW = bp.width_m / 2;
   const positions: number[] = [];
@@ -227,7 +238,53 @@ function buildBk4BypassGeometry(route: RouteDefinition): THREE.BufferGeometry {
   return geo;
 }
 
-/** Bygg komplett 3D-ruttmiljö för "Från kaj till kund" (Landsväg 2.0). */
+interface MooseRig {
+  root: THREE.Group;
+  legs: THREE.Mesh[];
+}
+
+function buildMooseRig(cache: Cache, coatMat: THREE.Material, antlerMat: THREE.Material): MooseRig {
+  const root = new THREE.Group();
+  const body = new THREE.Mesh(cache.box(1.95, 0.78, 0.68), coatMat);
+  body.position.set(0, 1.38, 0);
+  body.castShadow = true;
+  const neck = new THREE.Mesh(cache.box(0.55, 0.68, 0.36), coatMat);
+  neck.position.set(-0.98, 1.72, 0);
+  neck.rotation.z = 0.42;
+  const head = new THREE.Mesh(cache.box(0.62, 0.34, 0.32), coatMat);
+  head.position.set(-1.38, 1.92, 0);
+  head.rotation.z = -0.18;
+  const hump = new THREE.Mesh(cache.box(0.62, 0.25, 0.56), coatMat);
+  hump.position.set(-0.45, 1.82, 0);
+
+  // Skovelhorn
+  const antL = new THREE.Mesh(cache.box(0.24, 0.42, 0.48), antlerMat);
+  antL.position.set(-1.18, 2.22, 0.34);
+  antL.rotation.x = 0.45;
+  const antR = new THREE.Mesh(cache.box(0.24, 0.42, 0.48), antlerMat);
+  antR.position.set(-1.18, 2.22, -0.34);
+  antR.rotation.x = -0.45;
+
+  const legGeo = cache.box(0.14, 1.05, 0.14);
+  const legCoords: [number, number][] = [
+    [-0.68, 0.22],
+    [-0.68, -0.22],
+    [0.68, 0.22],
+    [0.68, -0.22],
+  ];
+  const legs: THREE.Mesh[] = [];
+  for (const [lx, lz] of legCoords) {
+    const leg = new THREE.Mesh(legGeo, coatMat);
+    leg.position.set(lx, 0.55, lz);
+    leg.castShadow = true;
+    root.add(leg);
+    legs.push(leg);
+  }
+  root.add(body, neck, head, hump, antL, antR);
+  return { root, legs };
+}
+
+/** Bygg komplett datadriven 3D-ruttmiljö för vald svensk rutt (sommar, vinterfjäll eller E4 Högbro). */
 export function buildRouteWorld(
   cache: Cache,
   route: RouteDefinition = SWEDISH_ROUTE,
@@ -250,25 +307,31 @@ export function buildRouteWorld(
     return inst;
   };
 
+  const isWinter = route.scenery === 'alpine_winter';
+  const isCoast = route.scenery === 'highway_coast';
+  const eventsEnabled = opts?.eventsEnabled ?? true;
+
   const asphaltMat = opts?.asphaltMat ?? cache.std(0x2a2e35, { roughness: 0.9, metalness: 0.04 });
-  const gravelMat = cache.std(0x6e6a62, { roughness: 0.95, metalness: 0.0 });
-  const shoulderMat = cache.std(0x43523d, { roughness: 0.96, metalness: 0.0 });
-  const ditchMat = cache.std(0x364431, { roughness: 0.97, metalness: 0.0 });
+  const gravelMat = cache.std(isWinter ? 0xb4c0cc : 0x6e6a62, { roughness: 0.94, metalness: 0.0 });
+  const shoulderMat = cache.std(isWinter ? 0xdbe5ef : isCoast ? 0x485b42 : 0x43523d, { roughness: 0.95, metalness: 0.0 });
+  const ditchMat = cache.std(isWinter ? 0xc5d3e0 : 0x364431, { roughness: 0.96, metalness: 0.0 });
   const lineWhite = cache.std(0xe8edf2, { roughness: 0.58 });
   const railMat = cache.std(0x9aa4ae, { metalness: 0.65, roughness: 0.4, side: THREE.DoubleSide });
   const steelBlue = cache.std(0x284e73, { metalness: 0.58, roughness: 0.4 });
+  const pylonMat = cache.std(0xd8dfe6, { metalness: 0.25, roughness: 0.58 });
+  const cableMat = cache.std(0xc2cbd4, { metalness: 0.72, roughness: 0.35 });
   const steelGirderMat = cache.std(0x22384e, { metalness: 0.62, roughness: 0.42, side: THREE.DoubleSide });
   const jointSteelMat = cache.std(0x4b535c, { metalness: 0.72, roughness: 0.36 });
-  const concreteMat = cache.std(0x9ca2a8, { roughness: 0.88 });
+  const concreteMat = cache.std(isWinter ? 0xb2bac2 : 0x9ca2a8, { roughness: 0.88 });
   const riverBedMat = cache.std(0x223033, { roughness: 0.98 });
-  const waterMat = opts?.waterMat ?? cache.std(0x1f5673, { roughness: 0.16, metalness: 0.28 });
+  const waterMat = opts?.waterMat ?? cache.std(isWinter ? 0x264b63 : 0x1f5673, { roughness: 0.16, metalness: 0.28 });
   const bayYellow = cache.std(0xeab308, { roughness: 0.65 });
   const bayGreen = cache.std(0x2e7d32, { roughness: 0.65 });
   const barnRed = cache.std(0x8e2c26, { roughness: 0.82 });
-  const roofDark = cache.std(0x2d333b, { roughness: 0.72 });
+  const roofDark = cache.std(isWinter ? 0xdce4ec : 0x2d333b, { roughness: 0.76 });
   const poleMat = cache.std(0x7e8790, { metalness: 0.7, roughness: 0.35 });
 
-  // Egna dynamiska material för nattläge (HDR-armaturer & svenska vägkantsreflexstolpar)
+  // Egna dynamiska material för nattläge, blinkande polisblåljus, TMA-pilar & ATK-kamerablixtar
   const lampGlowMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xffefd0,
@@ -287,37 +350,70 @@ export function buildRouteWorld(
       toneMapped: false,
     }),
   );
+  const policeBlueLeftMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1d8cf8,
+      emissive: 0x3b82f6,
+      emissiveIntensity: 2.8,
+      roughness: 0.2,
+      toneMapped: false,
+    }),
+  );
+  const policeBlueRightMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1d8cf8,
+      emissive: 0x3b82f6,
+      emissiveIntensity: 0.3,
+      roughness: 0.2,
+      toneMapped: false,
+    }),
+  );
+  const tmaArrowMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffb300,
+      emissive: 0xff9800,
+      emissiveIntensity: 2.4,
+      roughness: 0.25,
+      toneMapped: false,
+    }),
+  );
+  const camFlashMats: THREE.MeshStandardMaterial[] = [];
+  const camFlashTimers: number[] = [];
 
-  // 1. 3D-profilerade grusvägrenar, sluttande diken och skogsslänter (öppna över älvspannet 1466..1634 m)
+  // 1. 3D-profilerade grusvägrenar, sluttande diken och brett nordiskt landskap (öppna över brospann)
   const halfW = route.roadWidth_m / 2;
-  const landSpans: [number, number][] = [
-    [0, 1466],
-    [1634, route.totalLength_m],
-  ];
+  const br = route.bridgeSpan;
+  const landSpans: [number, number][] = br
+    ? [
+        [0, Math.max(0, br.sStart - 4)],
+        [Math.min(route.totalLength_m, br.sEnd + 4), route.totalLength_m],
+      ]
+    : [[0, route.totalLength_m]];
+
   for (const [s0, s1] of landSpans) {
+    if (s1 - s0 < 10) continue;
     for (const side of [-1, 1]) {
-      // Grusad vägren (1,2 m)
       const gravel = new THREE.Mesh(
         trackGeo(buildSlopedVergeGeometry(route.samples, side * halfW, -0.02, side * (halfW + 1.2), -0.09, s0, s1)),
         gravelMat,
       );
       gravel.receiveShadow = true;
       g.add(gravel);
-      // Innerslänt ned i 0,85 m djupt dike
+
       const innerDitch = new THREE.Mesh(
         trackGeo(buildSlopedVergeGeometry(route.samples, side * (halfW + 1.2), -0.09, side * (halfW + 3.4), -0.85, s0, s1)),
         ditchMat,
       );
       innerDitch.receiveShadow = true;
       g.add(innerDitch);
-      // Ytterslänt upp mot skogskant och åkermark
+
       const outerBank = new THREE.Mesh(
         trackGeo(buildSlopedVergeGeometry(route.samples, side * (halfW + 3.4), -0.85, side * (halfW + 13.0), -0.18, s0, s1)),
         shoulderMat,
       );
       outerBank.receiveShadow = true;
       g.add(outerBank);
-      // Breddning av nordiskt landskap ut mot horisonten (hålls < minsta kurvradie ~154 m)
+
       const meadowOut = new THREE.Mesh(
         trackGeo(buildSlopedVergeGeometry(route.samples, side * (halfW + 13.0), -0.18, side * (halfW + 88.0), -0.35, s0, s1)),
         shoulderMat,
@@ -326,7 +422,8 @@ export function buildRouteWorld(
       g.add(meadowOut);
     }
   }
-  // Grön markbakgrund bakom ruttstart (s < 0) och bortom slutmålet så chase-kameran aldrig ser tom himmel
+
+  // Markbakgrund & sömlös startasfalt bakom s = 0 samt markbakgrund bakom slutmål
   const spStart = route.samples[0];
   if (spStart) {
     const startMeadow = new THREE.Mesh(cache.plane(240, 220), shoulderMat);
@@ -354,7 +451,7 @@ export function buildRouteWorld(
     g.add(endMeadow);
   }
 
-  // Asfalterad 8,6 m landsväg med delat PBR-material och sanna 3D-lutningsnormaler
+  // Asfalterad huvudkörbana med delat PBR-material och sanna 3D-lutningsnormaler
   const road = new THREE.Mesh(trackGeo(buildStripGeometry(route.samples, -halfW, halfW, 0.035)), asphaltMat);
   road.receiveShadow = true;
   g.add(road);
@@ -393,111 +490,178 @@ export function buildRouteWorld(
     g.add(new THREE.Mesh(dashGeo, lineWhite));
   }
 
-  // 3. W-profil vägräcken i backar (+7 % / −8 %) och broanslutningar
-  for (const [s0, s1] of [
-    [720, 1360],
-    [1450, 1650],
-  ] as [number, number][]) {
+  // 3. W-profil vägräcken i backar och broanslutningar (datadrivet)
+  for (const [s0, s1] of route.guardrailSpans) {
     for (const sideLat of [-halfW - 0.35, halfW + 0.35]) {
       g.add(new THREE.Mesh(trackGeo(buildRailGeometry(route.samples, sideLat, 0.42, 0.78, s0, s1)), railMat));
     }
   }
 
-  // 4. Parallell BK4/HCT-omfart förbi Älvbron (s ∈ [1360, 1760]) med delad PBR-asfalt
-  const bypassMesh = new THREE.Mesh(trackGeo(buildBk4BypassGeometry(route)), asphaltMat);
-  bypassMesh.receiveShadow = true;
-  g.add(bypassMesh);
-
-  // 5. Älvbron 2.0 (BK2 stålfackverksbro över svensk älv vid s = 1470..1630 m)
-  const bridgeMid = routeWorldPoint(route, 1550, 0);
-  const riverBed = new THREE.Mesh(cache.plane(56, 175), riverBedMat);
-  riverBed.rotation.x = -Math.PI / 2;
-  riverBed.position.set(bridgeMid.x, -5.5, bridgeMid.z);
-  g.add(riverBed);
-
-  const river = new THREE.Mesh(cache.plane(54, 170), waterMat);
-  river.rotation.x = -Math.PI / 2;
-  river.position.set(bridgeMid.x, -2.15, bridgeMid.z);
-  g.add(river);
-
-  // Längsgående bärande stål-lådbalkar under brobanan (s = 1468..1632)
-  for (const girderLat of [-halfW + 0.35, halfW - 0.35]) {
-    g.add(new THREE.Mesh(trackGeo(buildRailGeometry(route.samples, girderLat, -0.78, -0.02, 1468, 1632)), steelGirderMat));
+  // 4. Eventuell parallell BK4/HCT-omfart förbi BK2-bro
+  const bypassGeo = buildBk4BypassGeometry(route);
+  if (bypassGeo) {
+    const bypassMesh = new THREE.Mesh(trackGeo(bypassGeo), asphaltMat);
+    bypassMesh.receiveShadow = true;
+    g.add(bypassMesh);
   }
 
-  // Två tvärgående stål-dilatationsfogar exakt vid P2:s broskarvar (s = 1470 & 1630 m)
-  for (const sJoint of [1470, 1630]) {
-    const pt = routeWorldPoint(route, sJoint, 0);
-    const joint = new THREE.Mesh(cache.box(0.28, 0.04, route.roadWidth_m + 0.3), jointSteelMat);
-    joint.position.set(pt.x, pt.y + 0.042, pt.z);
-    joint.rotation.y = pt.heading;
-    g.add(joint);
-  }
+  // 5. Brokonstruktion (Älvbron 2.0 BK2-fackverk ELLER E4 snedkabel-Högbro BK4)
+  if (br) {
+    const spanLen = br.sEnd - br.sStart;
+    const midS = (br.sStart + br.sEnd) * 0.5;
+    const bridgeMid = routeWorldPoint(route, midS, 0);
+    const waterW = br.style === 'cable_stay_bk4' ? 140 : 56;
+    const waterL = Math.max(170, spanLen + 40);
 
-  // Bropelare med fundament ned till y = −5,5 m, stålfackverksportaler, överram och diagonalstag
-  const portalPts: { x: number; y: number; z: number; rx: number; rz: number; heading: number }[] = [];
-  for (let s = 1480; s <= 1620; s += 20) {
-    const pt = routeWorldPoint(route, s, 0);
-    const sp = route.samples[Math.min(route.samples.length - 1, Math.round(s / route.step_m))]!;
-    portalPts.push({ x: pt.x, y: pt.y, z: pt.z, rx: sp.rx, rz: sp.rz, heading: pt.heading });
+    const riverBed = new THREE.Mesh(cache.plane(waterL + 10, waterW + 10), riverBedMat);
+    riverBed.rotation.x = -Math.PI / 2;
+    riverBed.position.set(bridgeMid.x, br.riverBedY, bridgeMid.z);
+    g.add(riverBed);
 
-    for (const side of [-halfW - 0.45, halfW + 0.45]) {
-      const px = pt.x + sp.rx * side;
-      const pz = pt.z + sp.rz * side;
-      // Vertikal fackverkspelare upp till 4,9 m
-      const post = new THREE.Mesh(cache.box(0.32, 4.95, 0.32), steelBlue);
-      post.position.set(px, pt.y + 2.47, pz);
-      post.castShadow = true;
-      g.add(post);
-      // Betongpelare hela vägen ned till älvbotten (y = −5,5 m) + brett vattenlinjefundament
-      const pierTop = pt.y - 0.4;
-      const pierH = Math.max(1.5, pierTop - -5.5);
-      const pier = new THREE.Mesh(cache.box(0.95, pierH, 0.95), concreteMat);
-      pier.position.set(px, pierTop - pierH / 2, pz);
-      g.add(pier);
-      const footing = new THREE.Mesh(cache.box(1.65, 1.1, 1.65), concreteMat);
-      footing.position.set(px, -2.55, pz);
-      g.add(footing);
+    const river = new THREE.Mesh(cache.plane(waterL, waterW), waterMat);
+    river.rotation.x = -Math.PI / 2;
+    river.position.set(bridgeMid.x, br.waterY, bridgeMid.z);
+    g.add(river);
+
+    // Längsgående bärande stål-lådbalkar under brobanan
+    for (const girderLat of [-halfW + 0.35, halfW - 0.35]) {
+      g.add(
+        new THREE.Mesh(
+          trackGeo(buildRailGeometry(route.samples, girderLat, -0.88, -0.02, br.sStart - 2, br.sEnd + 2)),
+          steelGirderMat,
+        ),
+      );
     }
-    // Överliggare (portalbåge) över körbanan (fri höjd 4,9 m)
-    const beam = new THREE.Mesh(cache.box(0.35, 0.4, route.roadWidth_m + 1.25), steelBlue);
-    beam.position.set(pt.x, pt.y + 4.9, pt.z);
-    beam.rotation.y = pt.heading + Math.PI / 2;
-    g.add(beam);
-  }
-  // Längsgående fackverksöverram och kryssdiagonaler mellan intilliggande portaler
-  const trussUp = new THREE.Vector3(0, 1, 0);
-  const addStrut = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, thickness: number) => {
-    const dx = bx - ax;
-    const dy = by - ay;
-    const dz = bz - az;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 0.2) return;
-    const strut = new THREE.Mesh(cache.box(thickness, len, thickness), steelBlue);
-    strut.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
-    const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
-    strut.quaternion.setFromUnitVectors(trussUp, dir);
-    g.add(strut);
-  };
-  for (let i = 0; i < portalPts.length - 1; i++) {
-    const a = portalPts[i]!;
-    const b = portalPts[i + 1]!;
-    for (const side of [-halfW - 0.45, halfW + 0.45]) {
-      const ax = a.x + a.rx * side;
-      const az = a.z + a.rz * side;
-      const bx = b.x + b.rx * side;
-      const bz = b.z + b.rz * side;
-      // Övre längsgående ramstång
-      addStrut(ax, a.y + 4.85, az, bx, b.y + 4.85, bz, 0.24);
-      // Två kryssdiagonaler per fack
-      addStrut(ax, a.y + 0.35, az, bx, b.y + 4.8, bz, 0.16);
-      addStrut(ax, a.y + 4.8, az, bx, b.y + 0.35, bz, 0.16);
+
+    // Tvärgående stål-dilatationsfogar vid ruttens broskarvar
+    for (const sJoint of route.bridgeJoints_s) {
+      const pt = routeWorldPoint(route, sJoint, 0);
+      const joint = new THREE.Mesh(cache.box(0.28, 0.04, route.roadWidth_m + 0.3), jointSteelMat);
+      joint.position.set(pt.x, pt.y + 0.052, pt.z);
+      joint.rotation.y = pt.heading;
+      g.add(joint);
+    }
+
+    const trussUp = new THREE.Vector3(0, 1, 0);
+    const addStrut = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number,
+      thickness: number,
+      mat: THREE.Material,
+    ) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 0.2) return;
+      const strut = new THREE.Mesh(cache.box(thickness, len, thickness), mat);
+      strut.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+      const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
+      strut.quaternion.setFromUnitVectors(trussUp, dir);
+      g.add(strut);
+    };
+
+    if (br.style === 'truss_bk2') {
+      const portalPts: { x: number; y: number; z: number; rx: number; rz: number; heading: number }[] = [];
+      for (let s = br.sStart + 10; s <= br.sEnd - 10; s += 20) {
+        const pt = routeWorldPoint(route, s, 0);
+        const sp = route.samples[Math.min(route.samples.length - 1, Math.round(s / route.step_m))]!;
+        portalPts.push({ x: pt.x, y: pt.y, z: pt.z, rx: sp.rx, rz: sp.rz, heading: pt.heading });
+
+        for (const side of [-halfW - 0.45, halfW + 0.45]) {
+          const px = pt.x + sp.rx * side;
+          const pz = pt.z + sp.rz * side;
+          const post = new THREE.Mesh(cache.box(0.32, 4.95, 0.32), steelBlue);
+          post.position.set(px, pt.y + 2.47, pz);
+          post.castShadow = true;
+          g.add(post);
+          const pierTop = pt.y - 0.4;
+          const pierH = Math.max(1.5, pierTop - br.riverBedY);
+          const pier = new THREE.Mesh(cache.box(0.95, pierH, 0.95), concreteMat);
+          pier.position.set(px, pierTop - pierH / 2, pz);
+          g.add(pier);
+          const footing = new THREE.Mesh(cache.box(1.65, 1.1, 1.65), concreteMat);
+          footing.position.set(px, br.waterY - 0.4, pz);
+          g.add(footing);
+        }
+        const beam = new THREE.Mesh(cache.box(0.35, 0.4, route.roadWidth_m + 1.25), steelBlue);
+        beam.position.set(pt.x, pt.y + 4.9, pt.z);
+        beam.rotation.y = pt.heading + Math.PI / 2;
+        g.add(beam);
+      }
+      for (let i = 0; i < portalPts.length - 1; i++) {
+        const a = portalPts[i]!;
+        const b = portalPts[i + 1]!;
+        for (const side of [-halfW - 0.45, halfW + 0.45]) {
+          const ax = a.x + a.rx * side;
+          const az = a.z + a.rz * side;
+          const bx = b.x + b.rx * side;
+          const bz = b.z + b.rz * side;
+          addStrut(ax, a.y + 4.85, az, bx, b.y + 4.85, bz, 0.24, steelBlue);
+          addStrut(ax, a.y + 0.35, az, bx, b.y + 4.8, bz, 0.16, steelBlue);
+          addStrut(ax, a.y + 4.8, az, bx, b.y + 0.35, bz, 0.16, steelBlue);
+        }
+      }
+    } else {
+      // E4 Högbron: två 26 m höga H-pyloner med snedkablar och betongpelare ned i havsviken
+      const towerPositions = [br.sStart + spanLen * 0.32, br.sStart + spanLen * 0.68];
+      for (const sTower of towerPositions) {
+        const pt = routeWorldPoint(route, sTower, 0);
+        const sp = route.samples[Math.min(route.samples.length - 1, Math.round(sTower / route.step_m))]!;
+        const towerTopY = pt.y + 26.0;
+        const towerH = towerTopY - br.riverBedY;
+        for (const side of [-halfW - 0.9, halfW + 0.9]) {
+          const px = pt.x + sp.rx * side;
+          const pz = pt.z + sp.rz * side;
+          const leg = new THREE.Mesh(cache.box(1.3, towerH, 1.3), pylonMat);
+          leg.position.set(px, br.riverBedY + towerH / 2, pz);
+          leg.castShadow = true;
+          g.add(leg);
+          const footing = new THREE.Mesh(cache.box(2.8, 2.2, 2.8), concreteMat);
+          footing.position.set(px, br.waterY - 0.4, pz);
+          g.add(footing);
+
+          // 5 par snedkablar framåt och bakåt från pylonens topp
+          for (const dir of [-1, 1]) {
+            for (let k = 1; k <= 5; k++) {
+              const anchorS = Math.max(br.sStart + 5, Math.min(br.sEnd - 5, sTower + dir * k * 24));
+              const apt = routeWorldPoint(route, anchorS, side * 0.92);
+              addStrut(px, towerTopY - k * 1.4, pz, apt.x, apt.y + 0.2, apt.z, 0.09, cableMat);
+            }
+          }
+        }
+        // Två tvärbalkar på H-pylonen (högt över 4,5 m fri höjd)
+        for (const crossY of [pt.y + 11.5, towerTopY - 2.0]) {
+          const cross = new THREE.Mesh(cache.box(1.1, 1.2, route.roadWidth_m + 2.4), pylonMat);
+          cross.position.set(pt.x, crossY, pt.z);
+          cross.rotation.y = pt.heading + Math.PI / 2;
+          g.add(cross);
+        }
+      }
+      // Mellanpelare var 75 m längs brospannet
+      for (let s = br.sStart + 35; s <= br.sEnd - 35; s += 75) {
+        const pt = routeWorldPoint(route, s, 0);
+        const sp = route.samples[Math.min(route.samples.length - 1, Math.round(s / route.step_m))]!;
+        for (const side of [-halfW + 0.6, halfW - 0.6]) {
+          const px = pt.x + sp.rx * side;
+          const pz = pt.z + sp.rz * side;
+          const pierTop = pt.y - 0.7;
+          const pierH = Math.max(2.0, pierTop - br.riverBedY);
+          const pier = new THREE.Mesh(cache.box(1.1, pierH, 1.1), concreteMat);
+          pier.position.set(px, pierTop - pierH / 2, pz);
+          g.add(pier);
+        }
+      }
     }
   }
 
-  // 6. Stopp 1: Kundgård utan lastkaj (s ≈ 2005 m, höger om vägen)
+  // 6. Stopp 1: Kundgård / Skogsterminal / Omlastningsplats (datadrivet s)
   {
-    const pt = routeWorldPoint(route, 2005, 8.5);
+    const pt = routeWorldPoint(route, route.stop1S, halfW + 4.3);
     const yard = new THREE.Group();
     yard.position.set(pt.x, pt.y, pt.z);
     yard.rotation.y = pt.heading;
@@ -521,62 +685,80 @@ export function buildRouteWorld(
     g.add(yard);
   }
 
-  // 7. Polisens flygande kontrollplats (s ≈ 2655 m)
+  // 7. Polisens flygande kontrollplats / HCT-vågstation med blinkande blåljusramp
   {
-    const pt = routeWorldPoint(route, 2655, 6.2);
+    const pt = routeWorldPoint(route, route.inspectionS, halfW + 2.0);
     const bay = new THREE.Group();
     bay.position.set(pt.x, pt.y, pt.z);
     bay.rotation.y = pt.heading;
 
-    const pad = new THREE.Mesh(cache.box(70, 0.08, 12), concreteMat);
+    const pad = new THREE.Mesh(cache.box(74, 0.08, 12.5), concreteMat);
     pad.position.set(0, 0.02, 0);
     pad.receiveShadow = true;
     bay.add(pad);
 
-    const scalePad = new THREE.Mesh(cache.box(20, 0.04, 3.6), bayYellow);
-    scalePad.position.set(0, 0.07, 1.4);
+    const scalePad = new THREE.Mesh(cache.box(24, 0.04, 3.8), bayYellow);
+    scalePad.position.set(0, 0.07, 1.5);
     bay.add(scalePad);
 
     const vanBody = new THREE.Mesh(cache.box(5.6, 2.1, 2.0), cache.std(0xf2f5f9, { roughness: 0.4 }));
     vanBody.position.set(-4, 1.15, -4.0);
     const vanStripe = new THREE.Mesh(cache.box(5.65, 0.45, 2.04), cache.std(0x164a9a, { roughness: 0.35 }));
     vanStripe.position.set(-4, 1.15, -4.0);
-    const blueLight = new THREE.Mesh(
-      cache.box(0.32, 0.16, 1.2),
-      cache.std(0x1d8cf8, { emissive: 0x3b82f6, emissiveIntensity: 2.2, roughness: 0.2 }),
-    );
-    blueLight.position.set(-4.5, 2.28, -4.0);
-    bay.add(vanBody, vanStripe, blueLight);
+    const vanNeon = new THREE.Mesh(cache.box(5.68, 0.16, 2.06), cache.std(0xeef444, { roughness: 0.35 }));
+    vanNeon.position.set(-4, 0.84, -4.0);
+    const blueLightL = new THREE.Mesh(cache.box(0.32, 0.17, 0.56), policeBlueLeftMat);
+    blueLightL.position.set(-4.5, 2.29, -4.32);
+    const blueLightR = new THREE.Mesh(cache.box(0.32, 0.17, 0.56), policeBlueRightMat);
+    blueLightR.position.set(-4.5, 2.29, -3.68);
+    bay.add(vanBody, vanStripe, vanNeon, blueLightL, blueLightR);
     g.add(bay);
   }
 
-  // 8. Stopp 2: Logistiknav & Slutleverans (s ≈ route.totalLength_m − 60 m)
+  // 8. Stopp 2: Logistiknav / Norrlandsterminalen / Hamnterminalen
   {
-    const pt = routeWorldPoint(route, route.totalLength_m - 60, 5.5);
+    const pt = routeWorldPoint(route, route.totalLength_m - route.stop2OffsetFromEnd_m, halfW + 1.5);
     const hub = new THREE.Group();
     hub.position.set(pt.x, pt.y, pt.z);
     hub.rotation.y = pt.heading;
 
-    const apron = new THREE.Mesh(cache.box(92, 0.08, 22), concreteMat);
+    const apron = new THREE.Mesh(cache.box(96, 0.08, 24), concreteMat);
     apron.position.set(0, 0.02, 0);
     apron.receiveShadow = true;
     hub.add(apron);
 
-    const goalZone = new THREE.Mesh(cache.box(46, 0.03, 5.0), bayGreen);
+    const goalZone = new THREE.Mesh(cache.box(48, 0.03, 5.2), bayGreen);
     goalZone.position.set(0, 0.07, 2.5);
     hub.add(goalZone);
 
     const terminal = new THREE.Mesh(cache.box(42, 7.2, 14), cache.std(0xdbe1e8, { roughness: 0.72 }));
-    terminal.position.set(0, 3.6, -12);
+    terminal.position.set(0, 3.6, -12.5);
     terminal.castShadow = true;
     hub.add(terminal);
     const termTrim = new THREE.Mesh(cache.box(42.4, 0.9, 14.4), steelBlue);
-    termTrim.position.set(0, 6.9, -12);
+    termTrim.position.set(0, 6.9, -12.5);
     hub.add(termTrim);
+
+    // Extra staplade ISO-containrar på Hamnterminalen (E4 HCT)
+    if (isCoast) {
+      const cCols = [0x1d4ed8, 0xb91c1c, 0xd97706, 0x0f766e];
+      for (let i = 0; i < 4; i++) {
+        const cm = cache.std(cCols[i % cCols.length]!, { roughness: 0.65 });
+        const box = new THREE.Mesh(cache.box(12.2, 2.6, 2.5), cm);
+        box.position.set(-28 + i * 14, 1.35, -20.5);
+        box.castShadow = true;
+        hub.add(box);
+        if (i % 2 === 0) {
+          const topBox = new THREE.Mesh(cache.box(12.2, 2.6, 2.5), cache.std(cCols[(i + 1) % cCols.length]!, { roughness: 0.65 }));
+          topBox.position.set(-28 + i * 14, 4.0, -20.5);
+          hub.add(topBox);
+        }
+      }
+    }
     g.add(hub);
   }
 
-  // 9. Svenska vägskyltar längs rutten
+  // 9. Svenska vägskyltar längs rutten (datadrivet)
   const addSign = (s: number, lat: number, text: string) => {
     const pt = routeWorldPoint(route, s, lat);
     const sg = new THREE.Group();
@@ -594,16 +776,9 @@ export function buildRouteWorld(
     sg.add(pole, board);
     g.add(sg);
   };
-  addSign(40, halfW + 1.5, '50 · UTFART');
-  addSign(410, halfW + 1.5, '40 · TRAFIKPLATS');
-  addSign(660, halfW + 1.5, '80 · BK4 74T');
-  addSign(760, halfW + 1.5, 'STIGNING +7 %');
-  addSign(1070, halfW + 1.5, 'BACKE -8 % · VEB+');
-  addSign(1370, halfW + 1.6, 'BK2 BRO / BK4 ->');
-  addSign(1465, halfW + 1.5, 'BK2 · LOKAL MAX 24 M');
-  addSign(1930, halfW + 1.6, 'STOPP 1 · KUND ->');
-  addSign(2560, halfW + 1.6, 'KONTROLLPLATS');
-  addSign(route.totalLength_m - 140, halfW + 1.6, 'STOPP 2 · LOGISTIK');
+  for (const sg of route.signs) {
+    addSign(sg.s, sg.lat, sg.text);
+  }
 
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
@@ -611,8 +786,12 @@ export function buildRouteWorld(
   // 10. Svenska vägkantsreflexstolpar (InstancedMesh, var 45 m längs båda vägrenar)
   const postCoords: { x: number; y: number; z: number; heading: number }[] = [];
   for (let s = 90; s < route.totalLength_m - 80; s += 45) {
-    if (s > 1460 && s < 1640) continue;
-    const skipRight = (s > 1355 && s < 1765) || (s > 1950 && s < 2060) || (s > 2600 && s < 2710);
+    if (br && s > br.sStart - 10 && s < br.sEnd + 10) continue;
+    const bp = route.bk4Bypass;
+    const skipRight =
+      (bp != null && s > bp.sStart - 5 && s < bp.sEnd + 5) ||
+      (s > route.stop1S - 55 && s < route.stop1S + 55) ||
+      (s > route.inspectionS - 55 && s < route.inspectionS + 55);
     for (const side of [-1, 1]) {
       if (side === 1 && skipRight) continue;
       const pt = routeWorldPoint(route, s, side * (halfW + 0.92));
@@ -640,53 +819,46 @@ export function buildRouteWorld(
     g.add(postBodyInst, postReflInst);
   }
 
-  // 11. Vägbelysning vid landmärken (tänds med HDR-bloom vid kväll/natt via setNightMode)
-  const lampSites = [
-    { s: 55, side: 1 },
-    { s: 440, side: 1 },
-    { s: 1455, side: -1 },
-    { s: 1645, side: -1 },
-    { s: 1985, side: -1 },
-    { s: 2025, side: -1 },
-    { s: 2635, side: -1 },
-    { s: 2675, side: -1 },
-    { s: route.totalLength_m - 85, side: -1 },
-    { s: route.totalLength_m - 40, side: -1 },
-  ];
-  const lampPoleInst = trackInst(new THREE.InstancedMesh(cache.cyl(0.075, 8.6, 8), poleMat, lampSites.length));
-  const lampArmInst = trackInst(new THREE.InstancedMesh(cache.box(0.08, 0.08, 2.2), poleMat, lampSites.length));
-  const lampHeadInst = trackInst(new THREE.InstancedMesh(cache.box(0.32, 0.12, 0.55), lampGlowMat, lampSites.length));
-  for (let i = 0; i < lampSites.length; i++) {
-    const ls = lampSites[i]!;
-    const pt = routeWorldPoint(route, ls.s, ls.side * (halfW + 1.55));
-    const sp = route.samples[Math.min(route.samples.length - 1, Math.round(ls.s / route.step_m))]!;
-    dummy.scale.set(1, 1, 1);
-    dummy.rotation.set(0, pt.heading, 0);
-    dummy.position.set(pt.x, pt.y + 4.3, pt.z);
-    dummy.updateMatrix();
-    lampPoleInst.setMatrixAt(i, dummy.matrix);
+  // 11. Vägbelysning vid landmärken (datadrivet)
+  if (route.lampSites.length > 0) {
+    const lampPoleInst = trackInst(new THREE.InstancedMesh(cache.cyl(0.075, 8.6, 8), poleMat, route.lampSites.length));
+    const lampArmInst = trackInst(new THREE.InstancedMesh(cache.box(0.08, 0.08, 2.2), poleMat, route.lampSites.length));
+    const lampHeadInst = trackInst(new THREE.InstancedMesh(cache.box(0.32, 0.12, 0.55), lampGlowMat, route.lampSites.length));
+    for (let i = 0; i < route.lampSites.length; i++) {
+      const ls = route.lampSites[i]!;
+      const pt = routeWorldPoint(route, ls.s, ls.side * (halfW + 1.55));
+      const sp = route.samples[Math.min(route.samples.length - 1, Math.round(ls.s / route.step_m))]!;
+      dummy.scale.set(1, 1, 1);
+      dummy.rotation.set(0, pt.heading, 0);
+      dummy.position.set(pt.x, pt.y + 4.3, pt.z);
+      dummy.updateMatrix();
+      lampPoleInst.setMatrixAt(i, dummy.matrix);
 
-    // Utliggararm riktad in mot körbanan
-    const inDir = -ls.side;
-    dummy.position.set(pt.x + sp.rx * inDir * 1.0, pt.y + 8.55, pt.z + sp.rz * inDir * 1.0);
-    dummy.updateMatrix();
-    lampArmInst.setMatrixAt(i, dummy.matrix);
+      const inDir = -ls.side;
+      dummy.position.set(pt.x + sp.rx * inDir * 1.0, pt.y + 8.55, pt.z + sp.rz * inDir * 1.0);
+      dummy.updateMatrix();
+      lampArmInst.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(pt.x + sp.rx * inDir * 1.95, pt.y + 8.46, pt.z + sp.rz * inDir * 1.95);
-    dummy.updateMatrix();
-    lampHeadInst.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(pt.x + sp.rx * inDir * 1.95, pt.y + 8.46, pt.z + sp.rz * inDir * 1.95);
+      dummy.updateMatrix();
+      lampHeadInst.setMatrixAt(i, dummy.matrix);
+    }
+    lampPoleInst.instanceMatrix.needsUpdate = true;
+    lampArmInst.instanceMatrix.needsUpdate = true;
+    lampHeadInst.instanceMatrix.needsUpdate = true;
+    g.add(lampPoleInst, lampArmInst, lampHeadInst);
   }
-  lampPoleInst.instanceMatrix.needsUpdate = true;
-  lampArmInst.instanceMatrix.needsUpdate = true;
-  lampHeadInst.instanceMatrix.needsUpdate = true;
-  g.add(lampPoleInst, lampArmInst, lampHeadInst);
 
-  // 12. Flerskiktad nordisk gran- och björkskog med färgvariation (InstancedMesh + setColorAt)
+  // 12. Flerskiktad nordisk gran- och björkskog (sommar / snöklädda vintergranar)
   const spruceCoords: { x: number; y: number; z: number; scale: number; hue: number }[] = [];
   const birchCoords: { x: number; y: number; z: number; scale: number; hue: number }[] = [];
   for (let s = 180; s < route.totalLength_m - 110; s += 26) {
-    const skipRight = (s > 1340 && s < 1790) || (s > 1925 && s < 2085) || (s > 2575 && s < 2735);
-    const skipBoth = s > 1455 && s < 1645;
+    const bp = route.bk4Bypass;
+    const skipRight =
+      (bp != null && s > bp.sStart - 20 && s < bp.sEnd + 30) ||
+      (s > route.stop1S - 80 && s < route.stop1S + 80) ||
+      (s > route.inspectionS - 80 && s < route.inspectionS + 80);
+    const skipBoth = br != null && s > br.sStart - 15 && s < br.sEnd + 15;
     if (skipBoth) continue;
     for (const side of [-1, 1]) {
       if (side === 1 && skipRight) continue;
@@ -694,7 +866,7 @@ export function buildRouteWorld(
       const lat = side * (halfW + 10.5 + (hash % 14));
       const pt = routeWorldPoint(route, s, lat);
       const scale = 0.85 + (hash % 7) * 0.13;
-      if (hash % 4 === 0) {
+      if (!isWinter && hash % 4 === 0) {
         birchCoords.push({ x: pt.x, y: pt.y - 0.18, z: pt.z, scale, hue: (hash % 5) / 5 });
       } else {
         spruceCoords.push({ x: pt.x, y: pt.y - 0.18, z: pt.z, scale, hue: (hash % 7) / 7 });
@@ -724,10 +896,18 @@ export function buildRouteWorld(
       dummy.updateMatrix();
       upperCrown.setMatrixAt(i, dummy.matrix);
 
-      tint.setRGB(0.11 + t.hue * 0.07, 0.24 + t.hue * 0.1, 0.13 + t.hue * 0.05);
-      lowerCrown.setColorAt(i, tint);
-      tint.multiplyScalar(1.12);
-      upperCrown.setColorAt(i, tint);
+      if (isWinter) {
+        tint.setRGB(0.14 + t.hue * 0.06, 0.24 + t.hue * 0.06, 0.22 + t.hue * 0.05);
+        lowerCrown.setColorAt(i, tint);
+        // Snötäckt övre grankrona i fjällmiljö
+        tint.setRGB(0.76 + t.hue * 0.12, 0.82 + t.hue * 0.1, 0.87 + t.hue * 0.08);
+        upperCrown.setColorAt(i, tint);
+      } else {
+        tint.setRGB(0.11 + t.hue * 0.07, 0.24 + t.hue * 0.1, 0.13 + t.hue * 0.05);
+        lowerCrown.setColorAt(i, tint);
+        tint.multiplyScalar(1.12);
+        upperCrown.setColorAt(i, tint);
+      }
     }
     trunkInst.instanceMatrix.needsUpdate = true;
     lowerCrown.instanceMatrix.needsUpdate = true;
@@ -765,6 +945,90 @@ export function buildRouteWorld(
     g.add(bTrunk, bCrown);
   }
 
+  // 13. Dynamiska väghändelse-objekt: ATK-fartkameror, TMA-vägarbeten & 3D-älgar
+  const mooseRigs: MooseRig[] = [];
+  if (eventsEnabled) {
+    // 13a. ATK-fartkameror (svenska blågrå skåp + HDR-blixtlampa)
+    const atkBoxMat = cache.std(0x507396, { metalness: 0.35, roughness: 0.45 });
+    const atkLensMat = cache.std(0x11161d, { roughness: 0.15, metalness: 0.4 });
+    for (const cam of route.speedCameras) {
+      const pt = routeWorldPoint(route, cam.s, halfW + 1.15);
+      const cg = new THREE.Group();
+      cg.position.set(pt.x, pt.y, pt.z);
+      cg.rotation.y = pt.heading;
+      const pole = new THREE.Mesh(cache.cyl(0.06, 2.7, 8), poleMat);
+      pole.position.set(0, 1.35, 0);
+      const head = new THREE.Mesh(cache.box(0.36, 0.72, 0.32), atkBoxMat);
+      head.position.set(0, 2.85, 0);
+      const lens = new THREE.Mesh(cache.box(0.04, 0.16, 0.16), atkLensMat);
+      lens.position.set(0.19, 2.72, 0);
+      const flashMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0xfff7e0,
+          emissiveIntensity: 0,
+          roughness: 0.15,
+          toneMapped: false,
+        }),
+      );
+      camFlashMats.push(flashMat);
+      camFlashTimers.push(0);
+      const flashLamp = new THREE.Mesh(cache.box(0.06, 0.2, 0.2), flashMat);
+      flashLamp.position.set(0.19, 3.0, 0);
+      cg.add(pole, head, lens, flashLamp);
+      g.add(cg);
+    }
+
+    // 13b. Vägarbeten med TMA-skyddsvagn & trafikkoner
+    const tmaYellow = cache.std(0xf59e0b, { roughness: 0.48 });
+    const tmaStripeRed = cache.std(0xdc2626, { roughness: 0.45 });
+    const coneOrange = cache.std(0xf97316, { roughness: 0.55 });
+    for (const rw of route.roadworks) {
+      const tmaLat = rw.maxSafeLat_m + 1.15;
+      const pt = routeWorldPoint(route, rw.sStart + 5, tmaLat);
+      const tg = new THREE.Group();
+      tg.position.set(pt.x, pt.y, pt.z);
+      tg.rotation.y = pt.heading;
+      const truckBody = new THREE.Mesh(cache.box(4.8, 1.65, 2.1), tmaYellow);
+      truckBody.position.set(0, 1.05, 0);
+      const cushion = new THREE.Mesh(cache.box(2.1, 0.55, 2.05), tmaStripeRed);
+      cushion.position.set(3.4, 0.55, 0);
+      const board = new THREE.Mesh(cache.box(0.16, 1.85, 2.15), cache.std(0x1f2937, { roughness: 0.6 }));
+      board.position.set(2.38, 2.35, 0);
+      const arrowGlow = new THREE.Mesh(cache.box(0.06, 0.9, 1.5), tmaArrowMat);
+      arrowGlow.position.set(2.47, 2.45, 0);
+      tg.add(truckBody, cushion, board, arrowGlow);
+      g.add(tg);
+
+      // Trafikkoner längs arbetszonens kant
+      const coneSteps = Math.max(2, Math.floor((rw.sEnd - rw.sStart) / 9));
+      const coneInst = trackInst(new THREE.InstancedMesh(cache.cone(0.24, 0.72, 8), coneOrange, coneSteps + 1));
+      for (let ci = 0; ci <= coneSteps; ci++) {
+        const cs = rw.sStart + (ci / coneSteps) * (rw.sEnd - rw.sStart);
+        const cpt = routeWorldPoint(route, cs, rw.maxSafeLat_m + 0.35);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.position.set(cpt.x, cpt.y + 0.36, cpt.z);
+        dummy.updateMatrix();
+        coneInst.setMatrixAt(ci, dummy.matrix);
+      }
+      coneInst.instanceMatrix.needsUpdate = true;
+      g.add(coneInst);
+    }
+
+    // 13c. 3D-älgar vid ruttens viltpassager
+    const mooseCoat = cache.std(0x4b382a, { roughness: 0.92 });
+    const mooseAntler = cache.std(0xcfc2aa, { roughness: 0.85 });
+    for (const wz of route.wildlifeZones) {
+      const rig = buildMooseRig(cache, mooseCoat, mooseAntler);
+      const pt = routeWorldPoint(route, wz.s, wz.startSide * (halfW + 7.5));
+      rig.root.position.set(pt.x, pt.y, pt.z);
+      rig.root.visible = true;
+      g.add(rig.root);
+      mooseRigs.push(rig);
+    }
+  }
+
   // Avaktivera raycast på all ruttgeometri så lastningsklick aldrig störs
   g.traverse((o) => (o.raycast = () => undefined));
 
@@ -773,9 +1037,66 @@ export function buildRouteWorld(
     reflectorMat.emissiveIntensity = isDark ? 1.8 : 0.22;
   };
 
+  let lastDynT = 0;
+  const updateDynamic = (elapsed_s: number, isDark: boolean) => {
+    const dt = Math.max(0, Math.min(0.1, elapsed_s - lastDynT));
+    lastDynT = elapsed_s;
+    // Alternerande blåljus på polisbilen (3,5 Hz)
+    const policePhase = Math.floor(elapsed_s * 7) % 2 === 0;
+    const boost = isDark ? 3.8 : 2.6;
+    policeBlueLeftMat.emissiveIntensity = policePhase ? boost : 0.2;
+    policeBlueRightMat.emissiveIntensity = policePhase ? 0.2 : boost;
+
+    // Blinkande gul LED-pil på TMA-skyddsvagnar (2 Hz)
+    const tmaOn = Math.floor(elapsed_s * 4) % 2 === 0;
+    tmaArrowMat.emissiveIntensity = tmaOn ? (isDark ? 3.4 : 2.4) : 0.25;
+
+    // Kvardröjande ATK-kamerablixt (0,4 s avklingning)
+    for (let i = 0; i < camFlashTimers.length; i++) {
+      if (camFlashTimers[i]! > 0) {
+        camFlashTimers[i] = Math.max(0, camFlashTimers[i]! - dt);
+        camFlashMats[i]!.emissiveIntensity = (camFlashTimers[i]! / 0.4) * 14.0;
+      }
+    }
+  };
+
+  const triggerCameraFlash = (cameraIndex: number) => {
+    if (cameraIndex >= 0 && cameraIndex < camFlashTimers.length) {
+      camFlashTimers[cameraIndex] = 0.4;
+      camFlashMats[cameraIndex]!.emissiveIntensity = 14.0;
+    }
+  };
+
+  const syncWildlife = (
+    index: number,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    walkPhase: number,
+    visible: boolean,
+  ) => {
+    const rig = mooseRigs[index];
+    if (!rig) return;
+    rig.root.visible = visible;
+    if (!visible) return;
+    rig.root.position.set(x, y, z);
+    rig.root.rotation.y = heading;
+    const swing = Math.sin(walkPhase) * 0.38;
+    if (rig.legs.length === 4) {
+      rig.legs[0]!.rotation.z = swing;
+      rig.legs[1]!.rotation.z = -swing;
+      rig.legs[2]!.rotation.z = -swing;
+      rig.legs[3]!.rotation.z = swing;
+    }
+  };
+
   return {
     group: g,
     setNightMode,
+    updateDynamic,
+    triggerCameraFlash,
+    syncWildlife,
     dispose: () => {
       for (const inst of ownedInsts) inst.dispose();
       for (const geo of ownedGeos) geo.dispose();

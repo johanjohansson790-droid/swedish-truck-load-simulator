@@ -13,8 +13,17 @@ import { cargoSpaceOf, DEFAULT_FLOOR_HEIGHT_M, defaultScenarioCMO123, defaultSce
 import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
 import { coachTip, MISSIONS, missionExtraLoads, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
+import { getRouteById, ROUTE_LIST, type RouteId, type RouteReport } from '../game/route';
+import {
+  loadCareerState,
+  recordCompletedRoute,
+  resetCareerState,
+  saveCareerState,
+  type CareerState,
+} from '../game/career';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { mergeWeighings, weigh, type Weighing } from '../game/weighing';
+import { CareerModal } from './components/CareerModal';
 import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
 import {
   DEFAULT_CAMERA_SETTINGS,
@@ -97,9 +106,9 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.1.0';
+const VERSION = '2.2.0';
 
-type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
+type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh' | 'career';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
 type AccessMode = 'rear' | 'rearSide' | 'free';
 
@@ -273,6 +282,10 @@ export function App() {
   const [curveTest, setCurveTest] = useState<{ id: number; side: 'left' | 'right'; newV: Record<string, number> } | null>(null);
   const [previewUnloadStop, setPreviewUnloadStop] = useState<number | null>(null);
   const [testDrive, setTestDrive] = useState<TestDriveSpec | null>(null);
+  const [selectedRouteId, setSelectedRouteId] = useState<RouteId>(() => readJson<RouteId>('stls.routeId.v1', 'kaj_till_kund'));
+  const [routeEventsEnabled, setRouteEventsEnabled] = useState<boolean>(() => readJson<boolean>('stls.routeEvents.v1', true));
+  const [career, setCareer] = useState<CareerState>(() => loadCareerState());
+  const [careerTab, setCareerTab] = useState<'routes' | 'company' | 'logbook'>('routes');
   const [activeUnit, setActiveUnit] = useState<string>('truck');
   const [forkliftMode, setForkliftMode] = useState<'off' | ForkliftKind>('off');
   const [printOpen, setPrintOpen] = useState(false);
@@ -910,8 +923,8 @@ export function App() {
     );
   };
 
-  // ---------- Provkörning på gården (4-DOF chassi + tvåvägs lastfysik) ----------
-  const buildTestDriveData = (driveId: number, routeMode = false) => {
+  // ---------- Provkörning på gården & ruttläge (4-DOF chassi + tvåvägs lastfysik) ----------
+  const buildTestDriveData = (driveId: number, routeMode = false, routeIdOverride?: RouteId) => {
     const dims = vehicle.dimensions;
     const frontArea = ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000);
     const a1 = vehicle.axles[0]!;
@@ -1048,6 +1061,8 @@ export function App() {
           : (mission?.couplingLoad_kg ?? 0),
       loadedTrailerSpec: scenario.hctPresetId ? null : (ekipage?.loadedSpec ?? null),
       routeMode,
+      routeId: routeMode ? (routeIdOverride ?? mission?.routeId ?? selectedRouteId) : undefined,
+      routeEventsEnabled,
       trafficDensity: mission?.trafficDensity ?? 'normal',
       hctPresetId: scenario.hctPresetId ?? null,
       hctUnitMasses_kg: hctAnalysis?.unitMasses_kg,
@@ -1065,11 +1080,50 @@ export function App() {
     return { spec, handling: cur.handling };
   };
 
-  const launchDrive = (routeMode: boolean) => {
+  const careerRef = useRef(career);
+  careerRef.current = career;
+  const selectRouteId = (id: RouteId) => {
+    setSelectedRouteId(id);
+    writeJson('stls.routeId.v1', id);
+  };
+  const toggleRouteEvents = (enabled: boolean) => {
+    setRouteEventsEnabled(enabled);
+    writeJson('stls.routeEvents.v1', enabled);
+  };
+  const handleRouteCompleted = (report: RouteReport) => {
+    const vehLabel = scenario.hctPresetId
+      ? `${vehicle.registration} + ${HCT_PRESETS[scenario.hctPresetId].short}`
+      : scenario.trailerId
+        ? `${vehicle.registration} + ${TRAILER_PRESETS[scenario.trailerId].short}`
+        : vehicle.registration;
+    const res = recordCompletedRoute(careerRef.current, report, {
+      vehicleLabel: vehLabel,
+      isHct: Boolean(scenario.hctPresetId),
+    });
+    careerRef.current = res.next;
+    saveCareerState(res.next);
+    setCareer(res.next);
+    return {
+      economics: res.economics,
+      balance_kr: res.next.balance_kr,
+      isNewBest: res.isNewBest,
+      newlyUnlockedBadges: res.newlyUnlockedBadges,
+    };
+  };
+
+  const launchDrive = (routeMode: boolean, routeIdOverride?: RouteId) => {
     if (depart || testDrive) return;
     setForkliftMode('off');
+    setMenu(null);
     if (effUnit !== 'truck') setActiveUnit('truck');
-    const { spec, handling } = buildTestDriveData(Date.now(), routeMode);
+    const chosenRouteId = routeIdOverride ?? mission?.routeId ?? selectedRouteId;
+    const chosenRoute = getRouteById(chosenRouteId);
+    // Om spelaren i Fritt läge explicit startar Vinterfjället via ruttväljaren, ställ in snöväglag automatiskt om det var torrt
+    if (routeMode && !mission && routeIdOverride === 'vinterfjall' && roadChoice === 'dry') {
+      setRoad('snow');
+      writeJson('stls.road.v1', 'snow');
+    }
+    const { spec, handling } = buildTestDriveData(Date.now(), routeMode, chosenRouteId);
     setTestDrive(spec);
     setSideOpen(false);
     if (!analysis.ok) {
@@ -1081,17 +1135,17 @@ export function App() {
     }
     setNotice(
       routeMode
-        ? `Ruttläge "Från kaj till kund" (3,4 km): ${ROAD[road].label.toLowerCase()} · AI-trafik aktiv${scenario.hctPresetId ? ` · ${HCT_PRESETS[scenario.hctPresetId].short}` : ''}. Följ vägskyltarna mot Stopp 1, Polisens kontroll och Stopp 2!`
+        ? `Ruttläge "${chosenRoute.name}": ${ROAD[road].label.toLowerCase()} · AI-trafik aktiv${scenario.hctPresetId ? ` · ${HCT_PRESETS[scenario.hctPresetId].short}` : ''}. Följ vägskyltar, minikarta och händelser mot Stopp 1, kontrollplats och mål!`
         : `Provkörning (4-DOF): ${ROAD[road].label.toLowerCase()} · krängning ${handling.rollGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g · K_us ${handling.understeerGradient_degPerG.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} °/g. Älgtest till vänster, gupp rakt fram, kurvcirkel & slalom till höger.`,
     );
   };
-  const startTestDrive = () => launchDrive(Boolean(mission?.defaultRoute));
-  const startRouteDrive = () => launchDrive(true);
+  const startTestDrive = () => launchDrive(Boolean(mission?.defaultRoute), mission?.routeId);
+  const startRouteDrive = (routeIdOverride?: RouteId) => launchDrive(true, routeIdOverride);
 
   // Live-synk av körfysiken när spelaren justerar axlar i Axellabbet eller drivlina i Drivlinelabbet mitt under pågående Provkörning
   useEffect(() => {
     if (!testDrive || mission) return;
-    setTestDrive((prev) => (prev ? buildTestDriveData(prev.id, Boolean(prev.routeMode)).spec : null));
+    setTestDrive((prev) => (prev ? buildTestDriveData(prev.id, Boolean(prev.routeMode), prev.routeId).spec : null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scenario.chassisLab, scenario.powertrainLab]);
   const onDriveEvent = (e: 'cargo-left' | 'cargo-right' | 'cargo-forward' | 'tipped' | 'collision') => {
@@ -1685,6 +1739,12 @@ export function App() {
           }}
           onForkliftCommit={(id, patch) => update(id, patch, true)}
           onDriveEvent={onDriveEvent}
+          onRouteCompleted={handleRouteCompleted}
+          onOpenCareer={() => {
+            setTestDrive(null);
+            setCareerTab('logbook');
+            setMenu('career');
+          }}
           onDriveEnd={() => {
             setTestDrive(null);
             setNotice('Provkörningen avslutad – bilen står vid kajen igen.');
@@ -2013,12 +2073,23 @@ export function App() {
                 <>
                   <button
                     className="btn primary"
-                    onClick={startRouteDrive}
+                    onClick={() => startRouteDrive()}
                     disabled={!!depart || !!testDrive}
-                    title="Kör 3,4 km svensk landsvägsrutt från kaj till kund med AI-trafik, Stopp 1 och flygande kontroll"
+                    title={`Kör vald rutt: ${getRouteById(selectedRouteId).name}`}
                   >
                     <Icon name="truck" />
                     Kör rutt
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setCareerTab('routes');
+                      setMenu('career');
+                    }}
+                    disabled={!!depart || !!testDrive}
+                    title={`Välj mellan 3 svenska rutter, se åkerisaldo (${career.balance_kr.toLocaleString('sv-SE')} kr), certifikat och körjournal`}
+                  >
+                    Rutter &amp; Åkeri
                   </button>
                   <MenuButton
                     label="Verktyg"
@@ -2031,7 +2102,24 @@ export function App() {
                       { label: 'Provsväng 0,5 g', icon: 'curve', disabled: !!depart, onSelect: () => curveTestRun() },
                       { label: 'Körbar 3D-motviktstruck', icon: 'truck', hint: 'Y', disabled: !!depart, onSelect: () => setForkliftMode('counterbalance') },
                       { label: 'Provkör på gården', icon: 'truck', hint: 'P', disabled: !!depart, onSelect: () => launchDrive(false) },
-                      { label: 'Kör rutt: Från kaj till kund (3,4 km)', icon: 'flag', disabled: !!depart, onSelect: startRouteDrive },
+                      { label: 'Svenska rutter & Åkeri', heading: true },
+                      ...ROUTE_LIST.map((rt): MenuItem => ({
+                        label: `Kör rutt: ${rt.name}`,
+                        icon: 'flag',
+                        disabled: !!depart,
+                        onSelect: () => {
+                          selectRouteId(rt.id);
+                          startRouteDrive(rt.id);
+                        },
+                      })),
+                      {
+                        label: `Åkeri & Körjournal (${career.balance_kr.toLocaleString('sv-SE')} kr)`,
+                        icon: 'plan',
+                        onSelect: () => {
+                          setCareerTab('company');
+                          setMenu('career');
+                        },
+                      },
                     ]}
                   />
                   <MenuButton
@@ -2849,6 +2937,27 @@ export function App() {
             <InfoPanel />
           </div>
         </Overlay>
+      )}
+      {menu === 'career' && (
+        <CareerModal
+          initialTab={careerTab}
+          selectedRouteId={selectedRouteId}
+          routeEventsEnabled={routeEventsEnabled}
+          career={career}
+          onSelectRoute={selectRouteId}
+          onToggleEvents={toggleRouteEvents}
+          onStartRoute={(id) => {
+            selectRouteId(id);
+            startRouteDrive(id);
+          }}
+          onResetCareer={() => {
+            const fresh = resetCareerState();
+            careerRef.current = fresh;
+            setCareer(fresh);
+            setNotice('Åkerisaldo, certifikat och körjournal nollställda.', 'info');
+          }}
+          onClose={() => setMenu(null)}
+        />
       )}
       {printOpen && (
         <PrintLoadSheet

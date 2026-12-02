@@ -209,6 +209,17 @@ export const sfx = {
     hiss(0.24, 0.032, 1700);
     tone(195, 0.09, 'triangle', 0.048, 0.03, 145);
   },
+  /** ATK-fartkamera fotoblixt (skarpt slutarklick + dubbelpip) */
+  cameraFlash: () => {
+    hiss(0.055, 0.14, 3800);
+    tone(1480, 0.08, 'square', 0.06, 0.02, 980);
+    tone(1120, 0.11, 'square', 0.055, 0.12, 740);
+  },
+  /** Kort varningssignal vid viltpassage / väghändelse */
+  wildlifeAlert: () => {
+    tone(880, 0.1, 'triangle', 0.09, 0);
+    tone(1175, 0.12, 'triangle', 0.09, 0.12);
+  },
   /** Plastkon fälls på provbanan */
   cone: () => tone(360, 0.09, 'triangle', 0.09, 0, 170),
   /** Pall lyfts */

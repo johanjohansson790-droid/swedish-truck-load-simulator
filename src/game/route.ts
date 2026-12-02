@@ -15,6 +15,7 @@ import { analyze, type Analysis } from '../analysis';
 import { cargoSpaceOf, type RoadClass } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
 import type { HctPresetId } from '../physics/multiArticulation';
+import type { RoadSurface } from '../physics/road';
 import { frictionOption, securingAnalysis, type BodyStrength, type SecuringResult } from '../physics/securing';
 import type { IsoRoadClass } from '../physics/suspension';
 import { worst, type CheckStatus } from '../regulations/evaluate';
@@ -28,6 +29,9 @@ import type { TrailerChassisOverride } from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
 import { openSides, unloadSequence } from './access';
 import { fullTrainOverloadFee, overloadFee, trainOverloadFee, type OverloadUnit } from './weighing';
+
+export type RouteId = 'kaj_till_kund' | 'vinterfjall' | 'e4_hct';
+export type RouteScenery = 'summer_rural' | 'alpine_winter' | 'highway_coast';
 
 export type RouteSegmentId =
   | 'terminal_exit'
@@ -75,9 +79,77 @@ export interface RouteLandmark {
   signText: string;
 }
 
-export interface RouteDefinition {
+export interface RouteBridgeSpan {
+  sStart: number;
+  sEnd: number;
+  /** 'truss_bk2' = stålfackverksbro med BK2-begränsning; 'cable_stay_bk4' = högbro BK4/HCT utan BK2-spärr */
+  style: 'truss_bk2' | 'cable_stay_bk4';
+  /** Lokal trafikföreskrift för maxlängd på bron (spelpremiss; null = ingen längdspärr) */
+  localMaxLength_m: number | null;
+  waterY: number;
+  riverBedY: number;
+}
+
+export interface RouteBypassSpec {
+  sStart: number;
+  sEnd: number;
+  lateralOffset_m: number;
+  width_m: number;
+}
+
+export interface SpeedCameraSpec {
   id: string;
+  s: number;
+  limit_kmh: number;
+  label: string;
+}
+
+export interface RoadworkSpec {
+  id: string;
+  sStart: number;
+  sEnd: number;
+  limit_kmh: number;
+  /** Högsta säkra sidoförskjutning (+ = höger) innan man klippar avspärrningen/TMA-vagnen [m] */
+  maxSafeLat_m: number;
+  label: string;
+}
+
+export interface WildlifeZoneSpec {
+  id: string;
+  s: number;
+  /** Startsidan vid skogskanten (−1 = vänster, +1 = höger) */
+  startSide: -1 | 1;
+  speed_ms: number;
+  label: string;
+}
+
+export interface WindZoneSpec {
+  id: string;
+  sStart: number;
+  sEnd: number;
+  windSpeed_ms: number;
+  /** Vindriktning i världskoordinater [rad] */
+  windDir_rad: number;
+  label: string;
+}
+
+export interface IcePatchSpec {
+  sStart: number;
+  sEnd: number;
+  mu: number;
+  label: string;
+}
+
+export interface RouteDefinition {
+  id: RouteId;
   name: string;
+  shortName: string;
+  description: string;
+  scenery: RouteScenery;
+  defaultRoad: RoadSurface;
+  recommendedVehicleHint: string;
+  maxClimbPct: number;
+  maxDescentPct: number;
   totalLength_m: number;
   /** Total asfalterad vägbredd (två körfält + vägren) [m] */
   roadWidth_m: number;
@@ -87,96 +159,67 @@ export interface RouteDefinition {
   step_m: number;
   samples: readonly RouteSample[];
   landmarks: readonly RouteLandmark[];
-  /** Parallell BK4/HCT-omfart förbi BK2-bron (s ∈ [1360, 1760], höger sidoförskjutning) */
-  bk4Bypass: {
-    sStart: number;
-    sEnd: number;
-    lateralOffset_m: number;
-    width_m: number;
-  };
+  bridgeSpan: RouteBridgeSpan | null;
+  /** Parallell BK4/HCT-omfart förbi BK2-bron (null om huvudbron redan är BK4/HCT) */
+  bk4Bypass: RouteBypassSpec | null;
+  bridgeJoints_s: readonly number[];
+  isoZones: readonly { sStart: number; sEnd: number; cls: IsoRoadClass }[];
+  stop1S: number;
+  stop1Label: string;
+  inspectionS: number;
+  stop2OffsetFromEnd_m: number;
+  stop2Label: string;
+  guardrailSpans: readonly [number, number][];
+  signs: readonly { s: number; lat: number; text: string }[];
+  lampSites: readonly { s: number; side: -1 | 1 }[];
+  speedCameras: readonly SpeedCameraSpec[];
+  roadworks: readonly RoadworkSpec[];
+  wildlifeZones: readonly WildlifeZoneSpec[];
+  windZones: readonly WindZoneSpec[];
+  icePatches: readonly IcePatchSpec[];
 }
 
-/** Ruttkontrollpunkter (x, z) i meter – startar strax väster om terminalgården (x = −36, z = 0) och löper ~3,4 km. */
-const ROUTE_CONTROL_POINTS: readonly [number, number][] = [
-  [-36, 0],
-  [-190, 0],
-  [-360, -10],
-  [-510, -55], // tätortsutfart → mjuk sväng mot trafikplats
-  [-620, -145], // trafikplatskurva (minsta krökningsradie R ≈ 154 m, klarar 34,5 m HCT)
-  [-760, -210],
-  [-980, -230], // 80 km/h landsväg +7 % stigning
-  [-1230, -230], // krön → −8 % utförsbacke
-  [-1480, -230], // broinfart & BK2-bro / BK4-omfart
-  [-1760, -230],
-  [-1980, -195], // infart mot Stopp 1 (kundgård utan lastkaj)
-  [-2170, -130],
-  [-2380, -110], // landsväg mot Polisens flygande kontrollplats
-  [-2680, -110], // Polisens kontrollplats (s ≈ 2650 m)
-  [-2950, -110],
-  [-3170, -70], // infart mot Stopp 2 logistiknav
-  [-3380, -40],
-];
-
-/** Smidig C¹-höjdprofil y(s) [m]: plan tätort, +7,0 % klättring 740..1020 m, platå 12,48 m, −8,0 % utför 1070..1315 m. */
-function routeElevation(s: number): number {
-  // Klättring s ∈ [740, 1020] (L = 280 m): cosinus-ramp upp till +12,48 m → maxlutning A·π/(2L) = 12,48·π/560 = +7,00 %
-  if (s >= 740 && s <= 1020) {
-    const t = (s - 740) / 280;
-    return 12.48 * 0.5 * (1 - Math.cos(Math.PI * t));
-  }
-  if (s > 1020 && s < 1070) return 12.48;
-  // Utförsbacke s ∈ [1070, 1315] (L = 245 m): cosinus-ramp ned till 0 m → maxlutning −A·π/(2L) = −12,48·π/490 = −8,00 %
-  if (s >= 1070 && s <= 1315) {
-    const t = (s - 1070) / 245;
-    return 12.48 * 0.5 * (1 + Math.cos(Math.PI * t));
-  }
-  // Liten valvning över bron s ∈ [1460, 1640] (+1,8 m mitt på bron)
-  if (s >= 1460 && s <= 1640) {
-    const t = (s - 1460) / 180;
-    return 1.8 * Math.sin(Math.PI * t);
-  }
-  return 0;
-}
-
-/**
- * Kontinuerliga korta vägimpulser [m] längs rutten: broexpansionsfogar vid Älvbrons ändar (s = 1470 m och 1630 m).
- * Matas in i 2-DOF-fjädringen (`stepSuspension`) så man både känner och ser fjädring + 4-punkts hyttfjädring arbeta!
- */
-export function routeRoadSurfaceImpulse_m(s: number): number {
-  const joints = [1470, 1630];
-  let maxH = 0;
-  for (const j of joints) {
-    const d = Math.abs(s - j);
-    if (d < 0.65) {
-      const h = 0.016 * 0.5 * (1 + Math.cos((Math.PI * d) / 0.65));
-      if (h > maxH) maxH = h;
-    }
-  }
-  return maxH;
-}
-
-/** Effektiv ISO 8608-vägklass längs rutten (A vid terminalutfart, C på grusig kundgård Stopp 1, B på landsväg). */
-export function routeIsoClassAt(s: number): IsoRoadClass {
-  if (s < 120) return 'A';
-  if (s >= 1960 && s <= 2050) return 'C';
-  return 'B';
-}
-
-function segmentMeta(s: number): {
+interface SegmentMeta {
   id: RouteSegmentId;
   label: string;
   speedLimit_kmh: number;
   roadClass: RoadClass;
   routeAllowance: HctRouteAllowance;
-} {
-  if (s < 420) return { id: 'terminal_exit', label: 'Terminalutfart & tätort', speedLimit_kmh: 50, roadClass: 'BK4', routeAllowance: 'hct_345m' };
-  if (s < 640) return { id: 'roundabout_approach', label: 'Trafikplats & utfart', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
-  if (s < 1050) return { id: 'highway_climb', label: 'Landsväg 80 · Stigning +7 %', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
-  if (s < 1360) return { id: 'highway_descent', label: 'Landsväg 80 · Backe −8 %', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
-  if (s < 1760) return { id: 'bridge_split', label: 'Älvbron (BK2) / BK4-omfart', speedLimit_kmh: 60, roadClass: 'BK2', routeAllowance: 'standard_24m' };
-  if (s < 2180) return { id: 'customer_stop1', label: 'Stopp 1 · Kundgård (utan kaj)', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
-  if (s < 2860) return { id: 'inspection_highway', label: 'Landsväg · Kontrollplats', speedLimit_kmh: 70, roadClass: 'BK4', routeAllowance: 'hct_345m' };
-  return { id: 'logistics_stop2', label: 'Stopp 2 · Logistiknav', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+}
+
+interface RouteBuildInput {
+  id: RouteId;
+  name: string;
+  shortName: string;
+  description: string;
+  scenery: RouteScenery;
+  defaultRoad: RoadSurface;
+  recommendedVehicleHint: string;
+  maxClimbPct: number;
+  maxDescentPct: number;
+  roadWidth_m: number;
+  laneOffset_m: number;
+  controlPoints: readonly [number, number][];
+  elevationFn: (s: number) => number;
+  segmentMetaFn: (s: number) => SegmentMeta;
+  buildLandmarks: (totalLength_m: number) => RouteLandmark[];
+  bridgeSpan: RouteBridgeSpan | null;
+  bk4Bypass: RouteBypassSpec | null;
+  bridgeJoints_s: readonly number[];
+  isoZones: readonly { sStart: number; sEnd: number; cls: IsoRoadClass }[];
+  stop1S: number;
+  stop1Label: string;
+  inspectionS: number;
+  stop2OffsetFromEnd_m: number;
+  stop2Label: string;
+  guardrailSpans: readonly [number, number][];
+  buildSigns: (totalLength_m: number, halfW: number) => { s: number; lat: number; text: string }[];
+  buildLampSites: (totalLength_m: number) => { s: number; side: -1 | 1 }[];
+  speedCameras: readonly SpeedCameraSpec[];
+  roadworks: readonly RoadworkSpec[];
+  wildlifeZones: readonly WildlifeZoneSpec[];
+  windZones: readonly WindZoneSpec[];
+  icePatches: readonly IcePatchSpec[];
 }
 
 /** Catmull-Rom-interpolering i 2D för mjuk C¹-väggeometri. */
@@ -198,21 +241,21 @@ function catmullRom2D(p0: readonly [number, number], p1: readonly [number, numbe
   return [x, z];
 }
 
-function buildSwedishRoute(): RouteDefinition {
+function buildRouteFromSpec(spec: RouteBuildInput): RouteDefinition {
   // 1. Översampla Catmull-Rom-kurvan tätt och beräkna båglängd
   const dense: { s: number; x: number; z: number }[] = [];
-  const n = ROUTE_CONTROL_POINTS.length;
+  const n = spec.controlPoints.length;
   const subsPerSeg = 40;
   let accumS = 0;
-  let prevX = ROUTE_CONTROL_POINTS[0]![0];
-  let prevZ = ROUTE_CONTROL_POINTS[0]![1];
+  let prevX = spec.controlPoints[0]![0];
+  let prevZ = spec.controlPoints[0]![1];
   dense.push({ s: 0, x: prevX, z: prevZ });
 
   for (let i = 0; i < n - 1; i++) {
-    const p0 = ROUTE_CONTROL_POINTS[Math.max(0, i - 1)]!;
-    const p1 = ROUTE_CONTROL_POINTS[i]!;
-    const p2 = ROUTE_CONTROL_POINTS[i + 1]!;
-    const p3 = ROUTE_CONTROL_POINTS[Math.min(n - 1, i + 2)]!;
+    const p0 = spec.controlPoints[Math.max(0, i - 1)]!;
+    const p1 = spec.controlPoints[i]!;
+    const p2 = spec.controlPoints[i + 1]!;
+    const p3 = spec.controlPoints[Math.min(n - 1, i + 2)]!;
     for (let k = 1; k <= subsPerSeg; k++) {
       const [x, z] = catmullRom2D(p0, p1, p2, p3, k / subsPerSeg);
       accumS += Math.hypot(x - prevX, z - prevZ);
@@ -249,11 +292,11 @@ function buildSwedishRoute(): RouteDefinition {
     const heading = Math.atan2(tz, -tx);
     const rx = -tz;
     const rz = tx;
-    const y = routeElevation(pt.s);
-    const dy = routeElevation(pNext.s) - routeElevation(pPrev.s);
+    const y = spec.elevationFn(pt.s);
+    const dy = spec.elevationFn(pNext.s) - spec.elevationFn(pPrev.s);
     const ds = Math.max(1e-6, pNext.s - pPrev.s);
     const gradePct = (dy / ds) * 100;
-    const meta = segmentMeta(pt.s);
+    const meta = spec.segmentMetaFn(pt.s);
     return {
       s: pt.s,
       x: pt.x,
@@ -273,7 +316,109 @@ function buildSwedishRoute(): RouteDefinition {
     };
   });
 
-  const landmarks: RouteLandmark[] = [
+  const halfW = spec.roadWidth_m / 2;
+  return {
+    id: spec.id,
+    name: spec.name,
+    shortName: spec.shortName,
+    description: spec.description,
+    scenery: spec.scenery,
+    defaultRoad: spec.defaultRoad,
+    recommendedVehicleHint: spec.recommendedVehicleHint,
+    maxClimbPct: spec.maxClimbPct,
+    maxDescentPct: spec.maxDescentPct,
+    totalLength_m,
+    roadWidth_m: spec.roadWidth_m,
+    laneOffset_m: spec.laneOffset_m,
+    step_m,
+    samples,
+    landmarks: spec.buildLandmarks(totalLength_m),
+    bridgeSpan: spec.bridgeSpan,
+    bk4Bypass: spec.bk4Bypass,
+    bridgeJoints_s: spec.bridgeJoints_s,
+    isoZones: spec.isoZones,
+    stop1S: spec.stop1S,
+    stop1Label: spec.stop1Label,
+    inspectionS: spec.inspectionS,
+    stop2OffsetFromEnd_m: spec.stop2OffsetFromEnd_m,
+    stop2Label: spec.stop2Label,
+    guardrailSpans: spec.guardrailSpans,
+    signs: spec.buildSigns(totalLength_m, halfW),
+    lampSites: spec.buildLampSites(totalLength_m),
+    speedCameras: spec.speedCameras,
+    roadworks: spec.roadworks,
+    wildlifeZones: spec.wildlifeZones,
+    windZones: spec.windZones,
+    icePatches: spec.icePatches,
+  };
+}
+
+// ============================================================================
+// Rutt 1: Från kaj till kund (3,4 km) — klassisk svensk landsväg (SWEDISH_ROUTE)
+// ============================================================================
+const KAJ_CONTROL_POINTS: readonly [number, number][] = [
+  [-36, 0],
+  [-190, 0],
+  [-360, -10],
+  [-510, -55], // tätortsutfart → mjuk sväng mot trafikplats
+  [-620, -145], // trafikplatskurva (minsta krökningsradie R ≈ 154 m, klarar 34,5 m HCT)
+  [-760, -210],
+  [-980, -230], // 80 km/h landsväg +7 % stigning
+  [-1230, -230], // krön → −8 % utförsbacke
+  [-1480, -230], // broinfart & BK2-bro / BK4-omfart
+  [-1760, -230],
+  [-1980, -195], // infart mot Stopp 1 (kundgård utan lastkaj)
+  [-2170, -130],
+  [-2380, -110], // landsväg mot Polisens flygande kontrollplats
+  [-2680, -110], // Polisens kontrollplats (s ≈ 2650 m)
+  [-2950, -110],
+  [-3170, -70], // infart mot Stopp 2 logistiknav
+  [-3380, -40],
+];
+
+/** Smidig C¹-höjdprofil y(s) [m]: plan tätort, +7,0 % klättring 740..1020 m, platå 12,48 m, −8,0 % utför 1070..1315 m. */
+function kajElevation(s: number): number {
+  if (s >= 740 && s <= 1020) {
+    const t = (s - 740) / 280;
+    return 12.48 * 0.5 * (1 - Math.cos(Math.PI * t));
+  }
+  if (s > 1020 && s < 1070) return 12.48;
+  if (s >= 1070 && s <= 1315) {
+    const t = (s - 1070) / 245;
+    return 12.48 * 0.5 * (1 + Math.cos(Math.PI * t));
+  }
+  if (s >= 1460 && s <= 1640) {
+    const t = (s - 1460) / 180;
+    return 1.8 * Math.sin(Math.PI * t);
+  }
+  return 0;
+}
+
+export const SWEDISH_ROUTE: RouteDefinition = buildRouteFromSpec({
+  id: 'kaj_till_kund',
+  name: 'Från kaj till kund (3,4 km)',
+  shortName: 'Kaj → Kund',
+  description: 'Klassisk svensk landsväg: tätort, +7 % / −8 % backe, Älvbron (BK2) med BK4-omfart, delavlastning Stopp 1 och Polisens kontroll.',
+  scenery: 'summer_rural',
+  defaultRoad: 'dry',
+  recommendedVehicleHint: 'Passar alla fordon – CMO123, EAO533, fullsläp eller 34,5 m HCT (via BK4-omfarten).',
+  maxClimbPct: 7.0,
+  maxDescentPct: -8.0,
+  roadWidth_m: 8.6,
+  laneOffset_m: 2.15,
+  controlPoints: KAJ_CONTROL_POINTS,
+  elevationFn: kajElevation,
+  segmentMetaFn: (s) => {
+    if (s < 420) return { id: 'terminal_exit', label: 'Terminalutfart & tätort', speedLimit_kmh: 50, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 640) return { id: 'roundabout_approach', label: 'Trafikplats & utfart', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1050) return { id: 'highway_climb', label: 'Landsväg 80 · Stigning +7 %', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1360) return { id: 'highway_descent', label: 'Landsväg 80 · Backe −8 %', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1760) return { id: 'bridge_split', label: 'Älvbron (BK2) / BK4-omfart', speedLimit_kmh: 60, roadClass: 'BK2', routeAllowance: 'standard_24m' };
+    if (s < 2180) return { id: 'customer_stop1', label: 'Stopp 1 · Kundgård (utan kaj)', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 2860) return { id: 'inspection_highway', label: 'Landsväg · Kontrollplats', speedLimit_kmh: 70, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    return { id: 'logistics_stop2', label: 'Stopp 2 · Logistiknav', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+  },
+  buildLandmarks: (totalLength_m) => [
     { id: 'start', label: 'Terminalport (Kaj)', short: 'Start', sStart: 0, sEnd: 40, lateralCenter_m: 2.15, lateralHalfWidth_m: 4.5, signText: '50 · UTFART' },
     { id: 'roundabout', label: 'Trafikplats', short: 'Trafikplats', sStart: 420, sEnd: 640, lateralCenter_m: 2.15, lateralHalfWidth_m: 4.5, signText: '40 · KURVA' },
     { id: 'hill_climb', label: 'Stigning +7 %', short: 'Backe +7 %', sStart: 740, sEnd: 1020, lateralCenter_m: 2.15, lateralHalfWidth_m: 4.5, signText: '80 · +7 %' },
@@ -282,27 +427,383 @@ function buildSwedishRoute(): RouteDefinition {
     { id: 'stop1', label: 'Stopp 1 · Kundgård (utan kaj)', short: 'Stopp 1', sStart: 1965, sEnd: 2045, lateralCenter_m: 6.5, lateralHalfWidth_m: 6.5, signText: 'STOPP 1 · KUND' },
     { id: 'inspection', label: 'Polisens kontrollplats', short: 'Kontroll', sStart: 2610, sEnd: 2700, lateralCenter_m: 4.0, lateralHalfWidth_m: 6.0, signText: 'KONTROLLPLATS' },
     { id: 'stop2', label: 'Stopp 2 · Logistiknav (mål)', short: 'Stopp 2', sStart: totalLength_m - 110, sEnd: totalLength_m - 10, lateralCenter_m: 3.5, lateralHalfWidth_m: 7.5, signText: 'STOPP 2 · MÅL' },
-  ];
+  ],
+  bridgeSpan: { sStart: 1470, sEnd: 1630, style: 'truss_bk2', localMaxLength_m: 24.0, waterY: -2.15, riverBedY: -5.5 },
+  bk4Bypass: { sStart: 1360, sEnd: 1760, lateralOffset_m: 13.5, width_m: 5.4 },
+  bridgeJoints_s: [1470, 1630],
+  isoZones: [
+    { sStart: 0, sEnd: 120, cls: 'A' },
+    { sStart: 1960, sEnd: 2050, cls: 'C' },
+  ],
+  stop1S: 2005,
+  stop1Label: 'Stopp 1 · Kundgård',
+  inspectionS: 2655,
+  stop2OffsetFromEnd_m: 60,
+  stop2Label: 'Stopp 2 · Logistiknav',
+  guardrailSpans: [
+    [720, 1360],
+    [1450, 1650],
+  ],
+  buildSigns: (totalLength_m, halfW) => [
+    { s: 40, lat: halfW + 1.5, text: '50 · UTFART' },
+    { s: 410, lat: halfW + 1.5, text: '40 · TRAFIKPLATS' },
+    { s: 660, lat: halfW + 1.5, text: '80 · BK4 74T' },
+    { s: 760, lat: halfW + 1.5, text: 'STIGNING +7 %' },
+    { s: 1070, lat: halfW + 1.5, text: 'BACKE -8 % · VEB+' },
+    { s: 1370, lat: halfW + 1.6, text: 'BK2 BRO / BK4 ->' },
+    { s: 1465, lat: halfW + 1.5, text: 'BK2 · LOKAL MAX 24 M' },
+    { s: 1930, lat: halfW + 1.6, text: 'STOPP 1 · KUND ->' },
+    { s: 2290, lat: halfW + 1.6, text: '70 · FARTKAMERA' },
+    { s: 2560, lat: halfW + 1.6, text: 'KONTROLLPLATS' },
+    { s: totalLength_m - 140, lat: halfW + 1.6, text: 'STOPP 2 · LOGISTIK' },
+  ],
+  buildLampSites: (totalLength_m) => [
+    { s: 55, side: 1 },
+    { s: 440, side: 1 },
+    { s: 1455, side: -1 },
+    { s: 1645, side: -1 },
+    { s: 1985, side: -1 },
+    { s: 2025, side: -1 },
+    { s: 2635, side: -1 },
+    { s: 2675, side: -1 },
+    { s: totalLength_m - 85, side: -1 },
+    { s: totalLength_m - 40, side: -1 },
+  ],
+  speedCameras: [
+    { id: 'kaj-atk-1', s: 2350, limit_kmh: 70, label: 'ATK-kamera (70 km/h)' },
+  ],
+  roadworks: [
+    { id: 'kaj-rw-1', sStart: 510, sEnd: 590, limit_kmh: 40, maxSafeLat_m: 3.1, label: 'Vägarbete · TMA-skydd (40 km/h)' },
+  ],
+  wildlifeZones: [
+    { id: 'kaj-moose-1', s: 2210, startSide: -1, speed_ms: 3.1, label: 'Viltpassage · Älg på vägbanan' },
+  ],
+  windZones: [],
+  icePatches: [],
+});
 
-  return {
-    id: 'kaj-till-kund-se',
-    name: 'Från kaj till kund (3,4 km)',
-    totalLength_m,
-    roadWidth_m: 8.6,
-    laneOffset_m: 2.15,
-    step_m,
-    samples,
-    landmarks,
-    bk4Bypass: {
-      sStart: 1360,
-      sEnd: 1760,
-      lateralOffset_m: 13.5,
-      width_m: 5.4,
-    },
-  };
+// ============================================================================
+// Rutt 2: Vinterfjället & Skogsleden (3,8 km) — ±9 % snöbacke, fjällvind & isfläck
+// ============================================================================
+const VINTER_CONTROL_POINTS: readonly [number, number][] = [
+  [-36, 0],
+  [-240, 0],
+  [-460, -25],
+  [-690, -90],
+  [-920, -175],
+  [-1150, -210],
+  [-1390, -180],
+  [-1620, -110],
+  [-1860, -70],
+  [-2120, -70],
+  [-2350, -95],
+  [-2580, -140],
+  [-2820, -165],
+  [-3080, -165],
+  [-3350, -145],
+  [-3620, -110],
+  [-3870, -90],
+];
+
+/** C¹ fjällprofil: +9,00 % stigning 680..1020 m (A = 19,48 m, L = 340 m), platå 1020..1160 m, −9,00 % 1160..1500 m. */
+function vinterElevation(s: number): number {
+  if (s >= 680 && s <= 1020) {
+    const t = (s - 680) / 340;
+    return 19.48 * 0.5 * (1 - Math.cos(Math.PI * t));
+  }
+  if (s > 1020 && s < 1160) return 19.48;
+  if (s >= 1160 && s <= 1500) {
+    const t = (s - 1160) / 340;
+    return 19.48 * 0.5 * (1 + Math.cos(Math.PI * t));
+  }
+  if (s >= 1670 && s <= 1830) {
+    const t = (s - 1670) / 160;
+    return 1.6 * Math.sin(Math.PI * t);
+  }
+  return 0;
 }
 
-export const SWEDISH_ROUTE: RouteDefinition = buildSwedishRoute();
+export const VINTERFJALL_ROUTE: RouteDefinition = buildRouteFromSpec({
+  id: 'vinterfjall',
+  name: 'Vinterfjället & Skogsleden (3,8 km)',
+  shortName: 'Vinterfjället',
+  description: 'Snötäckt fjäll- och skogsled med ±9 % stigning/utförsbacke, kraftig fjällvind, lokal blankis, BK2-älvbro, korsande älg och vinterkontroll.',
+  scenery: 'alpine_winter',
+  defaultRoad: 'snow',
+  recommendedVehicleHint: 'Använd Boggipress [P], Diffspärr [G] i +9 %-backen och VEB+ [B] utför −9 %.',
+  maxClimbPct: 9.0,
+  maxDescentPct: -9.0,
+  roadWidth_m: 8.4,
+  laneOffset_m: 2.1,
+  controlPoints: VINTER_CONTROL_POINTS,
+  elevationFn: vinterElevation,
+  segmentMetaFn: (s) => {
+    if (s < 460) return { id: 'terminal_exit', label: 'Sågverksutfart · Vinterväg', speedLimit_kmh: 50, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 680) return { id: 'roundabout_approach', label: 'Dalbotten · Infart fjällpass', speedLimit_kmh: 60, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1120) return { id: 'highway_climb', label: 'Fjällstigning +9 % · Sidvind', speedLimit_kmh: 70, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1560) return { id: 'highway_descent', label: 'Fjällbacke −9 % · Blankis i dal', speedLimit_kmh: 60, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1940) return { id: 'bridge_split', label: 'Fjällälvsbron (BK2) / BK4-omfart', speedLimit_kmh: 50, roadClass: 'BK2', routeAllowance: 'standard_24m' };
+    if (s < 2450) return { id: 'customer_stop1', label: 'Stopp 1 · Skogsterminal', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 3280) return { id: 'inspection_highway', label: 'Skogsled · Älg & Vinterkontroll', speedLimit_kmh: 70, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    return { id: 'logistics_stop2', label: 'Stopp 2 · Norrlandsterminalen', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+  },
+  buildLandmarks: (totalLength_m) => [
+    { id: 'start', label: 'Sågverk (Start)', short: 'Start', sStart: 0, sEnd: 40, lateralCenter_m: 2.1, lateralHalfWidth_m: 4.5, signText: '50 · VINTERVÄG' },
+    { id: 'hill_climb', label: 'Fjällstigning +9 %', short: 'Pass +9 %', sStart: 680, sEnd: 1020, lateralCenter_m: 2.1, lateralHalfWidth_m: 4.5, signText: 'STIGNING +9 %' },
+    { id: 'hill_descent', label: 'Fjällbacke −9 %', short: 'Backe −9 %', sStart: 1160, sEnd: 1500, lateralCenter_m: 2.1, lateralHalfWidth_m: 4.5, signText: '−9 % · VEB+ & IS' },
+    { id: 'bk2_bridge', label: 'Fjällälvsbron (BK2 · max 24 m)', short: 'BK2-bro', sStart: 1680, sEnd: 1820, lateralCenter_m: 0, lateralHalfWidth_m: 5.5, signText: 'BK2 · MAX 24 M' },
+    { id: 'stop1', label: 'Stopp 1 · Skogsterminal', short: 'Stopp 1', sStart: 2240, sEnd: 2320, lateralCenter_m: 6.5, lateralHalfWidth_m: 6.5, signText: 'STOPP 1 · SKOG' },
+    { id: 'inspection', label: 'Polisens vinterkontroll', short: 'Kontroll', sStart: 3040, sEnd: 3130, lateralCenter_m: 4.0, lateralHalfWidth_m: 6.0, signText: 'VINTERKONTROLL' },
+    { id: 'stop2', label: 'Stopp 2 · Norrlandsterminalen', short: 'Stopp 2', sStart: totalLength_m - 110, sEnd: totalLength_m - 10, lateralCenter_m: 3.5, lateralHalfWidth_m: 7.5, signText: 'STOPP 2 · MÅL' },
+  ],
+  bridgeSpan: { sStart: 1680, sEnd: 1820, style: 'truss_bk2', localMaxLength_m: 24.0, waterY: -2.6, riverBedY: -6.0 },
+  bk4Bypass: { sStart: 1560, sEnd: 1940, lateralOffset_m: 13.5, width_m: 5.4 },
+  bridgeJoints_s: [1680, 1820],
+  isoZones: [
+    { sStart: 0, sEnd: 120, cls: 'A' },
+    { sStart: 2220, sEnd: 2350, cls: 'C' },
+  ],
+  stop1S: 2280,
+  stop1Label: 'Stopp 1 · Skogsterminal',
+  inspectionS: 3080,
+  stop2OffsetFromEnd_m: 60,
+  stop2Label: 'Stopp 2 · Norrlandsterminalen',
+  guardrailSpans: [
+    [660, 1520],
+    [1660, 1840],
+  ],
+  buildSigns: (totalLength_m, halfW) => [
+    { s: 45, lat: halfW + 1.5, text: '50 · VINTERLED' },
+    { s: 650, lat: halfW + 1.5, text: 'STIGNING +9 % · DIFF' },
+    { s: 1010, lat: halfW + 1.5, text: 'FJÄLLPASS · SIDVIND' },
+    { s: 1150, lat: halfW + 1.5, text: 'BACKE -9 % · VEB+' },
+    { s: 1410, lat: halfW + 1.5, text: 'VARNING BLANKIS' },
+    { s: 1570, lat: halfW + 1.6, text: 'BK2 BRO / BK4 ->' },
+    { s: 2210, lat: halfW + 1.6, text: 'STOPP 1 · SKOG ->' },
+    { s: 2520, lat: halfW + 1.6, text: 'VARNING ÄLG' },
+    { s: 2790, lat: halfW + 1.6, text: '70 · FARTKAMERA' },
+    { s: 2990, lat: halfW + 1.6, text: 'VINTERKONTROLL' },
+    { s: totalLength_m - 140, lat: halfW + 1.6, text: 'STOPP 2 · TERMINAL' },
+  ],
+  buildLampSites: (totalLength_m) => [
+    { s: 55, side: 1 },
+    { s: 1090, side: 1 },
+    { s: 1665, side: -1 },
+    { s: 1835, side: -1 },
+    { s: 2260, side: -1 },
+    { s: 2300, side: -1 },
+    { s: 3060, side: -1 },
+    { s: 3100, side: -1 },
+    { s: totalLength_m - 85, side: -1 },
+    { s: totalLength_m - 40, side: -1 },
+  ],
+  speedCameras: [
+    { id: 'vinter-atk-1', s: 2850, limit_kmh: 70, label: 'ATK-kamera Skogsleden (70 km/h)' },
+  ],
+  roadworks: [
+    { id: 'vinter-rw-1', sStart: 470, sEnd: 550, limit_kmh: 40, maxSafeLat_m: 3.0, label: 'Snöröjning & TMA-skydd (40 km/h)' },
+  ],
+  wildlifeZones: [
+    { id: 'vinter-moose-1', s: 2620, startSide: 1, speed_ms: 3.3, label: 'Älg kliver ut från skogskanten!' },
+  ],
+  windZones: [
+    { id: 'vinter-wind-1', sStart: 980, sEnd: 1200, windSpeed_ms: 16, windDir_rad: Math.PI / 2, label: 'Kuling i fjällpasset (16 m/s)' },
+  ],
+  icePatches: [
+    { sStart: 1430, sEnd: 1560, mu: 0.15, label: 'Skuggig blankis i dalgången (μ ≈ 0,15)' },
+  ],
+});
+
+// ============================================================================
+// Rutt 3: E4 Fjärrexpressen & Högbron (4,5 km) — bred BK4/HCT-korridor & 18 m/s brovind
+// ============================================================================
+const E4_CONTROL_POINTS: readonly [number, number][] = [
+  [-36, 0],
+  [-300, 0],
+  [-600, -12],
+  [-920, -45],
+  [-1240, -95],
+  [-1560, -135],
+  [-1880, -145],
+  [-2200, -145],
+  [-2540, -120],
+  [-2880, -75],
+  [-3220, -40],
+  [-3560, -25],
+  [-3900, -25],
+  [-4220, -15],
+  [-4550, 0],
+];
+
+/** C¹ Högbro-profil: +5,50 % ramp upp 1600..1900 m (A = 10,50 m, L = 300 m), brospann 1900..2020 m, −5,50 % ned 2020..2320 m. */
+function e4Elevation(s: number): number {
+  if (s >= 1600 && s <= 1900) {
+    const t = (s - 1600) / 300;
+    return 10.5 * 0.5 * (1 - Math.cos(Math.PI * t));
+  }
+  if (s > 1900 && s < 2020) return 10.5;
+  if (s >= 2020 && s <= 2320) {
+    const t = (s - 2020) / 300;
+    return 10.5 * 0.5 * (1 + Math.cos(Math.PI * t));
+  }
+  return 0;
+}
+
+export const E4_HCT_ROUTE: RouteDefinition = buildRouteFromSpec({
+  id: 'e4_hct',
+  name: 'E4 Fjärrexpressen & Högbron (4,5 km)',
+  shortName: 'E4 Högbron (HCT)',
+  description: 'Bred BK4/HCT-motorväg (10,4 m) byggd för 34,5 m / 74 t tåg: TMA-vägarbete, två ATK-kameror, 420 m Högbro i 18 m/s sidvind och HCT-vågstation.',
+  scenery: 'highway_coast',
+  defaultRoad: 'dry',
+  recommendedVehicleHint: 'Optimerad för TYP6X4 + 32–34,5 m A-/B-dubbel eller 25,25 m BK4-fullsläp.',
+  maxClimbPct: 5.5,
+  maxDescentPct: -5.5,
+  roadWidth_m: 10.4,
+  laneOffset_m: 2.55,
+  controlPoints: E4_CONTROL_POINTS,
+  elevationFn: e4Elevation,
+  segmentMetaFn: (s) => {
+    if (s < 480) return { id: 'terminal_exit', label: 'Påfart E4 · Logistikpark', speedLimit_kmh: 60, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1600) return { id: 'roundabout_approach', label: 'E4 Norrgående · BK4 74 t', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 1960) return { id: 'highway_climb', label: 'Högbron +5,5 % · Kraftig sidvind', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 2340) return { id: 'highway_descent', label: 'Högbron −5,5 % · BK4/HCT', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 2760) return { id: 'customer_stop1', label: 'Stopp 1 · Omlastningsplats E4', speedLimit_kmh: 50, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    if (s < 3750) return { id: 'inspection_highway', label: 'E4 · HCT-vågstation & Kontroll', speedLimit_kmh: 80, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+    return { id: 'logistics_stop2', label: 'Stopp 2 · Hamnterminalen (Mål)', speedLimit_kmh: 40, roadClass: 'BK4', routeAllowance: 'hct_345m' };
+  },
+  buildLandmarks: (totalLength_m) => [
+    { id: 'start', label: 'Påfart E4', short: 'Start', sStart: 0, sEnd: 40, lateralCenter_m: 2.55, lateralHalfWidth_m: 5.5, signText: '60 · E4 PÅFART' },
+    { id: 'hill_climb', label: 'Högbron (+5,5 % · 18 m/s vind)', short: 'Högbron', sStart: 1680, sEnd: 2220, lateralCenter_m: 2.55, lateralHalfWidth_m: 5.5, signText: 'E4 HÖGBRON · BK4' },
+    { id: 'stop1', label: 'Stopp 1 · Omlastningsplats', short: 'Stopp 1', sStart: 2540, sEnd: 2620, lateralCenter_m: 7.5, lateralHalfWidth_m: 6.5, signText: 'STOPP 1 · OMLASTN.' },
+    { id: 'inspection', label: 'HCT-vågstation & Poliskontroll', short: 'Vågstation', sStart: 3440, sEnd: 3530, lateralCenter_m: 5.0, lateralHalfWidth_m: 6.5, signText: 'HCT-VÅGSTATION' },
+    { id: 'stop2', label: 'Stopp 2 · Hamnterminalen', short: 'Hamnen', sStart: totalLength_m - 120, sEnd: totalLength_m - 10, lateralCenter_m: 4.0, lateralHalfWidth_m: 8.0, signText: 'HAMNTERMINAL · MÅL' },
+  ],
+  bridgeSpan: { sStart: 1700, sEnd: 2220, style: 'cable_stay_bk4', localMaxLength_m: null, waterY: -4.2, riverBedY: -9.5 },
+  bk4Bypass: null,
+  bridgeJoints_s: [1700, 2220],
+  isoZones: [
+    { sStart: 0, sEnd: 160, cls: 'A' },
+    { sStart: 2520, sEnd: 2640, cls: 'C' },
+  ],
+  stop1S: 2580,
+  stop1Label: 'Stopp 1 · Omlastningsplats',
+  inspectionS: 3480,
+  stop2OffsetFromEnd_m: 70,
+  stop2Label: 'Stopp 2 · Hamnterminalen',
+  guardrailSpans: [
+    [1560, 2360],
+  ],
+  buildSigns: (totalLength_m, halfW) => [
+    { s: 55, lat: halfW + 1.6, text: 'E4 · BK4 74T / 34,5 M' },
+    { s: 940, lat: halfW + 1.6, text: 'VÄGARBETE 50 · TMA' },
+    { s: 1450, lat: halfW + 1.6, text: '80 · FARTKAMERA' },
+    { s: 1640, lat: halfW + 1.6, text: 'HÖGBRON · SIDVIND 18 M/S' },
+    { s: 2500, lat: halfW + 1.6, text: 'STOPP 1 · OMLASTN. ->' },
+    { s: 2990, lat: halfW + 1.6, text: '80 · FARTKAMERA' },
+    { s: 3390, lat: halfW + 1.6, text: 'HCT-VÅGSTATION' },
+    { s: totalLength_m - 160, lat: halfW + 1.6, text: 'HAMNTERMINAL · MÅL' },
+  ],
+  buildLampSites: (totalLength_m) => [
+    { s: 70, side: 1 },
+    { s: 1690, side: -1 },
+    { s: 1860, side: -1 },
+    { s: 2060, side: -1 },
+    { s: 2230, side: -1 },
+    { s: 2560, side: -1 },
+    { s: 2600, side: -1 },
+    { s: 3460, side: -1 },
+    { s: 3500, side: -1 },
+    { s: totalLength_m - 95, side: -1 },
+    { s: totalLength_m - 45, side: -1 },
+  ],
+  speedCameras: [
+    { id: 'e4-atk-1', s: 1520, limit_kmh: 80, label: 'ATK-kamera före Högbron (80 km/h)' },
+    { id: 'e4-atk-2', s: 3050, limit_kmh: 80, label: 'ATK-kamera före Vågstation (80 km/h)' },
+  ],
+  roadworks: [
+    { id: 'e4-rw-1', sStart: 1020, sEnd: 1160, limit_kmh: 50, maxSafeLat_m: 3.6, label: 'E4 Vägarbete · TMA-bil (50 km/h)' },
+  ],
+  wildlifeZones: [
+    { id: 'e4-moose-1', s: 2820, startSide: -1, speed_ms: 3.2, label: 'Viltpassage vid skogsglänta!' },
+  ],
+  windZones: [
+    { id: 'e4-wind-1', sStart: 1700, sEnd: 2220, windSpeed_ms: 18, windDir_rad: Math.PI / 2, label: 'Hårda sidvindsbyar på Högbron (18 m/s)' },
+  ],
+  icePatches: [],
+});
+
+export const ROUTES: Record<RouteId, RouteDefinition> = {
+  kaj_till_kund: SWEDISH_ROUTE,
+  vinterfjall: VINTERFJALL_ROUTE,
+  e4_hct: E4_HCT_ROUTE,
+};
+
+export const ROUTE_LIST: readonly RouteDefinition[] = [
+  SWEDISH_ROUTE,
+  VINTERFJALL_ROUTE,
+  E4_HCT_ROUTE,
+];
+
+export function getRouteById(id?: string | null): RouteDefinition {
+  if (id === 'vinterfjall') return VINTERFJALL_ROUTE;
+  if (id === 'e4_hct') return E4_HCT_ROUTE;
+  return SWEDISH_ROUTE;
+}
+
+/**
+ * Kontinuerliga korta vägimpulser [m] längs rutten: broexpansionsfogar vid brons ändar.
+ * Matas in i 2-DOF-fjädringen (`stepSuspension`) så man både känner och ser fjädring + 4-punkts hyttfjädring arbeta!
+ */
+export function routeRoadSurfaceImpulse_m(s: number, route: RouteDefinition = SWEDISH_ROUTE): number {
+  let maxH = 0;
+  for (const j of route.bridgeJoints_s) {
+    const d = Math.abs(s - j);
+    if (d < 0.65) {
+      const h = 0.016 * 0.5 * (1 + Math.cos((Math.PI * d) / 0.65));
+      if (h > maxH) maxH = h;
+    }
+  }
+  return maxH;
+}
+
+/** Effektiv ISO 8608-vägklass längs rutten (datadriven per rutt: A vid utfart, C på grusig kundgård, B på landsväg). */
+export function routeIsoClassAt(s: number, route: RouteDefinition = SWEDISH_ROUTE): IsoRoadClass {
+  for (const z of route.isoZones) {
+    if (s >= z.sStart && s <= z.sEnd) return z.cls;
+  }
+  return 'B';
+}
+
+/** Lokal vägfriktion μ med hänsyn till ruttens eventuella isfläckar (t.ex. skuggig dalgång på Vinterfjället). */
+export function routeLocalMuAt(
+  s: number,
+  baseMu: number,
+  route: RouteDefinition = SWEDISH_ROUTE,
+): { mu: number; iceLabel: string | null } {
+  for (const ip of route.icePatches) {
+    if (s >= ip.sStart && s <= ip.sEnd) {
+      return { mu: Math.min(baseMu, ip.mu), iceLabel: ip.label };
+    }
+  }
+  return { mu: baseMu, iceLabel: null };
+}
+
+/** Lokal bro- eller fjällvindzon längs rutten (blandas mjukt vid zonens ändar ±25 m). */
+export function routeWindAt(
+  s: number,
+  route: RouteDefinition = SWEDISH_ROUTE,
+): { windSpeed_ms: number; windDir_rad: number; label: string | null } {
+  for (const wz of route.windZones) {
+    if (s >= wz.sStart - 25 && s <= wz.sEnd + 25) {
+      let blend = 1;
+      if (s < wz.sStart) blend = Math.max(0, (s - (wz.sStart - 25)) / 25);
+      else if (s > wz.sEnd) blend = Math.max(0, (wz.sEnd + 25 - s) / 25);
+      return { windSpeed_ms: wz.windSpeed_ms * blend, windDir_rad: wz.windDir_rad, label: wz.label };
+    }
+  }
+  return { windSpeed_ms: 0, windDir_rad: Math.PI / 2, label: null };
+}
 
 /** Interpolera vägsample vid godtycklig båglängd s [m]. */
 export function sampleRouteAt(route: RouteDefinition, s: number): RouteSample {
@@ -410,8 +911,9 @@ export function projectOntoRoute(route: RouteDefinition, x: number, z: number, h
   const lateralOffset_m = (x - sample.x) * sample.rx + (z - sample.z) * sample.rz;
 
   const bp = route.bk4Bypass;
-  const onBk4Bypass = s >= bp.sStart && s <= bp.sEnd && lateralOffset_m >= 6.5;
-  const onBk2Bridge = s >= 1470 && s <= 1630 && !onBk4Bypass;
+  const onBk4Bypass = bp != null && s >= bp.sStart && s <= bp.sEnd && lateralOffset_m >= 6.5;
+  const br = route.bridgeSpan;
+  const onBk2Bridge = br != null && br.style === 'truss_bk2' && s >= br.sStart && s <= br.sEnd && !onBk4Bypass;
   const effectiveRoadClass: RoadClass = onBk2Bridge ? 'BK2' : 'BK4';
   const effectiveAllowance: HctRouteAllowance = onBk2Bridge ? 'standard_24m' : 'hct_345m';
 
@@ -969,7 +1471,16 @@ export function evaluateBridgeCrossing(inp: BridgeCrossingInput): BridgeCrossing
 
 export interface RouteViolation {
   s: number;
-  kind: 'speeding' | 'bk2_bridge' | 'ai_collision' | 'cargo_shift' | 'blocked_stop1' | 'trailer_rollover';
+  kind:
+    | 'speeding'
+    | 'speed_camera'
+    | 'bk2_bridge'
+    | 'ai_collision'
+    | 'roadwork_hit'
+    | 'wildlife_collision'
+    | 'cargo_shift'
+    | 'blocked_stop1'
+    | 'trailer_rollover';
   message: string;
 }
 
@@ -1046,17 +1557,22 @@ export interface RouteRunState {
   violations: RouteViolation[];
   /** Kvarvarande sekund-cooldown innan nästa fortkörningsvarning loggas */
   speedViolationCooldown_s: number;
+  /** Ackumulerade ATK-fartkameraböter (schablon/spelpremiss) [kr] */
+  cameraFines_kr: number;
+  /** Antal säkra viltpassager utan kollision */
+  wildlifeSavedCount: number;
 }
 
 export function initRouteRunState(
   hasStop1Cargo: boolean,
   fuelKind: 'diesel' | 'lng' = 'diesel',
+  route: RouteDefinition = SWEDISH_ROUTE,
 ): RouteRunState {
   return {
     active: true,
     s: 0,
     maxS: 0,
-    lateralOffset_m: SWEDISH_ROUTE.laneOffset_m,
+    lateralOffset_m: route.laneOffset_m,
     elapsed_s: 0,
     distanceDriven_m: 0,
     fuelKind,
@@ -1073,16 +1589,20 @@ export function initRouteRunState(
     completed: false,
     violations: [],
     speedViolationCooldown_s: 0,
+    cameraFines_kr: 0,
+    wildlifeSavedCount: 0,
   };
 }
 
 export interface RouteReport {
+  routeId: RouteId;
   routeName: string;
   passed: boolean;
   stars: 0 | 1 | 2 | 3;
   distance_km: number;
   elapsed_s: number;
   avgSpeed_kmh: number;
+  avgPayloadTon: number;
   fuelKind: 'diesel' | 'lng';
   fuelUsed_l: number;
   fuelPer100km_l: number;
@@ -1099,9 +1619,12 @@ export interface RouteReport {
   co2Note: string;
   peakBrakeTemp_C: number;
   peakRollRatio: number;
+  hasStop1Cargo: boolean;
   stop1Done: boolean;
   inspection: FlyingInspectionResult | null;
   violations: RouteViolation[];
+  cameraFines_kr: number;
+  wildlifeSavedCount: number;
   summary: string;
 }
 
@@ -1130,11 +1653,24 @@ export function buildRouteReport(
       : 'Tank-to-wheel diesel (2,68 kg CO₂/l, EN 590 B0-referens).';
 
   const hasCritical =
-    st.violations.some((v) => v.kind === 'bk2_bridge' || v.kind === 'ai_collision' || v.kind === 'trailer_rollover') ||
+    st.violations.some(
+      (v) =>
+        v.kind === 'bk2_bridge' ||
+        v.kind === 'ai_collision' ||
+        v.kind === 'wildlife_collision' ||
+        v.kind === 'trailer_rollover',
+    ) ||
     (st.inspectionResult != null && !st.inspectionResult.passed) ||
     (st.hasStop1Cargo && !st.stop1Done);
 
-  const minorCount = st.violations.filter((v) => v.kind === 'speeding' || v.kind === 'blocked_stop1' || v.kind === 'cargo_shift').length;
+  const minorCount = st.violations.filter(
+    (v) =>
+      v.kind === 'speeding' ||
+      v.kind === 'speed_camera' ||
+      v.kind === 'roadwork_hit' ||
+      v.kind === 'blocked_stop1' ||
+      v.kind === 'cargo_shift',
+  ).length;
   const passed = !hasCritical;
   const stars: 0 | 1 | 2 | 3 = !passed
     ? 0
@@ -1145,18 +1681,20 @@ export function buildRouteReport(
         : 1;
 
   const summary = !passed
-    ? 'Transporten underkändes vid kontroll eller brorestriktion – se anmärkningar nedan.'
+    ? 'Transporten underkändes vid kontroll, kollision eller brorestriktion – se anmärkningar nedan.'
     : stars === 3
-      ? 'Mönstergill leverans från kaj till kund: laglig hela vägen, säkrad last och mjuk körning!'
-      : 'Leveransen slutförd och godkänd vid flygande kontroll.';
+      ? `Mönstergill leverans längs ${route.shortName}: laglig hela vägen, säkrad last och mjuk körning!`
+      : `Leveransen längs ${route.shortName} slutförd och godkänd vid flygande kontroll.`;
 
   return {
+    routeId: route.id,
     routeName: route.name,
     passed,
     stars,
     distance_km: Math.round(distKm * 100) / 100,
     elapsed_s: Math.round(st.elapsed_s),
     avgSpeed_kmh: Math.round(avgSpeed_kmh * 10) / 10,
+    avgPayloadTon: Math.round(Math.max(0, avgPayloadTon) * 100) / 100,
     fuelKind,
     fuelUsed_l: Math.round(st.fuelUsed_l * 100) / 100,
     fuelPer100km_l: Math.round(fuelPer100km_l * 10) / 10,
@@ -1168,9 +1706,12 @@ export function buildRouteReport(
     co2Note,
     peakBrakeTemp_C: Math.round(st.peakBrakeTemp_C),
     peakRollRatio: Math.round(st.peakRollRatio * 100) / 100,
+    hasStop1Cargo: st.hasStop1Cargo,
     stop1Done: st.stop1Done,
     inspection: st.inspectionResult,
     violations: [...st.violations],
+    cameraFines_kr: Math.round(st.cameraFines_kr ?? 0),
+    wildlifeSavedCount: st.wildlifeSavedCount ?? 0,
     summary,
   };
 }

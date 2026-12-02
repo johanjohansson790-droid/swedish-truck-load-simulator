@@ -320,6 +320,18 @@ lastbilen iväg och resultatet visas.
   * `HctUnitsModel.sync()` och `trailerModel` samplar både främre koppling och bakaxelgrupp för exakt 3D-lutning i `+7 % / −8 %`-backar (samt fixat `-pose.roll`-krängningstecken på HCT), och visar luftbälgar, stänkskärmar, orange HDR-sidomarkeringslyktor, DUOMATIC-slangar, däckbuktning, styrbar sista axel (`≤ 30 km/h`), per-enhet glödande bromsskivor (`> 330 °C`), blågrå bromsrök (`> 340 °C`) och full `dispose()`.
   * AI-trafik följer backlutningen (`AiVehicle.pitchRad`) med 4 instansierade hjul per fordon och separat hytt/skåp för lastbilar; däckspår (`skidMarks`) följer höjd och lutning på landsvägen; helljus når `165 m` (`70 m` halvljus).
 
+### Infört i v2.2.0 – "Sverigerutter, Väghändelser & Åkeriekonomi"
+
+* **Tre data-drivna svenska 3D-rutter (`src/game/route.ts`, `src/ui/three/roadMesh.ts`, `Scene3D.tsx`):**
+  * **Från kaj till kund** (`kaj_till_kund`, 3,4 km, `+7,0 / −8,0 %`, `summer_rural`, Älvbron BK2 + BK4-omfart), **Vinterfjället** (`vinterfjall`, 3,8 km, `+9,0 / −9,0 %`, `alpine_winter`, förvalt snöväglag, `16 m/s` fjällpass-sidvind och `μ = 0,15` svartis i dalgången) samt **E4 Fjärrexpressen** (`e4_hct`, 4,5 km, `+5,5 / −5,5 %`, `highway_coast`, `10,4 m` BK4/HCT-korridor med 420 m snedkabelbro **Högbron** i `18 m/s` sidvind utan BK2-gräns och Hamnterminalen).
+  * `buildRouteWorld` bygger automatiskt ruttens 3D-terräng, vinterlandskap, 26 m höga bropyloner/kablar, ATK-fartkameror, TMA-skyddsfordon med blinkande pilskärmar, animerade 3D-älgar och växlande blåljus vid Polisens kontrollplats — allt med korrekt uppåtriktad winding (`cross.y > 0`) och full `.dispose()`.
+* **Väghändelser & live 2D-minikarta (`src/game/routeEvents.ts`, `src/ui/sound.ts`, `src/ui/components/RouteHud.tsx`):**
+  * ATK-fartkameror (`+3 km/h` mätmarginal, `2 000–4 000 kr` ordningsbot, HDR-blixt och slutarljud), TMA-vägarbeten (lokalt sänkt hastighetsgräns + filfrigångskontroll), korsande älgar (`≤ 125 m`, varningsljud, säkra passager & viltkollision) samt ruttlokala sidvinds- och svartiszonsfält direkt in i `stepDrive` och `stepMultiArticulation`.
+  * Hopfällbar `44 px` live SVG-minikarta och höjdprofil (`Karta ▾ / ▸`) integrerad i `.route-hud`.
+* **Åkeriekonomi, Körjournal, Ruttbästa, 6 Certifikat & Uppdrag #29–30 (`src/game/career.ts`, `src/ui/components/CareerModal.tsx`, `src/game/missions.ts`):**
+  * `Rutter & Åkeri`-dialogen har tre flikar (*Svenska rutter (3)* med SVG-höjdprofiler och väghändelse-växlare, *Åkeri & Certifikat*, *Körjournal*). Beständig lagring i `stls.career.v1` (startkassa `150 000 kr`, 40 körningar, ruttbästa och 6 förarcertifikat). **Transportrapport 2.0** visar resultaträkning i SEK där lagstadgad överlastavgift enligt lag (1972:435) hålls skild från spelets kommersiella frakttariffer.
+  * Två nya uppdrag (totalt **30 uppdrag**): **#29 Vinterfjället: Snöbacke ±9 %** (`CMO123`, `vinterfjall`) och **#30 E4 Högbron: 34,5 m / 74 t i sidvind** (`TYP6X4 + adouble34`, `e4_hct`).
+
 | Steg | Innehåll |
 | --- | --- |
 | Mer surrning | Direktsurrning, surrning med grimma (formeln finns) och spärrbalkar. Överfallssurrning finns sedan v0.13. |

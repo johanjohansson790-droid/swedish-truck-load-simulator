@@ -1,5 +1,31 @@
 # Versionshistorik
 
+## 2.2.0 – 2026-12-02
+
+**"Sverigerutter, Väghändelser & Åkeriekonomi"** — bygger ut ruttläget till tre kompletta svenska vägmiljöer med levande väghändelser, 2D-minikarta med höjdprofil och ett beständigt åkerilager med ekonomi i SEK, körjournal, ruttbästa och sex förarcertifikat (R1–R3 + K1–K2). Samtliga verifierade fordonsprofiler (`CMO123.ts`, `EAO533.ts`) och författningstabeller (`se-data.ts`) är helt oförändrade, och lagstadgad överlastavgift enligt lag (1972:435) hålls strikt åtskild från åkeriets spelpremiss-ekonomi.
+
+* **Tre data-drivna svenska rutter & 3D-vägmiljöer (R1 + R3 — `src/game/route.ts`, `src/ui/three/roadMesh.ts`, `Scene3D.tsx`):**
+  * `RouteDefinition` är nu 100 % data-driven (`bridgeSpan`, `bk4Bypass`, `bridgeJoints_s`, `isoZones`, `stop1S`, `inspectionS`, `stop2OffsetFromEnd_m`, `guardrailSpans`, `signs`, `lampSites`, `speedCameras`, `roadworks`, `wildlifeZones`, `windZones`, `icePatches`, `scenery`, `defaultRoad`) med tre C¹-mjuka rutter ($R_{\min} \ge 145\text{ m}$):
+    1. **Från kaj till kund** (`kaj_till_kund`, 3,4 km, `+7,0 / −8,0 %`, `summer_rural`, Älvbron BK2 + BK4-omfart, 1 ATK, 1 TMA-vägarbete, 1 viltzon).
+    2. **Vinterfjället** (`vinterfjall`, 3,8 km, `+9,0 / −9,0 %`, `alpine_winter`, förvalt snöväglag `defaultRoad: 'snow'`, `16 m/s` fjällpass-sidvind, dalgångens svartiszon `μ = 0,15`, BK2-bro + BK4-omfart, 1 ATK, 1 TMA, 1 viltzon).
+    3. **E4 Fjärrexpressen** (`e4_hct`, 4,5 km, `+5,5 / −5,5 %`, `highway_coast`, `10,4 m` bred BK4/HCT-korridor, `420 m` hög snedkabelbro **Högbron** i `18 m/s` kustsidvind utan BK2-gräns, 2 ATK, 1 TMA, 1 viltzon, Hamnterminalen med sjöcontainrar).
+  * `buildRouteWorld` bygger automatiskt respektive vägmiljö med bevarad uppåtriktad triangel-winding (`cross.y > 0`), snötäckta slänter och frostiga granar på Vinterfjället, 26 m höga betongpyloner och snedkablar på Högbron, animerade 3D-älgar (`syncWildlife`), ATK-fartkameror med HDR-blixt (`triggerCameraFlash`), TMA-skyddsfordon med blinkande pilskärmar och koner samt växlande blåljus (`updateDynamic`) vid Polisens flygande kontrollplats. Full `.dispose()` vid ruttbyte och avmontering.
+* **Dynamiska väghändelser & ruttlokala väder-/friktionszoner (R2 — `src/game/routeEvents.ts`, `src/ui/sound.ts`, `Scene3D.tsx`):**
+  * **ATK-fartkameror (`computeSpeedCameraFine_kr`):** mäter fart med `+3 km/h` mätmarginal och utfärdar realistiska ordningsbotsnivåer (`2 000–4 000 kr`, utlöses max en gång per kamera) med ljusblixt i 3D och kameraslutarljud (`sfx.cameraFlash()`).
+  * **TMA-vägarbete:** sänker aktiv hastighetsgräns lokalt (`effectiveSpeedLimit_kmh`) och kontrollerar filfrigång runt skyddsfordon/koner med 6 s cooldown.
+  * **Viltvarning (älg över vägbanan):** animerad älg korsar vägbanan när lastbilen närmar sig (`≤ 125 m`), ger förvarningssignal (`sfx.wildlifeAlert()`), räknar säkra passager (`wildlifeSavedCount`) samt upptäcker viltkollision (`wildlife_collision`).
+  * **Lokala sidvinds- och svartiszonsfält (`routeWindAt`, `routeLocalMuAt`):** höjer vindstyrkan på fjällpass och över Högbron samt sänker friktionen lokalt i svartiszonen, kopplat rakt in i både `stepDrive` och `stepMultiArticulation`.
+* **Live 2D-minikarta & höjdprofil i HUD:en (R3 — `src/ui/components/RouteHud.tsx`, `src/ui/styles/app.css`):**
+  * Hopfällbar `44 px` SVG-minikarta (`Karta ▾ / ▸`) direkt i `.route-hud` som visar ruttens 2D-sträckning, live spelarmarkör, kamera-/vägarbets-/vilt-/bro-/stoppikoner samt ruttens höjdprofil med aktiv position.
+* **Åkeriekonomi, Körjournal, Ruttbästa & Förarcertifikat (K1 + K2 — `src/game/career.ts`, `src/ui/components/CareerModal.tsx`, `RouteHud.tsx`, `App.tsx`):**
+  * **Transportekonomi i SEK (`computeRouteEconomics`):** fraktintäkt per tonkm + Stopp 1-tillägg (endast när uppdraget faktiskt har Stopp 1-gods), bränslekostnad (diesel/LNG), tidskostnad, lagstadgad överlastavgift enligt **lag (1972:435) 2–5 §§**, ATK-böter, skade-/händelseavdrag, vilt- och säkerhetsbonus. Alla kommersiella tariffer (`ECONOMY_RATES`) är tydligt märkta som spelpremisser.
+  * **Beständigt åkeriläge (`stls.career.v1`):** startkassa `150 000 kr`, körjournal (upp till 40 körningar), personbästa per rutt (`routeBests`), ackumulerad statistik och **6 förarcertifikat (`CAREER_BADGES`)** med defensiv sanitering (`sanitizeCareerState`) och återställningsfunktion.
+  * **Ny `Rutter & Åkeri`-dialog (`CareerModal.tsx`):** tre flikar (*Svenska rutter (3)* med SVG-höjdprofiler och väghändelse-växlare, *Åkeri & Certifikat*, *Körjournal*) åtkomlig direkt från toppraden och `Verktyg`-menyn. **Transportrapport 2.0** i `RouteHud.tsx` visar komplett resultaträkning i SEK, nytt ruttbästa och nyupplåsta certifikat.
+* **Två nya uppdrag (totalt 30 uppdrag — `src/game/missions.ts`):**
+  * **#29 Vinterfjället: Snöbacke ±9 %** (`CMO123`, `routeId: 'vinterfjall'`, packad snö, stark sidvind & svartis i dalgången).
+  * **#30 E4 Högbron: 34,5 m / 74 t i sidvind** (`TYP6X4 + adouble34`, `routeId: 'e4_hct'`, tungt 74 t BK4-fjärrtåg över snedkabelbron).
+* **Verifiering:** `npx tsc --noEmit` (0 fel), **1 234 tester i 55 testfiler** (100 % gröna, inkl. handräknade tester i nya `tests/route-events-and-career.test.ts` samt multi-rutt- och winding-verifiering i `tests/route-and-traffic.test.ts`), `npm run build` & `npm run build:single` (0 varningar) samt autonom live-QA i isolerad Chrome (`1280 × 800`, 0 konsolfel, 0 sidfel, 0 WebGL-varningar, 0 px HUD-överlapp över samtliga 3 rutter och `Rutter & Åkeri`-dialogen).
+
 ## 2.1.0 – 2026-12-02
 
 **"Realismlyft: Grafik, Terräng & Tunglastbilsfysik"** — lyfter både 3D-landsvägen/fordonsdetaljerna och tunglastbils- samt HCT-fysiken i ett sammanhängande paket (P1–P3 + G1–G3). Samtliga verifierade fordonsprofiler (`CMO123.ts`, `EAO533.ts`) och författningstabeller (`se-data.ts`) är helt oförändrade.
