@@ -252,6 +252,76 @@ export function trainOverloadFee(inp: TrainOverloadFeeInput): TrainOverloadFee {
   };
 }
 
+export interface FullTrainOverloadFeeInput {
+  /** Överlast på fordonstågets samlade bruttovikt [kg] (4 § 1 st.) */
+  trainOverKg: number;
+  /** Totalt antal aktiva axlar i fordonståget */
+  totalTrainAxles: number;
+  /** Bruttoviktsöverlast per enskilt ingående fordon (4 § 2 st.) */
+  vehicleGrossOverloads: { label: string; overKg: number; axles: number }[];
+  /** Samtliga axel-, boggi- och trippelaxelöverlaster i tåget (2 §) */
+  axleAndGroupUnits: OverloadUnit[];
+}
+
+export interface FullTrainOverloadFee extends TrainOverloadFee {
+  /** Sammanlagd avgift enligt 2 § (axel, boggi, trippelaxel över alla ingående fordon) */
+  axleBased: number;
+  /** Styrande beräkningsgrund enligt 5 § */
+  governingBasis: 'axle' | 'train' | 'vehicles' | null;
+  axleLines: FeeLine[];
+}
+
+/**
+ * Fullständig överlastavgift för fordonståg (inkl. flerledade HCT-tåg) enligt lag (1972:435) 2–5 §§:
+ *  - 2 §: axel-, boggi- och trippelaxelöverlaster över dragfordon, dolly och samtliga släp;
+ *  - 4 § 1 st. (via 3 §): tågets bruttoviktsöverlast fördelad lika på tågets samtliga axlar (−500 kg/axel);
+ *  - 4 § 2 st.: summa av 3 § per ingående fordon om det blir högre än 4 § 1 st.;
+ *  - 5 §: högsta beloppet av axel-/gruppberäkningen (2 §) och bruttoviktsberäkningen (4 §) tas ut.
+ */
+export function fullTrainOverloadFee(inp: FullTrainOverloadFeeInput): FullTrainOverloadFee {
+  const trainCalc =
+    inp.trainOverKg > 0 && inp.totalTrainAxles > 0
+      ? feeFromOverloads([], { overKg: inp.trainOverKg, nAxles: inp.totalTrainAxles })
+      : null;
+  const trainBased = trainCalc?.grossBased ?? 0;
+
+  let truckFee = 0;
+  let trailerFee = 0;
+  let perVehicleSum = 0;
+  for (let i = 0; i < inp.vehicleGrossOverloads.length; i++) {
+    const veh = inp.vehicleGrossOverloads[i]!;
+    if (veh.overKg <= 0 || veh.axles <= 0) continue;
+    const f = feeFromOverloads([], { overKg: veh.overKg, nAxles: veh.axles }).grossBased;
+    perVehicleSum += f;
+    if (i === 0) truckFee += f;
+    else trailerFee += f;
+  }
+
+  const grossMax = Math.max(trainBased, perVehicleSum);
+  const axleCalc = feeFromOverloads(inp.axleAndGroupUnits, null);
+  const axleBased = axleCalc.axleBased;
+  const total = Math.max(axleBased, grossMax);
+
+  const basis: 'train' | 'vehicles' | null =
+    grossMax === 0 ? null : perVehicleSum > trainBased ? 'vehicles' : 'train';
+  const governingBasis: 'axle' | 'train' | 'vehicles' | null =
+    total === 0 ? null : axleBased >= grossMax ? 'axle' : perVehicleSum > trainBased ? 'vehicles' : 'train';
+
+  return {
+    total,
+    trainBased,
+    perVehicleSum,
+    truckFee,
+    trailerFee,
+    basis,
+    trainLines: trainCalc?.grossLines ?? [],
+    axleBased,
+    governingBasis,
+    axleLines: axleCalc.axleLines,
+    source: 'Lag (1972:435) om överlastavgift 2–5 §§, lydelse t.o.m. SFS 2024:1090',
+  };
+}
+
 export interface AxleReading {
   id: string;
   label: string;

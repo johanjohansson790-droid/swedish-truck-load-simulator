@@ -285,15 +285,26 @@ precis enligt 4 kap. 13 § andra stycket andra meningen.
 * **Vändskivans D-värde (UNECE R55 § 2.6.1, v2.0.0):** För dragbil med vändskiva och påhängsvagn/HCT räknas
   `D = g · 0,6 · T · R / (T + R − U)` (`requiredFifthWheelDValue_kN` i `src/regulations/combination.ts`), där `T` är dragbilens vikt inkl. vändskivelast `U`, `R` är det dragna ekipagets totala massa och `U` är vertikal kingpin-last.
 
-## Längd- och HCT-bestämmelser (TrF 4 kap. 15–17 f §§ & TSFS 2025:17, v2.0.0)
+## Längd-, HCT- och > 64 t-bestämmelser (TrF 4 kap. 15–17 f §§, TSFS 2025:17, TSFS 2026:74 & TSFS 2018:40, v2.0.0–v2.0.1)
 
-* **Primärkällor:**
-  * Ordagrant utdrag av **Trafikförordning (1998:1276) 4 kap. 15–17 f §§** sparat i [`sources/trafikforordningen_4kap_langd_utdrag_2026-12-02.txt`](sources/trafikforordningen_4kap_langd_utdrag_2026-12-02.txt).
-  * Utdrag av **TSFS 2025:17** (ikraft 2025-04-15; ersatte TSFS 2023:42) sparat i [`sources/tsfs_2025_17_hct_utdrag_2026-12-02.txt`](sources/tsfs_2025_17_hct_utdrag_2026-12-02.txt).
-  * Samtliga gränsvärden i `src/regulations/hct.ts` kontrolleras automatiskt mot källutdragen i `tests/hct-regulations-source.test.ts`.
-* **Längd- och breddgränser (`TRF_LENGTH_LIMITS`):** allmän väg **24,0 m** (4 kap. 17 §), EMS1-modulsystem **25,25 m** (lastlängd ≤ **21,86 m**, ytteravstånd ≤ **22,90 m**), utpekat HCT-vägnät **34,5 m** (4 kap. 17 f §, sammanlagd lastlängd ≤ **29,25 m**), fordonsbredd **2,55 m** (standard) resp. **2,60 m** (temperaturkontrollerat, 4 kap. 15 §), samt vändcirkel **12,50 / 5,30 m** (4 kap. 17 e §).
-* **TSFS 2025:17 (> 25,25 m fordonståg):** godkända kombinationer är **A-dubbel**, **AB-dubbel**, **B-dubbel** (link ≤ 12,0 m), **C-dubbel** och **Nordisk kombination**. Enligt **12 §** krävs minst **2 drivande axlar** och minst **310 kW** motoreffekt på dragfordonet när bruttovikten överstiger **64 ton** (upp till **74 ton** i BK4). Det innebär bl.a. att `CMO123` (`6×2`, 1 drivaxel) lagligt begränsas till **64 ton** i Nordisk kombination, medan `TYP6X4` (`6×4`, 2 drivaxlar, antagen 441 kW) klarar 74 ton i BK4.
-* **Påhängsvagnens bruttovikt på vägen (`Lag (2001:559) 2 §`):** i `evaluate.ts` prövas en påhängsvagns bruttovikt mot axelavståndstabellen som summan av de laster som överförs till vägbanan via påhängsvagnens egna axlar (`B1+B2+B3`), medan kingpin-lasten `U` bärs av dragbilens/dollyns axlar och räknas med i hela fordonstågets bruttovikt (`evaluateMultiUnitCombination`).
+* **Ordagranna primärkällor i `docs/sources/`:**
+  * **Trafikförordning (1998:1276) 4 kap. 15–17 f §§** sparat i [`sources/trafikforordningen_4kap_langd_utdrag_2026-12-02.txt`](sources/trafikforordningen_4kap_langd_utdrag_2026-12-02.txt).
+  * **TSFS 2025:17** (1–46 §§ + Bilaga 1, ikraft 2025-04-15; ersatte TSFS 2023:42) sparat ordagrant från Transportstyrelsens PDF i [`sources/tsfs_2025_17_hct_utdrag_2026-12-02.txt`](sources/tsfs_2025_17_hct_utdrag_2026-12-02.txt).
+  * **TSFS 2026:74** (ändring av 11 § skyltning *"Långt fordonståg"* / *"34 m EMS2"*, ikraft 2026-07-14) sparat ordagrant i [`sources/tsfs_2026_74_skylt_utdrag_2026-12-02.txt`](sources/tsfs_2026_74_skylt_utdrag_2026-12-02.txt).
+  * **TSFS 2018:40** (konsoliderad t.o.m. TSFS 2023:44, tekniska krav för fordonståg > 64 t och ≤ 25,25 m) sparat ordagrant i [`sources/tsfs_2018_40_over64t_utdrag_2026-12-02.txt`](sources/tsfs_2018_40_over64t_utdrag_2026-12-02.txt).
+  * Samtliga gränsvärden i `src/regulations/hct.ts` kontrolleras automatiskt mot de ordagranna källutdragen i `tests/hct-regulations-source.test.ts`.
+* **Längd-, bredd- och vändcirkelgränser (`TRF_LENGTH_LIMITS`):**
+  * **Allmän väg (`'public_road'`):** grundgräns **24,0 m** (4 kap. 17 § första meningen) och modulsystem **25,25 m** på **alla allmänna vägar** (inget utpekat vägnät krävs!) när villkoren 17 § 1–11 uppfylls: motorfordon ≤ **12,0 m** (17 § 2), släpvagn utom påhängsvagn ≤ **12,0 m** (17 § 3), kingpin → bakkant ≤ **12,0 m** (17 § 4), kingpin → framkant ≤ **2,04 m** (17 § 5), sammanlagd lastlängd ≤ **21,86 m** (17 § 6) och ytteravstånd ≤ **22,90 m** (17 § 7, båda villkorade av totallängd `> 24,0 m`).
+  * **Utpekat HCT-vägnät (`'hct_345m'`):** upp till **34,5 m** enligt 4 kap. 17 f § (sammanlagd lastlängd ≤ **29,25 m**, 17 f § 5; kingpin → bakkant ≤ 12,0 m; framkant ≤ 2,04 m).
+  * **Lokal trafikföreskrift (`'local_max_24m'`):** t.ex. Älvbrons spelpremiss (max 24 m) separerad från själva bärighetsklassen **BK2** (som enbart styr axel-/boggigränser och bilaga 2 bruttovikt).
+  * **Bredd (4 kap. 15 §, 17 § 8–9, 17 f § 6–7):** upp till **2,55 m** generellt i `> 24 m` modulsystem; **2,56–2,60 m** kräver explicit egenskap `isTemperatureControlled: true` (saknad uppgift ger `'indeterminate'`, `false` ger `'over'`).
+  * **Vändcirkel (4 kap. 17 § 10):** **12,50 m yttre / ≥ 5,30 m inre radie** prövas enbart på varje ingående **motordrivet fordon** (`motorVehiclePassesTrf17_10`). Tågets flerledade svepbredd visas enbart informativt utan lagstatus.
+* **TSFS 2025:17 (> 25,25 m fordonståg):** godkända kombinationer är **A-dubbel**, **AB-dubbel**, **B-dubbel** (link ≤ 12,0 m), **C-dubbel** och **Nordisk kombination**. `evaluateHct` prövar axelantal (5 §: lastbil ≥ 3, släp ≥ 2), styrbar axel ≤ 40 km/h (6 §), ESC (7 §), EBS (9 §), skyltning (11 § + TSFS 2026:74), bruttovikt > 64 t (12 §: ≥ 2 drivaxlar & ≥ 310 kW), fordonsgeometri för A-dubbel (13–17 §§), AB-dubbel (24–26 §§), B-dubbel (32–35 §§), C-dubbel (38–40 §§) samt kopplingsklasser/D-/Dc-/V-krav (18–22, 28–29, 37, 42, 44–46 §§). Saknad fordonsuppgift ger `'indeterminate'`.
+* **TSFS 2018:40 (> 64 t och ≤ 25,25 m fordonståg):** `evaluateHct` prövar vältstabilitet ≥ 3,5 m/s² / 19,6° (7 §), RWA ≤ 2,4 vid 80 km/h (8 §), parkeringsbroms i 12 % (10 §), motoreffekt 5 kW/t t.o.m. 44 t + 2 kW/t 44–64 t (13 §) samt ≥ 20 % av tågvikten på drivaxlarna eller backstartsintyg (EU) 1230/2012 (14 § — för 6×2 `CMO123` vid 65 t blir drivaxelkvoten ≤ 17,7 %, vilket ger minst `'indeterminate'`).
+* **Påhängsvagnens bruttovikt, dollyboggi & full överlastavgift (`Lag (2001:559) 2 §`, `TrF 4 kap. 12 §`, `Lag (1972:435) 2–5 §§`):**
+  * I `evaluate.ts` prövas en påhängsvagns bruttovikt mot axelavståndstabellen som summan av lasterna via dess egna axlar, medan kingpin-lasten `U` bärs av dragbil/dolly och ingår i tågets bruttovikt (`evaluateMultiUnitCombination`).
+  * `evaluateMultiUnitCombination` prövar samtliga enskilda axlar och axelgrupper (inkl. 2-axlig dollyboggi mot `BOGIE_BANDS`) samt flaggar negativ kopplingslast (`U < 0`) som `'over'`.
+  * `fullTrainOverloadFee` (`src/game/weighing.ts`) beräknar 2 § (axel/boggi/trippel över dragbil, dolly och alla släp), 4 § 1 st. (fordonståg med bevarat 3 §-avdrag: 5,6 t på 11 axlar = 0 kr), 4 § 2 st. (summa per ingående fordon) och tar det högsta beloppet enligt 5 §.
 
 ## Inte implementerat
 

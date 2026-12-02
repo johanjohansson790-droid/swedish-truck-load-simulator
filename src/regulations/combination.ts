@@ -10,7 +10,16 @@ import type { RoadClass } from '../cargo/scenario';
 import { G } from '../physics/units';
 import type { VehicleProfile } from '../vehicles/types';
 import { worst, type CheckStatus } from './evaluate';
-import { AXLE_GROUP_DEFINITION, bk1TrailerTableLimit, COUPLED_AXLE_MIN_SPACING, grossTableLimit, type CoupledAxlePairKind } from './se-data';
+import {
+  AXLE_GROUP_DEFINITION,
+  AXLE_LIMITS,
+  bk1TrailerTableLimit,
+  BOGIE_BANDS,
+  COUPLED_AXLE_MIN_SPACING,
+  grossTableLimit,
+  TRIPLE_BANDS,
+  type CoupledAxlePairKind,
+} from './se-data';
 
 export type TrailerKind = 'full_trailer' | 'center_axle_trailer';
 export type AxleGroupKind = 'single' | 'bogie' | 'triple';
@@ -568,12 +577,92 @@ export function evaluateMultiUnitCombination(inp: MultiUnitCombinationInput): Mu
     });
 
     for (let i = 0; i < u.axlePositions_m.length; i++) {
+      const axLoad = u.axleLoads_kg[i] ?? 0;
       allAxles.push({
         label: `${u.id}·A${i + 1}`,
         x: originX + u.axlePositions_m[i]!,
-        kg: u.axleLoads_kg[i] ?? 0,
+        kg: axLoad,
+      });
+      // F9: Enskild axel på dolly/släp mot TrF 4 kap. 12 § 1 st. 1 (icke-drivande axel: 10 t i BK1/BK2/BK4, 8 t i BK3)
+      const axLim = AXLE_LIMITS.nonDriven[bk];
+      checks.push({
+        id: `multi.legal.axle.${u.id}.A${i + 1}`,
+        category: 'legal',
+        label: `${u.label} · axel ${i + 1} (${bk})`,
+        value: axLoad,
+        limit: axLim,
+        unit: 'kg',
+        status: maxStatus(axLoad, axLim),
+        message: axLoad > axLim + 1e-6 ? `${u.label} axel ${i + 1} överskrider ${axLim.toLocaleString('sv-SE')} kg (${bk}).` : '',
+        source: AXLE_LIMITS.source.ref,
       });
     }
+
+    // F9: Axelgruppskontroll för dollyboggi (2 axlar) och trippelaxel (3 axlar) enligt TrF 4 kap. 12 § 1 st. 2–3
+    const nUnitAx = u.axlePositions_m.length;
+    if (nUnitAx === 2) {
+      const spacing = Math.abs(u.axlePositions_m[1]! - u.axlePositions_m[0]!);
+      if (spacing < AXLE_GROUP_DEFINITION.bogieSpacingBelow_m - 1e-9) {
+        const band = BOGIE_BANDS.find((b) => spacing >= b.from - 1e-9 && spacing < b.to - 1e-9);
+        const grpLim = band?.limit[bk] ?? null;
+        const grpLoad = u.axleLoads_kg.reduce((s, x) => s + x, 0);
+        checks.push({
+          id: `multi.legal.group.${u.id}`,
+          category: 'legal',
+          label: `${u.label} · boggi (${spacing.toFixed(2).replace('.', ',')} m, ${bk})`,
+          value: grpLoad,
+          limit: grpLim,
+          unit: 'kg',
+          status: maxStatus(grpLoad, grpLim),
+          message:
+            grpLim === null
+              ? 'Boggigräns saknas – kan inte fastställas.'
+              : grpLoad > grpLim + 1e-6
+                ? `${u.label} boggi (${Math.round(grpLoad).toLocaleString('sv-SE')} kg) överskrider ${grpLim.toLocaleString('sv-SE')} kg (${bk}).`
+                : '',
+          source: band?.source.ref ?? 'TrF 4 kap. 12 § första stycket 2',
+        });
+      }
+    } else if (nUnitAx === 3) {
+      const span = Math.abs(u.axlePositions_m[2]! - u.axlePositions_m[0]!);
+      if (span < AXLE_GROUP_DEFINITION.tripleSpanBelow_m - 1e-9) {
+        const band = TRIPLE_BANDS.find((b) => span >= b.from - 1e-9 && span < b.to - 1e-9);
+        const grpLim = band?.limit[bk] ?? null;
+        const grpLoad = u.axleLoads_kg.reduce((s, x) => s + x, 0);
+        checks.push({
+          id: `multi.legal.group.${u.id}`,
+          category: 'legal',
+          label: `${u.label} · trippelaxel (${span.toFixed(2).replace('.', ',')} m, ${bk})`,
+          value: grpLoad,
+          limit: grpLim,
+          unit: 'kg',
+          status: maxStatus(grpLoad, grpLim),
+          message:
+            grpLim === null
+              ? 'Trippelaxelgräns saknas – kan inte fastställas.'
+              : grpLoad > grpLim + 1e-6
+                ? `${u.label} trippelaxel (${Math.round(grpLoad).toLocaleString('sv-SE')} kg) överskrider ${grpLim.toLocaleString('sv-SE')} kg (${bk}).`
+                : '',
+          source: band?.source.ref ?? 'TrF 4 kap. 12 § första stycket 3',
+        });
+      }
+    }
+
+    // F4: Flagga negativ (lyftande) vertikal kopplingslast U < 0 som fysiskt/juridiskt fel (aldrig tyst 0!)
+    if (u.transferredLoadForward_kg < -1e-3) {
+      checks.push({
+        id: `multi.legal.negativeCoupling.${u.id}`,
+        category: 'legal',
+        label: `Negativ kopplingslast från ${u.label}`,
+        value: u.transferredLoadForward_kg,
+        limit: 0,
+        unit: 'kg',
+        status: 'over',
+        message: `Fysikaliskt ogiltigt: ${u.label} ger lyftande (negativ) vertikal kopplingslast ${Math.round(u.transferredLoadForward_kg).toLocaleString('sv-SE')} kg på framförvarande koppling.`,
+        source: 'Fysikalisk jämvikt (vändskiva/koppling kan inte uppta negativ vertikal dragkraft)',
+      });
+    }
+
     prevLastX = allAxles[allAxles.length - 1]?.x ?? prevLastX;
     prevRearKind = u.rearGroupKind;
   }

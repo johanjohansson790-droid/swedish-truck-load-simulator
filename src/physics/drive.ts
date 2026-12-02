@@ -42,6 +42,7 @@ import {
   computeSteeringFeelTorque,
   computeTyreDeflection,
   hydroplaningGripFactor,
+  pacejkaLateralForce,
   stepTyreTemperature,
   TYRE_COMPLIANCE_MODEL,
   type BlowoutWheel,
@@ -1386,8 +1387,8 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         const alphaF = alphaFrontEff;
         const alphaR = alphaRearEff;
 
-        const fyF = fyFMax > 1 ? fyFMax * Math.tanh((caFront * alphaF) / fyFMax) : 0;
-        const fyR = fyRMax > 1 ? fyRMax * Math.tanh((caRear * alphaR) / fyRMax) : 0;
+        const fyF = pacejkaLateralForce(alphaF, caFront, fyFMax, muMean, capF);
+        const fyR = pacejkaLateralForce(alphaR, caRear, fyRMax, muMean, capD + capT);
 
         // Boggiskrubb + ev. låst differentialspärr (ger understyrande girmotstånd i snäva svängar på fast underlag)
         const mScrub = ch.scrubArm_kgm > 0 ? -Math.tanh(r * 4) * muMean * G * ch.scrubArm_kgm : 0;
@@ -1490,14 +1491,30 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
         mUnsprungNow * Math.cos(roll)
       : ch.rollStiffness_NmPerRad * roll;
     const rollDampEff = (isFullLift ? 0.4 * ch.rollDamping_NmsPerRad : ch.rollDamping_NmsPerRad) * rollRate;
+    const effHalfTrack =
+      0.5 * ((nFront * ch.frontTrack_m + nDrive * ch.rearTrack_m + nTag * ch.frontTrack_m) / Math.max(1, nDynTot));
+    // P3: Växellådans/kardanaxelns vridmomentreaktion i låga växlar (noll på direktväxel 1:1, starkast på C1/1:an)
+    const rearRatioRoll = pt?.rearAxleRatio ?? 2.64;
+    const gbRatioRoll = Math.max(1, gInfo.gearboxRatio);
+    const gbReactionShare = clamp((gbRatioRoll - 1) / gbRatioRoll, 0, 1);
+    const driveTorqueRoll_Nm =
+      drive > 100 && gb.shiftTimer <= 0 && gbReactionShare > 0.01
+        ? clamp(dir * ((drive * wheelRadius) / rearRatioRoll) * gbReactionShare * 0.38, -12_000, 12_000)
+        : 0;
     const mRoll =
       m * ch.rollArm_m * (ay * Math.cos(roll) + G * Math.sin(roll)) +
       mAsym +
+      driveTorqueRoll_Nm +
       blowoutEff.rollTorque_Nm +
       (inp.rollTorque_Nm ?? 0) -
       rollSuspRestore -
       rollDampEff;
-    const rollAcc = mRoll / Math.max(500, ch.ixx_kgm2);
+    // Steiners sats vid fullt innerhjulslyft: kroppen tippar kring ytterhjulslinjen (±effHalfTrack, 0) i stället för rollcentrum (0, zRoll)
+    const iRollEff = isFullLift
+      ? ch.ixx_kgm2 +
+        m * Math.max(0, effHalfTrack * effHalfTrack + ch.cogHeight_m * ch.cogHeight_m - ch.rollArm_m * ch.rollArm_m)
+      : ch.ixx_kgm2;
+    const rollAcc = mRoll / Math.max(500, iRollEff);
     rollRate = clamp(rollRate + rollAcc * dt, -3.5, 3.5);
     roll = clamp(roll + rollRate * dt, -0.6, 0.6);
 
@@ -1517,8 +1534,6 @@ export function stepDrive(s: DriveState, inp: DriveInput, p: DriveCarParams, dt:
     const aay = Math.abs(ay);
     const rollRatio = dynRollRatio;
     const wheelLift = wl.anyLift || (p.wheelLiftAy !== null && aay >= p.wheelLiftAy);
-    const effHalfTrack =
-      0.5 * ((nFront * ch.frontTrack_m + nDrive * ch.rearTrack_m + nTag * ch.frontTrack_m) / nDynTot);
     const tipAngleRad = clamp(Math.atan2(effHalfTrack, Math.max(0.5, ch.cogHeight_m)) * 0.52, 0.22, 0.34);
     const tipped = (dynRollRatio >= 1.0 && Math.abs(roll) >= tipAngleRad * 0.82 && roll * rollRate >= 0) || Math.abs(roll) >= tipAngleRad;
 

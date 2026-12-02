@@ -105,10 +105,15 @@ import {
 } from '../../game/drivingTests';
 import {
   buildRouteReport,
-  evaluateFlyingInspection,
-  executeStop1Unload,
+  computeFuelStep_l,
+  computeRoutePayloadTon,
+  evaluateBridgeCrossing,
+  evaluateRouteInspection,
+  evaluateStop1Live,
   initRouteRunState,
   projectOntoRoute,
+  routeIsoClassAt,
+  routeRoadSurfaceImpulse_m,
   routeWorldPoint,
   SWEDISH_ROUTE,
   type RouteRunState,
@@ -271,10 +276,22 @@ export interface TestDriveSpec {
   hctPresetId?: HctPresetId | null;
   /** Enhetsmassor [kg] i ordning framifrån → bakåt för HCT-ekipaget */
   hctUnitMasses_kg?: number[];
+  /** Sammanvägd tyngdpunktshöjd över mark per HCT-enhet [m] (tara + last, för F15) */
+  hctUnitCogHeights_m?: number[];
+  /** Sammanvägt tyngdpunktsavstånd bakom främre koppling per HCT-enhet [m] (tara + last, för P1) */
+  hctUnitCogFromHitch_m?: number[];
+  /** Lastade kollin per HCT-enhet (för live-vägning vid Polisens kontrollplats & nyttolast i rapport) */
+  hctUnitItems?: Record<string, CargoItem[]>;
+  /** Vändskive-/kopplingsläge [m] för live-analys */
+  hctCouplingPos_m?: number | null;
   /** Totallängd för fordon/ekipage [m] (för BK2-bro och 24 m / 34,5 m längdkontroll) */
   hctTotalLength_m?: number;
   /** HCT-regelutvärdering (TSFS 2025:17) för Polisens flygande kontroll */
   hctEvalResult?: HctEvaluationResult | null;
+  /** Aktivt lastbart typsläp & dess kollin (för live-vägning i ruttläget) */
+  routeTrailerId?: import('../../trailerUnit').LoadableTrailerId | null;
+  routeTrailerItems?: CargoItem[];
+  routeTrailerOverride?: import('../../vehicles/chassisLab').TrailerChassisOverride | null;
   /** Kopia av lastade kollin (inkl. stoppnummer) för live-delavlastning vid Stopp 1 i ruttläget */
   routeCargoItems?: CargoItem[];
 }
@@ -578,7 +595,7 @@ interface Three {
   /** Uppdatera strålkastarkäglornas synlighet och opacitet efter tid på dygnet och väglag */
   updateHeadBeam: (tod: TimeOfDay, road: RoadSurface) => void;
   /** Låt solens skuggkamera följa en punkt (provkörning) */
-  follow: (x: number, z: number) => void;
+  follow: (x: number, z: number, y?: number) => void;
   /** Nederbörd (regn/snö) som animeras i varje bildruta, null = uppehåll */
   weather: { obj: THREE.Object3D; update: (dt: number) => void } | null;
   snow: THREE.Texture | null;
@@ -1281,8 +1298,8 @@ export default function Scene3D(props: Scene3DProps) {
     truck.body.add(workPointLight);
     let todNow: TimeOfDay = props.timeOfDay ?? 'day';
     // Tid på dygnet: fysisk himmel, PMREM-miljökarta, texelsnappad sol och lokal belysning via LightingRig
-    const follow = (x: number, z: number) => {
-      lightingRig.updateShadowTarget(x, z);
+    const follow = (x: number, z: number, y = 0) => {
+      lightingRig.updateShadowTarget(x, z, y);
     };
     const setWeather = (road: RoadSurface) => {
       lightingRig.setWeather(road === 'wet' ? 'rain' : road === 'snow' ? 'snow' : road === 'ice' ? 'ice' : 'clear');
@@ -3191,8 +3208,11 @@ export default function Scene3D(props: Scene3DProps) {
           const lx = ax.x;
           const lz = w.pivot.position.z;
           const mark = new THREE.Mesh(skidGeo, skidMat);
-          mark.position.set(rx + lx * c + lz * sn, 0.005, rz - lx * sn + lz * c);
-          mark.rotation.y = s.heading;
+          const mx = rx + lx * c + lz * sn;
+          const mz = rz - lx * sn + lz * c;
+          mark.position.set(mx, isRouteMode ? routeElevAt(mx, mz) + 0.048 : 0.005, mz);
+          mark.rotation.order = 'YXZ';
+          mark.rotation.set(0, s.heading, isRouteMode ? -Math.atan(routeSlopePct / 100) : 0);
           mark.raycast = () => undefined;
           skidGroup.add(mark);
           skidMarks.push(mark);
@@ -3260,7 +3280,18 @@ export default function Scene3D(props: Scene3DProps) {
         ? td.hctUnitMasses_kg ?? HCT_PRESETS[activeHctPresetId].units.map((u) => u.tare_kg)
         : [];
     let routeItems: CargoItem[] = (td.routeCargoItems ?? propsRef.current.items).map((it) => ({ ...it }));
-    let routeRun: RouteRunState = initRouteRunState(routeItems.some((it) => it.loaded && it.stop === 1));
+    const currentRouteFuelKind = (): 'diesel' | 'lng' => curParams.powertrain?.fuelKind ?? 'diesel';
+    const currentRoutePayloadTon = () =>
+      computeRoutePayloadTon({
+        truckItems: routeItems,
+        hctUnitItems: activeHctPresetId ? td.hctUnitItems : null,
+        trailerItems: !activeHctPresetId && td.routeTrailerId ? td.routeTrailerItems : null,
+      });
+    let routeStartPayloadTon = currentRoutePayloadTon();
+    let routeRun: RouteRunState = initRouteRunState(
+      routeItems.some((it) => it.loaded && it.stop === 1),
+      currentRouteFuelKind(),
+    );
     let routeReport: ReturnType<typeof buildRouteReport> | null = null;
     let routeToastMsg: string | null = null;
     let routeToastUntil = 0;
@@ -3294,13 +3325,20 @@ export default function Scene3D(props: Scene3DProps) {
       isRouteMode ? projectOntoRoute(SWEDISH_ROUTE, wx, wz, routeRun.s).sample.y : 0;
 
     if (isRouteMode) {
+      t.yard.group.visible = false;
+      t.dock.group.visible = false;
+      if (t.reflector) t.reflector.visible = false;
       t.camera.far = Math.max(t.camera.far, 900);
       t.camera.updateProjectionMatrix();
       if (t.scene.fog instanceof THREE.Fog) {
         t.scene.fog.near = 180;
         t.scene.fog.far = 720;
       }
-      routeWorld = buildRouteWorld(t.cache, SWEDISH_ROUTE);
+      routeWorld = buildRouteWorld(t.cache, SWEDISH_ROUTE, {
+        asphaltMat: t.asphaltPbr.material,
+        waterMat: t.matLib.waterPool,
+      });
+      routeWorld.setNightMode((propsRef.current.timeOfDay ?? 'day') !== 'day');
       trafficRig = buildTrafficMeshes(t.cache, 24);
       t.scene.add(routeWorld.group, trafficRig.group);
     }
@@ -3379,6 +3417,14 @@ export default function Scene3D(props: Scene3DProps) {
     };
     const camPos = t.camera.position.clone();
     const camTgt = t.controls.target.clone();
+    // S7: Förallokerade arbetsvektorer för speglar, backkamera och körkameror (noll Vector3-allokering per bildruta)
+    const _camV1 = new THREE.Vector3();
+    const _camV2 = new THREE.Vector3();
+    const _camV3 = new THREE.Vector3();
+    const _camV4 = new THREE.Vector3();
+    const _axisY = new THREE.Vector3(0, 1, 0);
+    const _axisZ = new THREE.Vector3(0, 0, 1);
+    let hctRolloverLogged = false;
     let freeYaw = 0;
     let freePitch = 0;
     let freeZoom = 1.0;
@@ -3467,8 +3513,13 @@ export default function Scene3D(props: Scene3DProps) {
       sfx.air();
     };
     const spawnAtRouteStart = () => {
-      const startS = activeHctPresetId === 'adouble34' || activeHctPresetId === 'bdouble32' ? 42 : 16;
+      // S4: Placera ruttstarten så att hela fordonståget (inkl. 34,5 m HCT) ligger på positivt s ≥ 8 m
+      const trainLenStart =
+        td.hctTotalLength_m ??
+        (activeTrailerId !== 'none' ? 24.5 : (propsRef.current.vehicle.dimensions?.length_mm ?? 9900) / 1000);
+      const startS = Math.max(16, Math.ceil(trainLenStart + 8));
       const sp = routeWorldPoint(SWEDISH_ROUTE, startS, SWEDISH_ROUTE.laneOffset_m);
+      hctRolloverLogged = false;
       st = makeStart({
         id: 'dock',
         label: 'Ruttstart',
@@ -3484,7 +3535,11 @@ export default function Scene3D(props: Scene3DProps) {
         const pal = t.pallets.get(it.id);
         if (pal) pal.visible = it.loaded;
       }
-      routeRun = initRouteRunState(routeItems.some((it) => it.loaded && it.stop === 1));
+      routeStartPayloadTon = currentRoutePayloadTon();
+      routeRun = initRouteRunState(
+        routeItems.some((it) => it.loaded && it.stop === 1),
+        currentRouteFuelKind(),
+      );
       routeRun.s = startS;
       routeReport = null;
       routeElevY = sp.y;
@@ -3529,6 +3584,7 @@ export default function Scene3D(props: Scene3DProps) {
     }
     const sampleSurfaceMu = (wx: number, wz: number): number => {
       if (
+        !isRouteMode &&
         wx >= SPLIT_MU_ZONE.x0 &&
         wx <= SPLIT_MU_ZONE.x1 &&
         wz >= SPLIT_MU_ZONE.iceZ0 &&
@@ -3537,6 +3593,7 @@ export default function Scene3D(props: Scene3DProps) {
         return Math.min(curParams.mu, SPLIT_MU_ZONE.iceMu);
       }
       if (
+        !isRouteMode &&
         wx >= WATER_POOL_ZONE.x0 &&
         wx <= WATER_POOL_ZONE.x1 &&
         wz >= WATER_POOL_ZONE.z0 &&
@@ -3549,6 +3606,7 @@ export default function Scene3D(props: Scene3DProps) {
     };
     const sampleWaterDepth = (wx: number, wz: number): number => {
       if (
+        !isRouteMode &&
         wx >= WATER_POOL_ZONE.x0 &&
         wx <= WATER_POOL_ZONE.x1 &&
         wz >= WATER_POOL_ZONE.z0 &&
@@ -4043,20 +4101,23 @@ export default function Scene3D(props: Scene3DProps) {
         const trX = tagWx - leftNormX * halfTrack;
         const trZ = tagWz - leftNormZ * halfTrack;
 
-        // Stega 2-DOF vertikal fjädring (ofjädrade axlar + kaross-heave) mot ISO 8608 vägklass A/B/C + halvsine-vägbulor
-        const isoCls = isoRoadClassRef.current;
+        // Stega 2-DOF vertikal fjädring (ofjädrade axlar + kaross-heave) mot ISO 8608 vägklass A/B/C + vägbulor + broskarvar
+        const isoCls = isRouteMode ? routeIsoClassAt(routeRun.s) : isoRoadClassRef.current;
         const microScale = Math.min(1, Math.max(0, (spdAbs - 0.3) / 3.0));
+        const impFront = isRouteMode ? routeRoadSurfaceImpulse_m(routeRun.s) : 0;
+        const impDrive = isRouteMode ? routeRoadSurfaceImpulse_m(routeRun.s - curParams.wheelbase) : 0;
+        const impTag = isRouteMode ? routeRoadSurfaceImpulse_m(routeRun.s - curParams.wheelbase - 1.35) : 0;
         const roadZAt = (wx: number, wz: number) =>
-          isoRoadElevation(wx, wz, isoCls) * microScale + bumpElevationAt(wx, wz, t.yard.bumps);
+          isoRoadElevation(wx, wz, isoCls) * microScale + (isRouteMode ? 0 : bumpElevationAt(wx, wz, t.yard.bumps));
         suspOut = stepSuspension(
           suspState,
           {
-            frontLeftRoad_m: roadZAt(flX, flZ),
-            frontRightRoad_m: roadZAt(frX, frZ),
-            driveLeftRoad_m: roadZAt(rlX, rlZ),
-            driveRightRoad_m: roadZAt(rrX, rrZ),
-            tagLeftRoad_m: roadZAt(tlX, tlZ),
-            tagRightRoad_m: roadZAt(trX, trZ),
+            frontLeftRoad_m: roadZAt(flX, flZ) + impFront,
+            frontRightRoad_m: roadZAt(frX, frZ) + impFront,
+            driveLeftRoad_m: roadZAt(rlX, rlZ) + impDrive,
+            driveRightRoad_m: roadZAt(rrX, rrZ) + impDrive,
+            tagLeftRoad_m: roadZAt(tlX, tlZ) + impTag,
+            tagRightRoad_m: roadZAt(trX, trZ) + impTag,
             frontLoad_kg: curParams.frontLoad_kg ?? curParams.mass_kg * 0.33,
             driveLoad_kg: curParams.driveLoad_kg,
             tagLoad_kg: curParams.rearNonDrivenLoad_kg ?? 0,
@@ -4122,14 +4183,30 @@ export default function Scene3D(props: Scene3DProps) {
             externalLongForce_N:
               (activeHctPresetId ? (hctOut?.hitchLongForce_N ?? 0) : trailerOut ? trailerOut.hitchLongForce_N : 0) +
               wTruck.longForce_N,
-            externalHoldForce_N: trailerOut ? trailerOut.hitchHoldForce_N : 0,
-            externalLatMass_kg: trailerOut ? trailerOut.hitchLatMass_kg : 0,
+            externalHoldForce_N: activeHctPresetId
+              ? (hctOut?.hitchHoldForce_N ?? 0)
+              : trailerOut
+                ? trailerOut.hitchHoldForce_N
+                : 0,
+            externalLatMass_kg: activeHctPresetId
+              ? (hctOut?.hitchLatMass_kg ?? 0)
+              : trailerOut
+                ? trailerOut.hitchLatMass_kg
+                : 0,
             externalHitchArm_m: activeHctPresetId ? hctHitchArmFromA1() - off : g.rearEnd - off,
             externalHitchVertForce_N: trailerOut ? trailerOut.hitchVertForce_N : 0,
             externalLatForce_N:
-              (activeHctPresetId ? (hctOut?.hitchLatForce_N ?? 0) : trailerOut ? trailerOut.hitchLatForceNonInertial_N : 0) +
-              wTruck.latForce_N,
-            externalYawTorque_Nm: (trailerOut ? trailerOut.hitchYawTorqueNonInertial_Nm : 0) + wTruck.yawTorque_Nm,
+              (activeHctPresetId
+                ? (hctOut?.hitchLatForceNonInertial_N ?? 0)
+                : trailerOut
+                  ? trailerOut.hitchLatForceNonInertial_N
+                  : 0) + wTruck.latForce_N,
+            externalYawTorque_Nm:
+              (activeHctPresetId
+                ? (hctOut?.hitchYawTorqueNonInertial_Nm ?? 0)
+                : trailerOut
+                  ? trailerOut.hitchYawTorqueNonInertial_Nm
+                  : 0) + wTruck.yawTorque_Nm,
             externalRollThreat: activeHctPresetId ? (hctOut?.maxRollThreat ?? 0) : trailerOut ? trailerOut.rollRatio : 0,
           },
           curParams,
@@ -4144,6 +4221,9 @@ export default function Scene3D(props: Scene3DProps) {
           break;
         }
         const stepDs = Math.abs((st.v + r.state.v) / 2) * subDt;
+        const stepFuelL = Math.max(0, (r.state.fuelUsed_l ?? 0) - (st.fuelUsed_l ?? 0));
+        const stepLngKg = Math.max(0, (r.state.lngUsed_kg ?? 0) - (st.lngUsed_kg ?? 0));
+        const hasPtFuel = curParams.powertrain != null && (r.state.fuelUsed_l !== undefined || r.state.lngUsed_kg !== undefined);
         travelled += ((st.v + r.state.v) / 2) * subDt;
         sinceMark += stepDs;
         st = r.state;
@@ -4224,6 +4304,17 @@ export default function Scene3D(props: Scene3DProps) {
         // Stega 1–3-leds vändskive-/HCT-ekipage (Semi, Nordisk, B-dubbel, 34,5 m A-dubbel)
         if (activeHctPresetId && hctState) {
           const [hx, hz] = hctHitchWorldNow(st);
+          const hitchArmBehindRef = hctHitchArmFromA1() - refOffset();
+          const hctSpecs = HCT_PRESETS[activeHctPresetId].units;
+          const unitGradesPct = hctState.units.map((up, ui) => {
+            if (!isRouteMode) return gradePctRef.current;
+            const us = hctSpecs[ui]!;
+            const [ufx, ufz] = forwardVector(up.heading);
+            const midDist = us.hitchToAxle_m * 0.65;
+            const ux = up.hitchX - ufx * midDist;
+            const uz = up.hitchZ - ufz * midDist;
+            return projectOntoRoute(SWEDISH_ROUTE, ux, uz, routeRun.s).sample.gradePct;
+          });
           const hStep = stepMultiArticulation(
             hctState,
             {
@@ -4231,9 +4322,26 @@ export default function Scene3D(props: Scene3DProps) {
               hitchZ: hz,
               tractorHeading: st.heading,
               tractorSpeed_ms: st.v,
+              tractorVy_ms: st.vy ?? 0,
+              tractorAx_ms2: out.ax,
               tractorAy_ms2: out.ay,
               tractorYawRate_rads: st.yawRate ?? 0,
+              tractorYawAcc_rads2: out.yawAcc,
+              hitchBehindRef_m: hitchArmBehindRef,
+              hitchBehindCog_m: hitchArmBehindRef,
+              unitGradesPct,
+              unitCogHeight_m: td.hctUnitCogHeights_m,
+              unitCogFromHitch_m: td.hctUnitCogFromHitch_m,
+              couplingIncludedInTruckMass_kg: td.couplingIncludedInTruckMass_kg ?? 0,
               brake: baseInp.brake,
+              stretchBrake: stretchBrakeCmd,
+              brakeMode: trailerBrakeModeRef.current,
+              supplyPressure_bar: out.airPressure_bar,
+              windSpeed_ms: windNow_ms,
+              windDir_rad: wPreset.worldDir_rad,
+              waterDepth_mm: sampleWaterDepth(hx, hz),
+              treadDepth_mm: treadDepthRef.current,
+              ambientTemp_C: ambientTempNow,
               mu: curParams.mu,
               dollyLocked: dollyLockRef.current,
             },
@@ -4242,6 +4350,23 @@ export default function Scene3D(props: Scene3DProps) {
           );
           hctState = hStep.state;
           hctOut = hStep;
+          // F15: Vältande HCT-släp får verklig konsekvens i spelet (varning, nödbroms och underkänd rutt)
+          if (hctState.tipped) {
+            fire('tipped');
+            st = { ...st, v: st.v * Math.exp(-subDt * 2.2) };
+            if (!hctRolloverLogged) {
+              hctRolloverLogged = true;
+              sfx.fail();
+              if (isRouteMode) {
+                routeRun.violations.push({
+                  s: routeRun.s,
+                  kind: 'trailer_rollover',
+                  message: 'HCT-släpet välte i kurvan (LTR > 1, hög tyngdpunkt/fart).',
+                });
+                showRouteToast('SLÄPET VÄLTE! Sänk farten i kurvor med hög tyngdpunkt.', 8000);
+              }
+            }
+          }
         }
 
         // Stega ruttläge "Från kaj till kund" & IDM AI-trafik
@@ -4255,9 +4380,15 @@ export default function Scene3D(props: Scene3DProps) {
           routeRun.lateralOffset_m = proj.lateralOffset_m;
           routeRun.elapsed_s += subDt;
           routeRun.distanceDriven_m += stepDs;
-          // Enkel fysikbaserad förbrukningsmodell (diesel/LNG-ekvivalent i liter)
-          const pwrKw = Math.max(12, out.enginePower_kW ?? 45);
-          routeRun.fuelUsed_l += (pwrKw * 0.215 / 835) * subDt;
+          // Använd drivlinans verkliga BSFC-förbrukning (diesel / LNG + pilotdiesel) från stepDrive;
+          // enbart korrekt enhetskonverterad fallback om drivlinespec saknas.
+          if (hasPtFuel) {
+            routeRun.fuelUsed_l += stepFuelL;
+            routeRun.lngUsed_kg += stepLngKg;
+          } else {
+            const pwrKw = Math.max(12, out.enginePower_kW ?? 45);
+            routeRun.fuelUsed_l += computeFuelStep_l(pwrKw, subDt);
+          }
           if (out.brakeTemp_C > routeRun.peakBrakeTemp_C) routeRun.peakBrakeTemp_C = out.brakeTemp_C;
           const rRatio = out.rollRatio ?? 0;
           if (rRatio > routeRun.peakRollRatio) routeRun.peakRollRatio = rRatio;
@@ -4275,39 +4406,65 @@ export default function Scene3D(props: Scene3DProps) {
             showRouteToast(`Hastighetsöverträdelse (${Math.round(kmhNow)} / ${proj.sample.speedLimit_kmh} km/h)`, 4000);
           }
 
-          // BK2-brokontroll (s ∈ [1485, 1615], ej på BK4-omfarten)
+          // BK2-brokontroll (s ∈ [1485, 1615], ej på BK4-omfarten) – faktisk BK2 + separat lokal 24 m-föreskrift
           if (proj.s >= 1485 && proj.s <= 1615 && !proj.onBk4Bypass && !routeRun.bk2ViolationLogged) {
             const vNow = propsRef.current.vehicle;
-            const bk2An = analyze(vNow, routeItems, { roadClass: 'BK2', lifted: propsRef.current.lifted, samples: 0 });
-            const trainLen = td.hctTotalLength_m ?? (activeTrailerId !== 'none' ? 24.5 : (vNow.dimensions?.length_mm ?? 9900) / 1000);
-            const tooHeavy = bk2An.evaluation?.legal === 'over' || (activeHctPresetId != null && hctUnitMasses.reduce((a, b) => a + b, 0) > 28000);
-            const tooLong = trainLen > 24.05;
-            if (tooHeavy || tooLong) {
+            const bridge = evaluateBridgeCrossing({
+              vehicle: vNow,
+              truckItems: routeItems,
+              lifted: propsRef.current.lifted,
+              localMaxLength_m: 24.0,
+              hct: activeHctPresetId
+                ? {
+                    presetId: activeHctPresetId,
+                    unitItems: td.hctUnitItems ?? {},
+                    couplingPos_m: td.hctCouplingPos_m ?? null,
+                  }
+                : null,
+              ekipage:
+                !activeHctPresetId && td.routeTrailerId
+                  ? {
+                      trailerId: td.routeTrailerId,
+                      trailerItems: td.routeTrailerItems ?? [],
+                      couplingPos_m: td.hctCouplingPos_m ?? null,
+                      ...(td.routeTrailerOverride ? { trailerOverride: td.routeTrailerOverride } : {}),
+                    }
+                  : null,
+            });
+            if (!bridge.allowed) {
               routeRun.bk2ViolationLogged = true;
-              const reason = tooLong
-                ? `Fordonståg ${trainLen.toFixed(1).replace('.', ',')} m körde över BK2-bron (max 24 m) – ta BK4-omfarten till höger!`
-                : 'Överlast på BK2-bron – ta BK4-omfarten till höger!';
-              routeRun.violations.push({ s: proj.s, kind: 'bk2_bridge', message: reason });
+              routeRun.violations.push({ s: proj.s, kind: 'bk2_bridge', message: bridge.reason });
               sfx.fail();
-              showRouteToast(`BROÖVERTRÄDELSE: ${reason}`, 8000);
+              showRouteToast(`BROÖVERTRÄDELSE: ${bridge.reason}`, 8000);
             }
           }
 
-          // Polisens flygande kontrollplats (s ≥ 2635 m)
+          // Polisens flygande kontrollplats (s ≥ 2635 m) – väger HELA fordonståget live (solo, ekipage eller HCT)
           if (proj.s >= 2635 && !routeRun.inspectionDone) {
             routeRun.inspectionDone = true;
             const vNow = propsRef.current.vehicle;
-            const curAn = analyze(vNow, routeItems, {
+            const insp = evaluateRouteInspection({
+              vehicle: vNow,
+              remainingTruckItems: routeItems,
               roadClass: propsRef.current.roadClass,
               lifted: propsRef.current.lifted,
-              samples: 0,
-            });
-            const insp = evaluateFlyingInspection({
-              vehicle: vNow,
-              remainingItems: routeItems,
-              currentAnalysis: curAn,
-              lifted: propsRef.current.lifted,
-              hctResult: td.hctEvalResult ?? null,
+              hct: activeHctPresetId
+                ? {
+                    presetId: activeHctPresetId,
+                    unitItems: td.hctUnitItems ?? {},
+                    couplingPos_m: td.hctCouplingPos_m ?? null,
+                    routeAllowance: proj.effectiveAllowance,
+                  }
+                : null,
+              ekipage:
+                !activeHctPresetId && td.routeTrailerId
+                  ? {
+                      trailerId: td.routeTrailerId,
+                      trailerItems: td.routeTrailerItems ?? [],
+                      couplingPos_m: td.hctCouplingPos_m ?? null,
+                      trailerOverride: td.routeTrailerOverride ?? null,
+                    }
+                  : null,
             });
             routeRun.inspectionResult = insp;
             if (insp.passed) {
@@ -4328,7 +4485,13 @@ export default function Scene3D(props: Scene3DProps) {
             const inStop1 = proj.s >= 1955 && proj.s <= 2055;
             if (inStop1 && Math.abs(st.v) < 0.9 && routeRun.hasStop1Cargo && !routeRun.stop1Done) {
               const vNow = propsRef.current.vehicle;
-              const outcome = executeStop1Unload(vNow, routeItems);
+              const stop1Res = evaluateStop1Live({
+                vehicle: vNow,
+                items: routeItems,
+                roadClass: propsRef.current.roadClass,
+                lifted: propsRef.current.lifted,
+              });
+              const { outcome } = stop1Res;
               routeItems = outcome.remainingItems;
               routeRun.stop1Done = true;
               routeRun.stop1Outcome = outcome;
@@ -4343,17 +4506,10 @@ export default function Scene3D(props: Scene3DProps) {
                   message: `${outcome.blockedNames.length} kolli till Stopp 1 var blockerade vid kundgården.`,
                 });
               }
-              // Räkna om fordonets massa och framaxeltryck live efter delavlastningen!
-              const newAn = analyze(vNow, routeItems, {
-                roadClass: propsRef.current.roadClass,
-                lifted: propsRef.current.lifted,
-                samples: 0,
-              });
-              curParams = { ...curParams, mass_kg: Math.max(4000, newAn.gross.nominal) };
-              const a1New = newAn.axles.find((a) => a.id === 'A1')?.load ?? 0;
+              curParams = { ...curParams, mass_kg: stop1Res.newMass_kg };
               sfx.place();
               showRouteToast(
-                `Stopp 1 lossat (−${Math.round(outcome.unloadedMass_kg).toLocaleString('sv-SE')} kg) · Nytt A1-tryck: ${Math.round(a1New).toLocaleString('sv-SE')} kg${newAn.evaluation?.legal === 'over' || newAn.evaluation?.technical === 'over' ? ' ⚠ FRAMAXELÖVERLAST!' : ' ✓'}`,
+                `Stopp 1 lossat (−${Math.round(outcome.unloadedMass_kg).toLocaleString('sv-SE')} kg) · Nytt A1-tryck: ${Math.round(stop1Res.newA1Load_kg).toLocaleString('sv-SE')} kg${stop1Res.frontAxleOver ? ' ⚠ FRAMAXELÖVERLAST!' : ' ✓'}`,
                 8500,
               );
             }
@@ -4362,10 +4518,11 @@ export default function Scene3D(props: Scene3DProps) {
           // Stopp 2 målgång (Logistiknav)
           if (proj.s >= SWEDISH_ROUTE.totalLength_m - 125 && Math.abs(st.v) < 0.8) {
             routeRun.completed = true;
-            const avgPayloadTon = Math.max(
-              1,
-              (curParams.mass_kg - propsRef.current.vehicle.weights.kerb_kg + hctUnitMasses.reduce((a, b) => a + b, 0) * 0.65) / 1000,
-            );
+            // Verklig snittnyttolast längs rutten: startnyttolast (ca 60 % av sträckan till Stopp 1) + kvarvarande efter Stopp 1 (~40 %)
+            const endPayloadTon = currentRoutePayloadTon();
+            const avgPayloadTon = routeRun.hasStop1Cargo
+              ? 0.6 * routeStartPayloadTon + 0.4 * endPayloadTon
+              : endPayloadTon;
             routeReport = buildRouteReport(routeRun, avgPayloadTon, SWEDISH_ROUTE);
             if (routeReport.passed) sfx.success();
             else sfx.fail();
@@ -4572,19 +4729,35 @@ export default function Scene3D(props: Scene3DProps) {
       t.truck.rig.rotation.order = 'YXZ';
       t.truck.rig.rotation.y = curParams.chassis ? st.heading : st.heading + slipVis;
       t.truck.rig.rotation.z = isRouteMode ? -Math.atan(routeSlopePct / 100) : 0;
-      t.follow(t.truck.rig.position.x, t.truck.rig.position.z);
+      // S1: Skuggfrustumet följer både höjd (y på +12,48 m-backen) och förskjuts ~10 m bakåt för HCT-tåg
+      const shadowBack = activeHctPresetId ? 10 : activeTrailerId !== 'none' ? 5 : 0;
+      t.follow(
+        t.truck.rig.position.x - fx * shadowBack,
+        t.truck.rig.position.z - fz * shadowBack,
+        t.truck.rig.position.y,
+      );
 
       if (hctModel && hctState) {
         hctModel.sync(hctState, isRouteMode ? routeElevAt : undefined, travelled / 0.5, baseInp.brake > 0);
       }
-      if (trafficRig && isRouteMode) {
-        trafficRig.update(trafficState, (propsRef.current.timeOfDay ?? 'day') !== 'day');
+      if (isRouteMode) {
+        const isDarkNow = (propsRef.current.timeOfDay ?? 'day') !== 'day';
+        routeWorld?.setNightMode(isDarkNow);
+        if (trafficRig) trafficRig.update(trafficState, isDarkNow);
       }
 
       if (trailerModel && trailerState) {
         setTrailerAxleLiftVisual(trailerModel, lastTrailerAxleLifted ? 0 : null);
-        trailerModel.rig.position.set(trailerState.hitchX, 0, trailerState.hitchZ);
-        trailerModel.rig.rotation.y = trailerState.dollyHeading ?? trailerState.heading;
+        const trHdg = trailerState.dollyHeading ?? trailerState.heading;
+        const [trFxP, trFzP] = forwardVector(trHdg);
+        const trPitchArm = Math.max(2.0, trailerModel.rearEnd * 0.72);
+        const yFrontTr = isRouteMode ? routeElevAt(trailerState.hitchX, trailerState.hitchZ) : 0;
+        const yRearTr = isRouteMode
+          ? routeElevAt(trailerState.hitchX - trFxP * trPitchArm, trailerState.hitchZ - trFzP * trPitchArm)
+          : 0;
+        trailerModel.rig.position.set(trailerState.hitchX, yFrontTr, trailerState.hitchZ);
+        trailerModel.rig.rotation.order = 'YXZ';
+        trailerModel.rig.rotation.set(0, trHdg, isRouteMode ? -Math.atan2(yFrontTr - yRearTr, trPitchArm) : 0);
         if (trailerModel.boxRig) {
           trailerModel.boxRig.rotation.y = trailerOut?.turntableArticulationRad ?? 0;
         }
@@ -4784,7 +4957,15 @@ export default function Scene3D(props: Scene3DProps) {
       const hb = highBeamRef.current;
       const wlOn = workLightsRef.current;
       const baseHeadI = TOD[todCur].head;
-      for (const hl of t.headLights) hl.intensity = hb ? Math.max(220, baseHeadI * 2.1) : baseHeadI;
+      t.headLights.forEach((hl, idx) => {
+        const sd = idx === 0 ? -1 : 1;
+        hl.intensity = hb ? Math.max(460, baseHeadI * 3.4) : todCur !== 'day' ? Math.max(120, baseHeadI * 1.4) : baseHeadI;
+        hl.distance = hb ? 165 : 70;
+        hl.angle = hb ? 0.58 : 0.44;
+        hl.penumbra = hb ? 0.65 : 0.55;
+        hl.decay = hb ? 0.85 : 1.15;
+        hl.target.position.set(hb ? -70 : -30, hb ? 0.35 : -0.5, sd * (hb ? 1.6 : 1.5));
+      });
       for (const bm of t.truck.headBeamMeshes) bm.scale.set(hb ? 1.35 : 1, hb ? 1.75 : 1, hb ? 1.35 : 1);
       if (hb) {
         t.truck.headBeam.visible = true;
@@ -5006,6 +5187,34 @@ export default function Scene3D(props: Scene3DProps) {
               );
             }
           }
+          // G3: Varm bromsrök från överhettade HCT-axelgrupper (> 340 °C) i rutt- eller backkörning
+          if (hctState && activeHctPresetId) {
+            const hctSpecsSmoke = HCT_PRESETS[activeHctPresetId].units;
+            for (let ui = 0; ui < hctState.units.length; ui++) {
+              const up = hctState.units[ui]!;
+              const us = hctSpecsSmoke[ui];
+              if (!us || (up.brakeTemp_C ?? 40) <= 340 || Math.random() >= 0.7) continue;
+              const [uFx, uFz] = forwardVector(up.heading);
+              const ux = up.hitchX - uFx * us.hitchToAxle_m;
+              const uz = up.hitchZ - uFz * us.hitchToAxle_m;
+              const uy = isRouteMode ? routeElevAt(ux, uz) : 0;
+              for (const sSide of [-1, 1]) {
+                spawnSmoke(
+                  ux + Math.sin(up.heading) * sSide * 0.98,
+                  uy + 0.45,
+                  uz + Math.cos(up.heading) * sSide * 0.98,
+                  uFx * st.v * 0.15 + (Math.random() - 0.5) * 0.6,
+                  1.0 + Math.random() * 0.5,
+                  uFz * st.v * 0.15 + (Math.random() - 0.5) * 0.6,
+                  1.25,
+                  118,
+                  0.66,
+                  0.73,
+                  0.84,
+                );
+              }
+            }
+          }
         }
 
         const smDrag = Math.exp(-1.9 * dt);
@@ -5130,6 +5339,7 @@ export default function Scene3D(props: Scene3DProps) {
       cabRollRate += (out.ay * 0.013 + microRoll - 108 * cabRoll - 12 * cabRollRate) * cabDt;
       cabRoll = Math.max(-0.055, Math.min(0.055, cabRoll + cabRollRate * cabDt));
 
+      if (t.truck.cabMount) t.truck.cabMount.rotation.set(-cabRoll, 0, cabPitch);
       t.truck.cabInterior.visible = camMode === 'cab';
       t.truck.steeringWheel.rotation.x = st.steer * 13.5;
 
@@ -5159,8 +5369,8 @@ export default function Scene3D(props: Scene3DProps) {
       const desiredMirrorFov = 38 + Math.min(14, absPsiMirror * 0.28 + (reverse ? 4 : 0));
       if (wantMirror) {
         const panL = Math.max(0, Math.min(2.6, -Math.sin(psiBend) * 2.8));
-        const mEyeL = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang + 0.18, 2.52, g.extWidth / 2 + 0.33));
-        const mAimL = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + 11, 1.25, g.extWidth / 2 - 0.22 + panL));
+        const mEyeL = t.truck.body.localToWorld(_camV1.set(-g.frontOverhang + 0.18, 2.52, g.extWidth / 2 + 0.33));
+        const mAimL = t.truck.body.localToWorld(_camV2.set(g.rearEnd + 11, 1.25, g.extWidth / 2 - 0.22 + panL));
         t.mirrorCam.position.copy(mEyeL);
         t.mirrorCam.lookAt(mAimL);
         if (Math.abs(t.mirrorCam.fov - desiredMirrorFov) > 0.2) {
@@ -5170,8 +5380,8 @@ export default function Scene3D(props: Scene3DProps) {
       }
       if (wantMirrorRight) {
         const panR = Math.max(0, Math.min(2.6, Math.sin(psiBend) * 2.8));
-        const mEyeR = t.truck.body.localToWorld(new THREE.Vector3(-g.frontOverhang + 0.18, 2.52, -(g.extWidth / 2 + 0.33)));
-        const mAimR = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + 11, 1.25, -(g.extWidth / 2 - 0.22 + panR)));
+        const mEyeR = t.truck.body.localToWorld(_camV1.set(-g.frontOverhang + 0.18, 2.52, -(g.extWidth / 2 + 0.33)));
+        const mAimR = t.truck.body.localToWorld(_camV2.set(g.rearEnd + 11, 1.25, -(g.extWidth / 2 - 0.22 + panR)));
         t.mirrorRightCam.position.copy(mEyeR);
         t.mirrorRightCam.lookAt(mAimR);
         if (Math.abs(t.mirrorRightCam.fov - desiredMirrorFov) > 0.2) {
@@ -5188,14 +5398,14 @@ export default function Scene3D(props: Scene3DProps) {
         if (trailerModel && trailerState && !nearParked) {
           trailerModel.rig.updateMatrixWorld(true);
           const bxRear = trailerModel.isFullTrailer ? trailerModel.rearEnd - trailerModel.dollyOffsetX : trailerModel.rearEnd;
-          const bEye = trailerModel.body.localToWorld(new THREE.Vector3(bxRear + 0.05, 3.15, 0));
-          const bAim = trailerModel.body.localToWorld(new THREE.Vector3(bxRear + 7.5, 0.35, 0));
+          const bEye = trailerModel.body.localToWorld(_camV1.set(bxRear + 0.05, 3.15, 0));
+          const bAim = trailerModel.body.localToWorld(_camV2.set(bxRear + 7.5, 0.35, 0));
           t.backupCam.position.copy(bEye);
           t.backupCam.lookAt(bAim);
         } else {
           // VBG-kamera direkt över dragkroken riktad snett ned mot kopplingskäft och dragstångsögla
-          const bEye = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd - 0.18, nearParked ? 1.55 : 2.95, 0));
-          const bAim = t.truck.body.localToWorld(new THREE.Vector3(g.rearEnd + (nearParked ? 3.2 : 6.8), nearParked ? 0.42 : 0.35, 0));
+          const bEye = t.truck.body.localToWorld(_camV1.set(g.rearEnd - 0.18, nearParked ? 1.55 : 2.95, 0));
+          const bAim = t.truck.body.localToWorld(_camV2.set(g.rearEnd + (nearParked ? 3.2 : 6.8), nearParked ? 0.42 : 0.35, 0));
           t.backupCam.position.copy(bEye);
           t.backupCam.lookAt(bAim);
         }
@@ -5229,17 +5439,18 @@ export default function Scene3D(props: Scene3DProps) {
         t.truck.cabInterior.rotation.set(-cabRoll * 0.45, 0, cabPitch * 0.45);
         // Mjuk blick-i-kurva (upp till ~±9° med rattutslaget) + fri huvudvridning med musen
         cabLookYaw += (st.steer * 5.8 - cabLookYaw) * Math.min(1, dt * 5.5);
-        const eyeLocal = new THREE.Vector3(-g.frontOverhang - 0.1, 2.42 - cabPitch * 0.1, 0.52 - cabRoll * 0.12);
+        const eyeLocal = _camV1.set(-g.frontOverhang - 0.1, 2.42 - cabPitch * 0.1, 0.52 - cabRoll * 0.12);
         const baseLookDist = 26;
         const baseDy = -1.07 - cabPitch * 14;
         const baseDz = -cabRoll * 2.0 + cabLookYaw;
-        const lookVec = new THREE.Vector3(-baseLookDist, baseDy, baseDz);
+        const lookVec = _camV2.set(-baseLookDist, baseDy, baseDz);
         if (freeYaw !== 0 || freePitch !== 0) {
-          lookVec.applyAxisAngle(new THREE.Vector3(0, 0, 1), -freePitch);
-          lookVec.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+          lookVec.applyAxisAngle(_axisZ, -freePitch);
+          lookVec.applyAxisAngle(_axisY, freeYaw);
         }
+        const aimLocal = _camV3.copy(eyeLocal).add(lookVec);
         const eye = t.truck.body.localToWorld(eyeLocal);
-        const aim = t.truck.body.localToWorld(eyeLocal.clone().add(lookVec));
+        const aim = t.truck.body.localToWorld(aimLocal);
         camPos.copy(eye);
         camTgt.copy(aim);
         targetFov = Math.max(40, Math.min(78, 58 + fovDelta + (freeZoom - 1) * 16));
@@ -5247,15 +5458,16 @@ export default function Scene3D(props: Scene3DProps) {
         t.camera.up.set(0, 1, 0);
         // Sidoruta-backvy: föraren lutar ut huvudet genom vänster sidoruta och ser rakt bakåt längs skåp och hela släpet!
         const panOut = trailerOut ? Math.max(-1.2, Math.min(3.6, -Math.sin(psiBend) * 4.0)) : 0;
-        const eyeLocal = new THREE.Vector3(-g.frontOverhang + 0.56, 2.38 - cabPitch * 0.1, g.extWidth / 2 + 0.28);
-        const aimLocal = new THREE.Vector3(g.rearEnd + (activeTrailerId !== 'none' ? 15 : 8), 1.28, g.extWidth / 2 - 0.08 + panOut);
+        const eyeLocal = _camV1.set(-g.frontOverhang + 0.56, 2.38 - cabPitch * 0.1, g.extWidth / 2 + 0.28);
+        const aimLocal = _camV2.set(g.rearEnd + (activeTrailerId !== 'none' ? 15 : 8), 1.28, g.extWidth / 2 - 0.08 + panOut);
         const dirLocal = aimLocal.sub(eyeLocal);
         if (freeYaw !== 0 || freePitch !== 0) {
-          dirLocal.applyAxisAngle(new THREE.Vector3(0, 0, 1), freePitch);
-          dirLocal.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+          dirLocal.applyAxisAngle(_axisZ, freePitch);
+          dirLocal.applyAxisAngle(_axisY, freeYaw);
         }
+        const aimTargetLocal = _camV3.copy(eyeLocal).add(dirLocal);
         const eye = t.truck.body.localToWorld(eyeLocal);
-        const aim = t.truck.body.localToWorld(eyeLocal.clone().add(dirLocal));
+        const aim = t.truck.body.localToWorld(aimTargetLocal);
         camPos.lerp(eye, Math.min(1, dt * 10));
         camTgt.lerp(aim, Math.min(1, dt * 10));
         targetFov = Math.max(36, Math.min(72, 50 + fovDelta + (freeZoom - 1) * 14));
@@ -5264,19 +5476,19 @@ export default function Scene3D(props: Scene3DProps) {
         // Generös hjul- och chassivy (fri från sidoskjol, roterbar och zoombar)
         const ch = Math.cos(st.heading);
         const sh = Math.sin(st.heading);
-        const look = new THREE.Vector3(rp.x + 3.0 * ch, 0.95, rp.z - 3.0 * sh);
+        const look = _camV1.set(rp.x + 3.0 * ch, 0.95, rp.z - 3.0 * sh);
         const distScale = freeZoom * csNow.chaseDistanceScale;
-        const baseOff = new THREE.Vector3(
+        const baseOff = _camV2.set(
           (0.9 * ch + 7.4 * sh) * distScale,
           1.15 * distScale,
           (-0.9 * sh + 7.4 * ch) * distScale,
         );
         if (freeYaw !== 0 || freePitch !== 0) {
-          baseOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+          baseOff.applyAxisAngle(_axisY, freeYaw);
           const horiz = Math.hypot(baseOff.x, baseOff.z);
           baseOff.y = Math.max(0.35, Math.min(10, baseOff.y + horiz * Math.sin(freePitch) * 0.85));
         }
-        const desired = look.clone().add(baseOff);
+        const desired = _camV3.copy(look).add(baseOff);
         camPos.lerp(desired, Math.min(1, dt * 8));
         camTgt.lerp(look, Math.min(1, dt * 8));
         targetFov = Math.max(35, Math.min(68, 44 + fovDelta));
@@ -5293,13 +5505,13 @@ export default function Scene3D(props: Scene3DProps) {
                 : 0;
         const topH = (isBk4Tr ? 44 : isFullTr ? 40 : activeTrailerId !== 'none' ? 32 : 26 + hctTopExtra) * freeZoom;
         const topBack = isBk4Tr ? 12.5 : isFullTr ? 11 : activeTrailerId !== 'none' ? 7 : 3 + hctTopExtra * 0.48;
-        const look = new THREE.Vector3(rp.x - fx * topBack, rp.y + 1.2, rp.z - fz * topBack);
-        const tiltOff = new THREE.Vector3(0, topH, 0.01);
+        const look = _camV1.set(rp.x - fx * topBack, rp.y + 1.2, rp.z - fz * topBack);
+        const tiltOff = _camV2.set(0, topH, 0.01);
         if (freeYaw !== 0) {
           tiltOff.x = Math.sin(freeYaw) * topH * 0.28;
           tiltOff.z = Math.cos(freeYaw) * topH * 0.28;
         }
-        const desired = look.clone().add(tiltOff);
+        const desired = _camV3.copy(look).add(tiltOff);
         if (csNow.topCamFollowHeading && Math.abs(freeYaw) < 0.01) {
           t.camera.up.set(fx, 0, fz);
         } else {
@@ -5325,7 +5537,7 @@ export default function Scene3D(props: Scene3DProps) {
         const chaseY = (isBk4Tr ? 7.6 : isFullTr ? 7.2 : activeTrailerId !== 'none' ? 6.4 : 5.4 + (hctBehindExtra > 0 ? 2.4 : 0)) * Math.sqrt(distScale);
         let lookX: number;
         let lookZ: number;
-        let baseOff: THREE.Vector3;
+        const baseOff = _camV2;
         if (reverse) {
           // Stabil back-följekamera knuten till vald backväxel (aldrig 180°-kast vid stillastående!):
           // snett ovanför förarsidan med fri sikt över hytten mot bakstam/släp och lastficka.
@@ -5342,7 +5554,7 @@ export default function Scene3D(props: Scene3DProps) {
             lookX = rp.x - fx * g.rearEnd;
             lookZ = rp.z - fz * g.rearEnd;
           }
-          baseOff = new THREE.Vector3(
+          baseOff.set(
             rp.x + fx * (behind * 0.52) + lxSide - lookX,
             chaseY + 3.4 - 1.6,
             rp.z + fz * (behind * 0.52) + lzSide - lookZ,
@@ -5350,17 +5562,17 @@ export default function Scene3D(props: Scene3DProps) {
         } else {
           lookX = rp.x + fx * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
           lookZ = rp.z + fz * (isFullTr ? 2 : activeTrailerId !== 'none' ? 3 : 6);
-          baseOff = new THREE.Vector3(rp.x - fx * behind - lookX, chaseY - 1.6, rp.z - fz * behind - lookZ);
+          baseOff.set(rp.x - fx * behind - lookX, chaseY - 1.6, rp.z - fz * behind - lookZ);
           // När bilen står backad intill lastkajen: vrid automatiskt ut kameran i fri 3/4-vinkel utanför kajväggen/taket,
           // och glid mjukt in rakt bakom bilen så snart man rullar 8–10 m fram från kajen!
           if (rp.x > t.dock.x0 - 12 && Math.abs(rp.z) < 8.5) {
             const dockClear = Math.max(0, Math.min(1, (rp.x - (t.dock.x0 - 12)) / 9));
-            baseOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), -dockClear * 0.88);
+            baseOff.applyAxisAngle(_axisY, -dockClear * 0.88);
             baseOff.y += dockClear * 2.4;
           }
         }
         if (freeYaw !== 0 || freePitch !== 0) {
-          baseOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), freeYaw);
+          baseOff.applyAxisAngle(_axisY, freeYaw);
           const horiz = Math.hypot(baseOff.x, baseOff.z);
           const curPitch = Math.atan2(baseOff.y, Math.max(0.5, horiz));
           const nextPitch = Math.max(0.08, Math.min(1.22, curPitch + freePitch));
@@ -5371,8 +5583,8 @@ export default function Scene3D(props: Scene3DProps) {
           baseOff.z *= scaleH;
           baseOff.y = Math.sin(nextPitch) * rad;
         }
-        const look = new THREE.Vector3(lookX, rp.y + 1.6, lookZ);
-        const desired = look.clone().add(baseOff);
+        const look = _camV1.set(lookX, rp.y + 1.6, lookZ);
+        const desired = _camV4.copy(look).add(baseOff);
         camPos.lerp(desired, k);
         camTgt.lerp(look, k);
         targetFov = Math.max(35, Math.min(72, csNow.fovDeg + Math.min(7, (Math.abs(st.v) / 25) * 7)));
@@ -5751,14 +5963,21 @@ export default function Scene3D(props: Scene3DProps) {
       }
       if (trafficRig) {
         t.scene.remove(trafficRig.group);
+        trafficRig.dispose();
         trafficRig = null;
       }
       if (hctModel) {
         t.scene.remove(hctModel.group);
-        hctModel.brakeMat.dispose();
+        hctModel.dispose();
         hctModel = null;
       }
       if (isRouteMode) {
+        t.yard.group.visible = true;
+        t.dock.group.visible = true;
+        if (t.reflector) {
+          const rdNowEnd = propsRef.current.road ?? 'dry';
+          t.reflector.visible = rdNowEnd === 'wet' || rdNowEnd === 'ice';
+        }
         t.camera.far = prevCamFar;
         t.camera.updateProjectionMatrix();
         if (t.scene.fog instanceof THREE.Fog && prevFogNear !== null && prevFogFar !== null) {
@@ -5848,12 +6067,21 @@ export default function Scene3D(props: Scene3DProps) {
       t.truck.workBeam.visible = false;
       t.truck.workBeam.opacity = 0;
       for (const bm of t.truck.headBeamMeshes) bm.scale.set(1, 1, 1);
+      t.headLights.forEach((hl, idx) => {
+        const sd = idx === 0 ? -1 : 1;
+        hl.distance = 70;
+        hl.angle = 0.44;
+        hl.penumbra = 0.5;
+        hl.decay = 1.2;
+        hl.target.position.set(-30, -0.5, sd * 1.5);
+      });
       t.mirrorCam.fov = 38;
       t.mirrorCam.updateProjectionMatrix();
       t.mirrorRightCam.fov = 38;
       t.mirrorRightCam.updateProjectionMatrix();
       t.truck.cabInterior.visible = false;
       t.truck.cabInterior.rotation.set(0, 0, 0);
+      t.truck.cabMount?.rotation.set(0, 0, 0);
       t.truck.steeringWheel.rotation.set(0, 0, 0);
       for (const wp of t.truck.wipers) wp.rotation.x = -1.18;
       t.truck.rig.position.set(0, 0, 0);
@@ -7054,7 +7282,7 @@ export default function Scene3D(props: Scene3DProps) {
     } else gm.map = t.asphaltPbr.albedoMap;
     const look: Record<RoadSurface, { color: number; rough: number; metal: number; fog: number }> = {
       dry: { color: 0xffffff, rough: 1.0, metal: 0, fog: 0xc8d6e5 },
-      wet: { color: 0x9a9fa6, rough: 0.78, metal: 0.12, fog: 0xa9b4bf },
+      wet: { color: 0xd8dde4, rough: 1.0, metal: 0.08, fog: 0xa9b4bf },
       snow: { color: 0xffffff, rough: 0.85, metal: 0, fog: 0xd4dce4 },
       ice: { color: 0xb9c9d8, rough: 0.1, metal: 0.25, fog: 0xc8d6e2 },
     };
@@ -7063,6 +7291,7 @@ export default function Scene3D(props: Scene3DProps) {
     gm.roughness = l.rough;
     gm.metalness = l.metal;
     gm.bumpMap = null;
+    t.asphaltPbr.wetnessUniform.value = road === 'wet' ? 1.0 : 0.0;
     if (road === 'dry') {
       gm.normalMap = t.asphaltPbr.normalMap;
       gm.roughnessMap = t.asphaltPbr.roughnessMap;
@@ -7078,7 +7307,7 @@ export default function Scene3D(props: Scene3DProps) {
       t.asphaltPbr.macroStrengthUniform.value = 0.0;
     }
     if (t.reflector) {
-      const showRefl = road === 'wet' || road === 'ice';
+      const showRefl = !propsRef.current.testDrive?.routeMode && (road === 'wet' || road === 'ice');
       t.reflector.visible = showRefl;
       if (showRefl) {
         const mat = t.reflector.material as THREE.ShaderMaterial;
@@ -7106,10 +7335,10 @@ export default function Scene3D(props: Scene3DProps) {
       const halfZ = 22;
       const yH = 16;
       const rnd = (a: number, b: number) => a + Math.random() * (b - a);
-      const centerXZ = (): [number, number] =>
+      const centerXYZ = (): [number, number, number] =>
         t.driving
-          ? [t.truck.rig.position.x, t.truck.rig.position.z]
-          : [(front + rearEnd) / 2 + 4, 0];
+          ? [t.truck.rig.position.x, t.truck.rig.position.y, t.truck.rig.position.z]
+          : [(front + rearEnd) / 2 + 4, 0, 0];
       if (road === 'wet') {
         const N = ultra ? 4000 : quality === 'high' ? 2400 : 1400;
         const pos = new Float32Array(N * 6);
@@ -7124,15 +7353,15 @@ export default function Scene3D(props: Scene3DProps) {
         geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
         const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xc8d4e0, transparent: true, opacity: 0.38, depthWrite: false }));
         lines.frustumCulled = false;
-        const [cx0, cz0] = centerXZ();
-        lines.position.set(cx0, 0, cz0);
+        const [cx0, cy0, cz0] = centerXYZ();
+        lines.position.set(cx0, cy0, cz0);
         t.scene.add(lines);
         const attr = geo.getAttribute('position') as THREE.BufferAttribute;
         t.weather = {
           obj: lines,
           update: (dt) => {
-            const [cx, cz] = centerXZ();
-            lines.position.set(cx, 0, cz);
+            const [cx, cy, cz] = centerXYZ();
+            lines.position.set(cx, cy, cz);
             const a = attr.array as Float32Array;
             const dy = 13 * dt;
             for (let i = 0; i < N; i++) {
@@ -7159,16 +7388,16 @@ export default function Scene3D(props: Scene3DProps) {
         geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
         const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.07, transparent: true, opacity: 0.9, depthWrite: false }));
         pts.frustumCulled = false;
-        const [cx0, cz0] = centerXZ();
-        pts.position.set(cx0, 0, cz0);
+        const [cx0, cy0, cz0] = centerXYZ();
+        pts.position.set(cx0, cy0, cz0);
         t.scene.add(pts);
         const attr = geo.getAttribute('position') as THREE.BufferAttribute;
         let time = 0;
         t.weather = {
           obj: pts,
           update: (dt) => {
-            const [cx, cz] = centerXZ();
-            pts.position.set(cx, 0, cz);
+            const [cx, cy, cz] = centerXYZ();
+            pts.position.set(cx, cy, cz);
             time += dt;
             const a = attr.array as Float32Array;
             for (let i = 0; i < N; i++) {
@@ -7370,9 +7599,14 @@ export default function Scene3D(props: Scene3DProps) {
         const wheelColor = (kg: number, halfRef: number) =>
           kg <= 10 ? '#f85149' : kg < halfRef * 0.35 ? '#d29922' : kg > halfRef * 1.45 ? '#f85149' : '#3fb950';
         const wl = testHud.wheelLoads;
+        const isTandem6x4 = !wl.tag && vehicle.axles.filter((a) => a.driven).length >= 2;
+        const a2Left_kg = isTandem6x4 ? wl.drive.left_kg / 2 : wl.drive.left_kg;
+        const a2Right_kg = isTandem6x4 ? wl.drive.right_kg / 2 : wl.drive.right_kg;
+        const a3Left_kg = wl.tag ? wl.tag.left_kg : isTandem6x4 ? wl.drive.left_kg / 2 : 0;
+        const a3Right_kg = wl.tag ? wl.tag.right_kg : isTandem6x4 ? wl.drive.right_kg / 2 : 0;
         const fRef = Math.max(1000, (wl.front.left_kg + wl.front.right_kg) / 2);
-        const dRef = Math.max(1000, (wl.drive.left_kg + wl.drive.right_kg) / 2);
-        const tRef = wl.tag ? Math.max(800, (wl.tag.left_kg + wl.tag.right_kg) / 2) : 1000;
+        const dRef = Math.max(1000, (a2Left_kg + a2Right_kg) / 2);
+        const tRef = wl.tag ? Math.max(800, (wl.tag.left_kg + wl.tag.right_kg) / 2) : isTandem6x4 ? dRef : 1000;
         const t1k = (kg: number) => (kg <= 10 ? '0,0' : (kg / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
         const activePreset = TRACK_PRESETS.find((p) => p.id === activeTrack);
         const blowoutLbl =
@@ -8142,7 +8376,17 @@ export default function Scene3D(props: Scene3DProps) {
                 <rect x="44" y="6" width="42" height="62" rx="4" fill="rgba(255,255,255,0.04)" stroke="rgba(160,180,200,0.28)" strokeWidth="1" />
                 <line x1="40" y1="18" x2="90" y2="18" stroke="rgba(160,180,200,0.4)" strokeWidth="1.5" />
                 <line x1="40" y1="45" x2="90" y2="45" stroke="rgba(160,180,200,0.4)" strokeWidth="2" />
-                <line x1="40" y1="60" x2="90" y2="60" stroke="rgba(160,180,200,0.28)" strokeWidth="1.5" strokeDasharray={wl.tag ? undefined : '2 2'} />
+                {vehicle.axles.length >= 3 && (
+                  <line
+                    x1="40"
+                    y1="60"
+                    x2="90"
+                    y2="60"
+                    stroke={isTandem6x4 ? 'rgba(160,180,200,0.4)' : 'rgba(160,180,200,0.28)'}
+                    strokeWidth={isTandem6x4 ? '2' : '1.5'}
+                    strokeDasharray={wl.tag || isTandem6x4 ? undefined : '2 2'}
+                  />
+                )}
                 {/* A1 framhjul */}
                 <rect
                   x="34"
@@ -8178,9 +8422,9 @@ export default function Scene3D(props: Scene3DProps) {
                   width="10"
                   height="12"
                   rx="1.5"
-                  fill={testHud.blowout === 'RL' ? '#f85149' : wheelColor(wl.drive.left_kg, dRef)}
-                  opacity={testHud.blowout === 'RL' ? 0.95 : wl.drive.left_kg <= 10 ? 0.35 : 0.9}
-                  stroke={testHud.blowout === 'RL' ? '#ffffff' : wl.drive.left_kg <= 10 ? '#f85149' : 'none'}
+                  fill={testHud.blowout === 'RL' ? '#f85149' : wheelColor(a2Left_kg, dRef)}
+                  opacity={testHud.blowout === 'RL' ? 0.95 : a2Left_kg <= 10 ? 0.35 : 0.9}
+                  stroke={testHud.blowout === 'RL' ? '#ffffff' : a2Left_kg <= 10 ? '#f85149' : 'none'}
                   strokeWidth={testHud.blowout === 'RL' ? 1.4 : undefined}
                   strokeDasharray={testHud.blowout === 'RL' ? '2 1' : undefined}
                 />
@@ -8190,27 +8434,45 @@ export default function Scene3D(props: Scene3DProps) {
                   width="10"
                   height="12"
                   rx="1.5"
-                  fill={testHud.blowout === 'RR' ? '#f85149' : wheelColor(wl.drive.right_kg, dRef)}
-                  opacity={testHud.blowout === 'RR' ? 0.95 : wl.drive.right_kg <= 10 ? 0.35 : 0.9}
-                  stroke={testHud.blowout === 'RR' ? '#ffffff' : wl.drive.right_kg <= 10 ? '#f85149' : 'none'}
+                  fill={testHud.blowout === 'RR' ? '#f85149' : wheelColor(a2Right_kg, dRef)}
+                  opacity={testHud.blowout === 'RR' ? 0.95 : a2Right_kg <= 10 ? 0.35 : 0.9}
+                  stroke={testHud.blowout === 'RR' ? '#ffffff' : a2Right_kg <= 10 ? '#f85149' : 'none'}
                   strokeWidth={testHud.blowout === 'RR' ? 1.4 : undefined}
                   strokeDasharray={testHud.blowout === 'RR' ? '2 1' : undefined}
                 />
-                <text x="28" y="48" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(wl.drive.left_kg)}</text>
-                <text x="102" y="48" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(wl.drive.right_kg)}</text>
+                <text x="28" y="48" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(a2Left_kg)}</text>
+                <text x="102" y="48" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(a2Right_kg)}</text>
                 <text x="65" y="48" textAnchor="middle" fontSize="7" fill="#8b98a8">A2</text>
-                {/* A3 stödaxel (om aktiv) */}
-                {wl.tag ? (
+                {/* A3 stödaxel (6×2) eller bakre tandemdrivaxel (6×4) */}
+                {wl.tag || isTandem6x4 ? (
                   <>
-                    <rect x="34" y="54" width="7" height="12" rx="1.5" fill={wheelColor(wl.tag.left_kg, tRef)} opacity={wl.tag.left_kg <= 10 ? 0.35 : 0.9} stroke={wl.tag.left_kg <= 10 ? '#f85149' : 'none'} />
-                    <rect x="89" y="54" width="7" height="12" rx="1.5" fill={wheelColor(wl.tag.right_kg, tRef)} opacity={wl.tag.right_kg <= 10 ? 0.35 : 0.9} stroke={wl.tag.right_kg <= 10 ? '#f85149' : 'none'} />
-                    <text x="31" y="63" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(wl.tag.left_kg)}</text>
-                    <text x="99" y="63" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(wl.tag.right_kg)}</text>
+                    <rect
+                      x={isTandem6x4 ? '31' : '34'}
+                      y="54"
+                      width={isTandem6x4 ? '10' : '7'}
+                      height="12"
+                      rx="1.5"
+                      fill={wheelColor(a3Left_kg, tRef)}
+                      opacity={a3Left_kg <= 10 ? 0.35 : 0.9}
+                      stroke={a3Left_kg <= 10 ? '#f85149' : 'none'}
+                    />
+                    <rect
+                      x="89"
+                      y="54"
+                      width={isTandem6x4 ? '10' : '7'}
+                      height="12"
+                      rx="1.5"
+                      fill={wheelColor(a3Right_kg, tRef)}
+                      opacity={a3Right_kg <= 10 ? 0.35 : 0.9}
+                      stroke={a3Right_kg <= 10 ? '#f85149' : 'none'}
+                    />
+                    <text x={isTandem6x4 ? '28' : '31'} y="63" textAnchor="end" fontSize="8" fill="#cdd6e0">{t1k(a3Left_kg)}</text>
+                    <text x={isTandem6x4 ? '102' : '99'} y="63" textAnchor="start" fontSize="8" fill="#cdd6e0">{t1k(a3Right_kg)}</text>
                     <text x="65" y="63" textAnchor="middle" fontSize="7" fill="#8b98a8">A3</text>
                   </>
-                ) : (
+                ) : vehicle.axles.length >= 3 ? (
                   <text x="65" y="63" textAnchor="middle" fontSize="6.5" fill="#6f7d8e">A3 LYFT</text>
-                )}
+                ) : null}
               </svg>
               <div className="th-rollbox" title="Skåpets dynamiska krängningsvinkel (4-DOF pendel)">
                 <svg viewBox="-36 -30 72 52" className="th-rollsvg" aria-label="Krängningshorisont">

@@ -644,4 +644,72 @@ describe('Elektroniska stödsystem (ESC/RSP/ASR/ABS), väglutning och externt sk
     const expectedAx = (-resist - 1200) / (P4.mass_kg + 12_000);
     expect(r.out.ax).toBeCloseTo(expectedAx, 5);
   });
+
+  it('S2 orakel: vid fullt innerhjulslyft (isFullLift) skiftas krängningströgheten via Steiners sats till ytterhjulslinjen', () => {
+    const ch = P4.chassis!;
+    const m = P4.mass_kg;
+    const dt = 0.005;
+    // Starta just i fullt hjullyft (roll = 0,16 rad, ay starkt åt vänster via skarp sväng i 18 m/s → |mGroundElastic| > mRestorePre)
+    const liftedState: DriveState = {
+      ...S0,
+      v: 18,
+      steer: 0.25,
+      vy: 0,
+      yawRate: 0.42,
+      roll: 0.16,
+      rollRate: 0.0,
+      gear: 10,
+      rpm: 1350,
+    };
+    const r = stepDrive(liftedState, I({ throttle: 0.1, steer: 0.25, rollTorque_Nm: 80_000 }), P4, dt);
+    const ay = r.out.ay;
+    const roll0 = liftedState.roll!;
+    const zRoll = Math.max(0, ch.cogHeight_m - ch.rollArm_m);
+    const nFront = r.out.dynFront_kg ?? P4.frontLoad_kg!;
+    const nDrive = r.out.dynDrive_kg ?? P4.driveLoad_kg;
+    const nTag = r.out.dynRearNonDriven_kg ?? P4.rearNonDrivenLoad_kg ?? 0;
+    const nTot = nFront + nDrive + nTag;
+    const effHalfTrack = 0.5 * ((nFront * ch.frontTrack_m + nDrive * ch.rearTrack_m + nTag * ch.frontTrack_m) / nTot);
+    const mRestorePre = (nFront * ch.frontTrack_m + nDrive * ch.rearTrack_m + nTag * ch.frontTrack_m) * (g / 2);
+    const mUnsprung = m * ay * zRoll;
+    const mGroundElastic = ch.rollStiffness_NmPerRad * roll0 + mUnsprung;
+    // Säkerställ att testfallet verkligen befinner sig i isFullLift
+    expect(Math.abs(mGroundElastic)).toBeGreaterThan(mRestorePre);
+
+    const rollSuspRestore =
+      Math.sign(mGroundElastic) * Math.max(0, mRestorePre * Math.cos(roll0)) -
+      m * g * zRoll * Math.sin(roll0) -
+      mUnsprung * Math.cos(roll0);
+    const mRoll =
+      m * ch.rollArm_m * (ay * Math.cos(roll0) + g * Math.sin(roll0)) +
+      80_000 -
+      rollSuspRestore;
+
+    const iOuter =
+      ch.ixx_kgm2 +
+      m * (effHalfTrack * effHalfTrack + ch.cogHeight_m * ch.cogHeight_m - ch.rollArm_m * ch.rollArm_m);
+    const measuredRollAcc = (r.state.rollRate! - 0) / dt;
+    const expectedSteinerAcc = mRoll / iOuter;
+    const oldUnshiftedAcc = mRoll / ch.ixx_kgm2;
+
+    // Med Steiners sats ska uppmätt rollAcc ligga inom ±8 % från mRoll / I_outer och vara minst 35 % lägre än mRoll / ixx
+    expect(Math.abs(measuredRollAcc - expectedSteinerAcc) / Math.abs(expectedSteinerAcc)).toBeLessThan(0.08);
+    expect(Math.abs(measuredRollAcc)).toBeLessThan(Math.abs(oldUnshiftedAcc) * 0.65);
+  });
+
+  it('P3 orakel: drivmomentsvridning i låg växel (växel 1, rakt fram) vrider chassit märkbart vid fullgas jämfört med gassläpp', () => {
+    let stGas: DriveState = { ...S0, v: 2, gear: 1, rpm: 1200, roll: 0, rollRate: 0 };
+    let stCoast: DriveState = { ...S0, v: 2, gear: 1, rpm: 1200, roll: 0, rollRate: 0 };
+    let rollGas = 0;
+    let rollCoast = 0;
+    for (let k = 0; k < 120; k++) {
+      const rGas = stepDrive(stGas, I({ throttle: 1, steer: 0, manualGear: 1 }), P4, 0.005);
+      const rCoast = stepDrive(stCoast, I({ throttle: 0, steer: 0, manualGear: 1 }), P4, 0.005);
+      stGas = rGas.state;
+      stCoast = rCoast.state;
+      rollGas = rGas.out.rollRad;
+      rollCoast = rCoast.out.rollRad;
+    }
+    expect(rollGas).toBeGreaterThan(rollCoast + 0.002);
+  });
 });

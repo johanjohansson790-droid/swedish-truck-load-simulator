@@ -38,6 +38,8 @@ export class AsphaltMaterial {
   public readonly roughnessMap: THREE.DataTexture;
   /** Shader-uniform (1 = torr asfalt med anti-tiling 0.68–0.92, 0 = åsidosatt vid snö/is/våta pölar) */
   public readonly macroStrengthUniform = { value: 1.0 };
+  /** Shader-uniform för väta och speglande hjulspårspölar (0 = torr, 1 = regnvåt landsväg/gårdsplan) */
+  public readonly wetnessUniform = { value: 0.0 };
 
   private isDisposed = false;
 
@@ -64,12 +66,14 @@ export class AsphaltMaterial {
       envMapIntensity: 0.65,
     });
 
-    // Anti-tiling: injicera två oharmoniska lågfrekventa oktaver i världskoordinater (skala ~1:7 och ~1:19)
-    // som varierar roughness mellan 0.68 och 0.92 samt ger svag nyansskiftning längs slitna hjulspår.
+    // Anti-tiling + regnvåta hjulspårspölar: injicera lågfrekventa oktaver i världskoordinater
+    // som varierar roughness mellan 0.68 och 0.92 på torr väg och ned till 0.14–0.28 vid väta (uWetness).
     const macroUniform = this.macroStrengthUniform;
-    this.material.customProgramCacheKey = () => 'stls-pbr-asphalt-v1';
+    const wetnessUniform = this.wetnessUniform;
+    this.material.customProgramCacheKey = () => 'stls-pbr-asphalt-v2';
     this.material.onBeforeCompile = (shader) => {
       shader.uniforms.uAsphaltMacro = macroUniform;
+      shader.uniforms.uWetness = wetnessUniform;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -88,6 +92,7 @@ vAsphaltWorldXZ = stlsWp.xz;`,
           '#include <common>',
           `#include <common>
 uniform float uAsphaltMacro;
+uniform float uWetness;
 varying vec2 vAsphaltWorldXZ;
 float stlsHash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -111,13 +116,16 @@ float stlsValueNoise(vec2 p) {
 float stlsMacro1 = stlsValueNoise(vAsphaltWorldXZ * 0.058);
 float stlsMacro2 = stlsValueNoise(vAsphaltWorldXZ * 0.021 + vec2(11.7, 5.3));
 float stlsMacroMix = clamp(0.62 * stlsMacro1 + 0.38 * stlsMacro2, 0.0, 1.0);
-diffuseColor.rgb *= mix(1.0, mix(0.90, 1.08, stlsMacroMix), uAsphaltMacro);`,
+diffuseColor.rgb *= mix(1.0, mix(0.90, 1.08, stlsMacroMix), uAsphaltMacro);
+float stlsPuddle = smoothstep(0.46, 0.72, stlsValueNoise(vAsphaltWorldXZ * 0.085 + vec2(3.1, 7.4)));
+diffuseColor.rgb *= mix(1.0, mix(0.68, 0.50, stlsPuddle), uWetness);`,
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
 float stlsRoughMacro = mix(0.68, 0.92, stlsMacroMix);
-roughnessFactor = mix(roughnessFactor, clamp(roughnessFactor * 0.35 + stlsRoughMacro * 0.65, 0.68, 0.92), uAsphaltMacro);`,
+roughnessFactor = mix(roughnessFactor, clamp(roughnessFactor * 0.35 + stlsRoughMacro * 0.65, 0.68, 0.92), uAsphaltMacro);
+roughnessFactor = mix(roughnessFactor, mix(0.28, 0.14, stlsPuddle), uWetness);`,
         );
     };
   }

@@ -97,7 +97,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -465,7 +465,7 @@ export function App() {
       presetId: scenario.hctPresetId,
       unitItems: hctUnitItemsWithPreview,
       roadClass: scenario.roadClass,
-      routeAllowance: HCT_PRESETS[scenario.hctPresetId].nominalTotalLength_m > 25.25 ? 'hct_345m' : 'ems1_2525m',
+      routeAllowance: HCT_PRESETS[scenario.hctPresetId].nominalTotalLength_m > 25.25 ? 'hct_345m' : 'public_road',
       lifted: scenario.liftedAxles,
       couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
       samples: preview ? 0 : 120,
@@ -926,7 +926,7 @@ export function App() {
       const opts = {
         roadClass: scenario.roadClass,
         lifted: liftedList,
-        extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? [])],
+        extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? []), ...(hctAnalysis?.tractorCouplingLoads ?? [])],
         doubleDeck: truckDoubleDeck,
         thermoWall: truckThermoWall,
       };
@@ -1051,8 +1051,15 @@ export function App() {
       trafficDensity: mission?.trafficDensity ?? 'normal',
       hctPresetId: scenario.hctPresetId ?? null,
       hctUnitMasses_kg: hctAnalysis?.unitMasses_kg,
+      hctUnitCogHeights_m: hctAnalysis?.unitCogHeights_m,
+      hctUnitCogFromHitch_m: hctAnalysis?.unitCogFromHitch_m,
+      hctUnitItems: scenario.hctPresetId ? scenario.hctUnitItems : undefined,
+      hctCouplingPos_m: scenario.couplingPos_m ?? null,
       hctTotalLength_m: hctAnalysis?.totalLength_m,
       hctEvalResult: hctAnalysis?.hct ?? null,
+      routeTrailerId: !scenario.hctPresetId && scenario.trailerId ? scenario.trailerId : null,
+      routeTrailerItems: !scenario.hctPresetId && scenario.trailerId ? scenario.trailerItems : undefined,
+      routeTrailerOverride: !scenario.hctPresetId && scenario.trailerId ? (scenario.chassisLab?.trailer?.[scenario.trailerId] ?? null) : null,
       routeCargoItems: scenario.items,
     };
     return { spec, handling: cur.handling };

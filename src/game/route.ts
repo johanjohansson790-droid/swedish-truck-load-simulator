@@ -11,14 +11,23 @@
  *  - Polisens flygande inspektion (vägning, TSFS 2017:25, HCT > 64 t och lag 1972:435 avgift).
  *  - Transportrapport (`RouteReport`) vid målgång.
  */
-import type { Analysis } from '../analysis';
+import { analyze, type Analysis } from '../analysis';
 import { cargoSpaceOf, type RoadClass } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
+import type { HctPresetId } from '../physics/multiArticulation';
 import { frictionOption, securingAnalysis, type BodyStrength, type SecuringResult } from '../physics/securing';
+import type { IsoRoadClass } from '../physics/suspension';
+import { worst, type CheckStatus } from '../regulations/evaluate';
 import type { HctRouteAllowance, HctEvaluationResult } from '../regulations/hct';
+import {
+  analyzeEkipage,
+  analyzeHctCombination,
+  type LoadableTrailerId,
+} from '../trailerUnit';
+import type { TrailerChassisOverride } from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
 import { openSides, unloadSequence } from './access';
-import { overloadFee } from './weighing';
+import { fullTrainOverloadFee, overloadFee, trainOverloadFee, type OverloadUnit } from './weighing';
 
 export type RouteSegmentId =
   | 'terminal_exit'
@@ -93,7 +102,7 @@ const ROUTE_CONTROL_POINTS: readonly [number, number][] = [
   [-190, 0],
   [-360, -10],
   [-510, -55], // tätortsutfart → mjuk sväng mot trafikplats
-  [-620, -145], // trafikplats / rondellkurva (R ≥ 65 m, klarar 34,5 m HCT)
+  [-620, -145], // trafikplatskurva (minsta krökningsradie R ≈ 154 m, klarar 34,5 m HCT)
   [-760, -210],
   [-980, -230], // 80 km/h landsväg +7 % stigning
   [-1230, -230], // krön → −8 % utförsbacke
@@ -108,18 +117,18 @@ const ROUTE_CONTROL_POINTS: readonly [number, number][] = [
   [-3380, -40],
 ];
 
-/** Smidig C¹-höjdprofil y(s) [m]: plan tätort, +7 % klättring 760..1020 m, plan platå, −8 % utför 1060..1300 m. */
+/** Smidig C¹-höjdprofil y(s) [m]: plan tätort, +7,0 % klättring 740..1020 m, platå 12,48 m, −8,0 % utför 1070..1315 m. */
 function routeElevation(s: number): number {
-  // Klättring s ∈ [740, 1020]: smidig cosinus-ramp upp till +15,0 m (topplutning ≈ +7,5 %)
+  // Klättring s ∈ [740, 1020] (L = 280 m): cosinus-ramp upp till +12,48 m → maxlutning A·π/(2L) = 12,48·π/560 = +7,00 %
   if (s >= 740 && s <= 1020) {
     const t = (s - 740) / 280;
-    return 15.0 * 0.5 * (1 - Math.cos(Math.PI * t));
+    return 12.48 * 0.5 * (1 - Math.cos(Math.PI * t));
   }
-  if (s > 1020 && s < 1070) return 15.0;
-  // Utförsbacke s ∈ [1070, 1320]: smidig cosinus-ramp ned till 0 m (topplutning ≈ −8,4 %)
-  if (s >= 1070 && s <= 1320) {
-    const t = (s - 1070) / 250;
-    return 15.0 * 0.5 * (1 + Math.cos(Math.PI * t));
+  if (s > 1020 && s < 1070) return 12.48;
+  // Utförsbacke s ∈ [1070, 1315] (L = 245 m): cosinus-ramp ned till 0 m → maxlutning −A·π/(2L) = −12,48·π/490 = −8,00 %
+  if (s >= 1070 && s <= 1315) {
+    const t = (s - 1070) / 245;
+    return 12.48 * 0.5 * (1 + Math.cos(Math.PI * t));
   }
   // Liten valvning över bron s ∈ [1460, 1640] (+1,8 m mitt på bron)
   if (s >= 1460 && s <= 1640) {
@@ -127,6 +136,30 @@ function routeElevation(s: number): number {
     return 1.8 * Math.sin(Math.PI * t);
   }
   return 0;
+}
+
+/**
+ * Kontinuerliga korta vägimpulser [m] längs rutten: broexpansionsfogar vid Älvbrons ändar (s = 1470 m och 1630 m).
+ * Matas in i 2-DOF-fjädringen (`stepSuspension`) så man både känner och ser fjädring + 4-punkts hyttfjädring arbeta!
+ */
+export function routeRoadSurfaceImpulse_m(s: number): number {
+  const joints = [1470, 1630];
+  let maxH = 0;
+  for (const j of joints) {
+    const d = Math.abs(s - j);
+    if (d < 0.65) {
+      const h = 0.016 * 0.5 * (1 + Math.cos((Math.PI * d) / 0.65));
+      if (h > maxH) maxH = h;
+    }
+  }
+  return maxH;
+}
+
+/** Effektiv ISO 8608-vägklass längs rutten (A vid terminalutfart, C på grusig kundgård Stopp 1, B på landsväg). */
+export function routeIsoClassAt(s: number): IsoRoadClass {
+  if (s < 120) return 'A';
+  if (s >= 1960 && s <= 2050) return 'C';
+  return 'B';
 }
 
 function segmentMeta(s: number): {
@@ -245,7 +278,7 @@ function buildSwedishRoute(): RouteDefinition {
     { id: 'roundabout', label: 'Trafikplats', short: 'Trafikplats', sStart: 420, sEnd: 640, lateralCenter_m: 2.15, lateralHalfWidth_m: 4.5, signText: '40 · KURVA' },
     { id: 'hill_climb', label: 'Stigning +7 %', short: 'Backe +7 %', sStart: 740, sEnd: 1020, lateralCenter_m: 2.15, lateralHalfWidth_m: 4.5, signText: '80 · +7 %' },
     { id: 'hill_descent', label: 'Utförsbacke −8 %', short: 'Backe −8 %', sStart: 1070, sEnd: 1320, lateralCenter_m: 2.15, lateralHalfWidth_m: 4.5, signText: '−8 % · VEB+' },
-    { id: 'bk2_bridge', label: 'Älvbron (BK2 · max 24 m)', short: 'BK2-bro', sStart: 1470, sEnd: 1630, lateralCenter_m: 0, lateralHalfWidth_m: 5.5, signText: 'BK2 · MAX 24 m' },
+    { id: 'bk2_bridge', label: 'Älvbron (BK2 · lokal max 24 m)', short: 'BK2-bro', sStart: 1470, sEnd: 1630, lateralCenter_m: 0, lateralHalfWidth_m: 5.5, signText: 'BK2 · LOKAL MAX 24 M' },
     { id: 'stop1', label: 'Stopp 1 · Kundgård (utan kaj)', short: 'Stopp 1', sStart: 1965, sEnd: 2045, lateralCenter_m: 6.5, lateralHalfWidth_m: 6.5, signText: 'STOPP 1 · KUND' },
     { id: 'inspection', label: 'Polisens kontrollplats', short: 'Kontroll', sStart: 2610, sEnd: 2700, lateralCenter_m: 4.0, lateralHalfWidth_m: 6.0, signText: 'KONTROLLPLATS' },
     { id: 'stop2', label: 'Stopp 2 · Logistiknav (mål)', short: 'Stopp 2', sStart: totalLength_m - 110, sEnd: totalLength_m - 10, lateralCenter_m: 3.5, lateralHalfWidth_m: 7.5, signText: 'STOPP 2 · MÅL' },
@@ -497,9 +530,16 @@ export function evaluateFlyingInspection(p: {
 
   if (p.extraTrainOverKg && p.extraTrainOverKg > 1) {
     findings.push(`Fordonstågets bruttovikt överskriden med ${Math.round(p.extraTrainOverKg).toLocaleString('sv-SE')} kg.`);
-    if (overloadFee_kr === 0) {
-      overloadFee_kr = Math.max(2000, Math.round(p.extraTrainOverKg / 100) * 200);
-    }
+    const activeAxles = Math.max(2, p.vehicle.axles.filter((a) => !p.lifted.includes(a.id)).length);
+    const tFee = trainOverloadFee({
+      trainOverKg: p.extraTrainOverKg,
+      totalTrainAxles: activeAxles,
+      truckOverKg: 0,
+      truckAxles: activeAxles,
+      trailerOverKg: 0,
+      trailerAxles: 0,
+    });
+    overloadFee_kr = Math.max(overloadFee_kr, tFee.total);
   }
 
   // Lastsäkringskontroll (TSFS 2017:25): bara om gods finns kvar på bilen
@@ -550,10 +590,430 @@ export function evaluateFlyingInspection(p: {
   };
 }
 
+export interface RouteInspectionInput {
+  vehicle: VehicleProfile;
+  remainingTruckItems: CargoItem[];
+  roadClass: RoadClass;
+  lifted: string[];
+  hct?: {
+    presetId: HctPresetId;
+    unitItems: Record<string, CargoItem[]>;
+    couplingPos_m?: number | null;
+    routeAllowance?: HctRouteAllowance;
+  } | null;
+  ekipage?: {
+    trailerId: LoadableTrailerId;
+    trailerItems: CargoItem[];
+    couplingPos_m?: number | null;
+    trailerOverride?: TrailerChassisOverride | null;
+  } | null;
+  frictionId?: string;
+  bodyStrength?: BodyStrength;
+  securingResultOverride?: SecuringResult;
+}
+
+/**
+ * Fullständig live-vägning vid Polisens flygande kontrollplats (F5 + T4):
+ * väger hela fordonståget i sitt aktuella lasttillstånd efter Stopp 1 — solo, bil + släp (`analyzeEkipage`)
+ * eller 1–3-ledat vändskive-/HCT-tåg (`analyzeHctCombination`), inklusive dollyboggi, tekniska/juridiska gränser
+ * och fullständig överlastavgift enligt lag (1972:435) 2–5 §§.
+ */
+export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspectionResult {
+  const findings: string[] = [];
+
+  // 1. Lastsäkringskontroll (TSFS 2017:25) på kvarvarande gods på bilflaket
+  const loadedRem = inp.remainingTruckItems.filter((i) => i.loaded);
+  let securingOk = true;
+  let securingNote = 'Inget kvarvarande gods på bilflaket.';
+  if (loadedRem.length > 0 && inp.vehicle.category !== 'tractor') {
+    const sec =
+      inp.securingResultOverride ??
+      securingAnalysis(loadedRem, cargoSpaceOf(inp.vehicle), {
+        mu: frictionOption(inp.frictionId ?? 'sawn-ply').mu,
+        body: inp.bodyStrength ?? 'XL',
+        payload_kg: inp.vehicle.weights.payloadMax_kg,
+      });
+    const openDirs = (['forward', 'backward', 'left', 'right'] as const).filter((d) => sec.needs[d] > 0);
+    if (sec.tipping > 0) {
+      securingOk = false;
+      securingNote = `${sec.tipping} kvarvarande kolli riskerar att tippa efter delavlastning.`;
+      findings.push(`TSFS 2017:25: ${securingNote}`);
+    } else if (sec.needs.forward > 0) {
+      securingOk = false;
+      securingNote = `${sec.needs.forward} kvarvarande kolli saknar förstängning framåt (0,8 g).`;
+      findings.push(`TSFS 2017:25: ${securingNote}`);
+    } else if (openDirs.length > 0) {
+      securingNote = `Kvarvarande gods kräver surrning i ${openDirs.length} riktning(ar) efter delavlastning – säkra vid kundgården.`;
+    } else {
+      securingNote = 'Kvarvarande gods är fullt förstängt och stabilt enligt TSFS 2017:25.';
+    }
+  }
+
+  // 2A. Flerledat vändskive-/HCT-ekipage: väg dragbil MED kingpin-last + dolly + alla påhängsvagnar + tågvikt
+  if (inp.hct) {
+    const hctAn = analyzeHctCombination({
+      tractor: inp.vehicle,
+      tractorItems: inp.remainingTruckItems,
+      presetId: inp.hct.presetId,
+      unitItems: inp.hct.unitItems,
+      roadClass: inp.roadClass,
+      routeAllowance: inp.hct.routeAllowance,
+      lifted: inp.lifted,
+      couplingPos_m: inp.hct.couplingPos_m,
+      samples: 0,
+    });
+
+    let worstStatus: CheckStatus = 'ok';
+    const trkEv = hctAn.tractorAnalysis.evaluation;
+    if (trkEv) {
+      worstStatus = worst(worstStatus, trkEv.legal);
+      if (trkEv.technical === 'over') worstStatus = 'over';
+      for (const c of trkEv.checks.filter((x) => x.category !== 'advisory' && x.status === 'over')) {
+        findings.push(
+          `Överlast dragbil: ${c.label} (${Math.round(c.value.nominal).toLocaleString('sv-SE')} kg > ${Math.round(c.limit ?? 0).toLocaleString('sv-SE')} kg)`,
+        );
+      }
+    } else {
+      worstStatus = worst(worstStatus, 'indeterminate');
+    }
+
+    for (const u of hctAn.units) {
+      const uEv = u.analysis?.evaluation;
+      if (!uEv) continue;
+      worstStatus = worst(worstStatus, uEv.legal);
+      if (uEv.technical === 'over') worstStatus = 'over';
+      for (const c of uEv.checks.filter((x) => x.category !== 'advisory' && x.status === 'over')) {
+        findings.push(
+          `Överlast ${u.spec.label}: ${c.label} (${Math.round(c.value.nominal).toLocaleString('sv-SE')} kg > ${Math.round(c.limit ?? 0).toLocaleString('sv-SE')} kg)`,
+        );
+      }
+    }
+
+    worstStatus = worst(worstStatus, hctAn.multiCombination.legal);
+    if (hctAn.multiCombination.technical === 'over') worstStatus = 'over';
+    for (const c of hctAn.multiCombination.checks.filter((x) => x.status === 'over')) {
+      findings.push(
+        `Fordonståg/överlast: ${c.label} (${Math.round(c.value).toLocaleString('sv-SE')} ${c.unit} > ${Math.round(c.limit ?? 0).toLocaleString('sv-SE')} ${c.unit})`,
+      );
+    }
+
+    let hctOk = true;
+    if (hctAn.hct.status === 'over') {
+      hctOk = false;
+      for (const c of hctAn.hct.checks.filter((x) => x.status === 'over')) {
+        findings.push(`HCT/Längd: ${c.label} – ${c.message}`);
+      }
+    }
+
+    const passed = worstStatus !== 'over' && securingOk && hctOk;
+    return {
+      passed,
+      axleLegalStatus: worstStatus,
+      overloadFee_kr: hctAn.trainFee.total,
+      securingOk,
+      securingNote,
+      hctOk,
+      findings,
+    };
+  }
+
+  // 2B. Vanligt ekipage (skåpbil + typsläp / fullsläp / centralaxelkärra): väg hela ekipaget live
+  if (inp.ekipage) {
+    const { truckAnalysis, ekipage } = analyzeEkipage({
+      truck: inp.vehicle,
+      truckItems: inp.remainingTruckItems,
+      trailerId: inp.ekipage.trailerId,
+      trailerItems: inp.ekipage.trailerItems,
+      roadClass: inp.roadClass,
+      lifted: inp.lifted,
+      couplingPos_m: inp.ekipage.couplingPos_m,
+      trailerOverride: inp.ekipage.trailerOverride,
+      samples: 0,
+    });
+
+    let worstStatus: CheckStatus = 'ok';
+    const addEv = (prefix: string, an: Analysis) => {
+      const ev = an.evaluation;
+      if (!ev) {
+        worstStatus = worst(worstStatus, 'indeterminate');
+        return;
+      }
+      worstStatus = worst(worstStatus, ev.legal);
+      if (ev.technical === 'over') worstStatus = 'over';
+      for (const c of ev.checks.filter((x) => x.category !== 'advisory' && x.status === 'over')) {
+        findings.push(
+          `Överlast ${prefix}: ${c.label} (${Math.round(c.value.nominal).toLocaleString('sv-SE')} kg > ${Math.round(c.limit ?? 0).toLocaleString('sv-SE')} kg)`,
+        );
+      }
+    };
+    addEv('dragbil', truckAnalysis);
+    addEv('släp', ekipage.trailerAnalysis);
+
+    worstStatus = worst(worstStatus, ekipage.combination.legal);
+    if (ekipage.combination.technical === 'over') worstStatus = 'over';
+    for (const c of ekipage.combination.checks.filter((x) => x.status === 'over')) {
+      findings.push(
+        `Ekipage/överlast: ${c.label} (${Math.round(c.value).toLocaleString('sv-SE')} ${c.unit} > ${Math.round(c.limit ?? 0).toLocaleString('sv-SE')} ${c.unit})`,
+      );
+    }
+
+    // Fullständig 2–5 §§ överlastavgift för bil + släp
+    const axleUnits: OverloadUnit[] = [];
+    for (const l of ekipage.truckFee?.axleLines ?? []) {
+      axleUnits.push({ label: `Dragbil ${l.label}`, overKg: l.overKg, axles: Math.max(1, Math.round(l.deductionKg / 1000)) });
+    }
+    for (const l of ekipage.trailerFee?.axleLines ?? []) {
+      axleUnits.push({ label: `Släp ${l.label}`, overKg: l.overKg, axles: Math.max(1, Math.round(l.deductionKg / 1000)) });
+    }
+    const grossCks = ekipage.combination.checks.filter((c) => c.id === 'comb.legal.gross' || c.id === 'comb.tech.train');
+    const trainOverKg = grossCks.reduce((m, c) => (c.limit != null ? Math.max(m, Math.max(0, c.value - c.limit)) : m), 0);
+    const truckGrossCks = truckAnalysis.evaluation?.checks.filter((c) => c.category !== 'advisory' && c.id.includes('gross')) ?? [];
+    const truckGrossOver = truckGrossCks.reduce((m, c) => (c.limit != null ? Math.max(m, Math.max(0, c.value.nominal - c.limit)) : m), 0);
+    const trCks = ekipage.combination.checks.filter((c) => c.id === 'comb.legal.trailerGross' || c.id === 'comb.tech.trailer');
+    const trGrossOver = trCks.reduce((m, c) => (c.limit != null ? Math.max(m, Math.max(0, c.value - c.limit)) : m), 0);
+    const activeTruckAx = inp.vehicle.axles.filter((a) => !inp.lifted.includes(a.id)).length;
+    const realTrAx = ekipage.trailerProfile.axles.filter((a) => !a.coupling).length;
+    const fee = fullTrainOverloadFee({
+      trainOverKg,
+      totalTrainAxles: activeTruckAx + realTrAx,
+      vehicleGrossOverloads: [
+        { label: 'Dragbil', overKg: truckGrossOver, axles: activeTruckAx },
+        { label: 'Släp', overKg: trGrossOver, axles: realTrAx },
+      ],
+      axleAndGroupUnits: axleUnits,
+    });
+
+    const passed = worstStatus !== 'over' && securingOk;
+    return {
+      passed,
+      axleLegalStatus: worstStatus,
+      overloadFee_kr: fee.total,
+      securingOk,
+      securingNote,
+      hctOk: true,
+      findings,
+    };
+  }
+
+  // 2C. Enskilt fordon (solo)
+  const soloAn = analyze(inp.vehicle, inp.remainingTruckItems, {
+    roadClass: inp.roadClass,
+    lifted: inp.lifted,
+    samples: 0,
+  });
+  return evaluateFlyingInspection({
+    vehicle: inp.vehicle,
+    remainingItems: inp.remainingTruckItems,
+    currentAnalysis: soloAn,
+    lifted: inp.lifted,
+    frictionId: inp.frictionId,
+    bodyStrength: inp.bodyStrength,
+    securingResultOverride: inp.securingResultOverride,
+  });
+}
+
+export interface Stop1LiveResult {
+  outcome: Stop1UnloadOutcome;
+  newMass_kg: number;
+  newA1Load_kg: number;
+  frontAxleOver: boolean;
+}
+
+/**
+ * Genomför Stopp 1-lossning och räkna om ny fordonsmassa samt A1-tryck i en ren modul (T4).
+ */
+export function evaluateStop1Live(p: {
+  vehicle: VehicleProfile;
+  items: CargoItem[];
+  roadClass: RoadClass;
+  lifted: string[];
+  extraLoads?: import('../physics/types').PointLoad[];
+}): Stop1LiveResult {
+  const outcome = executeStop1Unload(p.vehicle, p.items);
+  const newAn = analyze(p.vehicle, outcome.remainingItems, {
+    roadClass: p.roadClass,
+    lifted: p.lifted,
+    samples: 0,
+    ...(p.extraLoads?.length ? { extraLoads: p.extraLoads } : {}),
+  });
+  const newA1Load_kg = newAn.axles.find((a) => a.id === 'A1')?.load ?? 0;
+  const frontAxleOver = newAn.evaluation?.legal === 'over' || newAn.evaluation?.technical === 'over';
+  return {
+    outcome,
+    newMass_kg: Math.max(4000, newAn.gross.nominal),
+    newA1Load_kg,
+    frontAxleOver,
+  };
+}
+
+export interface BridgeCrossingInput {
+  vehicle: VehicleProfile;
+  truckItems: CargoItem[];
+  lifted: string[];
+  /** Lokal längdbegränsning vid bron (lokal trafikföreskrift / spelpremiss — ej generell BK2-regel). */
+  localMaxLength_m?: number | null;
+  hct?: {
+    presetId: HctPresetId;
+    unitItems: Record<string, CargoItem[]>;
+    couplingPos_m?: number | null;
+  } | null;
+  ekipage?: {
+    trailerId: LoadableTrailerId;
+    trailerItems: CargoItem[];
+    couplingPos_m?: number | null;
+    trailerOverride?: TrailerChassisOverride;
+  } | null;
+}
+
+export interface BridgeCrossingResult {
+  allowed: boolean;
+  bk2WeightViolation: boolean;
+  localLengthViolation: boolean;
+  trainLength_m: number | null;
+  reason: string;
+}
+
+/**
+ * Prövar passage över Älvbron enligt faktisk BK2 (TrF 4 kap. 12 § + bilaga 2 bruttovikttabell,
+ * 10 t enkelaxel / 16 t boggi) samt separat eventuell lokal längdföreskrift (spelpremiss).
+ * Inga påhittade viktgränser används.
+ */
+export function evaluateBridgeCrossing(inp: BridgeCrossingInput): BridgeCrossingResult {
+  let bk2WeightViolation = false;
+  let trainLength_m: number | null =
+    inp.vehicle.dimensions?.length_mm != null ? inp.vehicle.dimensions.length_mm / 1000 : null;
+
+  if (inp.hct) {
+    const hctAn = analyzeHctCombination({
+      tractor: inp.vehicle,
+      tractorItems: inp.truckItems,
+      presetId: inp.hct.presetId,
+      unitItems: inp.hct.unitItems,
+      roadClass: 'BK2',
+      // BK2-viktprövning frikopplas från längdtillåtelse så lokal längdföreskrift rapporteras separat
+      routeAllowance: 'hct_345m',
+      lifted: inp.lifted,
+      couplingPos_m: inp.hct.couplingPos_m ?? null,
+      samples: 0,
+    });
+    trainLength_m = hctAn.totalLength_m;
+    bk2WeightViolation =
+      hctAn.multiCombination.legal === 'over' ||
+      hctAn.multiCombination.technical === 'over' ||
+      hctAn.tractorAnalysis.evaluation?.legal === 'over' ||
+      hctAn.tractorAnalysis.evaluation?.technical === 'over' ||
+      hctAn.units.some(
+        (u) => u.analysis?.evaluation?.legal === 'over' || u.analysis?.evaluation?.technical === 'over',
+      );
+  } else if (inp.ekipage) {
+    const { truckAnalysis, ekipage } = analyzeEkipage({
+      truck: inp.vehicle,
+      truckItems: inp.truckItems,
+      trailerId: inp.ekipage.trailerId,
+      trailerItems: inp.ekipage.trailerItems,
+      roadClass: 'BK2',
+      lifted: inp.lifted,
+      couplingPos_m: inp.ekipage.couplingPos_m ?? null,
+      samples: 0,
+      ...(inp.ekipage.trailerOverride ? { trailerOverride: inp.ekipage.trailerOverride } : {}),
+    });
+    const lastTrkAx_m = Math.max(...inp.vehicle.axles.map((a) => a.position_mm)) / 1000;
+    const frontOverhang_m = Math.max(
+      1.1,
+      (inp.vehicle.dimensions?.length_mm ?? 9900) / 1000 - lastTrkAx_m - (inp.vehicle.rearOverhang_mm ?? 2200) / 1000,
+    );
+    const trLen_m = (ekipage.trailerProfile.dimensions?.length_mm ?? 13600) / 1000;
+    trainLength_m = Math.round((frontOverhang_m + ekipage.couplingPos_m + trLen_m) * 100) / 100;
+    bk2WeightViolation =
+      ekipage.combination.legal === 'over' ||
+      ekipage.combination.technical === 'over' ||
+      truckAnalysis.evaluation?.legal === 'over' ||
+      truckAnalysis.evaluation?.technical === 'over' ||
+      ekipage.trailerAnalysis.evaluation?.legal === 'over' ||
+      ekipage.trailerAnalysis.evaluation?.technical === 'over';
+  } else {
+    const soloAn = analyze(inp.vehicle, inp.truckItems, {
+      roadClass: 'BK2',
+      lifted: inp.lifted,
+      samples: 0,
+    });
+    bk2WeightViolation =
+      soloAn.evaluation?.legal === 'over' || soloAn.evaluation?.technical === 'over';
+  }
+
+  const localLengthViolation =
+    inp.localMaxLength_m != null &&
+    trainLength_m != null &&
+    trainLength_m > inp.localMaxLength_m + 0.05;
+
+  const allowed = !bk2WeightViolation && !localLengthViolation;
+  let reason: string;
+  if (bk2WeightViolation && localLengthViolation) {
+    reason = `Överlast enligt BK2 (TrF 4 kap. 12 § / bilaga 2) och fordonståg ${trainLength_m!.toFixed(1).replace('.', ',')} m överskrider brons lokala längdföreskrift (max ${inp.localMaxLength_m!.toFixed(0)} m, spelpremiss) – ta BK4-omfarten till höger!`;
+  } else if (bk2WeightViolation) {
+    reason = 'Överlast på BK2-bron (bilaga 2 bruttovikt / 10 t axel / 16 t boggi enligt TrF 4 kap. 12 §) – ta BK4-omfarten till höger!';
+  } else if (localLengthViolation) {
+    reason = `Fordonståg ${trainLength_m!.toFixed(1).replace('.', ',')} m överskrider Älvbrons lokala längdföreskrift (max ${inp.localMaxLength_m!.toFixed(0)} m, spelpremiss – ej generell BK2-regel) – ta BK4-omfarten till höger!`;
+  } else {
+    reason = 'Godkänd passage över Älvbron (BK2 vikt och lokal maxlängd uppfyllda).';
+  }
+
+  return {
+    allowed,
+    bk2WeightViolation,
+    localLengthViolation,
+    trainLength_m,
+    reason,
+  };
+}
+
 export interface RouteViolation {
   s: number;
-  kind: 'speeding' | 'bk2_bridge' | 'ai_collision' | 'cargo_shift' | 'blocked_stop1';
+  kind: 'speeding' | 'bk2_bridge' | 'ai_collision' | 'cargo_shift' | 'blocked_stop1' | 'trailer_rollover';
   message: string;
+}
+
+/**
+ * Exakt bränsleförbrukning [liter] för ett tidssteg vid given axeleffekt `power_kW`,
+ * specifik förbrukning `bsfc_gPerKwh` [g/kWh] och bränsledensitet `density_kgPerL` [kg/l]:
+ *   V [l] = P [kW] · (BSFC / 1000) [kg/kWh] / ρ [kg/l] · (dt / 3600) [h].
+ */
+export function computeFuelStep_l(
+  power_kW: number,
+  dt_s: number,
+  bsfc_gPerKwh = 215,
+  density_kgPerL = 0.835,
+): number {
+  if (power_kW <= 0 || dt_s <= 0 || bsfc_gPerKwh <= 0 || density_kgPerL <= 0) return 0;
+  return ((power_kW * (bsfc_gPerKwh / 1000)) / density_kgPerL) * (dt_s / 3600);
+}
+
+/**
+ * Summera verklig lastad nyttolast [ton] över dragbil, ev. HCT-släpenheter och ev. typsläp.
+ * Räknar enbart verkligt lastade `CargoItem` (`it.loaded === true`), aldrig tara.
+ */
+export function computeRoutePayloadTon(p: {
+  truckItems: readonly CargoItem[];
+  hctUnitItems?: Record<string, readonly CargoItem[]> | null;
+  trailerItems?: readonly CargoItem[] | null;
+}): number {
+  let mass_kg = 0;
+  for (const it of p.truckItems) {
+    if (it.loaded) mass_kg += it.mass;
+  }
+  if (p.hctUnitItems) {
+    for (const list of Object.values(p.hctUnitItems)) {
+      for (const it of list) {
+        if (it.loaded) mass_kg += it.mass;
+      }
+    }
+  }
+  if (p.trailerItems) {
+    for (const it of p.trailerItems) {
+      if (it.loaded) mass_kg += it.mass;
+    }
+  }
+  return mass_kg / 1000;
 }
 
 export interface RouteRunState {
@@ -564,8 +1024,12 @@ export interface RouteRunState {
   lateralOffset_m: number;
   elapsed_s: number;
   distanceDriven_m: number;
-  /** Uppskattad förbrukning [liter diesel / kg LNG-ekv.] och CO₂ [kg] */
+  /** Drivmedelstyp från drivlinemodellen ('diesel' eller 'lng') */
+  fuelKind: 'diesel' | 'lng';
+  /** Ackumulerad dieselförbrukning [liter] (huvudbränsle för dieselbil; pilotdiesel för LNG HPDI) */
   fuelUsed_l: number;
+  /** Ackumulerad LNG-förbrukning [kg] (0 för dieselbil) */
+  lngUsed_kg: number;
   peakBrakeTemp_C: number;
   peakRollRatio: number;
   /** Har Stopp 1 genomförts (eller ej tillämpligt om inga Stopp 1-kollin finns)? */
@@ -584,7 +1048,10 @@ export interface RouteRunState {
   speedViolationCooldown_s: number;
 }
 
-export function initRouteRunState(hasStop1Cargo: boolean): RouteRunState {
+export function initRouteRunState(
+  hasStop1Cargo: boolean,
+  fuelKind: 'diesel' | 'lng' = 'diesel',
+): RouteRunState {
   return {
     active: true,
     s: 0,
@@ -592,7 +1059,9 @@ export function initRouteRunState(hasStop1Cargo: boolean): RouteRunState {
     lateralOffset_m: SWEDISH_ROUTE.laneOffset_m,
     elapsed_s: 0,
     distanceDriven_m: 0,
+    fuelKind,
     fuelUsed_l: 0,
+    lngUsed_kg: 0,
     peakBrakeTemp_C: 60,
     peakRollRatio: 0,
     hasStop1Cargo,
@@ -614,10 +1083,20 @@ export interface RouteReport {
   distance_km: number;
   elapsed_s: number;
   avgSpeed_kmh: number;
+  fuelKind: 'diesel' | 'lng';
   fuelUsed_l: number;
   fuelPer100km_l: number;
-  fuelPerTonKm_l: number;
+  /** Liter diesel per ton·km (null vid tomkörning utan nyttolast) */
+  fuelPerTonKm_l: number | null;
+  /** Förbrukad LNG [kg] (0 för dieselbil) */
+  lngUsed_kg: number;
+  /** kg LNG per 100 km (null för dieselbil) */
+  lngPer100km_kg: number | null;
+  /** kg LNG per ton·km (null för dieselbil eller tomkörning) */
+  lngPerTonKm_kg: number | null;
+  /** Tank-to-wheel CO₂ [kg] (EN 590 diesel 2,68 kg/l; fossil LNG 2,75 kg/kg + pilotdiesel 2,68 kg/l) */
   co2_kg: number;
+  co2Note: string;
   peakBrakeTemp_C: number;
   peakRollRatio: number;
   stop1Done: boolean;
@@ -634,13 +1113,24 @@ export function buildRouteReport(
 ): RouteReport {
   const distKm = Math.max(0.1, st.distanceDriven_m / 1000);
   const avgSpeed_kmh = st.elapsed_s > 1 ? (distKm / st.elapsed_s) * 3600 : 0;
+  const fuelKind = st.fuelKind ?? 'diesel';
+  const lngUsed_kg = st.lngUsed_kg ?? 0;
   const fuelPer100km_l = (st.fuelUsed_l / distKm) * 100;
-  const tonKm = Math.max(0.5, avgPayloadTon) * distKm;
-  const fuelPerTonKm_l = st.fuelUsed_l / tonKm;
-  const co2_kg = st.fuelUsed_l * 2.68; // standard diesel kg CO₂/l
+  const hasPayload = avgPayloadTon > 1e-6;
+  const tonKm = hasPayload ? avgPayloadTon * distKm : 0;
+  const fuelPerTonKm_l = hasPayload ? st.fuelUsed_l / tonKm : null;
+  const lngPer100km_kg = fuelKind === 'lng' ? (lngUsed_kg / distKm) * 100 : null;
+  const lngPerTonKm_kg = fuelKind === 'lng' && hasPayload ? lngUsed_kg / tonKm : null;
+  // Tank-to-wheel CO₂: diesel 2,68 kg/l (EN 590), fossil LNG (CH₄) 2,75 kg/kg + pilotdiesel 2,68 kg/l.
+  // (Biogas-/LBG-andel kan inte fastställas ur fordonsprofilen och anges därför som fossil LNG-referens.)
+  const co2_kg = fuelKind === 'lng' ? lngUsed_kg * 2.75 + st.fuelUsed_l * 2.68 : st.fuelUsed_l * 2.68;
+  const co2Note =
+    fuelKind === 'lng'
+      ? 'Tank-to-wheel fossil LNG-referens (2,75 kg CO₂/kg CH₄ + 2,68 kg/l pilotdiesel; LBG-andel okänd).'
+      : 'Tank-to-wheel diesel (2,68 kg CO₂/l, EN 590 B0-referens).';
 
   const hasCritical =
-    st.violations.some((v) => v.kind === 'bk2_bridge' || v.kind === 'ai_collision') ||
+    st.violations.some((v) => v.kind === 'bk2_bridge' || v.kind === 'ai_collision' || v.kind === 'trailer_rollover') ||
     (st.inspectionResult != null && !st.inspectionResult.passed) ||
     (st.hasStop1Cargo && !st.stop1Done);
 
@@ -667,10 +1157,15 @@ export function buildRouteReport(
     distance_km: Math.round(distKm * 100) / 100,
     elapsed_s: Math.round(st.elapsed_s),
     avgSpeed_kmh: Math.round(avgSpeed_kmh * 10) / 10,
+    fuelKind,
     fuelUsed_l: Math.round(st.fuelUsed_l * 100) / 100,
     fuelPer100km_l: Math.round(fuelPer100km_l * 10) / 10,
-    fuelPerTonKm_l: Math.round(fuelPerTonKm_l * 1000) / 1000,
+    fuelPerTonKm_l: fuelPerTonKm_l != null ? Math.round(fuelPerTonKm_l * 1000) / 1000 : null,
+    lngUsed_kg: Math.round(lngUsed_kg * 100) / 100,
+    lngPer100km_kg: lngPer100km_kg != null ? Math.round(lngPer100km_kg * 10) / 10 : null,
+    lngPerTonKm_kg: lngPerTonKm_kg != null ? Math.round(lngPerTonKm_kg * 1000) / 1000 : null,
     co2_kg: Math.round(co2_kg * 10) / 10,
+    co2Note,
     peakBrakeTemp_C: Math.round(st.peakBrakeTemp_C),
     peakRollRatio: Math.round(st.peakRollRatio * 100) / 100,
     stop1Done: st.stop1Done,

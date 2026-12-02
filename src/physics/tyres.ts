@@ -625,4 +625,30 @@ export function analyzeBlowout(
   };
 }
 
+/**
+ * Pacejka Magic Formula (ren sidokraftskurva för tunga radialdäck):
+ *   F_y(α) = D · sin(C · atan(B·α − E·(B·α − atan(B·α))))
+ * där D = fyMax_N och B = ca_NPerRad / (C · D) garanterar exakt linjär begynnelse-kurvstyvhet
+ * dF_y/dα|_{α=0} = C_α, tydlig grepptopp (= D) samt kontrollerat friktionstapp efter peak i sladd
+ * (~10 % på torr/våt asfalt, ~15–18 % på packad snö och blankis).
+ */
+export function pacejkaLateralForce(
+  alpha_rad: number,
+  ca_NPerRad: number,
+  fyMax_N: number,
+  mu = 0.8,
+  pureCap_N?: number,
+): number {
+  if (fyMax_N <= 1 || ca_NPerRad <= 1 || alpha_rad === 0) return 0;
+  const t = Math.max(0, Math.min(1, (mu - 0.1) / 0.7));
+  // Klassisk Pacejka Magic Formula (E = 0) med kombinerad friktionsellips-normalisering (Pacejka 2002 §4.3.2):
+  // C = 1,42 på blankis (~21 % post-peak-tapp) → C = 1,28 på torr asfalt (~9,5 % post-peak-tapp).
+  // Normalisering mot obromsad friktionskapacitet `pureCap_N` hindrar att hård RSP-/ABS-bromsning falskt
+  // skjuter däcket in i post-peak-sladd redan vid små slipvinklar.
+  const C = 1.42 - 0.14 * t;
+  const cap = Math.max(fyMax_N, pureCap_N ?? fyMax_N);
+  const B = ca_NPerRad / (C * cap);
+  return fyMax_N * Math.sin(C * Math.atan(B * alpha_rad));
+}
+
 

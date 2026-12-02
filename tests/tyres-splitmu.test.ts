@@ -8,6 +8,7 @@ import {
   analyzeSplitMu,
   computeSteeringFeelTorque,
   computeTyreDeflection,
+  pacejkaLateralForce,
   roadMicroElevation,
 } from '../src/physics/tyres';
 import { G } from '../src/physics/units';
@@ -99,6 +100,50 @@ describe('Däckens radialfjädring, kordalängd för kontaktyta & styrkänsla (t
 
     // Deterministisk ISO 8608 vägprofil hålls inom ±5 mm
     expect(Math.abs(roadMicroElevation(-42.3, 18.7))).toBeLessThan(0.005);
+  });
+
+  it('P2 orakel: pacejkaLateralForce bevarar exakt linjär kurvstyvhet C_α, når grepptopp fyMax och tappar kontrollerat i sladd', () => {
+    const ca = 450_000;
+    const fyDry = 50_000;
+    const fyIce = 6_250;
+
+    // 1. Exakt linjär lutning dFy/dα|_{0} = C_α (±0,5 %)
+    expect(pacejkaLateralForce(0.002, ca, fyDry, 0.8) / 0.002).toBeGreaterThan(ca * 0.995);
+    expect(pacejkaLateralForce(0.002, ca, fyDry, 0.8) / 0.002).toBeLessThan(ca * 1.005);
+    expect(pacejkaLateralForce(0.002, ca, fyIce, 0.1) / 0.002).toBeGreaterThan(ca * 0.99);
+
+    // 2. Udda funktion och noll vid fyMax <= 0
+    expect(pacejkaLateralForce(-0.12, ca, fyDry, 0.8)).toBeCloseTo(-pacejkaLateralForce(0.12, ca, fyDry, 0.8), 6);
+    expect(pacejkaLateralForce(0.1, ca, 0, 0.8)).toBe(0);
+
+    // 3. Tydlig grepptopp ≈ fyMax och balanserat post-peak-tapp i utbruten sladd
+    let peakDry = 0;
+    let peakIce = 0;
+    for (let a = 0.005; a <= 0.55; a += 0.005) {
+      peakDry = Math.max(peakDry, pacejkaLateralForce(a, ca, fyDry, 0.8));
+      peakIce = Math.max(peakIce, pacejkaLateralForce(a, ca, fyIce, 0.1));
+    }
+    expect(peakDry).toBeGreaterThan(fyDry * 0.99);
+    expect(peakDry).toBeLessThanOrEqual(fyDry * 1.001);
+    expect(peakIce).toBeGreaterThan(fyIce * 0.99);
+
+    const slideDry = pacejkaLateralForce(1.0, ca, fyDry, 0.8);
+    expect(slideDry).toBeLessThan(fyDry * 0.98);
+    expect(slideDry).toBeGreaterThan(fyDry * 0.88);
+
+    const fyWet = fyDry * 0.625;
+    const slideWet = pacejkaLateralForce(0.55, ca, fyWet, 0.5);
+    expect(slideWet).toBeLessThan(fyWet * 0.98);
+    expect(slideWet).toBeGreaterThan(fyWet * 0.86);
+
+    const slideIce = pacejkaLateralForce(0.35, ca, fyIce, 0.1);
+    expect(slideIce).toBeLessThan(fyIce * 0.87);
+    expect(slideIce).toBeGreaterThan(fyIce * 0.78);
+
+    // 4. Kombinerad slip (RSP-/ABS-bromsning): normalisering mot pureCap hindrar falsk sladdkollaps vid liten slipvinkel
+    const brakedSmall = pacejkaLateralForce(0.06, ca, fyDry * 0.25, 0.8, fyDry);
+    expect(brakedSmall).toBeGreaterThan(0);
+    expect(brakedSmall).toBeLessThan(fyDry * 0.25);
   });
 });
 

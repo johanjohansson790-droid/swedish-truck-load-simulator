@@ -305,12 +305,20 @@ lastbilen iväg och resultatet visas.
 
 ## Plan framåt
 
-### Infört i v2.0.0 – "Från kaj till kund", 34,5 m HCT & 28 uppdrag
+### Infört i v2.0.0–v2.0.1 – "Från kaj till kund", HCT & 28 uppdrag
 
-* **Ruttläget "Från kaj till kund" (`Kör rutt`):** sammanhängande 3,4 km 3D-landsväg (`src/ui/three/roadMesh.ts`, `src/game/route.ts`) med terminalutfart (50), trafikplats (40), 80-landsväg med +7 % klättring och −8 % utförsbacke, **Älvbron (BK2 · max 24 m)** med parallell **BK4/HCT-omfart**, **Stopp 1 kundgård utan lastkaj** med live delavlastning (`U`) som räknar om `analyze()` och avslöjar framaxelfällan, **Polisens flygande kontrollplats** samt **Stopp 2 logistiknav** med **Transportrapport** (`RouteHud.tsx`).
-* **Deterministisk IDM AI-trafik (`src/physics/traffic.ts`, `src/ui/three/trafficMesh.ts`):** personbilar, skåpbilar och mötande lastbilar i 4 `InstancedMesh`-draw calls med ställbar täthet (`Ingen / Normal / Tät`).
-* **Typdragbil `TYP6X4` (6×4 tandem) & 1–3-leds HCT-ekipage (`models.ts`):** skjutbar 3D-vändskiva, gångbord, suzie-spiralslangar och 1–3 ledade 3D-enheter (`semi136`, `nordic27`, `bdouble32`, `adouble34` 34,5 m / 74 t).
+* **Ruttläget "Från kaj till kund" (`Kör rutt`):** sammanhängande 3,4 km 3D-landsväg (`src/ui/three/roadMesh.ts`, `src/game/route.ts`) med dynamisk ruttstart (`startS ≥ trainLen + 8 m`), terminalutfart (50), trafikplats (40, R ≈ 154 m), 80-landsväg med exakta **+7,0 %** klättring och **−8,0 %** utförsbacke (12,48 m platå, samplat per HCT-enhet), **Älvbron (BK2 · lokal max 24 m — faktisk BK2 prövad separat från lokal längdföreskrift)** med parallell **BK4/HCT-omfart**, **Stopp 1 kundgård utan lastkaj** med live delavlastning (`U`, `evaluateStop1Live`), **Polisens flygande kontrollplats** (live hel-tågsvägning via `evaluateRouteInspection` inkl. dolly och full 2–5 §§ avgift) samt **Stopp 2 logistiknav** med **Transportrapport** (`RouteHud.tsx`: verklig BSFC-diesel/LNG-förbrukning, CO₂ och verklig lastad nyttolast).
+* **Deterministisk IDM AI-trafik (`src/physics/traffic.ts`, `src/ui/three/trafficMesh.ts`):** personbilar, skåpbilar och mötande lastbilar i 4 `InstancedMesh`-draw calls (med full `.dispose()` vid avmontering) med ställbar täthet (`Ingen / Normal / Tät`) och säker återcirkulation utanför spelarens tåg (±45 m) och övriga AI-fordon (≥ 35 m).
+* **Typdragbil `TYP6X4` (6×4 tandem) & 1–3-leds HCT-ekipage (`models.ts`, `Scene3D.tsx`):** skjutbar 3D-vändskiva, gångbord, suzie-spiralslangar och 1–3 ledade 3D-enheter (`semi136`, `nordic27`, `bdouble32`, `adouble34`) drivna av 2×2 ABA-fysik med verklig CG-höjd, vältkonsekvens, höjdföljande skuggfrustum (`y` + 10 m bakåtförskjutning) och noll per-frame `Vector3`-allokeringar i kamerorna.
 * **Uppdrag #25–28 (totalt 28 uppdrag):** *Distributionsrundan: Kaj till kund*, *BK2-bron i regnet*, *Nordisk kombination 26,4 m (64 t)* och *E4 Fjärrexpressen 34,5 m / 74 t*.
+
+### Infört i v2.1.0 – "Realismlyft: Grafik, Terräng & Tunglastbilsfysik"
+
+* **Landsväg 2.0 (`src/rendering/materials/AsphaltMaterial.ts`, `src/ui/three/roadMesh.ts`, `Scene3D.tsx`):** delad PBR-asfalt med ny världskoordinat-vätashader (`wetnessUniform` / `stls-pbr-asphalt-v2`, speglande pölar i regn med `roughness 0,14–0,28`) och 300 m-normaliserade UV:er + sanna 3D-lutningsnormaler (`computeRoadSurfaceNormal`) på hela 3,4 km-landsvägen och BK4-omfarten; 3D-profilerade grusvägrenar, diken (`−0,85 m`) och skogsslänter (öppna över älven `1 466–1 634 m`); **Älvbron 2.0** med bropelare ned till `y = −5,5 m` och fundament, längsgående stål-lådbalkar, kryssfackverk, 2 stål-dilatationsfogar (`s = 1 470 / 1 630 m`, kopplade till 2-DOF-fjädringen) och PBR-vattenyta; svenska vägkantsreflexstolpar (`InstancedMesh`), flerskiktad nordisk gran- och björkskog med färgvariation samt landmärkesbelysning (`RouteWorld.setNightMode`).
+* **Sann 3D-backlutning, HCT-detaljer, AI-hjul & 3D-hyttfjädring (`models.ts`, `trafficMesh.ts`, `Scene3D.tsx`):**
+  * Utvändig 4-punkts 3D-hyttfjädring (`cabMount` på `TruckModel`, rör sig synligt utifrån med `cabRoll`/`cabPitch` medan framskärmar sitter kvar i ramen).
+  * `HctUnitsModel.sync()` och `trailerModel` samplar både främre koppling och bakaxelgrupp för exakt 3D-lutning i `+7 % / −8 %`-backar (samt fixat `-pose.roll`-krängningstecken på HCT), och visar luftbälgar, stänkskärmar, orange HDR-sidomarkeringslyktor, DUOMATIC-slangar, däckbuktning, styrbar sista axel (`≤ 30 km/h`), per-enhet glödande bromsskivor (`> 330 °C`), blågrå bromsrök (`> 340 °C`) och full `dispose()`.
+  * AI-trafik följer backlutningen (`AiVehicle.pitchRad`) med 4 instansierade hjul per fordon och separat hytt/skåp för lastbilar; däckspår (`skidMarks`) följer höjd och lutning på landsvägen; helljus når `165 m` (`70 m` halvljus).
 
 | Steg | Innehåll |
 | --- | --- |

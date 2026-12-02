@@ -43,6 +43,8 @@ export interface AiVehicle {
   z: number;
   /** Kurs [rad] enligt DriveState-konventionen */
   heading: number;
+  /** G2: Verklig backlutning i fordonets körriktning [rad] (+ uppför, − utför) */
+  pitchRad: number;
 }
 
 export interface TrafficPlayerObstacle {
@@ -120,6 +122,7 @@ export function initTrafficState(route: RouteDefinition, density: TrafficDensity
         y: pt.y,
         z: pt.z,
         heading,
+        pitchRad: Math.atan(sp.gradePct / 100) * dir,
       });
     }
   }
@@ -270,21 +273,61 @@ export function stepTraffic(
     v.speed_ms = Math.max(0, Math.min(desiredV * 1.15, v.speed_ms + acc * h));
     v.brakeLights = acc < -0.6 || v.speed_ms < 0.8;
 
-    // Avancera längs rutten med mjuk återcirkulation utanför spelarens närzon
+    // Avancera längs rutten med säker återcirkulation helt utanför spelarens fordonståg och andra AI-fordon
     v.s += v.direction * v.speed_ms * h;
+    const isClearRecircPos = (sCand: number, dir: 1 | -1): boolean => {
+      if (player) {
+        // Håll 45 m säkerhetszon både framför och bakom hela spelarens tåg (inkl. svängande 34,5 m släp)
+        if (sCand >= player.sRear - 45 && sCand <= player.sFront + 45) return false;
+      }
+      for (let k = 0; k < nextVehicles.length; k++) {
+        if (k === i) continue;
+        // Använd redan uppdaterade positioner för k < i och föregående stegs för k > i
+        const other = k < i ? nextVehicles[k]! : prev.vehicles[k]!;
+        if (other.direction !== dir) continue;
+        if (Math.abs(sCand - other.s) < 35) return false;
+      }
+      return true;
+    };
+
     if (v.direction === 1 && v.s > total - 40) {
-      v.s = 120;
-      v.speed_ms = Math.min(v.speed_ms, 10);
+      let placed = false;
+      for (let sCand = 60; sCand <= total - 240; sCand += 35) {
+        if (isClearRecircPos(sCand, 1)) {
+          v.s = sCand;
+          v.speed_ms = Math.min(v.speed_ms, 10);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        // Ingen fri lucka just nu: vänta stilla vid vägänden tills lucka öppnas
+        v.s = total - 38;
+        v.speed_ms = 0;
+      }
     } else if (v.direction === -1 && v.s < 80) {
-      v.s = total - 80;
-      v.speed_ms = Math.min(v.speed_ms, 11);
+      let placed = false;
+      for (let sCand = total - 80; sCand >= 240; sCand -= 35) {
+        if (isClearRecircPos(sCand, -1)) {
+          v.s = sCand;
+          v.speed_ms = Math.min(v.speed_ms, 11);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        v.s = 78;
+        v.speed_ms = 0;
+      }
     }
 
     const pt = routeWorldPoint(route, v.s, v.lateralOffset_m);
+    const spEnd = sampleRouteAt(route, v.s);
     v.x = pt.x;
     v.y = pt.y;
     v.z = pt.z;
     v.heading = v.direction === 1 ? pt.heading : wrapAngle(pt.heading + Math.PI);
+    v.pitchRad = Math.atan(spEnd.gradePct / 100) * v.direction;
   }
 
   // 3. Kollisionskontroll mot spelaren

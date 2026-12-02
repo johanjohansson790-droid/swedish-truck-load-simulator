@@ -1,18 +1,28 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { analyze } from '../src/analysis';
 import { makePallet } from '../src/cargo/scenario';
 import {
   buildRouteReport,
+  computeFuelStep_l,
+  computeRoutePayloadTon,
+  evaluateBridgeCrossing,
   evaluateFlyingInspection,
+  evaluateRouteInspection,
   executeStop1Unload,
   initRouteRunState,
   projectOntoRoute,
+  routeIsoClassAt,
+  routeRoadSurfaceImpulse_m,
   routeWorldPoint,
   sampleRouteAt,
   SWEDISH_ROUTE,
 } from '../src/game/route';
 import { initTrafficState, stepTraffic, type TrafficPlayerObstacle } from '../src/physics/traffic';
+import { Cache } from '../src/ui/three/models';
+import { buildRouteWorld, computeRoadSurfaceNormal } from '../src/ui/three/roadMesh';
 import { CMO123 } from '../src/vehicles/profiles/CMO123';
+import { TYP_DRAGBIL_6X4 } from '../src/vehicles/profiles/TYP_DRAGBIL_6X4';
 
 describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
   it('SWEDISH_ROUTE har kontinuerlig C¹-geometri (~3,4 km), +7 % stigning, −8 % backe och ortogonala enhetsvektorer', () => {
@@ -169,5 +179,268 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
     const hitRes = stepTraffic(tf, SWEDISH_ROUTE, hitObs, dt);
     expect(hitRes.collision).not.toBeNull();
     expect(hitRes.collision?.vehicleId).toBe(targetAi.id);
+  });
+
+  it('F5 + T4 orakel: Polisens flygande kontroll väger hela tåget live (överlastad 87,6 t A-dubbel & överlastat bil+släp underkänns med lag 1972:435 avgift)', () => {
+    // 1. Överlastad 87,6 t A-dubbel (30 t på S1 + 30 t på S2 + 27,6 t tara = 87,6 t mot 74 t i BK4 → +13 600 kg tågvikt)
+    //    Handräkning lag (1972:435) 4 § 1 st. på 11 axlar:
+    //    13 600 / 11 = 1 236,36 kg → floor100 = 1 200 kg → −500 kg = 700 kg avgiftspliktig/axel → 7 × 400 = 2 800 kr/axel
+    //    → 2 000 + 11 × 2 800 = 32 800 kr (eller högre via 2 § om någon axel/grupp ger högre belopp!).
+    const makeDeck = (perKg: number) =>
+      Array.from({ length: 10 }, (_, i) => makePallet('EUR', perKg, 1.0 + i * 1.15, 0.8, `HCT-${i + 1}`));
+    const hctInsp = evaluateRouteInspection({
+      vehicle: TYP_DRAGBIL_6X4,
+      remainingTruckItems: [],
+      roadClass: 'BK4',
+      lifted: [],
+      hct: {
+        presetId: 'adouble34',
+        unitItems: { S1: makeDeck(3000), S2: makeDeck(3000) },
+        routeAllowance: 'hct_345m',
+      },
+    });
+    expect(hctInsp.passed).toBe(false);
+    expect(hctInsp.axleLegalStatus).toBe('over');
+    expect(hctInsp.overloadFee_kr).toBeGreaterThanOrEqual(32_800);
+    expect(hctInsp.findings.some((f) => /tågvikt|överlast/i.test(f))).toBe(true);
+
+    // 2. Överlastat vanligt ekipage (CMO123 + full38-släp med kraftig överlast på släpets bakboggi)
+    const heavyTrailerItems = Array.from({ length: 8 }, (_, i) =>
+      makePallet('EUR', 3500, 7.0 + (i % 4) * 1.2, i < 4 ? 0.2 : 1.3, `Släp-${i + 1}`),
+    );
+    const ekipageInsp = evaluateRouteInspection({
+      vehicle: CMO123,
+      remainingTruckItems: [],
+      roadClass: 'BK1',
+      lifted: [],
+      ekipage: {
+        trailerId: 'full38',
+        trailerItems: heavyTrailerItems,
+      },
+    });
+    expect(ekipageInsp.passed).toBe(false);
+    expect(ekipageInsp.axleLegalStatus).toBe('over');
+    expect(ekipageInsp.overloadFee_kr).toBeGreaterThan(2_000);
+  });
+
+  it('F12 orakel: BK2-brokontroll prövar faktisk bilaga 2 + 10 t axel / 16 t boggi (ingen påhittad 28 t-gräns) och skiljer BK2 från lokal 24 m-föreskrift', () => {
+    // 1. Semitrailer med ~35 t totalvikt (≤ 38 t bilaga 2 vid ~14 m axelbas, alla axlar ≤ 10 t, tandemboggi ≤ 16 t, längd 16,9 m ≤ 24 m):
+    //    Trots att släpmassan ensam är 25 t och tåget 35 t (> 28 t!), ska BK2-bron GODKÄNNA passagen!
+    const legalBk2Semi = Array.from({ length: 8 }, (_, i) => makePallet('EUR', 2200, 1.8 + i * 1.25, 0.8, `BK2-${i + 1}`));
+    const passRes = evaluateBridgeCrossing({
+      vehicle: TYP_DRAGBIL_6X4,
+      truckItems: [],
+      lifted: [],
+      hct: { presetId: 'semi136', unitItems: { S1: legalBk2Semi } },
+      localMaxLength_m: 24.0,
+    });
+    expect(passRes.bk2WeightViolation).toBe(false);
+    expect(passRes.localLengthViolation).toBe(false);
+    expect(passRes.allowed).toBe(true);
+
+    // 2. Tung semitrailer där dragbilens tandemboggi passerar 16 000 kg (BK2-boggigräns i TrF 4 kap. 12 §) → BK2-brott!
+    const heavyBk2Semi = Array.from({ length: 10 }, (_, i) => makePallet('EUR', 2800, 0.8 + i * 1.15, 0.8, `Tung-${i + 1}`));
+    const weightFail = evaluateBridgeCrossing({
+      vehicle: TYP_DRAGBIL_6X4,
+      truckItems: [],
+      lifted: [],
+      hct: { presetId: 'semi136', unitItems: { S1: heavyBk2Semi } },
+      localMaxLength_m: 24.0,
+    });
+    expect(weightFail.bk2WeightViolation).toBe(true);
+    expect(weightFail.allowed).toBe(false);
+
+    // 3. Tom 32 m A-dubbel (27,6 t, laglig BK2-vikt men > 24 m lokal föreskrift):
+    //    Får INTE vara BK2-viktfel, utan enbart lokal längdföreskrift (spelpremiss)!
+    const lenOnly = evaluateBridgeCrossing({
+      vehicle: TYP_DRAGBIL_6X4,
+      truckItems: [],
+      lifted: [],
+      hct: { presetId: 'adouble34', unitItems: {} },
+      localMaxLength_m: 24.0,
+    });
+    expect(lenOnly.bk2WeightViolation).toBe(false);
+    expect(lenOnly.localLengthViolation).toBe(true);
+    expect(lenOnly.allowed).toBe(false);
+    expect(lenOnly.reason).toMatch(/lokal/i);
+  });
+
+  it('F6 orakel: bränsleformel utan 3,6× enhetsfel, exakt nyttolast utan 0,65×tara och separat LNG/CO₂-beräkning', () => {
+    // 1. Handräkning: 300 kW × 215 g/kWh / 0,835 kg/l × 1 h = 64,5 / 0,835 = 77,2455 l (inte 278 l!)
+    const fuel1h = computeFuelStep_l(300, 3600, 215, 0.835);
+    expect(fuel1h).toBeGreaterThan(77.2455 * 0.99);
+    expect(fuel1h).toBeLessThan(77.2455 * 1.01);
+
+    // 2. Verklig nyttolast: tomkörning ger exakt 0 ton (ingen påhittad 0,65 × tara-faktor!)
+    expect(computeRoutePayloadTon({ truckItems: [], hctUnitItems: { S1: [], S2: [] }, trailerItems: [] })).toBe(0);
+    const s1Items = Array.from({ length: 12 }, (_, i) => makePallet('EUR', 1000, i * 1.0, 0.5, `S1-${i}`));
+    const s2Items = Array.from({ length: 6 }, (_, i) => makePallet('EUR', 800, i * 1.0, 0.5, `S2-${i}`));
+    expect(
+      computeRoutePayloadTon({
+        truckItems: [],
+        hctUnitItems: { S1: s1Items, S2: s2Items },
+      }),
+    ).toBeCloseTo(16.8, 6);
+
+    // 3. LNG-bil (HPDI): separat kg LNG + pilotdiesel + CH₄-CO₂-faktor (2,75 kg/kg LNG + 2,68 kg/l diesel), inte 2,68 på LNG-volym
+    const lngRun = initRouteRunState(false, 'lng');
+    lngRun.distanceDriven_m = 3400;
+    lngRun.elapsed_s = 240;
+    lngRun.lngUsed_kg = 1.0;
+    lngRun.fuelUsed_l = 0.08; // pilotdiesel
+    const lngReport = buildRouteReport(lngRun, 10.0);
+    expect(lngReport.fuelKind).toBe('lng');
+    expect(lngReport.lngUsed_kg).toBeCloseTo(1.0, 3);
+    expect(lngReport.lngPer100km_kg).toBeCloseTo((1.0 / 3.4) * 100, 1);
+    expect(lngReport.co2_kg).toBeCloseTo(1.0 * 2.75 + 0.08 * 2.68, 1);
+
+    // 4. Tomkörning (0 ton nyttolast) → fuelPerTonKm_l ska vara null (ej felaktigt normaliserad med 1 ton)
+    const emptyReport = buildRouteReport(lngRun, 0);
+    expect(emptyReport.fuelPerTonKm_l).toBeNull();
+    expect(emptyReport.lngPerTonKm_kg).toBeNull();
+  });
+
+  it('F7 orakel: backarnas verkliga topplutning stämmer med skyltarna (+7,0 % ± 0,2 och −8,0 % ± 0,2)', () => {
+    let maxClimb = -Infinity;
+    let maxDescent = Infinity;
+    for (const sp of SWEDISH_ROUTE.samples) {
+      if (sp.gradePct > maxClimb) maxClimb = sp.gradePct;
+      if (sp.gradePct < maxDescent) maxDescent = sp.gradePct;
+    }
+    expect(maxClimb).toBeGreaterThanOrEqual(6.8);
+    expect(maxClimb).toBeLessThanOrEqual(7.2);
+    expect(maxDescent).toBeGreaterThanOrEqual(-8.2);
+    expect(maxDescent).toBeLessThanOrEqual(-7.8);
+  });
+
+  it('F8 orakel: AI-återcirkulation skapar 0 kollisioner mot stillastående 34 m-tåg vid s = 130 m och s = 160 m (180 s, normal) och noll AI-överlapp', () => {
+    const dt = 1 / 60;
+    for (const sFront of [130, 160]) {
+      let tf = initTrafficState(SWEDISH_ROUTE, 'normal');
+      const sRear = sFront - 34;
+      // Placera världskollisionsboxar längs hela 34 m-tåget (3 delar à ~11 m)
+      const worldBoxes = [sFront - 3.5, sFront - 15.5, sFront - 28.0].map((sBox) => {
+        const pt = routeWorldPoint(SWEDISH_ROUTE, Math.max(0, sBox), SWEDISH_ROUTE.laneOffset_m);
+        return { x: pt.x, z: pt.z, halfLen: 5.5, halfWid: 1.25, heading: pt.heading };
+      });
+      const player: TrafficPlayerObstacle = {
+        sFront,
+        sRear,
+        lateralOffset_m: SWEDISH_ROUTE.laneOffset_m,
+        speed_ms: 0,
+        worldBoxes,
+      };
+      let collisions = 0;
+      let aiOverlaps = 0;
+      for (let step = 0; step < 180 * 60; step++) {
+        const res = stepTraffic(tf, SWEDISH_ROUTE, player, dt);
+        tf = res.state;
+        if (res.collision) collisions++;
+        // Kontrollera AI-AI-överlapp i samma körriktning varje sekund
+        if (step % 60 === 0) {
+          for (let i = 0; i < tf.vehicles.length; i++) {
+            for (let j = i + 1; j < tf.vehicles.length; j++) {
+              const a = tf.vehicles[i]!;
+              const b = tf.vehicles[j]!;
+              if (a.direction !== b.direction) continue;
+              const minSep = 0.5 * (a.length_m + b.length_m) - 0.5;
+              if (Math.abs(a.s - b.s) < minSep) aiOverlaps++;
+            }
+          }
+        }
+      }
+      expect(collisions).toBe(0);
+      expect(aiOverlaps).toBe(0);
+    }
+  });
+
+  it('P2 orakel: broexpansionsfogar (s = 1470 / 1630 m) och ruttspecifika ISO 8608-vägklasser', () => {
+    expect(routeRoadSurfaceImpulse_m(1470)).toBeGreaterThan(0.01);
+    expect(routeRoadSurfaceImpulse_m(1630)).toBeGreaterThan(0.01);
+    expect(routeRoadSurfaceImpulse_m(500)).toBe(0);
+    expect(routeRoadSurfaceImpulse_m(1550)).toBe(0);
+    expect(routeIsoClassAt(50)).toBe('A');
+    expect(routeIsoClassAt(900)).toBe('B');
+    expect(routeIsoClassAt(2005)).toBe('C');
+  });
+
+  it('G1 orakel: computeRoadSurfaceNormal ger enhetslängd och sann 3D-lutningsnormal i +7 %-backe samt RouteWorld.setNightMode/dispose', () => {
+    const sp = sampleRouteAt(SWEDISH_ROUTE, 900);
+    expect(sp.gradePct).toBeGreaterThan(6.5);
+    const [nx, ny, nz] = computeRoadSurfaceNormal(sp);
+    const len = Math.hypot(nx, ny, nz);
+    expect(len).toBeCloseTo(1.0, 5);
+    const theta = Math.atan(sp.gradePct / 100);
+    expect(nx).toBeCloseTo(-Math.sin(theta) * sp.tx, 5);
+    expect(ny).toBeCloseTo(Math.cos(theta), 5);
+    expect(nz).toBeCloseTo(-Math.sin(theta) * sp.tz, 5);
+
+    const cache = new Cache();
+    const world = buildRouteWorld(cache, SWEDISH_ROUTE);
+    expect(typeof world.setNightMode).toBe('function');
+    // Regressionstest: ALLA FrontSide-väg-, linje-, omfarts- och släntgeometrier måste ha uppåtriktad winding (cross.y > 0)
+    const v0 = new THREE.Vector3();
+    const v1 = new THREE.Vector3();
+    const v2 = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const cross = new THREE.Vector3();
+    let checkedStripMeshes = 0;
+    let checkedTriangles = 0;
+    for (const child of world.group.children) {
+      if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) continue;
+      if (
+        child.geometry instanceof THREE.BoxGeometry ||
+        child.geometry instanceof THREE.PlaneGeometry ||
+        child.geometry instanceof THREE.CylinderGeometry
+      ) {
+        continue;
+      }
+      const mat = child.material as THREE.MeshStandardMaterial;
+      if (mat.side !== THREE.FrontSide) continue;
+      const pos = child.geometry.getAttribute('position');
+      const idx = child.geometry.getIndex();
+      if (!pos || !idx || idx.count < 3) continue;
+      checkedStripMeshes++;
+      const step = Math.max(3, Math.floor(idx.count / 90) * 3);
+      for (let i = 0; i + 2 < idx.count; i += step) {
+        v0.fromBufferAttribute(pos, idx.getX(i));
+        v1.fromBufferAttribute(pos, idx.getX(i + 1));
+        v2.fromBufferAttribute(pos, idx.getX(i + 2));
+        e1.subVectors(v1, v0);
+        e2.subVectors(v2, v0);
+        cross.crossVectors(e1, e2);
+        expect(cross.y).toBeGreaterThan(0);
+        checkedTriangles++;
+      }
+    }
+    expect(checkedStripMeshes).toBeGreaterThanOrEqual(18);
+    expect(checkedTriangles).toBeGreaterThan(100);
+    world.setNightMode(true);
+    world.setNightMode(false);
+    world.dispose();
+    cache.dispose();
+  });
+
+  it('G2 orakel: AI-trafik beräknar sann 3D-lutning (pitchRad) med rätt tecken för medtrafik resp. mötande i +7 %-backen', () => {
+    const tf0 = initTrafficState(SWEDISH_ROUTE, 'normal');
+    const fwdCar = tf0.vehicles.find((v) => v.direction === 1)!;
+    const oppCar = tf0.vehicles.find((v) => v.direction === -1)!;
+    const placed = {
+      ...tf0,
+      vehicles: [
+        { ...fwdCar, s: 900, speed_ms: 10 },
+        { ...oppCar, s: 900, speed_ms: 10 },
+      ],
+    };
+    const stepped = stepTraffic(placed, SWEDISH_ROUTE, null, 1 / 60).state;
+    const fOut = stepped.vehicles[0]!;
+    const oOut = stepped.vehicles[1]!;
+    const spF = sampleRouteAt(SWEDISH_ROUTE, fOut.s);
+    const spO = sampleRouteAt(SWEDISH_ROUTE, oOut.s);
+    expect(fOut.pitchRad).toBeCloseTo(Math.atan(spF.gradePct / 100), 4);
+    expect(fOut.pitchRad).toBeGreaterThan(0.05);
+    expect(oOut.pitchRad).toBeCloseTo(-Math.atan(spO.gradePct / 100), 4);
+    expect(oOut.pitchRad).toBeLessThan(-0.05);
   });
 });

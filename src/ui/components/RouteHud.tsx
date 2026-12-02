@@ -148,12 +148,27 @@ export function RouteHud({
               <div className="rr-stat">
                 <span>Förbrukning</span>
                 <strong>
-                  {fmt1(snap.report.fuelPer100km_l)} l/100 km ({snap.report.fuelPerTonKm_l.toFixed(3).replace('.', ',')} l/tonkm)
+                  {snap.report.fuelKind === 'lng' ? (
+                    <>
+                      {fmt1(snap.report.lngPer100km_kg ?? 0)} kg LNG/100 km
+                      {snap.report.lngPerTonKm_kg != null
+                        ? ` (${snap.report.lngPerTonKm_kg.toFixed(3).replace('.', ',')} kg/tonkm)`
+                        : ' (tomkörning)'}
+                      {snap.report.fuelUsed_l > 0.01 ? ` + ${fmt1(snap.report.fuelPer100km_l)} l/100 km pilotdiesel` : ''}
+                    </>
+                  ) : (
+                    <>
+                      {fmt1(snap.report.fuelPer100km_l)} l/100 km
+                      {snap.report.fuelPerTonKm_l != null
+                        ? ` (${snap.report.fuelPerTonKm_l.toFixed(3).replace('.', ',')} l/tonkm)`
+                        : ' (tomkörning)'}
+                    </>
+                  )}
                 </strong>
               </div>
               <div className="rr-stat">
                 <span>Utsläpp CO₂</span>
-                <strong>{fmt1(snap.report.co2_kg)} kg</strong>
+                <strong title={snap.report.co2Note}>{fmt1(snap.report.co2_kg)} kg</strong>
               </div>
               <div className="rr-stat">
                 <span>Max bromstemp</span>

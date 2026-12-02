@@ -286,6 +286,25 @@ describe('AsphaltMaterial – färgrymder, anisotropi, anti-tiling shader & disp
     expect(asphalt.disposed).toBe(true);
     expect(disposedCount).toBe(4);
   });
+
+  it('G1 orakel: AsphaltMaterial exponerar wetnessUniform (default 0 → 1) med shader-nyckel stls-pbr-asphalt-v2', () => {
+    const asphalt = new AsphaltMaterial({ quality: 'high', maxRendererAnisotropy: 8, textureSize: 128 });
+    expect(asphalt.wetnessUniform.value).toBe(0);
+    asphalt.wetnessUniform.value = 1.0;
+    expect(asphalt.wetnessUniform.value).toBe(1.0);
+    expect(asphalt.material.customProgramCacheKey()).toBe('stls-pbr-asphalt-v2');
+
+    const fakeShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: '#include <common>\nvoid main() {\n#include <worldpos_vertex>\n}',
+      fragmentShader: '#include <common>\n#include <map_fragment>\n#include <roughnessmap_fragment>\n}',
+    };
+    asphalt.material.onBeforeCompile(fakeShader as unknown as THREE.WebGLProgramParametersWithUniforms, null as unknown as THREE.WebGLRenderer);
+    expect(fakeShader.uniforms.uWetness).toBe(asphalt.wetnessUniform);
+    expect(fakeShader.fragmentShader).toContain('uWetness');
+    asphalt.dispose();
+    expect(asphalt.disposed).toBe(true);
+  });
 });
 
 describe('PostProcessingPipeline & envägs snapshot-kontrakt', () => {

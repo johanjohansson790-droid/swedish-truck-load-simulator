@@ -1693,7 +1693,10 @@ export function CombinationPanel({
           {hctAnalysis.multiCombination.requiredFifthWheelD_kN != null && (
             <> · D-krav (R55): <strong>{nf(hctAnalysis.multiCombination.requiredFifthWheelD_kN, 1)} kN</strong></>
           )}
-          {' '}· Svepbredd (12,5 m): <strong>{nf(hctAnalysis.sweptPath.sweptWidth_m, 2)} m</strong> (inre R = {nf(hctAnalysis.sweptPath.innerRadius_m, 2)} m).
+          {' '}· Dragbilens vändcirkel (TrF 4 kap. 17 § 10):{' '}
+          <strong>inre R = {nf(hctAnalysis.sweptPath.motorVehicleInnerRadius_m, 2)} m</strong> (
+          {hctAnalysis.sweptPath.motorVehiclePassesTrf17_10 ? '✔ ≥ 5,3 m' : '✖ < 5,3 m'}) · Tågets svepbredd (informativt, 12,5 m):{' '}
+          <strong>{nf(hctAnalysis.sweptPath.sweptWidth_m, 2)} m</strong> (inre R = {nf(hctAnalysis.sweptPath.innerRadius_m, 2)} m).
           <table className="checks phys-table" style={{ marginTop: 6 }}>
             <thead>
               <tr>

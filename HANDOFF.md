@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v2.0.0, 2026-12-02)
+# Överlämning – Lastsimulator (v2.1.0, 2026-12-02)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -21,7 +21,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), **Vite 8.4** (Rolldown, modulär `codeSplitting` för PWA + singelfil för Electron) |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `cameraConfig.ts`, `models.ts`, `roadMesh.ts`, `trafficMesh.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `missions.ts` 28 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester | **Vitest 5.1**: `npm test`, **1 202 tester (54 testfiler)**, alla gröna i v2.0.0 |
+| Tester | **Vitest 5.1**: `npm test`, **1 228 tester (54 testfiler)**, alla gröna i v2.1.0 |
 | Windows-app | **Electron 45.5** + **electron-builder 26.18** i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
 | iPad / PWA | `vite-plugin-pwa 2.0`, `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll och tester (Node ≥ 22) |
@@ -47,7 +47,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
      `tests/regulations-source.test.ts` och `tests/securing-source.test.ts`.
    * Verifierade källor hittills:
      * trafikförordningen 4 kap. 11–14 §§ (BK1–BK4 viktregler) samt **4 kap. 15–17 f §§ (längd 24 / 25,25 / 34,5 m, lastlängd, bredd, vändcirkel)**
-     * **TSFS 2025:17** (ikraft 2025-04-15, ersatte TSFS 2023:42: fordonståg > 25,25 m upp till 34,5 m, 12 § ≥ 2 drivaxlar & ≥ 310 kW över 64 t), testad i `tests/hct-regulations-source.test.ts`
+     * **TSFS 2025:17** (1–46 §§ + Bilaga 1, ikraft 2025-04-15), **TSFS 2026:74** (11 § skyltning från 2026-07-14) samt **TSFS 2018:40** (konsoliderad t.o.m. TSFS 2023:44, fordonståg > 64 t och ≤ 25,25 m), sparade ordagrant från Transportstyrelsens PDF:er i `docs/sources/` och testade i `tests/hct-regulations-source.test.ts`
      * lag (2001:559) om vägtrafikdefinitioner 2 § (boggi < 2 m, trippelaxel < 5 m, bruttovikt på väg), testad i
        `tests/regulations-source.test.ts`
      * lag (1972:435) om överlastavgift med förarbeten

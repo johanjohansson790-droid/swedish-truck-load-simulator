@@ -188,6 +188,8 @@ export interface VehicleProfile {
   modelYear: number | null;
   axleConfiguration: string;
   bodyType: string | null;
+  /** Är påbyggnaden temperaturkontrollerad (för 2,60 m-undantaget i TrF 4 kap. 17 § 9 / 17 f § 7)? null/saknas = okänt. */
+  isTemperatureControlled?: boolean | null;
   /** Chassinummer (VIN) */
   vin?: string | null;
   /** Tillverkningsmånad, t.ex. "2014-03" */

@@ -226,6 +226,8 @@ export interface TruckModel {
   rig: THREE.Group;
   /** Fjädrande del (hytt, ram, skåp) */
   body: THREE.Group;
+  /** Utvändig 4-punkts luftfjädrad hyttgrupp (roteras med cabRoll/cabPitch i provkörning; null på släp) */
+  cabMount: THREE.Group | null;
   /** Hjulpar per axel: grupp för lyft, wheel-riggar för styrning/buktning och spinners för rotation */
   axles: {
     id: string;
@@ -448,6 +450,7 @@ export function buildTruck(
   const plateTex = cache.texture(`plate|${v.registration}`, () => plateTexture(v.registration));
   const plateMat = cache.m(`plate|${v.registration}`, () => new THREE.MeshStandardMaterial({ map: plateTex, roughness: 0.45, metalness: 0.1 }));
 
+  let cabMount: THREE.Group | null = null;
   if (isTrailer) {
     // --- Släpvagnsram, dragstång / A-dragstång, kopplingsögla, stödben och tryckluftsslangar ---
     const frameStart = front - 0.12;
@@ -488,14 +491,21 @@ export function buildTruck(
       }
     }
   } else {
-    // --- Hytt (generisk modern förarhytt) ---
+    // --- Hytt (generisk modern förarhytt med utvändig 4-punkts luftfjädring) ---
+    cabMount = new THREE.Group();
+    cabMount.position.set(cabX0 + cabLen / 2, cabBottom, 0);
+    const cabInner = new THREE.Group();
+    cabInner.position.set(-(cabX0 + cabLen / 2), -cabBottom, 0);
+    cabMount.add(cabInner);
+    body.add(cabMount);
+
     const cab = mesh(new RoundedBoxGeometry(cabLen, cabTop - cabBottom, cabW, 4, 0.12), paint, cabX0 + cabLen / 2, (cabBottom + cabTop) / 2, 0);
-    body.add(cab);
+    cabInner.add(cab);
     // Vindruta (lätt lutande), sidorutor, solskydd och animerade vindrutetorkare
     const ws = mesh(cache.box(0.05, 0.95, cabW - 0.22), glass, cabX0 - 0.015, cabTop - 0.62, 0, false);
     ws.rotation.z = 0.08;
-    body.add(ws);
-    body.add(mesh(cache.box(0.25, 0.08, cabW - 0.1), dark, cabX0 + 0.04, cabTop - 0.05, 0));
+    cabInner.add(ws);
+    cabInner.add(mesh(cache.box(0.25, 0.08, cabW - 0.1), dark, cabX0 + 0.04, cabTop - 0.05, 0));
     for (const wz of [0.58, -0.34]) {
       const wp = new THREE.Group();
       wp.position.set(cabX0 - 0.05, cabTop - 1.04, wz);
@@ -503,41 +513,41 @@ export function buildTruck(
       // Torkararm + gummiblad som sveper över rutan kring X-axeln
       wp.add(mesh(cache.box(0.018, 0.52, 0.016), dark, 0, 0.26, 0, false));
       wp.add(mesh(cache.box(0.022, 0.56, 0.024), black, -0.008, 0.34, 0, false));
-      body.add(noPick(wp));
+      cabInner.add(noPick(wp));
       wipers.push(wp);
     }
     // Takljusbåge i polerat rostfritt med 4 runda LED-extraljus (glöder med selektiv HDR-bloom i mörker)
     const barY = cabTop + 0.14;
-    body.add(mesh(cache.cyl(0.028, cabW - 0.44, 14).clone().rotateX(Math.PI / 2), chrome, cabX0 + 0.24, barY, 0, false));
+    cabInner.add(mesh(cache.cyl(0.028, cabW - 0.44, 14).clone().rotateX(Math.PI / 2), chrome, cabX0 + 0.24, barY, 0, false));
     for (const s of [-1, 1]) {
-      body.add(mesh(cache.cyl(0.025, 0.16, 10), chrome, cabX0 + 0.28, cabTop + 0.06, s * (cabW / 2 - 0.28), false));
+      cabInner.add(mesh(cache.cyl(0.025, 0.16, 10), chrome, cabX0 + 0.28, cabTop + 0.06, s * (cabW / 2 - 0.28), false));
     }
     for (const lz of [-0.62, -0.22, 0.22, 0.62]) {
-      body.add(mesh(cache.cyl(0.095, 0.08, 16).clone().rotateZ(Math.PI / 2), dark, cabX0 + 0.22, barY + 0.04, lz, false));
-      body.add(mesh(cache.cyl(0.082, 0.018, 16).clone().rotateZ(Math.PI / 2), headLamp, cabX0 + 0.175, barY + 0.04, lz, false));
+      cabInner.add(mesh(cache.cyl(0.095, 0.08, 16).clone().rotateZ(Math.PI / 2), dark, cabX0 + 0.22, barY + 0.04, lz, false));
+      cabInner.add(mesh(cache.cyl(0.082, 0.018, 16).clone().rotateZ(Math.PI / 2), headLamp, cabX0 + 0.175, barY + 0.04, lz, false));
     }
     // Utvändig luftintagssnorkel bakom högra hyttväggen
-    body.add(mesh(cache.box(0.16, cabTop - cabBottom - 0.15, 0.22), dark, cabBack - 0.06, (cabBottom + cabTop) / 2 + 0.05, -(cabW / 2 - 0.18)));
+    cabInner.add(mesh(cache.box(0.16, cabTop - cabBottom - 0.15, 0.22), dark, cabBack - 0.06, (cabBottom + cabTop) / 2 + 0.05, -(cabW / 2 - 0.18)));
     for (const s of [-1, 1]) {
-      body.add(mesh(cache.box(0.95, 0.62, 0.03), glass, cabX0 + 0.62, cabTop - 0.65, s * (cabW / 2 + 0.005), false));
+      cabInner.add(mesh(cache.box(0.95, 0.62, 0.03), glass, cabX0 + 0.62, cabTop - 0.65, s * (cabW / 2 + 0.005), false));
       // Dörrens skarvar + infällt dörrhandtag
-      body.add(mesh(cache.box(0.02, cabTop - cabBottom - 0.3, 0.02), dark, cabX0 + 1.25, (cabBottom + cabTop) / 2 - 0.1, s * (cabW / 2 + 0.008), false));
-      body.add(mesh(cache.box(0.14, 0.045, 0.03), dark, cabX0 + 1.06, 1.48, s * (cabW / 2 + 0.016), false));
+      cabInner.add(mesh(cache.box(0.02, cabTop - cabBottom - 0.3, 0.02), dark, cabX0 + 1.25, (cabBottom + cabTop) / 2 - 0.1, s * (cabW / 2 + 0.008), false));
+      cabInner.add(mesh(cache.box(0.14, 0.045, 0.03), dark, cabX0 + 1.06, 1.48, s * (cabW / 2 + 0.016), false));
       // Backspeglar på dubbelarm (huvudspegel + vidvinkel)
       const armTop = mesh(cache.box(0.05, 0.04, 0.32), dark, cabX0 + 0.12, cabTop - 0.32, s * (cabW / 2 + 0.16));
       const armBot = mesh(cache.box(0.045, 0.035, 0.3), dark, cabX0 + 0.14, cabTop - 0.82, s * (cabW / 2 + 0.15));
       const mirror = mesh(cache.box(0.1, 0.48, 0.22), dark, cabX0 + 0.1, cabTop - 0.58, s * (cabW / 2 + 0.32));
       const mirrorGlass = mesh(cache.box(0.015, 0.42, 0.18), chrome, cabX0 + 0.152, cabTop - 0.58, s * (cabW / 2 + 0.32), false);
-      body.add(armTop, armBot, mirror, mirrorGlass);
+      cabInner.add(armTop, armBot, mirror, mirrorGlass);
       // Insteg
-      body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.62, s * (cabW / 2 - 0.08)));
-      body.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.92, s * (cabW / 2 - 0.05)));
+      cabInner.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.62, s * (cabW / 2 - 0.08)));
+      cabInner.add(mesh(cache.box(0.42, 0.05, 0.22), chrome, cabX0 + 0.75, 0.92, s * (cabW / 2 - 0.05)));
       // Strålkastare, dimljus i stötfångaren, främre hörnblinkers + sidorepeater och ljuskägla för kväll/natt
       const turnMat = s > 0 ? turnLampL : turnLampR;
-      body.add(mesh(cache.box(0.05, 0.16, 0.42), headLamp, cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
-      body.add(mesh(cache.box(0.045, 0.08, 0.18), headLamp, cabX0 - 0.052, 0.72, s * (cabW / 2 - 0.32), false));
-      body.add(mesh(cache.box(0.055, 0.075, 0.14), turnMat, cabX0 - 0.028, 0.93, s * (cabW / 2 - 0.14), false));
-      body.add(mesh(cache.box(0.09, 0.045, 0.025), turnMat, cabX0 + 0.42, 1.18, s * (cabW / 2 + 0.012), false));
+      cabInner.add(mesh(cache.box(0.05, 0.16, 0.42), headLamp, cabX0 - 0.03, 1.05, s * (cabW / 2 - 0.33), false));
+      cabInner.add(mesh(cache.box(0.045, 0.08, 0.18), headLamp, cabX0 - 0.052, 0.72, s * (cabW / 2 - 0.32), false));
+      cabInner.add(mesh(cache.box(0.055, 0.075, 0.14), turnMat, cabX0 - 0.028, 0.93, s * (cabW / 2 - 0.14), false));
+      cabInner.add(mesh(cache.box(0.09, 0.045, 0.025), turnMat, cabX0 + 0.42, 1.18, s * (cabW / 2 + 0.012), false));
       const beamLen = 14;
       const beamTilt = 0.055;
       const beam = mesh(
@@ -550,22 +560,22 @@ export function buildTruck(
       );
       beam.rotation.z = -Math.PI / 2 + beamTilt;
       headBeamMeshes.push(beam);
-      body.add(noPick(beam));
-      // Hjulhus fram
+      cabInner.add(noPick(beam));
+      // Hjulhus fram (sitter i chassiramen och uppdateras av Axellabbet)
       const arch = mesh(cache.box(1.25, 0.12, 0.42), black, geo.wheels[0]?.x ?? 0, (geo.wheels[0]?.R ?? 0.5) * 2 + 0.08, s * (cabW / 2 - 0.2));
       frontArches.push(arch);
       body.add(arch);
     }
     // Trottoarspegel (närspegel) ovanför höger sidoruta (lagkrav klass V/VI på tung lastbil)
-    body.add(mesh(cache.box(0.18, 0.12, 0.12), dark, cabX0 + 0.62, cabTop - 0.16, -(cabW / 2 + 0.14), false));
+    cabInner.add(mesh(cache.box(0.18, 0.12, 0.12), dark, cabX0 + 0.62, cabTop - 0.16, -(cabW / 2 + 0.14), false));
     // Grill, stötfångare, takmarkeringsljus och svensk registreringsskylt fram
-    body.add(mesh(cache.box(0.05, 0.75, cabW - 0.5), dark, cabX0 - 0.02, 1.62, 0));
-    for (let k = 0; k < 5; k++) body.add(mesh(cache.box(0.06, 0.035, cabW - 0.56), chrome, cabX0 - 0.035, 1.34 + k * 0.13, 0, false));
-    body.add(mesh(cache.box(0.3, 0.38, EW - 0.05), dark, cabX0 + 0.1, 0.78, 0));
-    for (const s of [-1, 1]) body.add(mesh(cache.box(0.04, 0.05, 0.12), headLamp, cabX0 - 0.015, cabTop - 0.05, s * (cabW / 2 - 0.25), false));
+    cabInner.add(mesh(cache.box(0.05, 0.75, cabW - 0.5), dark, cabX0 - 0.02, 1.62, 0));
+    for (let k = 0; k < 5; k++) cabInner.add(mesh(cache.box(0.06, 0.035, cabW - 0.56), chrome, cabX0 - 0.035, 1.34 + k * 0.13, 0, false));
+    cabInner.add(mesh(cache.box(0.3, 0.38, EW - 0.05), dark, cabX0 + 0.1, 0.78, 0));
+    for (const s of [-1, 1]) cabInner.add(mesh(cache.box(0.04, 0.05, 0.12), headLamp, cabX0 - 0.015, cabTop - 0.05, s * (cabW / 2 - 0.25), false));
     const frontPlate = mesh(cache.plane(0.52, 0.13), plateMat, cabX0 - 0.055, 0.72, 0, false);
     frontPlate.rotation.y = -Math.PI / 2;
-    body.add(noPick(frontPlate));
+    cabInner.add(noPick(frontPlate));
     // Takspoiler upp mot skåpets höjd
     if (boxTop - cabTop > 0.25) {
       const shape = new THREE.Shape();
@@ -577,7 +587,7 @@ export function buildTruck(
       shape.closePath();
       const sg = new THREE.ExtrudeGeometry(shape, { depth: cabW - 0.25, bevelEnabled: false });
       sg.translate(0, 0, -(cabW - 0.25) / 2);
-      body.add(mesh(sg, paint, cabBack - sl - 0.02, cabTop - 0.02, 0));
+      cabInner.add(mesh(sg, paint, cabBack - sl - 0.02, cabTop - 0.02, 0));
     }
 
     // --- Ram, tvärbalkar, växellåda, kardanaxel, ljuddämpare, LNG-/dieseltank och underkörningsskydd ---
@@ -1087,6 +1097,7 @@ export function buildTruck(
   const model: TruckModel = {
     rig,
     body,
+    cabMount,
     axles,
     propShaft,
     propShaftCarrier,
@@ -3166,6 +3177,10 @@ export interface HctUnitRig {
   root: THREE.Group;
   body: THREE.Group;
   wheelSpinners: THREE.Object3D[];
+  steerPivots: THREE.Group[];
+  squishGroups: THREE.Group[];
+  brakeDiscMat: THREE.MeshStandardMaterial;
+  hoses: { red: THREE.Mesh; yellow: THREE.Mesh } | null;
 }
 
 export interface HctUnitsModel {
@@ -3179,6 +3194,7 @@ export interface HctUnitsModel {
     wheelSpinRad?: number,
     braking?: boolean,
   ) => void;
+  dispose: () => void;
 }
 
 /**
@@ -3188,8 +3204,20 @@ export interface HctUnitsModel {
 export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: MaterialLibrary): HctUnitsModel {
   const preset = HCT_PRESETS[presetId];
   const group = new THREE.Group();
+  const ownedGeos: THREE.BufferGeometry[] = [];
+  const ownedMats: THREE.Material[] = [];
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    ownedGeos.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    ownedMats.push(m);
+    return m;
+  };
+
   const frameMat = cache.std(0x282d34, { metalness: 0.6, roughness: 0.45 });
   const dark = cache.std(0x1b1e23, { roughness: 0.78 });
+  const bellowsMat = cache.std(0x141619, { roughness: 0.88, metalness: 0.05 });
   const alu = cache.std(0xbcc3cb, { metalness: 0.72, roughness: 0.34 });
   const boxMat =
     matLib?.boxPaint ??
@@ -3200,13 +3228,29 @@ export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: Mate
   const stripeBlue = cache.std(0x1f4e79, { roughness: 0.38, metalness: 0.25 });
   const reflSide = cache.std(0xf3f5f8, { emissive: 0xd0d8e0, emissiveIntensity: 0.2, roughness: 0.25 });
   const reflRear = cache.std(0xdc2626, { emissive: 0xb91c1c, emissiveIntensity: 0.28, roughness: 0.25 });
-  const brakeMat = new THREE.MeshStandardMaterial({
-    color: 0xb81414,
-    emissive: 0xff1e18,
-    emissiveIntensity: 0.3,
-    roughness: 0.25,
-    toneMapped: false,
-  });
+  const brakeMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xb81414,
+      emissive: 0xff1e18,
+      emissiveIntensity: 0.3,
+      roughness: 0.25,
+      toneMapped: false,
+    }),
+  );
+  const markerMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff9a1f,
+      emissive: 0xff7b00,
+      emissiveIntensity: 1.5,
+      roughness: 0.24,
+      toneMapped: false,
+    }),
+  );
+  const hoseRedMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc92a2a, roughness: 0.65 }));
+  const hoseYellowMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xe6b422, roughness: 0.65 }));
+
+  const discGeo = trackGeo(cache.cyl(0.22, 0.05, 16).clone().rotateX(Math.PI / 2));
+  const hoseGeo = trackGeo(cache.cyl(0.022, 0.75, 8).clone().rotateZ(Math.PI / 2));
 
   const units: HctUnitRig[] = [];
 
@@ -3215,26 +3259,69 @@ export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: Mate
     const body = new THREE.Group();
     root.add(body);
     const wheelSpinners: THREE.Object3D[] = [];
+    const steerPivots: THREE.Group[] = [];
+    const squishGroups: THREE.Group[] = [];
+    const brakeDiscMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b3f46,
+        metalness: 0.75,
+        roughness: 0.38,
+        emissive: 0xff3b00,
+        emissiveIntensity: 0,
+        toneMapped: false,
+      }),
+    );
 
     const wheelR = 0.5;
     const wheelW = 0.38;
     const halfSpan = ((spec.axleCount - 1) * spec.axleSpread_m) / 2;
+    const axleTubeGeo = trackGeo(cache.cyl(0.06, spec.trackWidth_m - 0.2, 12).clone().rotateX(Math.PI / 2));
 
-    // Axlar & hjul (lokalt X = 0 vid främre kopplingspunkt / kingpin, +X bakåt!)
+    // Axlar, luftfjädringsbälgar, bromsskivor & hjul (lokalt X = 0 vid främre kopplingspunkt, +X bakåt)
     for (let i = 0; i < spec.axleCount; i++) {
       const axX = spec.hitchToAxle_m - halfSpan + i * spec.axleSpread_m;
-      root.add(mesh(cache.cyl(0.06, spec.trackWidth_m - 0.2, 12).clone().rotateX(Math.PI / 2), frameMat, axX, wheelR, 0, false));
+      const isSteeredLast = spec.steeredLastAxleUpTo30kmh === true && i === spec.axleCount - 1;
+      root.add(mesh(axleTubeGeo, frameMat, axX, wheelR, 0, false));
+      // Svarta luftfjädringsbälgar ovanför varje axelände
       for (const s of [-1, 1]) {
+        root.add(mesh(cache.cyl(0.14, 0.32, 10), bellowsMat, axX, wheelR + 0.26, s * 0.52, false));
+        const steerPivot = new THREE.Group();
+        steerPivot.position.set(axX, wheelR, s * (spec.trackWidth_m / 2));
+        if (isSteeredLast) steerPivots.push(steerPivot);
+
+        const squish = new THREE.Group();
+        squish.userData = { side: s };
+        squishGroups.push(squish);
+        steerPivot.add(squish);
+
         const sp = new THREE.Group();
-        sp.position.set(axX, wheelR, s * (spec.trackWidth_m / 2));
         const wh = wheel(cache, wheelR, wheelW, true, matLib, false);
         if (s < 0) wh.rotation.y = Math.PI;
         sp.add(wh);
-        root.add(sp);
+        // Bromsskiva med termisk glöd inuti fälgen (glöder > 330 °C)
+        const disc = mesh(discGeo, brakeDiscMat, 0, 0, -s * 0.14, false);
+        sp.add(disc);
+        squish.add(sp);
+        root.add(steerPivot);
         wheelSpinners.push(sp);
       }
     }
 
+    // Stänkskärmar över axelgruppen
+    for (const s of [-1, 1]) {
+      body.add(
+        mesh(
+          cache.box(halfSpan * 2 + wheelR * 2.25, 0.045, wheelW + 0.14),
+          dark,
+          spec.hitchToAxle_m,
+          wheelR * 2 + 0.11,
+          s * (spec.trackWidth_m / 2),
+          false,
+        ),
+      );
+    }
+
+    let hoses: { red: THREE.Mesh; yellow: THREE.Mesh } | null = null;
     if (spec.kind === 'dolly') {
       // 2-axlig dolly: A-formad dragstång från dragögla (x = 0) till boggiram + gjutjärnsvändskiva
       const ld = spec.hitchToAxle_m;
@@ -3248,6 +3335,10 @@ export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: Mate
       }
       // Vändskiva mitt över dollyboggin
       body.add(mesh(cache.cyl(0.48, 0.08, 24), dark, spec.hitchToRearCoupling_m ?? ld, 1.18, 0));
+      const hRed = mesh(hoseGeo, hoseRedMat, 0.15, 0.86, 0.14, false);
+      const hYel = mesh(hoseGeo, hoseYellowMat, 0.15, 0.86, -0.14, false);
+      body.add(hRed, hYel);
+      hoses = { red: hRed, yellow: hYel };
     } else {
       // Påhängsvagn (13,6 m) eller Link-trailer (7,8 m med utskjutbar bakre vändskiva)
       const boxFront = -spec.frontOverhangFromHitch_m;
@@ -3267,14 +3358,23 @@ export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: Mate
         // Uppvevade stödben (landing gear)
         body.add(mesh(cache.box(0.16, 0.72, 0.16), dark, 2.35, spec.floorHeight_m - 0.54, s * 0.82, false));
       }
-      // Kingpin-tapp under framändan vid x = 0
+      // Kingpin-tapp + DUOMATIC-luftslangar vid framstammen
       body.add(mesh(cache.cyl(0.055, 0.14, 12), dark, 0, spec.floorHeight_m - 0.22, 0, false));
+      const hRed = mesh(hoseGeo, hoseRedMat, boxFront - 0.34, spec.floorHeight_m + 0.18, 0.16, false);
+      const hYel = mesh(hoseGeo, hoseYellowMat, boxFront - 0.34, spec.floorHeight_m + 0.18, -0.16, false);
+      body.add(hRed, hYel);
+      hoses = { red: hRed, yellow: hYel };
 
-      // Isolerat skåp + nordisk blå dekorlinje + ECE 104-reflexband
+      // Isolerat skåp + nordisk blå dekorlinje + ECE 104-reflexband + orange HDR-sidomarkeringslyktor
       body.add(mesh(cache.box(spec.boxLength_m, boxH, spec.boxWidth_m), boxMat, boxCenterX, spec.floorHeight_m + boxH / 2, 0));
       for (const s of [-1, 1]) {
         body.add(noPick(mesh(cache.box(spec.boxLength_m - 0.2, 0.28, 0.014), stripeBlue, boxCenterX, spec.floorHeight_m + boxH * 0.35, s * (spec.boxWidth_m / 2 + 0.008), false)));
         body.add(noPick(mesh(cache.box(spec.boxLength_m - 0.2, 0.05, 0.014), reflSide, boxCenterX, spec.floorHeight_m + 0.08, s * (spec.boxWidth_m / 2 + 0.008), false)));
+        // 4 par orange HDR-sidomarkeringar längs nedre skåpkanten
+        for (let mIdx = 0; mIdx < 4; mIdx++) {
+          const mx = boxFront + 1.1 + ((spec.boxLength_m - 2.2) * mIdx) / 3;
+          body.add(noPick(mesh(cache.box(0.11, 0.045, 0.025), markerMat, mx, spec.floorHeight_m - 0.04, s * (spec.boxWidth_m / 2 + 0.012), false)));
+        }
         // Bakre röd reflexram + bromsljus
         body.add(noPick(mesh(cache.box(0.014, boxH - 0.2, 0.05), reflRear, boxRear + 0.01, spec.floorHeight_m + boxH / 2, s * (spec.boxWidth_m / 2 - 0.05), false)));
         body.add(mesh(cache.box(0.06, 0.16, 0.42), brakeMat, rearFrameEnd - 0.08, 0.72, s * (spec.boxWidth_m / 2 - 0.38), false));
@@ -3294,7 +3394,7 @@ export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: Mate
 
     noPick(root);
     group.add(root);
-    units.push({ spec, root, body, wheelSpinners });
+    units.push({ spec, root, body, wheelSpinners, steerPivots, squishGroups, brakeDiscMat, hoses });
   }
 
   const sync = (
@@ -3308,15 +3408,52 @@ export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: Mate
       const rig = units[i]!;
       const pose = state.units[i];
       if (!pose) continue;
-      const y = terrainYAt ? terrainYAt(pose.hitchX, pose.hitchZ) : 0;
-      rig.root.position.set(pose.hitchX, y, pose.hitchZ);
-      rig.root.rotation.set(0, pose.heading, 0);
-      rig.body.rotation.x = pose.roll;
+      const L = Math.max(1.5, rig.spec.hitchToAxle_m);
+      const fx = -Math.cos(pose.heading);
+      const fz = Math.sin(pose.heading);
+      const yFront = terrainYAt ? terrainYAt(pose.hitchX, pose.hitchZ) : 0;
+      const yRear = terrainYAt ? terrainYAt(pose.hitchX - fx * L, pose.hitchZ - fz * L) : 0;
+      rig.root.position.set(pose.hitchX, yFront, pose.hitchZ);
+      rig.root.rotation.order = 'YXZ';
+      rig.root.rotation.set(0, pose.heading, -Math.atan2(yFront - yRear, L));
+      // Fixat krängningstecken: matchar dragbilen och trailerModel (-pose.roll)
+      rig.body.rotation.x = -pose.roll;
+
+      // Termisk bromsskiveglöd (0 vid ≤ 330 °C → 2,6 HDR-bloom vid 700 °C)
+      const heatT = Math.max(0, Math.min(1, ((pose.brakeTemp_C ?? 40) - 330) / 370));
+      rig.brakeDiscMat.emissiveIntensity = heatT * heatT * 2.6;
+
+      // Medspårande/styrbar sista axel (TSFS 2025:17 13 § / 33 §)
+      const steerRad = pose.steeredAxleAngle_rad ?? 0;
+      for (const piv of rig.steerPivots) {
+        piv.rotation.y = steerRad;
+      }
+
+      // Lätt lastberoende däckbuktning med krängningsöverföring
+      const rollShift = Math.max(-0.025, Math.min(0.025, pose.roll * 0.14));
+      for (const sq of rig.squishGroups) {
+        const sSign = (sq.userData.side as number) ?? 1; // +1 vänster, −1 höger
+        const eps = Math.max(0.01, Math.min(0.09, 0.036 - sSign * rollShift));
+        sq.scale.set(1 + 0.14 * eps, 1 - eps, 1 + 0.34 * eps);
+      }
+
+      // Luftslangar följer ledvinkeln mjukt
+      if (rig.hoses) {
+        const hAng = pose.articulation_rad * 0.5;
+        rig.hoses.red.rotation.y = hAng;
+        rig.hoses.yellow.rotation.y = hAng;
+      }
+
       for (const sp of rig.wheelSpinners) {
         sp.rotation.z = wheelSpinRad;
       }
     }
   };
 
-  return { presetId, group, units, brakeMat, sync };
+  const dispose = () => {
+    for (const m of ownedMats) m.dispose();
+    for (const g of ownedGeos) g.dispose();
+  };
+
+  return { presetId, group, units, brakeMat, sync, dispose };
 }
