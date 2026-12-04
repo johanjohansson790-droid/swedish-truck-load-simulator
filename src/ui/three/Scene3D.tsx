@@ -1478,7 +1478,9 @@ export default function Scene3D(props: Scene3DProps) {
       const rearOf = (a: Analysis) => rearIds.reduce((sum, id) => sum + loadOf(a, id), 0);
       const driveLoad = vehicle.axles.filter((x) => x.driven).reduce((sum, x) => sum + loadOf(base, x.id), 0);
       const limF = vehicle.axles[0]!.technicalMax_kg ?? 10000;
-      const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
+      const limR =
+        vehicle.groups[1]?.technicalMax_kg ??
+        (vehicle.axles.length === 2 ? (vehicle.axles[1]?.technicalMax_kg ?? 11500) : 19000);
       t.anim.seq = {
         start: performance.now(),
         stops,

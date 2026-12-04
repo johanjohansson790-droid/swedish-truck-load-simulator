@@ -80,6 +80,8 @@ export interface AppModalsProps {
   onResetChassisLab: () => void;
   onUpdateVehicle: (p: VehicleProfile) => void;
   onImportVehicle: (p: VehicleProfile) => void;
+  onCreateVehicle: (p: VehicleProfile) => void;
+  onDeleteVehicle: (vehicleId: string) => void;
   onResetVehicle: () => void;
   onAddMeasurement: (m: Measurement) => void;
   onRemoveMeasurement: (id: string) => void;
@@ -263,6 +265,8 @@ export function AppModals(p: AppModalsProps) {
             measurements={measurements}
             onUpdateVehicle={p.onUpdateVehicle}
             onImportVehicle={p.onImportVehicle}
+            onCreateVehicle={p.onCreateVehicle}
+            onDeleteVehicle={p.onDeleteVehicle}
             onResetVehicle={p.onResetVehicle}
             onAddMeasurement={p.onAddMeasurement}
             onRemoveMeasurement={p.onRemoveMeasurement}

@@ -573,6 +573,8 @@ export function AdvancedVehicleModal({
   measurements,
   onUpdateVehicle,
   onImportVehicle,
+  onCreateVehicle,
+  onDeleteVehicle,
   onResetVehicle,
   onAddMeasurement,
   onRemoveMeasurement,
@@ -596,6 +598,8 @@ export function AdvancedVehicleModal({
   measurements: Measurement[];
   onUpdateVehicle: (p: VehicleProfile) => void;
   onImportVehicle: (p: VehicleProfile) => void;
+  onCreateVehicle?: (p: VehicleProfile) => void;
+  onDeleteVehicle?: (vehicleId: string) => void;
   onResetVehicle: () => void;
   onAddMeasurement: (m: Measurement) => void;
   onRemoveMeasurement: (id: string) => void;
@@ -1258,9 +1262,13 @@ export function AdvancedVehicleModal({
       {/* ==================== FLIK 3: AXLAR, BOGGI & REDIGERING ==================== */}
       {tab === 'edit' && (
         <VehiclePanel
+          key={baseVehicle.id}
           vehicle={baseVehicle}
+          vehicles={vehicles}
           onChange={onUpdateVehicle}
           onImport={onImportVehicle}
+          onCreate={onCreateVehicle}
+          onDelete={onDeleteVehicle}
           onReset={onResetVehicle}
         />
       )}

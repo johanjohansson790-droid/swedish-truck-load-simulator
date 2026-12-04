@@ -1,23 +1,45 @@
 import { useRef, useState } from 'react';
 import { validateProfile } from '../../vehicles/adapter';
-import { MANUAL_SOURCE, parseProfileJson, PLANNED_REGISTRATIONS } from '../../vehicles/registry';
+import { duplicateVehicleProfile } from '../../vehicles/builder';
+import { isBuiltinVehicleId, MANUAL_SOURCE, parseProfileJson, PLANNED_REGISTRATIONS } from '../../vehicles/registry';
 import type { ProvenanceStatus, VehicleAxleProfile, VehicleProfile } from '../../vehicles/types';
 import { downloadJson } from '../../state/store';
 import { provText } from './format';
+import { VehicleBuilderForm } from './VehicleBuilderForm';
 
 type Tri = boolean | null;
 const triVal = (v: Tri) => (v === null ? '' : v ? 'ja' : 'nej');
 const parseTri = (s: string): Tri => (s === '' ? null : s === 'ja');
 
-export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
+export function VehiclePanel({
+  vehicle,
+  vehicles = [],
+  onChange,
+  onReset,
+  onImport,
+  onCreate,
+  onDelete,
+}: {
   vehicle: VehicleProfile;
+  vehicles?: readonly VehicleProfile[];
   onChange: (p: VehicleProfile) => void;
   onReset: () => void;
   onImport: (p: VehicleProfile) => void;
+  onCreate?: (p: VehicleProfile) => void;
+  onDelete?: (vehicleId: string) => void;
 }) {
   const [errors, setErrors] = useState<string[]>([]);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showBuilder, setShowBuilder] = useState(false);
+  const [showDuplicate, setShowDuplicate] = useState(false);
+  const [dupReg, setDupReg] = useState('');
+  const [dupErrors, setDupErrors] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const isBuiltin = isBuiltinVehicleId(vehicle.id);
+  const allVehicles = vehicles.length ? vehicles : [vehicle];
+  const handleCreate = onCreate ?? onImport;
 
   const patch = (f: (p: VehicleProfile) => void, provKey?: string, status: ProvenanceStatus = 'preliminary') => {
     const p = JSON.parse(JSON.stringify(vehicle)) as VehicleProfile;
@@ -51,8 +73,119 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
   const bogie = bogieIdx >= 0 ? vehicle.groups[bogieIdx] : null;
   const [ga, gb] = bogie ? bogie.axleIds : [undefined, undefined];
 
+  const handleDuplicateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = duplicateVehicleProfile(vehicle, dupReg, allVehicles);
+    setDupErrors(res.errors);
+    if (res.profile) {
+      handleCreate(res.profile);
+      setShowDuplicate(false);
+      setDupReg('');
+      setDupErrors([]);
+    }
+  };
+
   return (
     <div className="col">
+      <div className="panel vb-toolbar">
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            className={`btn ${showBuilder ? 'ghost' : 'primary'}`}
+            onClick={() => {
+              setShowBuilder((s) => !s);
+              setShowDuplicate(false);
+            }}
+          >
+            {showBuilder ? 'Stäng fordonsguide' : '+ Nytt fordon'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setShowDuplicate((s) => !s);
+              setShowBuilder(false);
+              setDupErrors([]);
+            }}
+          >
+            Duplicera profil
+          </button>
+          {!isBuiltin && onDelete && (
+            !confirmDelete ? (
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => setConfirmDelete(true)}
+              >
+                Ta bort egen profil
+              </button>
+            ) : (
+              <>
+                <span className="small err">Ta bort {vehicle.registration} permanent?</span>
+                <button
+                  type="button"
+                  className="btn danger"
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    onDelete(vehicle.id);
+                  }}
+                >
+                  Ja, ta bort
+                </button>
+                <button type="button" className="btn ghost" onClick={() => setConfirmDelete(false)}>
+                  Avbryt
+                </button>
+              </>
+            )
+          )}
+        </div>
+        {showDuplicate && (
+          <form className="vb-dup-bar" onSubmit={handleDuplicateSubmit}>
+            <div className="small muted">
+              Skapar en kopia av <strong>{vehicle.registration}</strong> under nytt registreringsnummer. Tidigare verifierade
+              och uppmätta värden nedgraderas automatiskt till <em>preliminära</em> och VIN/tillverkningsmånad rensas.
+            </div>
+            <div className="row" style={{ gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <label className="field" style={{ maxWidth: 220 }}>
+                <span>Nytt registreringsnummer</span>
+                <input
+                  type="text"
+                  value={dupReg}
+                  placeholder="t.ex. EJM75C"
+                  maxLength={10}
+                  onChange={(e) => setDupReg(e.target.value.toUpperCase())}
+                />
+              </label>
+              <button type="submit" className="btn primary">
+                Skapa kopia
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  setShowDuplicate(false);
+                  setDupErrors([]);
+                }}
+              >
+                Avbryt
+              </button>
+            </div>
+            {dupErrors.length > 0 && <div className="notice err">{dupErrors.join(' ')}</div>}
+          </form>
+        )}
+      </div>
+
+      {showBuilder && (
+        <VehicleBuilderForm
+          existingVehicles={allVehicles}
+          onCreated={(profile) => {
+            handleCreate(profile);
+            setShowBuilder(false);
+          }}
+          onCancel={() => setShowBuilder(false)}
+        />
+      )}
+
       <div className="panel">
         <h2>
           Fordonsprofil {vehicle.registration} – {vehicle.make} {vehicle.model} {vehicle.axleConfiguration} {vehicle.modelYear ?? ''}
@@ -62,11 +195,18 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
           övriga är preliminära, beräknade eller uppskattade. Ändringar här markeras som "preliminär – manuellt inmatat". Använd
           kalibreringsfliken för uppmätta värden.
         </div>
-        {vehicle.category === 'tractor' && (
+        {vehicle.id === 'typ-tractor-6x4' && (
           <div className="notice warn">
             <strong>Antaget typfordon – ej registrerat fordon:</strong> {vehicle.registration} är en generisk 6×4 tandemdragbil
             med skjutbar vändskiva för simulering av semitrailer, B-dubbel och 34,5 m / 74 t HCT (TSFS 2025:17). Tekniska
             maxgränser saknas (<em>kan inte fastställas</em>) – inga registreringsuppgifter hittas på.
+          </div>
+        )}
+        {!isBuiltin && (
+          <div className="notice info">
+            <strong>Egen fordonsprofil – sparad lokalt:</strong> {vehicle.registration} är skapad eller importerad av dig och
+            sparas i webbläsaren/appen. Tomma valfria fält redovisas alltid ärligt som <em>kan inte fastställas</em>. Använd
+            Exportera profil (JSON) för säkerhetskopiering.
           </div>
         )}
         {errors.length > 0 && <div className="notice err">{errors.join(' ')}</div>}
@@ -423,26 +563,28 @@ export function VehiclePanel({ vehicle, onChange, onReset, onImport }: {
               e.target.value = '';
             }}
           />
-          {!confirmReset ? (
-            <button className="btn danger" onClick={() => setConfirmReset(true)}>
-              Återställ inbyggd profil
-            </button>
-          ) : (
-            <>
-              <span className="small">Manuella ändringar försvinner.</span>
-              <button
-                className="btn danger"
-                onClick={() => {
-                  setConfirmReset(false);
-                  onReset();
-                }}
-              >
-                Ja, återställ
+          {isBuiltin && (
+            !confirmReset ? (
+              <button className="btn danger" onClick={() => setConfirmReset(true)}>
+                Återställ inbyggd profil
               </button>
-              <button className="btn" onClick={() => setConfirmReset(false)}>
-                Avbryt
-              </button>
-            </>
+            ) : (
+              <>
+                <span className="small">Manuella ändringar försvinner.</span>
+                <button
+                  className="btn danger"
+                  onClick={() => {
+                    setConfirmReset(false);
+                    onReset();
+                  }}
+                >
+                  Ja, återställ
+                </button>
+                <button className="btn" onClick={() => setConfirmReset(false)}>
+                  Avbryt
+                </button>
+              </>
+            )
           )}
         </div>
       </div>

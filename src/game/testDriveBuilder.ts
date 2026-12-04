@@ -269,7 +269,9 @@ export function buildTestDriveSpec(input: BuildTestDriveInput): { spec: TestDriv
   }
 
   const limF = a1.technicalMax_kg ?? 10000;
-  const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
+  const limR =
+    vehicle.groups[1]?.technicalMax_kg ??
+    (vehicle.axles.length === 2 ? (vehicle.axles[1]?.technicalMax_kg ?? 11500) : 19000);
   const floorHeight_m =
     vehicle.cargoSpace.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : vehicle.cargoSpace.floorHeight_mm / 1000;
 

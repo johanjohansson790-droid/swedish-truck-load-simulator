@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { seedMeasurementsCMO123, type Measurement } from '../../calibration/calibration';
 import { makePallet } from '../../cargo/scenario';
 import { KEYS, readJson, writeJson } from '../../state/store';
-import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, resolveStoredVehicles } from '../../vehicles/registry';
+import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, isBuiltinVehicleId, resolveStoredVehicles } from '../../vehicles/registry';
 import type { VehicleProfile } from '../../vehicles/types';
 
 function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } {
@@ -56,6 +56,14 @@ export function useVehicleStore() {
     persistVehicles(exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p]);
   };
 
+  const deleteCustomVehicle = (vehicleId: string): boolean => {
+    if (isBuiltinVehicleId(vehicleId)) return false;
+    if (!vehicles.some((v) => v.id === vehicleId)) return false;
+    persistVehicles(vehicles.filter((v) => v.id !== vehicleId));
+    setMeasurements((prev) => prev.filter((m) => m.vehicleId !== vehicleId));
+    return true;
+  };
+
   const resetBuiltinVehicle = (vehicleId: string) => {
     const b = BUILTIN_PROFILES.find((x) => x.id === vehicleId);
     if (b) replaceVehicle(cloneProfile(b));
@@ -72,6 +80,7 @@ export function useVehicleStore() {
     measurements,
     replaceVehicle,
     importVehicle,
+    deleteCustomVehicle,
     resetBuiltinVehicle,
     addMeasurement,
     removeMeasurement,

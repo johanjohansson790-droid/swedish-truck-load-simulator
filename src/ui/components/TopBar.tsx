@@ -186,9 +186,9 @@ export function TopBar(p: TopBarProps) {
                       ...(nextLab ? { chassisLab: nextLab } : { chassisLab: undefined }),
                     });
                     p.onSelectUnit('truck');
-                    if (isTractor) {
+                    if (isTractor && nextVeh) {
                       p.setNotice(
-                        'Typdragbil 6×4 (TYP6X4) vald med 34,5 m A-dubbel HCT (BK4). Justera skjutbar vändskiva i Axellabbet eller klicka Kör rutt!',
+                        `${nextVeh.registration} (${nextVeh.make} ${nextVeh.model}) vald med 34,5 m A-dubbel HCT (BK4). Justera skjutbar vändskiva i Axellabbet eller klicka Kör rutt!`,
                       );
                     }
                   }}

@@ -2793,3 +2793,65 @@ td > kbd { margin-left: 0; }
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
 
+/* Fordonsprofilbyggare & Registreringsbevis-guide (v2.7.0) */
+.vb-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vb-dup-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.vb-card {
+  border-color: rgba(88, 166, 255, 0.45);
+}
+.vb-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.vb-templates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.vb-tpl {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.vb-tpl:hover {
+  border-color: rgba(88, 166, 255, 0.55);
+  background: rgba(88, 166, 255, 0.08);
+}
+.vb-tpl.sel {
+  border-color: #58a6ff;
+  background: rgba(88, 166, 255, 0.16);
+}
+.vb-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+

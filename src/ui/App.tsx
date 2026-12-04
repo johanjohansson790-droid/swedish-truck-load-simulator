@@ -17,6 +17,7 @@ import { stopsByRowFromRear } from '../cargo/bulk';
 import {
   cargoSpaceOf,
   DEFAULT_FLOOR_HEIGHT_M,
+  makePallet,
   type Scenario,
 } from '../cargo/scenario';
 import type { CargoItem } from '../cargo/types';
@@ -123,7 +124,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 
 type Menu = AppMenu;
 
@@ -190,6 +191,7 @@ export function App() {
     measurements,
     replaceVehicle,
     importVehicle,
+    deleteCustomVehicle,
     resetBuiltinVehicle,
     addMeasurement,
     removeMeasurement,
@@ -1365,6 +1367,74 @@ export function App() {
     }
     replaceVehicle(p);
   };
+  const createAndSelectVehicle = (p: VehicleProfile) => {
+    importVehicle(p);
+    if (game.kind !== 'free') {
+      setNotice(`Sparade ${p.registration} (${p.make} ${p.model}) i fordonslistan. Byt till den i Fritt läge.`, 'ok');
+      return;
+    }
+    const isTractor = p.category === 'tractor';
+    const nextLab = scenario.chassisLab?.trailer ? { trailer: scenario.chassisLab.trailer } : undefined;
+    const makeStarterSemi = (prefix: string) =>
+      Array.from({ length: 18 }, (_, k) =>
+        makePallet('EUR', 1000, 1.8 + Math.floor(k / 3) * 1.2, 0.05 + (k % 3) * 0.8, `${prefix} Pall ${k + 1}`),
+      );
+    dispatch({
+      type: 'load',
+      scenario: {
+        ...scenario,
+        vehicleId: p.id,
+        liftedAxles: [],
+        powertrainLab: undefined,
+        ...(isTractor
+          ? {
+              roadClass: 'BK4',
+              items: [],
+              trailerId: null,
+              hctPresetId: 'adouble34',
+              hctUnitItems: { S1: makeStarterSemi('S1'), S2: makeStarterSemi('S2') },
+            }
+          : {
+              hctPresetId:
+                scenario.hctPresetId && HCT_PRESETS[scenario.hctPresetId].requiredTractorCategory === 'tractor'
+                  ? null
+                  : scenario.hctPresetId,
+            }),
+        ...(nextLab ? { chassisLab: nextLab } : { chassisLab: undefined }),
+      },
+    });
+    setActiveUnit('truck');
+    setDynAdj((d) => (d.rpm === null ? d : { ...d, rpm: null }));
+    setNotice(
+      isTractor
+        ? `Skapade och valde ${p.registration} (${p.make} ${p.model} ${p.axleConfiguration}) med 34,5 m A-dubbel HCT (BK4).`
+        : `Skapade och valde egen fordonsprofil ${p.registration} (${p.make} ${p.model} ${p.axleConfiguration}).`,
+      'ok',
+    );
+  };
+  const handleDeleteVehicle = (vehicleId: string) => {
+    const target = vehicles.find((v) => v.id === vehicleId);
+    if (!deleteCustomVehicle(vehicleId)) return;
+    if (scenario.vehicleId === vehicleId) {
+      dispatch({
+        type: 'load',
+        scenario: {
+          ...scenario,
+          vehicleId: 'CMO123',
+          liftedAxles: [],
+          chassisLab: undefined,
+          powertrainLab: undefined,
+          hctPresetId:
+            scenario.hctPresetId && HCT_PRESETS[scenario.hctPresetId].requiredTractorCategory === 'tractor'
+              ? null
+              : scenario.hctPresetId,
+        },
+      });
+      setActiveUnit('truck');
+      setDynAdj((d) => (d.rpm === null ? d : { ...d, rpm: null }));
+    }
+    setNotice(`Tog bort egen fordonsprofil ${target?.registration ?? vehicleId}. Växlade tillbaka till CMO123.`, 'info');
+  };
   const saveScenario = (raw: string) => {
     const entry = saveScenarioEntry(scenario, raw);
     if (!entry) return;
@@ -2231,7 +2301,9 @@ export function App() {
         onChangePowertrainLab={(ov, rep) => dispatch({ type: 'setPowertrainLab', override: ov, replace: rep })}
         onResetChassisLab={() => dispatch({ type: 'resetChassisLab', scope: 'all' })}
         onUpdateVehicle={updateVehicle}
-        onImportVehicle={importVehicle}
+        onImportVehicle={createAndSelectVehicle}
+        onCreateVehicle={createAndSelectVehicle}
+        onDeleteVehicle={handleDeleteVehicle}
         onResetVehicle={() => {
           const b = resetBuiltinVehicle(baseVehicle.id);
           if (b && b.powertrain?.engineBrake_kW !== vehicle.powertrain?.engineBrake_kW) {

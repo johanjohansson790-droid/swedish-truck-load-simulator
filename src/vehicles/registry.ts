@@ -15,6 +15,11 @@ export const BUILTIN_PROFILES: VehicleProfile[] = [CMO123, EAO533, TYP_DRAGBIL_6
 /** Registreringsnummer som är förberedda men ännu saknar data. */
 export const PLANNED_REGISTRATIONS = ['EJM75C', 'TUN52A', 'RJW454', 'DNL393', 'AFG089'];
 
+/** Returnerar true om fordons-id:t tillhör en inbyggd profil (får aldrig raderas). */
+export function isBuiltinVehicleId(id: string, builtins: readonly VehicleProfile[] = BUILTIN_PROFILES): boolean {
+  return builtins.some((b) => b.id === id);
+}
+
 export function cloneProfile(p: VehicleProfile): VehicleProfile {
   return JSON.parse(JSON.stringify(p)) as VehicleProfile;
 }
