@@ -1,0 +1,525 @@
+/**
+ * Samlar alla modaldialoger och utskriftsvyer i applikationen:
+ * start/uppdragsmeny, uppdragsresultat, kontrollvägning, lastplansoptimerare,
+ * fordonsinfo/drivlinelabb/kalibrering, inställningar/kamera/hjälp, åkeri/karriär
+ * samt grafiskt A4-lastblad (PrintLoadSheet).
+ */
+import type { Analysis } from '../../analysis';
+import type { Measurement } from '../../calibration/calibration';
+import type { DoubleDeckConfig } from '../../cargo/doubleDeck';
+import type { Scenario } from '../../cargo/scenario';
+import type { ThermoWallConfig } from '../../cargo/thermoWall';
+import type { CargoItem } from '../../cargo/types';
+import type { CareerState } from '../../game/career';
+import type { FreightContract } from '../../game/contracts';
+import type { FleetUpgradeId, FuelBlendId, WorkshopServiceId } from '../../game/fleet';
+import { MISSIONS, type Mission, type MissionRecord, type Score } from '../../game/missions';
+import { getRouteById, type RouteId } from '../../game/route';
+import type { TestDriveSpec } from '../../game/testDriveBuilder';
+import type { Weighing } from '../../game/weighing';
+import type { LashingPlan } from '../../physics/lashing';
+import type { PowertrainOverride, resolvePowertrain } from '../../physics/powertrain';
+import { frictionOption, type SecuringResult } from '../../physics/securing';
+import type { PointLoad } from '../../physics/types';
+import type { EkipageAnalysis } from '../../trailerUnit';
+import type { unloadingPlan } from '../../unloading';
+import type { TrailerChassisOverride } from '../../vehicles/chassisLab';
+import type { VehicleProfile } from '../../vehicles/types';
+import type { CameraSettings } from '../three/cameraConfig';
+import type { PerfSnapshot } from '../three/perfMonitor';
+import type { DepartPlan, Quality, TimeOfDay } from '../three/Scene3D';
+import { AdvancedVehicleModal } from './AdvancedVehicleModal';
+import { CareerModal, type CareerTab } from './CareerModal';
+import { ControlsHelp, MissionSelect, Overlay, ResultDialog, WeighingReport } from './GameMenus';
+import { GpuNotice } from './GpuNotice';
+import { InfoPanel } from './InfoPanel';
+import { OptimizerPanel } from './OptimizerPanel';
+import type { SecuringSettings } from './PhysicsPanels';
+import { PrintLoadSheet } from './PrintLoadSheet';
+
+export type AppMenu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh' | 'career';
+
+export interface AppModalsProps {
+  version: string;
+  menu: AppMenu;
+  setMenu: (menu: AppMenu) => void;
+  records: Record<string, MissionRecord>;
+  mission: Mission | null;
+  missionIndex: number;
+  missionResult: {
+    score: Score;
+    elapsed: number;
+    moves: number;
+    weighing: Weighing | null;
+  } | null;
+  missionMargin: number | null;
+  onStartMission: (id: string) => void;
+  onToFree: () => void;
+  freeWeighing: Weighing | null;
+  onCloseWeighing: () => void;
+  effUnit: string;
+  activeVehicle: VehicleProfile;
+  activeItemsRaw: CargoItem[];
+  activeLifted: string[];
+  truckExtraLoads: PointLoad[];
+  onApplyOptimizedItems: (items: CargoItem[], message: string) => void;
+  baseVehicle: VehicleProfile;
+  vehicle: VehicleProfile;
+  vehicles: VehicleProfile[];
+  scenario: Scenario;
+  analysis: Analysis;
+  resolvedPowertrain: ReturnType<typeof resolvePowertrain>;
+  chassisLabModified: boolean;
+  activeTrailerOverride: TrailerChassisOverride | undefined;
+  ekipage: EkipageAnalysis | null;
+  roadMu: number;
+  measurements: Measurement[];
+  depart: DepartPlan | null;
+  testDrive: TestDriveSpec | null;
+  onChangePowertrainLab: (override: PowertrainOverride | undefined, replace?: boolean) => void;
+  onResetChassisLab: () => void;
+  onUpdateVehicle: (p: VehicleProfile) => void;
+  onImportVehicle: (p: VehicleProfile) => void;
+  onResetVehicle: () => void;
+  onAddMeasurement: (m: Measurement) => void;
+  onRemoveMeasurement: (id: string) => void;
+  onStartTestDrive: () => void;
+  quality: Quality;
+  setQuality: (q: Quality) => void;
+  timeOfDay: TimeOfDay;
+  setTimeOfDay: (t: TimeOfDay) => void;
+  showPerfHud: boolean;
+  setShowPerfHud: (show: boolean) => void;
+  perfSnap: PerfSnapshot | null;
+  cameraSettings: CameraSettings;
+  updateCameraSettings: (patch: Partial<CameraSettings>) => void;
+  resetCameraSettings: () => void;
+  activeContract: FreightContract | null;
+  onCancelContract: () => void;
+  careerTab: CareerTab;
+  selectedRouteId: RouteId;
+  routeEventsEnabled: boolean;
+  career: CareerState;
+  onSelectRoute: (id: RouteId) => void;
+  onToggleRouteEvents: (enabled: boolean) => void;
+  onStartRoute: (id: RouteId) => void;
+  onAcceptContract: (c: FreightContract) => void;
+  onRefreshContracts: () => void;
+  onWorkshopService: (vehicleId: string, serviceId: WorkshopServiceId) => void;
+  onBuyUpgrade: (upgradeId: FleetUpgradeId) => void;
+  onChangeFuelBlend: (vehicleId: string, blend: FuelBlendId) => void;
+  onResetCareer: () => void;
+  printOpen: boolean;
+  onClosePrint: () => void;
+  securing: SecuringResult;
+  lashing: LashingPlan;
+  effSec: SecuringSettings;
+  unload: ReturnType<typeof unloadingPlan>;
+  trailerItemsRaw: CargoItem[];
+  truckDoubleDeck?: DoubleDeckConfig;
+  truckThermoWall?: ThermoWallConfig;
+  trailerDoubleDeck?: DoubleDeckConfig;
+  trailerThermoWall?: ThermoWallConfig;
+}
+
+export function AppModals(p: AppModalsProps) {
+  const {
+    version,
+    menu,
+    setMenu,
+    records,
+    mission,
+    missionIndex,
+    missionResult,
+    missionMargin,
+    freeWeighing,
+    effUnit,
+    activeVehicle,
+    activeItemsRaw,
+    activeLifted,
+    truckExtraLoads,
+    baseVehicle,
+    vehicle,
+    vehicles,
+    scenario,
+    analysis,
+    resolvedPowertrain,
+    chassisLabModified,
+    activeTrailerOverride,
+    ekipage,
+    roadMu,
+    measurements,
+    depart,
+    testDrive,
+    quality,
+    setQuality,
+    timeOfDay,
+    setTimeOfDay,
+    showPerfHud,
+    setShowPerfHud,
+    perfSnap,
+    cameraSettings,
+    updateCameraSettings,
+    resetCameraSettings,
+    activeContract,
+    careerTab,
+    selectedRouteId,
+    routeEventsEnabled,
+    career,
+    printOpen,
+    securing,
+    lashing,
+    effSec,
+    unload,
+    trailerItemsRaw,
+    truckDoubleDeck,
+    truckThermoWall,
+    trailerDoubleDeck,
+    trailerThermoWall,
+  } = p;
+
+  return (
+    <>
+      {menu === 'start' && (
+        <Overlay title="Meny" wide onClose={() => setMenu(null)}>
+          <MissionSelect records={records} onStart={p.onStartMission} onFree={p.onToFree} />
+        </Overlay>
+      )}
+      {menu === 'result' && mission && missionResult && (
+        <Overlay
+          title={
+            missionResult.weighing && missionResult.weighing.over.length > 0
+              ? `Underkänd vid vägning: ${mission.title}`
+              : `Uppdrag klart: ${mission.title}`
+          }
+        >
+          <ResultDialog
+            mission={mission}
+            score={missionResult.score}
+            record={records[mission.id]}
+            seconds={missionResult.elapsed / 1000}
+            moves={missionResult.moves}
+            margin={missionMargin}
+            weighing={missionResult.weighing}
+            hasNext={missionIndex < MISSIONS.length - 1}
+            onNext={() => p.onStartMission(MISSIONS[missionIndex + 1]!.id)}
+            onRetry={() => p.onStartMission(mission.id)}
+            onMenu={() => setMenu('start')}
+          />
+        </Overlay>
+      )}
+      {menu === 'weigh' && freeWeighing && (
+        <Overlay title="Kontrollvägning (simulerad)" onClose={p.onCloseWeighing}>
+          <WeighingReport weighing={freeWeighing} />
+          <div className="row result-actions">
+            <button className="btn primary" autoFocus onClick={p.onCloseWeighing}>
+              Tillbaka till kajen
+            </button>
+          </div>
+        </Overlay>
+      )}
+      {menu === 'opt' && (
+        <Overlay title={effUnit === 'trailer' ? 'Lastplaner (släp)' : 'Lastplaner'} wide onClose={() => setMenu(null)}>
+          <OptimizerPanel
+            vehicle={activeVehicle}
+            items={activeItemsRaw}
+            roadClass={scenario.roadClass}
+            lifted={activeLifted}
+            extraLoads={effUnit === 'truck' ? truckExtraLoads : undefined}
+            onApply={(it) => {
+              p.onApplyOptimizedItems(it, effUnit === 'trailer' ? 'Lastplan använd på släpet.' : 'Lastplan använd på dragbilen.');
+              setMenu(null);
+            }}
+          />
+        </Overlay>
+      )}
+      {menu === 'veh' && (
+        <Overlay title={`Fordonsinfo & Drivlina – ${vehicle.registration}`} wide onClose={() => setMenu(null)}>
+          <AdvancedVehicleModal
+            baseVehicle={baseVehicle}
+            vehicle={vehicle}
+            vehicles={vehicles}
+            resolvedPowertrain={resolvedPowertrain}
+            powertrainLab={scenario.powertrainLab}
+            onChangePowertrainLab={p.onChangePowertrainLab}
+            chassisLabModified={chassisLabModified}
+            onResetChassisLab={p.onResetChassisLab}
+            grossMass_kg={ekipage ? ekipage.combination.trainGross_kg : analysis.gross.nominal}
+            driveLoad_kg={vehicle.axles
+              .filter((a) => a.driven)
+              .reduce((s, a) => {
+                const r = analysis.axles.find((x) => x.id === a.id);
+                return s + (r && !r.lifted ? r.load : 0);
+              }, 0)}
+            roadMu={roadMu}
+            hasTrailer={Boolean(ekipage)}
+            lockedMission={Boolean(mission)}
+            items={scenario.items}
+            lifted={scenario.liftedAxles}
+            measurements={measurements}
+            onUpdateVehicle={p.onUpdateVehicle}
+            onImportVehicle={p.onImportVehicle}
+            onResetVehicle={p.onResetVehicle}
+            onAddMeasurement={p.onAddMeasurement}
+            onRemoveMeasurement={p.onRemoveMeasurement}
+            onStartTestDrive={
+              !depart && !testDrive
+                ? () => {
+                    setMenu(null);
+                    p.onStartTestDrive();
+                  }
+                : undefined
+            }
+          />
+        </Overlay>
+      )}
+      {menu === 'info' && (
+        <Overlay title="Hjälp och information" wide onClose={() => setMenu(null)}>
+          <div className="col">
+            <div className="panel">
+              <h2>Inställningar</h2>
+              <label className="field" style={{ maxWidth: 360 }}>
+                <span>Grafiknivå</span>
+                <select value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
+                  <option value="ultra">Ultra – speldator / iPad Pro: 4× MSAA, skuggkarta 2048, n8ao full upplösning, speglingar i vått/is</option>
+                  <option value="high">Hög – skuggkarta 2048, n8ao full upplösning, HDR-bloom, 4× MSAA</option>
+                  <option value="medium">Medel – skuggkarta 2048, n8ao halv upplösning, HDR-bloom</option>
+                  <option value="low">Låg – skuggkarta 1024, utan efterbehandling (äldre datorer)</option>
+                </select>
+              </label>
+              <label className="field" style={{ maxWidth: 360, marginTop: 8 }}>
+                <span>Tid på dygnet</span>
+                <select value={timeOfDay} onChange={(e) => setTimeOfDay(e.target.value as TimeOfDay)}>
+                  <option value="day">Dag</option>
+                  <option value="evening">Kväll – låg sol, gatlyktor och strålkastare tända</option>
+                  <option value="night">Natt – månljus, gatlyktor, kajbelysning och strålkastare</option>
+                </select>
+              </label>
+              <label className="check" style={{ marginTop: 10 }}>
+                <input
+                  type="checkbox"
+                  checked={showPerfHud}
+                  onChange={(e) => setShowPerfHud(e.target.checked)}
+                />{' '}
+                Visa FPS- &amp; GPU-prestandamätare i 3D-vyn (mäter endast aktiva bildrutor; 0 % GPU i viloläge)
+              </label>
+              <GpuNotice perf={perfSnap} />
+            </div>
+            <div className="panel">
+              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h2 style={{ margin: 0 }}>Kamerainställningar</h2>
+                <button type="button" className="btn small" onClick={resetCameraSettings}>
+                  Återställ standard
+                </button>
+              </div>
+              <div className="cam-settings-grid">
+                <label className="field">
+                  <span>
+                    Synfält (FOV): <strong className="num">{cameraSettings.fovDeg}°</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={35}
+                    max={65}
+                    step={1}
+                    value={cameraSettings.fovDeg}
+                    onChange={(e) => updateCameraSettings({ fovDeg: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Avstånd följekamera: <strong className="num">{Math.round(cameraSettings.chaseDistanceScale * 100)} %</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.7}
+                    max={1.6}
+                    step={0.05}
+                    value={cameraSettings.chaseDistanceScale}
+                    onChange={(e) => updateCameraSettings({ chaseDistanceScale: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Rotationskänslighet:{' '}
+                    <strong className="num">
+                      {cameraSettings.rotateSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×
+                    </strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.0}
+                    step={0.1}
+                    value={cameraSettings.rotateSpeed}
+                    onChange={(e) => updateCameraSettings({ rotateSpeed: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Zoomkänslighet:{' '}
+                    <strong className="num">
+                      {cameraSettings.zoomSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×
+                    </strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.0}
+                    step={0.1}
+                    value={cameraSettings.zoomSpeed}
+                    onChange={(e) => updateCameraSettings({ zoomSpeed: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>
+                    Panoreringskänslighet:{' '}
+                    <strong className="num">
+                      {cameraSettings.panSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×
+                    </strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={0.4}
+                    max={2.0}
+                    step={0.1}
+                    value={cameraSettings.panSpeed}
+                    onChange={(e) => updateCameraSettings({ panSpeed: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="field">
+                  <span>Ovanifrån-körkamera (orientering)</span>
+                  <select
+                    value={cameraSettings.topCamFollowHeading ? 'heading' : 'north'}
+                    onChange={(e) => updateCameraSettings({ topCamFollowHeading: e.target.value === 'heading' })}
+                  >
+                    <option value="north">Fast kartorientering (Nord upp)</option>
+                    <option value="heading">Fordonets färdriktning upp</option>
+                  </select>
+                </label>
+              </div>
+              <div className="cam-settings-checks">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.damping}
+                    onChange={(e) => updateCameraSettings({ damping: e.target.checked })}
+                  />{' '}
+                  Mjuk kameradämpning vid lastkajen (OrbitControls)
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.driveFreeLook}
+                    onChange={(e) => updateCameraSettings({ driveFreeLook: e.target.checked })}
+                  />{' '}
+                  Fri kamerarotation (dra med mus/finger) &amp; mushjulszoom i Provkörning och Truckläge
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.driveAutoCenter}
+                    disabled={!cameraSettings.driveFreeLook}
+                    onChange={(e) => updateCameraSettings({ driveAutoCenter: e.target.checked })}
+                  />{' '}
+                  Återcentrera fri körkamera mjukt mot färdriktningen under färd
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={cameraSettings.invertY}
+                    onChange={(e) => updateCameraSettings({ invertY: e.target.checked })}
+                  />{' '}
+                  Invertera vertikal styrning (upp/ned) vid fri kamerarotation
+                </label>
+              </div>
+              <div className="small muted" style={{ marginTop: 6 }}>
+                Tips: tryck <kbd>0</kbd> eller <kbd>Home</kbd> (eller dubbelklicka i körvyn) för att direkt centrera kameran. När Musratt (<kbd>N</kbd>) är aktiv pausas fri musrotation automatiskt.
+              </div>
+            </div>
+            <ControlsHelp />
+            <InfoPanel />
+          </div>
+        </Overlay>
+      )}
+      {activeContract && !mission && !testDrive && !depart && menu === null && (
+        <div className="dock-contract-banner" role="region" aria-label="Aktivt kontrakt">
+          <span>
+            <strong>📋 {activeContract.title}</strong> ({activeContract.customer}) ·{' '}
+            {getRouteById(activeContract.routeId).shortName} · ETA{' '}
+            {Math.floor(activeContract.targetTime_s / 60)}:{String(activeContract.targetTime_s % 60).padStart(2, '0')}
+            {activeContract.maxPeakG != null ? ` · ≤ ${activeContract.maxPeakG.toFixed(2).replace('.', ',')} g` : ''}
+          </span>
+          <button
+            type="button"
+            className="btn primary small"
+            onClick={() => p.onStartRoute(activeContract.routeId)}
+          >
+            Kör kontrakt
+          </button>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={p.onCancelContract}
+            title="Avbryt aktivt kontrakt"
+          >
+            Avbryt
+          </button>
+        </div>
+      )}
+      {menu === 'career' && (
+        <CareerModal
+          initialTab={careerTab}
+          selectedRouteId={selectedRouteId}
+          routeEventsEnabled={routeEventsEnabled}
+          career={career}
+          activeContract={activeContract}
+          onSelectRoute={p.onSelectRoute}
+          onToggleEvents={p.onToggleRouteEvents}
+          onStartRoute={(id) => {
+            p.onSelectRoute(id);
+            p.onStartRoute(id);
+          }}
+          onAcceptContract={p.onAcceptContract}
+          onRefreshContracts={p.onRefreshContracts}
+          onWorkshopService={p.onWorkshopService}
+          onBuyUpgrade={p.onBuyUpgrade}
+          onChangeFuelBlend={p.onChangeFuelBlend}
+          onResetCareer={p.onResetCareer}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {printOpen && (
+        <PrintLoadSheet
+          version={version}
+          scenarioName={scenario.name}
+          vehicle={vehicle}
+          roadClass={scenario.roadClass}
+          lifted={scenario.liftedAxles}
+          items={scenario.items}
+          analysis={analysis}
+          securing={securing}
+          lashing={lashing}
+          stf_daN={effSec.stf}
+          directLc_daN={effSec.direct ? (effSec.directLc ?? 2000) : null}
+          needsFrictionCertificate={frictionOption(effSec.frictionId).needsCertificate}
+          unload={unload}
+          ekipage={ekipage}
+          trailerItems={trailerItemsRaw}
+          doubleDeck={truckDoubleDeck}
+          thermoWall={truckThermoWall}
+          trailerDoubleDeck={trailerDoubleDeck}
+          trailerThermoWall={trailerThermoWall}
+          chassisNote={
+            chassisLabModified
+              ? `Beräkningen bygger på ändrade axellägen från Chassi- & axellabbet (${vehicle.axles
+                  .map((a) => `${a.id} ${a.position_mm.toLocaleString('sv-SE')} mm`)
+                  .join(', ')}${activeTrailerOverride ? ', samt flyttade släpaxlar' : ''}). Detta är inte fordonets registrerade chassi.`
+              : null
+          }
+          onClose={p.onClosePrint}
+        />
+      )}
+    </>
+  );
+}

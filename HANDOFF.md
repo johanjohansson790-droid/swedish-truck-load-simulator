@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v2.3.1, 2026-12-04)
+# Överlämning – Lastsimulator (v2.4.0, 2026-12-04)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -18,10 +18,10 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 
 | Del | Teknik |
 | --- | --- |
-| Gränssnitt | React 18, TypeScript (strict), **Vite 8.4** (Rolldown, modulär `codeSplitting` för PWA + singelfil för Electron) |
-| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `cameraConfig.ts`, `models.ts`, `roadMesh.ts`, `trafficMesh.ts`, `textures.ts` |
-| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `routeEvents.ts`, `contracts.ts`, `fleet.ts`, `telemetry.ts`, `career.ts`, `missions.ts` 32 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester & Lint | **Vitest 5.1**: `npm test`, **1 256 tester (57 testfiler)**, alla gröna i v2.3.1; **ESLint 10** (`eslint-plugin-react-hooks`, `npm run lint`) |
+| Gränssnitt | React 18, TypeScript (strict), **Vite 8.4** (Rolldown, modulär `codeSplitting` för PWA + singelfil för Electron), modulär UI-struktur (`App.tsx`, `TopBar.tsx`, `AppModals.tsx`, `useVehicleStore.ts`, `useScenarioPersistence.ts`, `useKeyboardShortcuts.ts`) |
+| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`) samt `src/ui/three/` (`Scene3D.tsx` med persistent WebGL-motor, `dockRig.ts`, `perfMonitor.ts`, `dockPointerController.ts`, `forkliftController.ts`, `driveSessionController.ts`, `driveSessionVisuals.ts`, `DriveHudOverlay.tsx`, `useDriveControlsState.ts`, `cameraConfig.ts`, `models.ts`, `roadMesh.ts`, `trafficMesh.ts`, `textures.ts`) |
+| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `routeEvents.ts`, `contracts.ts`, `fleet.ts`, `telemetry.ts`, `career.ts`, `testDriveBuilder.ts`, `missions.ts` 32 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
+| Tester & Lint | **Vitest 5.1**: `npm test`, **1 266 tester (60 testfiler)**, alla gröna i v2.4.0; **ESLint 10** (`eslint-plugin-react-hooks`, `npm run lint`) |
 | Windows-app | **Electron 45.5** + **electron-builder 26.18** i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation; separat `release`-jobb enbart vid `v*`-tagg) |
 | iPad / PWA | `vite-plugin-pwa 2.0`, PNG-hemskärmsikoner (`180/192/512 px`), `.github/workflows/pages.yml` kör typkontroll, lint och tester före GitHub Pages-publicering (live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll, ESLint, tester, webb- och enfilsbygge (`permissions: contents: read`, Node ≥ 22) |
@@ -156,10 +156,10 @@ Alla är märkta i koden:
    live lastfördelning och tvåvägs realtidsfysik (RWA, inskärning, knäckning och egen krängningspendel i
    `src/physics/trailer.ts`) finns från v0.25–v0.37 för användarangivna släpdata och antagna typsläp. Verifierade
    profiler för specifika registrerade släpfordon återstår.
-4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
+4. **Prestanda på målmaskinerna.** Den inbyggda passiva FPS-/GPU-prestandamätaren (Hjälp → Inställningar) är nu klar för direkt mätning på RTX 3070-laptopen och iPad Pro M5; justera Ultra/Hög vid behov baserat på mätvärdena.
 5. **Fler fordon** med verifierade profiler.
-6. **Kodstruktur & beroendeunderhåll (från `docs/GRANSKNING.md` punkt 15 & 21):**
-   * Dela upp de två stora UI-filerna `src/ui/three/Scene3D.tsx` (~9 400 rader) och `src/ui/App.tsx` (~3 200 rader) i mindre delmoduler för enklare granskning och underhåll.
+6. **Beroendeunderhåll (från `docs/GRANSKNING.md` punkt 15):**
+   * Punkt 21 (`Scene3D.tsx` & `App.tsx`) är åtgärdad i v2.4.0.
    * `npm audit` rapporterar 4 måttliga byggverktygs-sårbarheter i `glob`/`minimatch` via `vite-plugin-pwa@2.0.0` → `workbox-build@7.4.1` (båda på senaste utgåva; följer inte med i den byggda appen). Uppdatera när `workbox-build` släpper en ny version.
 
 ## Var saker finns
@@ -168,19 +168,20 @@ Alla är märkta i koden:
 | --- | --- |
 | Axeltryck och jämvikt | `src/physics/solver.ts`, `src/analysis.ts`, `src/trailerUnit.ts` |
 | Flakmeter (LDM) och A4-lastblad | `src/cargo/ldm.ts`, `src/ui/components/PrintLoadSheet.tsx`, `src/report.ts` |
-| Svenska viktregler | `src/regulations/` (`se-data.ts`, `evaluate.ts`, `combination.ts`) |
+| Svenska viktregler | `src/regulations/` (`se-data.ts`, `evaluate.ts`, `combination.ts`, `hct.ts`) |
 | Lastsäkring, surrning & rullande gods | `src/physics/securing.ts`, `src/physics/lashing.ts`, `src/physics/rolling.ts` |
-| Körbar truck vid lastkaj | `src/physics/forklift.ts` |
+| Körbar truck vid lastkaj | `src/physics/forklift.ts`, `src/ui/three/forkliftController.ts` |
 | Väglag, backe, kurva, motorbroms, bromsfördelning | `src/physics/road.ts` |
 | Tippgräns, inbromsning, kombinerade hjullaster | `src/physics/stability.ts` |
-| Provkörning | `src/physics/drive.ts`, där scenen ligger i `Scene3D.tsx` under "Provkörning" |
+| Provkörning & rutt-3D | `src/physics/drive.ts`, `src/game/testDriveBuilder.ts`, `src/ui/three/driveSessionController.ts`, `driveSessionVisuals.ts`, `DriveHudOverlay.tsx`, `useDriveControlsState.ts` |
+| 3D-motor, WebGL-återanvändning & FPS/GPU-mätare | `src/ui/three/Scene3D.tsx`, `dockRig.ts`, `perfMonitor.ts`, `dockPointerController.ts`, `sceneTypes.ts`, `sceneHelpers.ts`, `models.ts` |
 | Uppdrag, poäng, instruktör | `src/game/missions.ts` (32 uppdrag) |
 | Sverigerutter, väghändelser, frakttavla, flotta & färdskrivare | `src/game/route.ts`, `src/game/routeEvents.ts`, `src/game/contracts.ts`, `src/game/fleet.ts`, `src/game/telemetry.ts`, `src/game/career.ts`, `src/ui/components/CareerModal.tsx`, `src/ui/components/RouteHud.tsx` |
 | Vägning och överlastavgift | `src/game/weighing.ts` |
-| Fordonsprofiler och migrering | `src/vehicles/` |
+| Fordonsprofiler och migrering | `src/vehicles/`, `src/ui/hooks/useVehicleStore.ts` |
 | Chassi- och axellabb | `src/vehicles/chassisLab.ts`, `src/ui/components/AxleLabPanel.tsx` |
 | Påbyggnad (bomplan, mellanvägg, ECAS) | `src/cargo/doubleDeck.ts`, `src/cargo/thermoWall.ts`, `src/physics/dockLeveling.ts`, `src/ui/components/BodyEquipPanel.tsx` |
 | VBG-koppling, boggipress, släpaxellyft | `src/physics/couplingDock.ts`, `src/physics/tractionAssist.ts` |
 | Drivlina och fordonsmeny | `src/physics/powertrain.ts`, `src/ui/components/AdvancedVehicleModal.tsx`, `src/ui/components/PowertrainHud.tsx` |
 | Uppgifters ursprung i gränssnittet | `src/vehicles/provenance.ts` (saknad källa = "okänd", aldrig "verifierad") |
-| Gränssnitt | `src/ui/App.tsx`, `src/ui/components/` |
+| Gränssnitt & hooks | `src/ui/App.tsx`, `src/ui/components/` (`TopBar.tsx`, `AppModals.tsx` m.fl.), `src/ui/hooks/` (`useVehicleStore.ts`, `useScenarioPersistence.ts`, `useKeyboardShortcuts.ts`) |

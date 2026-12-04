@@ -1,0 +1,79 @@
+/**
+ * Hook för fordonsprofiler och vågkalibreringsmätningar (laddning, lagring, import och återställning).
+ * Oförändrade inbyggda profiler skrivs aldrig ned till localStorage (resolveStoredVehicles / filterStorableVehicles).
+ */
+import { useEffect, useMemo, useState } from 'react';
+import { seedMeasurementsCMO123, type Measurement } from '../../calibration/calibration';
+import { makePallet } from '../../cargo/scenario';
+import { KEYS, readJson, writeJson } from '../../state/store';
+import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, resolveStoredVehicles } from '../../vehicles/registry';
+import type { VehicleProfile } from '../../vehicles/types';
+
+function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } {
+  const user = readJson<VehicleProfile[]>(KEYS.vehicles, []);
+  const res = resolveStoredVehicles(Array.isArray(user) ? user : [], BUILTIN_PROFILES);
+  if (res.shouldRewriteStorage) {
+    writeJson(KEYS.vehicles, filterStorableVehicles(res.vehicles, BUILTIN_PROFILES));
+  }
+  return { vehicles: res.vehicles, message: res.messages.length ? res.messages.join(' ') : null };
+}
+
+export function useVehicleStore() {
+  const [initial] = useState(loadVehicles);
+  const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
+  const validVehicleIds = useMemo(
+    () => [...new Set(vehicles.flatMap((v) => [v.id, v.registration]))],
+    [vehicles],
+  );
+  const [measurements, setMeasurements] = useState<Measurement[]>(() => {
+    const stored = readJson<Measurement[]>(KEYS.measurements, []);
+    if (stored.some((m) => m.vehicleId === 'CMO123')) return stored;
+    // Användarens vägningar 2026-11-26: 200 kg gods mot framstammen (kolli 0,8 m långt → tyngdpunkt 0,4 m)
+    const cargo = {
+      ...makePallet('EUR', 200, 0, 0.825, 'Gods 200 kg'),
+      kind: 'colli' as const,
+      length: 0.8,
+      width: 0.8,
+      height: 0.5,
+      cogHeight: 0.25,
+    };
+    return [...stored, ...seedMeasurementsCMO123(cargo)];
+  });
+
+  useEffect(() => void writeJson(KEYS.measurements, measurements), [measurements]);
+
+  const persistVehicles = (next: VehicleProfile[]) => {
+    setVehicles(next);
+    writeJson(KEYS.vehicles, filterStorableVehicles(next, BUILTIN_PROFILES));
+  };
+
+  const replaceVehicle = (p: VehicleProfile) => {
+    persistVehicles(vehicles.map((v) => (v.id === p.id ? p : v)));
+  };
+
+  const importVehicle = (p: VehicleProfile) => {
+    const exists = vehicles.some((v) => v.id === p.id);
+    persistVehicles(exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p]);
+  };
+
+  const resetBuiltinVehicle = (vehicleId: string) => {
+    const b = BUILTIN_PROFILES.find((x) => x.id === vehicleId);
+    if (b) replaceVehicle(cloneProfile(b));
+    return b ?? null;
+  };
+
+  const addMeasurement = (m: Measurement) => setMeasurements((prev) => [...prev, m]);
+  const removeMeasurement = (id: string) => setMeasurements((prev) => prev.filter((m) => m.id !== id));
+
+  return {
+    initialMessage: initial.message,
+    vehicles,
+    validVehicleIds,
+    measurements,
+    replaceVehicle,
+    importVehicle,
+    resetBuiltinVehicle,
+    addMeasurement,
+    removeMeasurement,
+  };
+}

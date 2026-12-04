@@ -100,5 +100,5 @@ Granskningen är gjord genom att läsa koden och genom egna testkörningar utanf
 | 18 | Åtgärdad | `areLegalRulesVerified` kräver primärkälla på samtliga juridiska kontroller. |
 | 19 | Åtgärdad | Tillägg för alternativt bränsle (+1 t) och utsläppsfri drift (+2 t) enligt bilaga 1 (a, c, e) och bilaga 2 (a) implementerat i `se-data.ts`/`evaluate.ts` och verifierat mot källtexten. |
 | 20 | Åtgärdad | `README.md`, `HANDOFF.md` och `docs/TESTRESULTAT.md` uppdaterade (32 uppdrag, Electron 45, Vite 8, Vitest 5, Node 22). |
-| 21 | Planerad | Uppdelning av `Scene3D.tsx` och `App.tsx` dokumenterad som kommande underhållssteg i `HANDOFF.md`. |
+| 21 | Åtgärdad i v2.4.0 | `Scene3D.tsx` (9 369 → 2 384 rader) och `App.tsx` (3 227 → 2 285 rader) uppdelade i fokuserade delmoduler (`dockRig.ts`, `perfMonitor.ts`, `sceneTypes.ts`, `sceneHelpers.ts`, `dockPointerController.ts`, `forkliftController.ts`, `DriveHudOverlay.tsx`, `useDriveControlsState.ts`, `driveSessionVisuals.ts`, `driveSessionController.ts`, `src/game/testDriveBuilder.ts`, `useVehicleStore.ts`, `useScenarioPersistence.ts`, `useKeyboardShortcuts.ts`, `TopBar.tsx`, `AppModals.tsx`). |
 | 22 | Åtgärdad | Död kod (`extraTrainOverKg` i `src/game/route.ts`) borttagen. |

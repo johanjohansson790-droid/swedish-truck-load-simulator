@@ -2435,6 +2435,14 @@ export function buildDock(geo: TruckGeometry, cache: Cache): DockModel {
   return { group: g, x0, lip, panels, slot, area: { x0, x1: x0 + depth, z0, z1 } };
 }
 
+/** Frigör icke-cachade geometrier för lastkajen utan att röra delade resurser i cache. */
+export function disposeDockModel(dock: DockModel, cache: Cache): void {
+  dock.group.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.geometry && !cache.hasGeo(m.geometry)) m.geometry.dispose();
+  });
+}
+
 export interface YardCone {
   x: number;
   z: number;
@@ -2479,6 +2487,8 @@ export interface YardModel {
   bumps: YardBump[];
   /** Animerad 3D-motviktstruck som skapar liv på terminalgården (utanför alla provbanor) */
   forklift: YardForklift;
+  /** Flytta backningslinjer och bakre belysningsstolpe vid fordons-/enhetsbyte utan att bygga om hela gården */
+  updateDockGuide: (geo: TruckGeometry) => void;
 }
 
 /** Bakgrundsbyggnader i gårdens ytterkant [x, z, bredd, höjd, djup] – garanterat fria från alla 11 provbanor och 25,25 m ekipage. */
@@ -2505,12 +2515,15 @@ export function buildYard(
   const white = cache.std(0xd9dde1, { roughness: 0.9 });
   const yellow = cache.std(0xe8b422, { roughness: 0.7 });
   const darkBump = cache.std(0x23272c, { roughness: 0.85 });
-  // Inriktningslinjer för backning mot kajen
-  for (const z of [-(geo.extWidth / 2 + 0.55), geo.extWidth / 2 + 0.55]) {
+  // Inriktningslinjer för backning mot kajen (flyttas vid enhets-/fordonsbyte via updateDockGuide)
+  const guideLines: THREE.Mesh[] = [];
+  for (const sign of [-1, 1] as const) {
+    const z = sign * (geo.extWidth / 2 + 0.55);
     const ln = mesh(cache.plane(30, 0.12), white, geo.rearEnd - 15, 0.004, z, false);
     ln.rotation.x = -Math.PI / 2;
     ln.receiveShadow = true;
     g.add(ln);
+    guideLines.push(ln);
   }
   // Axelvåg framför bilen
   const scaleX = -16;
@@ -2529,13 +2542,31 @@ export function buildYard(
   const board = mesh(cache.box(2.6, 1.3, 0.12), [cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), cache.std(0x222222), display, cache.std(0x222222)], bx, 3.45, 3.4);
   g.add(board);
   // Belysningsstolpar längs kajinfarten (fri passage vid Kajport B och södra truckrampen)
-  for (const x of [-30, -6, geo.rearEnd + 15.5])
-    for (const z of [-10.2]) {
-      g.add(mesh(cache.cyl(0.08, 7, 10), cache.std(0x59626c, { metalness: 0.5 }), x, 3.5, z));
-      g.add(mesh(cache.box(0.8, 0.12, 0.35), cache.std(0xfff2d0, { emissive: 0xffe2a0, emissiveIntensity: 1.2 }), x, 7.0, z + 0.3, false));
-    }
+  const poleMat = cache.std(0x59626c, { metalness: 0.5 });
+  const lampHeadMat = cache.std(0xfff2d0, { emissive: 0xffe2a0, emissiveIntensity: 1.2 });
+  for (const x of [-30, -6]) {
+    g.add(mesh(cache.cyl(0.08, 7, 10), poleMat, x, 3.5, -10.2));
+    g.add(mesh(cache.box(0.8, 0.12, 0.35), lampHeadMat, x, 7.0, -9.9, false));
+  }
+  const rearPoleGroup = new THREE.Group();
+  rearPoleGroup.position.set(geo.rearEnd + 15.5, 0, -10.2);
+  rearPoleGroup.add(
+    mesh(cache.cyl(0.08, 7, 10), poleMat, 0, 3.5, 0),
+    mesh(cache.box(0.8, 0.12, 0.35), lampHeadMat, 0, 7.0, 0.3, false),
+  );
+  g.add(rearPoleGroup);
   const obstacles: YardModel['obstacles'] = [];
-  for (const x of [-30, -6, geo.rearEnd + 15.5]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -10.35, z1: -10.05 });
+  for (const x of [-30, -6]) obstacles.push({ x0: x - 0.15, x1: x + 0.15, z0: -10.35, z1: -10.05 });
+  const rearPoleObstacleIdx = obstacles.length;
+  obstacles.push({ x0: geo.rearEnd + 15.5 - 0.15, x1: geo.rearEnd + 15.5 + 0.15, z0: -10.35, z1: -10.05 });
+  const updateDockGuide = (nextGeo: TruckGeometry) => {
+    const zOff = nextGeo.extWidth / 2 + 0.55;
+    guideLines[0]!.position.set(nextGeo.rearEnd - 15, 0.004, -zOff);
+    guideLines[1]!.position.set(nextGeo.rearEnd - 15, 0.004, zOff);
+    const px = nextGeo.rearEnd + 15.5;
+    rearPoleGroup.position.x = px;
+    obstacles[rearPoleObstacleIdx] = { x0: px - 0.15, x1: px + 0.15, z0: -10.35, z1: -10.05 };
+  };
   for (const dx of [-1.1, 1.1]) obstacles.push({ x0: bx + dx - 0.1, x1: bx + dx + 0.1, z0: 3.3, z1: 3.5 });
   // Bakgrund: byggnader i gårdens ytterkant med fönster som tänds på kväll och natt (fria från alla 11 provbanor)
   const windowMat = new THREE.MeshStandardMaterial({ color: 0x263442, emissive: 0xffd28a, emissiveIntensity: 0, roughness: 0.25, metalness: 0.5 });
@@ -3166,7 +3197,19 @@ export function buildYard(
   }
 
   noPick(g);
-  return { group: g, scaleX, display, groundMat, windowMat, obstacles, course, cones, bumps, forklift };
+  return { group: g, scaleX, display, groundMat, windowMat, obstacles, course, cones, bumps, forklift, updateDockGuide };
+}
+
+/** Frigör icke-cachade geometrier och egenägda material/texturer för terminalgården vid motorns nedstängning. */
+export function disposeYardModel(yard: YardModel, cache: Cache, sharedGroundMat?: THREE.Material): void {
+  yard.display.map?.dispose();
+  yard.display.dispose();
+  yard.windowMat.dispose();
+  if (yard.groundMat !== sharedGroundMat) yard.groundMat.dispose();
+  yard.group.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.geometry && !cache.hasGeo(m.geometry)) m.geometry.dispose();
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

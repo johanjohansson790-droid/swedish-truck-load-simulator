@@ -30,13 +30,13 @@ Från v0.19 är spelet byggt för Windows. Målmaskinen är en bärbar speldator
 GeForce RTX 3070 Laptop GPU**.
 
 * **Grafiknivå Ultra** är standard i Windows-appen när ett eget grafikkort hittas:
-  * 8× kantutjämning (MSAA)
-  * skuggkarta 8192 × 8192
-  * ambient occlusion med 24 sampel
-  * full anisotrop filtrering
-  * tätare regn och snö
+  * 4× hårdvaru-MSAA på WebGL2 HalfFloat-kompositorn (`PostProcessingPipeline`)
+  * texelsnappad skuggkarta 2048 × 2048
+  * `n8ao` ambient occlusion i full upplösning (4 denoise-sampel) och selektiv HDR-bloom
+  * full anisotrop filtrering (16×)
+  * planspegel i våt asfalt och is samt tätare regn och snö
 
-  Hög, Medel och Låg finns kvar under Hjälp → Inställningar.
+  Hög, Medel och Låg finns kvar under Hjälp → Inställningar. Där finns även en passiv **FPS- & GPU-prestandamätare** (mäter endast aktiva bildrutor och behåller 0 % GPU-last i viloläge vid lastkajen) samt maskinspecifik vägledning för bl.a. RTX 3070 och Apple M-serien (iPad Pro 120 Hz).
 * **Två grafikkort:** Ryzen-processorns inbyggda Radeon och RTX-kortet. Appen ber Chromium om det kraftfulla
   kortet (`force_high_performance_gpu`) och WebGL om `high-performance`. Windows kan ändå välja det inbyggda.
   Inställningarna visar vilket kort som används och varnar om det är det inbyggda. Byt då kort så här:

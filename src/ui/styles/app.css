@@ -298,8 +298,9 @@ td > kbd { margin-left: 0; }
   background: rgba(14,20,27,.94); border: 1px solid var(--accent); border-radius: 10px; padding: 6px 6px 6px 14px; font-size: 13.5px;
   box-shadow: 0 8px 24px rgba(0,0,0,.4);
 }
-.hud-cams { grid-row: 3; grid-column: 1; align-self: end; width: 300px; }
+.hud-cams { grid-row: 3; grid-column: 1; align-self: end; width: 300px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .hud-cams .scene3d-cams { position: static; max-width: none; }
+.hud-cams .perf-hud { position: static; max-width: 100%; }
 .hud-left { grid-row: 2; grid-column: 1; width: 300px; overflow: auto; align-self: start; max-height: 100%; }
 .hud-right { grid-row: 2 / 4; grid-column: 3; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; min-height: 0; }
 .hud-right.open { width: clamp(330px, 26vw, 410px); }
@@ -2734,3 +2735,61 @@ td > kbd { margin-left: 0; }
   border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 6px;
 }
+
+/* Diskret FPS- & GPU-prestandamätare (valbar i Inställningar, 0 % vilo-GPU) */
+.perf-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 60px;
+  z-index: 4;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(15, 22, 32, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #e6edf3;
+  font-size: 11.5px;
+  line-height: 1.3;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  max-width: min(360px, calc(100% - 24px));
+}
+.perf-hud.in-drive {
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.perf-hud.idle {
+  border-color: rgba(63, 185, 80, 0.45);
+  color: #b7f5c1;
+}
+.perf-hud.warn {
+  border-color: rgba(248, 81, 73, 0.65);
+  color: #ffd0cd;
+}
+.perf-hud-warn {
+  color: #ff9c95;
+  font-size: 11px;
+}
+
+/* Överlägg vid förlorad WebGL-kontext (behåller canvas monterad för automatisk återhämtning) */
+.webgl-lost-banner {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  max-width: 440px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: rgba(18, 24, 34, 0.94);
+  border: 1px solid rgba(248, 81, 73, 0.65);
+  color: #f0f6fc;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+

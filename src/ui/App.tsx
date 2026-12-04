@@ -6,31 +6,22 @@ import { formatLoadReport } from '../report';
 import {
   analyzeEkipage,
   analyzeHctCombination,
-  LOADABLE_TRAILERS,
   trailerAxleLayout,
   weighEkipage,
   weighHctCombination,
-  type LoadableTrailerId,
 } from '../trailerUnit';
-import { HCT_PRESETS, type HctPresetId } from '../physics/multiArticulation';
+import { HCT_PRESETS } from '../physics/multiArticulation';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
-import type { Measurement } from '../calibration/calibration';
 import {
   cargoSpaceOf,
   DEFAULT_FLOOR_HEIGHT_M,
-  defaultScenarioCMO123,
-  defaultScenarioFor,
-  makePallet,
-  sanitizeScenario,
-  type RoadClass,
   type Scenario,
 } from '../cargo/scenario';
-import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
 import { coachTip, MISSIONS, missionExtraLoads, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
-import { getRouteById, ROUTE_LIST, type RouteId, type RouteReport, type RouteSecuringConfig } from '../game/route';
+import { getRouteById, type RouteId, type RouteReport, type RouteSecuringConfig } from '../game/route';
 import {
   loadCareerState,
   recordCompletedRoute,
@@ -49,10 +40,11 @@ import {
   type WorkshopServiceId,
 } from '../game/fleet';
 import type { EcoCoachReport } from '../game/telemetry';
+import { buildTestDriveSpec, type TestDriveSpec } from '../game/testDriveBuilder';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
 import { weigh, type Weighing } from '../game/weighing';
-import { CareerModal, type CareerTab } from './components/CareerModal';
-import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
+import type { CareerTab } from './components/CareerModal';
+import type { DepartPlan, Quality, TimeOfDay } from './three/Scene3D';
 import {
   DEFAULT_CAMERA_SETTINGS,
   loadCameraSettings,
@@ -60,8 +52,8 @@ import {
   saveCameraSettings,
   type CameraSettings,
 } from './three/cameraConfig';
-import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
-import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, MANUAL_SOURCE, resolveStoredVehicles } from '../vehicles/registry';
+import { initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
+import { BUILTIN_PROFILES, cloneProfile, MANUAL_SOURCE } from '../vehicles/registry';
 import {
   applyTruckChassisOverride,
   hasAnyChassisOverride,
@@ -76,36 +68,33 @@ import { BodyEquipPanel } from './components/BodyEquipPanel';
 import { bestPlacement } from '../placement';
 import { thermoWallSpan } from '../cargo/thermoWall';
 import { evaluateDockLevel } from '../physics/dockLeveling';
-import { AdvancedVehicleModal } from './components/AdvancedVehicleModal';
 import { UnloadingPanel } from './components/UnloadingPanel';
 import { CargoPanel } from './components/CargoPanel';
-import { kgs } from './components/format';
-import { findFree, nudge, rotate } from './components/cargoActions';
-import { InfoPanel } from './components/InfoPanel';
+import { kgs, statusColor } from './components/format';
+import { findFree, rotate } from './components/cargoActions';
 import { LiveStrip } from './components/LiveStrip';
 import { SelectionBar } from './components/SelectionBar';
-import { OptimizerPanel } from './components/OptimizerPanel';
 import { AxleGauges, ChecksTable, Kpis } from './components/Results';
-import { statusColor } from './components/format';
 import { overallStatus } from './components/limits';
 import { MissionCard } from './components/MissionCard';
 import { DockBar, DockSelection } from './components/DockBar';
-import { ControlsHelp, MissionHud, MissionSelect, Overlay, ResultDialog, WeighingReport } from './components/GameMenus';
+import { MissionHud } from './components/GameMenus';
 import { Icon } from './components/Icon';
-import { MenuButton, type MenuItem } from './components/MenuButton';
-import { PrintLoadSheet } from './components/PrintLoadSheet';
-import type { DriveCarParams } from '../physics/drive';
+import { AppModals, type AppMenu } from './components/AppModals';
+import { TopBar, type AccessMode } from './components/TopBar';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useAutosaveFreeScenario, useScenarioPersistence } from './hooks/useScenarioPersistence';
+import { useVehicleStore } from './hooks/useVehicleStore';
 import { hasPowertrainOverride, resolvePowertrain } from '../physics/powertrain';
 import type { ForkliftKind } from '../physics/forklift';
-import { GpuNotice } from './components/GpuNotice';
 import { gpuInfo, isDesktopApp } from './three/gpu';
+import type { PerfSnapshot } from './three/perfMonitor';
 import { CombinationPanel, DynamicsPanel, SecuringPanel, type SecuringSettings } from './components/PhysicsPanels';
 import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
 import { lashedIds, lashingPlan } from '../physics/lashing';
 import {
   brakeLimit,
   brakingInCurve,
-  cargoDirectionLimit,
   cargoForwardLimit,
   cargoLateralLimit,
   cruiseEnergyBudget,
@@ -134,11 +123,9 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.3.1';
+const VERSION = '2.4.0';
 
-type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh' | 'career';
-/** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
-type AccessMode = 'rear' | 'rearSide' | 'free';
+type Menu = AppMenu;
 
 type Game =
   | { kind: 'free' }
@@ -156,16 +143,6 @@ type Game =
       /** Kontrollvägningen efter avfärd */
       weighing: Weighing | null;
     };
-
-/** Ladda fordon: inbyggda profiler + användarens sparade. Oförändrade inbyggda profiler sparas aldrig. */
-function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } {
-  const user = readJson<VehicleProfile[]>(KEYS.vehicles, []);
-  const res = resolveStoredVehicles(Array.isArray(user) ? user : [], BUILTIN_PROFILES);
-  if (res.shouldRewriteStorage) {
-    writeJson(KEYS.vehicles, filterStorableVehicles(res.vehicles, BUILTIN_PROFILES));
-  }
-  return { vehicles: res.vehicles, message: res.messages.length ? res.messages.join(' ') : null };
-}
 
 type ToastKind = 'info' | 'ok' | 'warn' | 'error';
 interface Toast {
@@ -205,30 +182,28 @@ function ToastItem({ t, onClose }: { t: Toast; onClose: (id: number) => void }) 
   );
 }
 
-const isField = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
-
 export function App() {
-  const [initial] = useState(loadVehicles);
-  const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
-  // Engångsbyte av standardfordon till CMO123 (v0.5). Meddelas bara om det fanns ett tidigare scenario.
-  const [switchedToCmo] = useState(() => {
-    const done = readJson<string | null>(KEYS.defaultVehicle, null) === 'CMO123';
-    if (!done) writeJson(KEYS.defaultVehicle, 'CMO123');
-    return !done;
-  });
-  const [hadPrevious] = useState(() => readJson<Scenario | null>(KEYS.current, null) !== null);
-  const validVehicleIds = useMemo(
-    () => [...new Set(vehicles.flatMap((v) => [v.id, v.registration]))],
-    [vehicles],
-  );
-  const freeScenario = (consumeMigration = false) => {
-    if (consumeMigration && switchedToCmo) return defaultScenarioCMO123();
-    const raw = readJson<unknown>(KEYS.current, null);
-    if (!raw) return defaultScenarioCMO123();
-    const res = sanitizeScenario(raw, { validVehicleIds, fallbackVehicleId: 'CMO123' });
-    return res.scenario ?? defaultScenarioCMO123();
-  };
-  const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(freeScenario(true)));
+  const {
+    initialMessage,
+    vehicles,
+    validVehicleIds,
+    measurements,
+    replaceVehicle,
+    importVehicle,
+    resetBuiltinVehicle,
+    addMeasurement,
+    removeMeasurement,
+  } = useVehicleStore();
+  const {
+    switchedToCmo,
+    hadPrevious,
+    loadFreeScenario,
+    saved,
+    saveScenarioEntry,
+    deleteSavedScenario,
+    parseImportedScenario,
+  } = useScenarioPersistence({ validVehicleIds });
+  const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(loadFreeScenario(true)));
   const [game, setGame] = useState<Game>({ kind: 'free' });
   const [menu, setMenu] = useState<Menu>('start');
   const [records, setRecords] = useState<Record<string, MissionRecord>>(() => readJson(KEYS.missions, {}));
@@ -239,6 +214,9 @@ export function App() {
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(() => readJson<TimeOfDay>('stls.tod.v1', 'day'));
   useEffect(() => void writeJson('stls.tod.v1', timeOfDay), [timeOfDay]);
   const [quality, setQuality] = useState<Quality>(() => readJson<Quality>('stls.quality.v1', isDesktopApp() && gpuInfo().discrete ? 'ultra' : 'high'));
+  const [showPerfHud, setShowPerfHud] = useState<boolean>(() => readJson<boolean>('stls.perfHud.v1', false));
+  useEffect(() => void writeJson('stls.perfHud.v1', showPerfHud), [showPerfHud]);
+  const [perfSnap, setPerfSnap] = useState<PerfSnapshot | null>(null);
   const [cameraSettings, setCameraSettings] = useState<CameraSettings>(loadCameraSettings);
   const updateCameraSettings = (patch: Partial<CameraSettings>) => {
     setCameraSettings((prev) => {
@@ -257,25 +235,10 @@ export function App() {
   const [preview, setPreview] = useState<{ id: string; u: number; v: number; w?: number } | null>(null);
   const [activeDeckLevel, setActiveDeckLevel] = useState<1 | 2>(1);
   const [sideWallOpen, setSideWallOpen] = useState(false);
-  const [saved, setSaved] = useState<Scenario[]>(() => {
-    const raw = readJson<unknown>(KEYS.scenarios, []);
-    if (!Array.isArray(raw)) return [];
-    const ids = [...new Set(initial.vehicles.flatMap((v) => [v.id, v.registration]))];
-    return raw
-      .map((s) => sanitizeScenario(s, { validVehicleIds: ids, fallbackVehicleId: 'CMO123' }).scenario)
-      .filter((s): s is Scenario => s !== null);
-  });
-  const [measurements, setMeasurements] = useState<Measurement[]>(() => {
-    const stored = readJson<Measurement[]>(KEYS.measurements, []);
-    if (stored.some((m) => m.vehicleId === 'CMO123')) return stored;
-    // Användarens vägningar 2026-11-26: 200 kg gods mot framstammen (kolli 0,8 m långt → tyngdpunkt 0,4 m)
-    const cargo = { ...makePallet('EUR', 200, 0, 0.825, 'Gods 200 kg'), kind: 'colli' as const, length: 0.8, width: 0.8, height: 0.5, cogHeight: 0.25 };
-    return [...stored, ...seedMeasurementsCMO123(cargo)];
-  });
   const [now, setNow] = useState(() => Date.now());
   const [saveName, setSaveName] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>(() => {
-    const t = [switchedToCmo && hadPrevious ? 'Standardfordon är nu CMO123 (Volvo FM). EAO533 finns kvar i fordonslistan och dina sparade scenarier är orörda.' : null, initial.message]
+    const t = [switchedToCmo && hadPrevious ? 'Standardfordon är nu CMO123 (Volvo FM). EAO533 finns kvar i fordonslistan och dina sparade scenarier är orörda.' : null, initialMessage]
       .filter(Boolean)
       .join(' ');
     return t ? [{ id: ++toastSeq, text: t, kind: 'info' }] : [];
@@ -352,10 +315,7 @@ export function App() {
   );
   const powertrainLabModified = !mission && hasPowertrainOverride(scenario.powertrainLab);
 
-  useEffect(() => {
-    if (game.kind === 'free') writeJson(KEYS.current, scenario);
-  }, [scenario, game.kind]);
-  useEffect(() => void writeJson(KEYS.measurements, measurements), [measurements]);
+  useAutosaveFreeScenario(scenario, game.kind === 'free');
   useEffect(() => void writeJson('stls.side.v1', sideOpen), [sideOpen]);
   useEffect(() => void writeJson('stls.access.v1', accessMode), [accessMode]);
   useEffect(() => void writeJson('stls.quality.v1', quality), [quality]);
@@ -972,158 +932,28 @@ export function App() {
   };
 
   // ---------- Provkörning på gården & ruttläge (4-DOF chassi + tvåvägs lastfysik) ----------
-  const buildTestDriveData = (driveId: number, routeMode = false, routeIdOverride?: RouteId) => {
-    const dims = vehicle.dimensions;
-    const frontArea = ((dims?.width_mm ?? 2550) / 1000) * ((dims?.height_mm ?? 4000) / 1000);
-    const a1 = vehicle.axles[0]!;
-    const driveAx = vehicle.axles.find((x) => x.driven) ?? vehicle.axles[1] ?? a1;
-    const tagAx = vehicle.axles.find((x) => !x.driven && x.id !== a1.id) ?? null;
-    const cLeft = cargoDirectionLimit(scenario.items, securing, 'left', lashed);
-    const cRight = cargoDirectionLimit(scenario.items, securing, 'right', lashed);
-    const cFwd = cargoForwardLimit(scenario.items, securing, lashed);
-    const cargoAyLim = cargoLateralLimit(scenario.items, securing, lashed)?.ay ?? null;
-
-    const buildParamsFor = (liftedList: string[]) => {
-      const opts = {
-        roadClass: scenario.roadClass,
-        lifted: liftedList,
-        extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? []), ...(hctAnalysis?.tractorCouplingLoads ?? [])],
-        doubleDeck: truckDoubleDeck,
-        thermoWall: truckThermoWall,
-      };
-      const a = analyze(vehicle, scenario.items, { ...opts, samples: 0 });
-      const acc = analyze(vehicle, scenario.items, { ...opts, samples: 0, quasiStatic: { gradeRad: 0, ax: 1, ay: 0 } });
-      const driven = new Set(vehicle.axles.filter((x) => x.driven).map((x) => x.id));
-      const loadOf = (an: typeof a, id: string) => an.axles.find((x) => x.id === id)?.load ?? 0;
-      const rearOf = (an: typeof a) => vehicle.axles.slice(1).reduce((sum, x) => sum + loadOf(an, x.id), 0);
-      const nonDrivenRearIds = vehicle.axles.slice(1).filter((x) => !x.driven).map((x) => x.id);
-      const nonDrivenRearOf = (an: typeof a) =>
-        an.axles.filter((x) => nonDrivenRearIds.includes(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
-
-      const driveLoad = a.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0);
-      const driveLoadPerAx = acc.ok ? acc.axles.filter((x) => driven.has(x.id) && !x.lifted).reduce((sum, x) => sum + x.load, 0) - driveLoad : 0;
-      const rearNonDrivenLoad = nonDrivenRearOf(a);
-      const rearNonDrivenLoadPerAx = acc.ok ? nonDrivenRearOf(acc) - rearNonDrivenLoad : 0;
-      const kF = loadOf(acc, a1.id) - loadOf(a, a1.id);
-      const kR = rearOf(acc) - rearOf(a);
-      const wheelbase = (a.theoreticalWheelbase ?? (vehicle.axles.at(-1)!.position_mm - a1.position_mm)) / 1000;
-
-      // I 4-DOF-provkörningen är lastfall och 3D-tyngdpunkt kända: frikoppla okänt externt 0,46/0,41 g-tak
-      // (rolloverEstimate behålls i profilen och i statiska curveLimit/Dynamikfliken).
-      const rollFor = rolloverThreshold(vehicle, scenario.items, opts);
-      const rollLeft = rollFor.leftTurn;
-      const rollRight = rollFor.rightTurn;
-      const rolloverAy = rollLeft === null || rollRight === null ? null : Math.min(rollLeft, rollRight);
-
-      const handling = computeHandlingMetrics(vehicle, scenario.items, a, liftedList);
-      const axleMap = Object.fromEntries(a.axles.map((x) => [x.id, x.load]));
-      const scrub = turningScrub(vehicle, axleMap, liftedList, roadMu);
-      const scrubArm_kgm = scrub && roadMu > 1e-6 ? scrub.scrubMoment_Nm / (roadMu * G) : 0;
-
-      const params: DriveCarParams = {
-        mass_kg: a.gross.nominal,
-        power_kW: resolvedPowertrain.power_kW,
-        driveLoad_kg: driveLoad,
-        driveLoadPerAx,
-        frontLoad_kg: loadOf(a, a1.id),
-        frontLoadPerAx: kF,
-        rearNonDrivenLoad_kg: rearNonDrivenLoad,
-        rearNonDrivenLoadPerAx,
-        wheelbase,
-        mu: roadMu,
-        frontArea,
-        rolloverAy,
-        rolloverLeftAy: rollLeft,
-        rolloverRightAy: rollRight,
-        wheelLiftAy: null,
-        cargoAy: cargoAyLim,
-        cargoLeftAy: cLeft?.accel ?? null,
-        cargoRightAy: cRight?.accel ?? null,
-        cargoAx: cFwd?.ax ?? null,
-        engineBrake_kW: resolvedPowertrain.engineBrake_kW,
-        powertrain: resolvedPowertrain,
-        chassis: {
-          a_m: handling.mass.a_m,
-          b_m: handling.mass.b_m,
-          izz_kgm2: handling.mass.izz_kgm2,
-          ixx_kgm2: handling.mass.ixx_kgm2,
-          iyy_kgm2: handling.mass.iyy_kgm2,
-          rollArm_m: handling.mass.rollArm_m,
-          cogHeight_m: handling.mass.cog.z,
-          cogY_m: handling.mass.cog.y,
-          rollStiffness_NmPerRad: handling.rollStiffness_NmPerRad,
-          frontRollStiffnessShare: handling.frontRollStiffnessShare,
-          rollDamping_NmsPerRad: handling.rollDamping_NmsPerRad,
-          frontTrack_m: (a1.trackWidth_mm ?? 2050) / 1000,
-          rearTrack_m: (driveAx.trackWidth_mm ?? 1830) / 1000,
-          frontTwin: a1.twinTyres === true,
-          driveTwin: driveAx.twinTyres === true,
-          tagTwin: tagAx?.twinTyres === true,
-          tagSteered: tagAx?.steered === true,
-          scrubArm_kgm,
-          engineBrakeCurve: resolvedPowertrain.engineBrakeCurve,
-        },
-      };
-      return { params, handling, kF, kR };
-    };
-
-    const cur = buildParamsFor(heavyOpts.lifted);
-    const liftableTag = !mission?.liftLocked ? vehicle.axles.find((x) => x.liftable && !x.driven) ?? null : null;
-    let altLifted: TestDriveSpec['altLifted'] = null;
-    if (liftableTag) {
-      const initiallyLifted = heavyOpts.lifted.includes(liftableTag.id);
-      const otherList = initiallyLifted ? heavyOpts.lifted.filter((x) => x !== liftableTag.id) : [...heavyOpts.lifted, liftableTag.id];
-      const other = buildParamsFor(otherList);
-      altLifted = {
-        axleId: liftableTag.id,
-        initiallyLifted,
-        paramsWhenLifted: initiallyLifted ? cur.params : other.params,
-        paramsWhenDown: initiallyLifted ? other.params : cur.params,
-      };
-    }
-
-    const limF = a1.technicalMax_kg ?? 10000;
-    const limR = vehicle.groups[1]?.technicalMax_kg ?? 19000;
-    const floorHeight_m = vehicle.cargoSpace.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : vehicle.cargoSpace.floorHeight_mm / 1000;
-
-    const spec: TestDriveSpec = {
-      id: driveId,
-      params: cur.params,
-      altLifted,
+  const buildTestDriveData = (driveId: number, routeMode = false, routeIdOverride?: RouteId) =>
+    buildTestDriveSpec({
+      driveId,
+      vehicle,
+      scenario,
+      resolvedPowertrain,
+      lifted: heavyOpts.lifted,
+      roadMu,
       cargoMu: mu,
-      barU: securing.bar?.u ?? null,
-      floorHeight_m,
-      rollDegPerG: cur.handling.rollGradient_degPerG,
-      rollSource: cur.handling.rollSource,
-      kF: cur.kF,
-      kR: cur.kR,
-      limF,
-      limR,
-      defaultTrailer: scenario.hctPresetId ? 'none' : (scenario.trailerId ?? mission?.defaultTrailer),
-      defaultWind: mission?.defaultWind,
-      defaultTrack: routeMode ? 'dock' : mission?.defaultTrack,
-      couplingIncludedInTruckMass_kg: hctAnalysis
-        ? Math.max(0, hctAnalysis.cascade.tractorCouplingLoad_kg)
-        : ekipage
-          ? Math.max(0, ekipage.couplingLoad_kg)
-          : (mission?.couplingLoad_kg ?? 0),
-      loadedTrailerSpec: scenario.hctPresetId ? null : (ekipage?.loadedSpec ?? null),
+      securing,
+      lashed,
+      mission,
+      missionExtras,
+      ekipage,
+      hctAnalysis,
+      hctPremises: activeHctPremises,
+      truckDoubleDeck,
+      truckThermoWall,
       routeMode,
-      routeId: routeMode ? (routeIdOverride ?? mission?.routeId ?? selectedRouteId) : undefined,
+      routeIdOverride,
+      selectedRouteId,
       routeEventsEnabled,
-      trafficDensity: mission?.trafficDensity ?? 'normal',
-      hctPresetId: scenario.hctPresetId ?? null,
-      hctUnitMasses_kg: hctAnalysis?.unitMasses_kg,
-      hctUnitCogHeights_m: hctAnalysis?.unitCogHeights_m,
-      hctUnitCogFromHitch_m: hctAnalysis?.unitCogFromHitch_m,
-      hctUnitItems: scenario.hctPresetId ? scenario.hctUnitItems : undefined,
-      hctCouplingPos_m: scenario.couplingPos_m ?? null,
-      hctTotalLength_m: hctAnalysis?.totalLength_m,
-      hctEvalResult: hctAnalysis?.hct ?? null,
-      routeTrailerId: !scenario.hctPresetId && scenario.trailerId ? scenario.trailerId : null,
-      routeTrailerItems: !scenario.hctPresetId && scenario.trailerId ? scenario.trailerItems : undefined,
-      routeTrailerOverride: !scenario.hctPresetId && scenario.trailerId ? (scenario.chassisLab?.trailer?.[scenario.trailerId] ?? null) : null,
-      routeCargoItems: scenario.items,
       routeSecuring: {
         frictionId: effSec.frictionId,
         body: effSec.body,
@@ -1138,15 +968,9 @@ export function App() {
         thermoWall: truckThermoWall,
         doubleDeck: truckDoubleDeck,
       } satisfies RouteSecuringConfig,
-      hctPremises: activeHctPremises,
-      activeContract:
-        routeMode && !mission && activeContract && activeContract.routeId === (routeIdOverride ?? selectedRouteId)
-          ? activeContract
-          : null,
-      fleetTreadDepth_mm: routeMode && !mission ? getVehicleMaintenance(careerRef.current.fleet, vehicle.registration).treadDepth_mm : null,
-    };
-    return { spec, handling: cur.handling };
-  };
+      activeContract,
+      fleetTreadDepth_mm: getVehicleMaintenance(careerRef.current.fleet, vehicle.registration).treadDepth_mm,
+    });
 
   const careerRef = useRef(career);
   careerRef.current = career;
@@ -1389,7 +1213,7 @@ export function App() {
     setActiveUnit('truck');
     setPreviewUnloadStop(null);
     setFreeWeighing(null);
-    if (game.kind !== 'free') dispatch({ type: 'reset', scenario: freeScenario() });
+    if (game.kind !== 'free') dispatch({ type: 'reset', scenario: loadFreeScenario() });
     setGame({ kind: 'free' });
     setMenu(null);
     setNotice(null);
@@ -1537,21 +1361,33 @@ export function App() {
     if (p.powertrain?.engineBrake_kW !== vehicle.powertrain?.engineBrake_kW) {
       setDynAdj((d) => (d.rpm === null ? d : { ...d, rpm: null }));
     }
-    const next = vehicles.map((v) => (v.id === p.id ? p : v));
-    setVehicles(next);
-    writeJson(KEYS.vehicles, filterStorableVehicles(next, BUILTIN_PROFILES));
+    replaceVehicle(p);
   };
   const saveScenario = (raw: string) => {
-    const name = raw.trim();
-    if (!name) return;
+    const entry = saveScenarioEntry(scenario, raw);
+    if (!entry) return;
     setSaveName(null);
-    setNotice(`Sparat: ${name}`, 'ok');
-    const s = { ...scenario, name, id: `s-${Date.now()}`, updatedAt: new Date().toISOString() };
-    const next = [s, ...saved.filter((x) => x.name !== name)];
-    setSaved(next);
-    writeJson(KEYS.scenarios, next);
-    dispatch({ type: 'setName', name });
+    setNotice(`Sparat: ${entry.name}`, 'ok');
+    dispatch({ type: 'setName', name: entry.name });
   };
+  const buildCurrentReportText = () =>
+    formatLoadReport({
+      version: VERSION,
+      scenarioName: scenario.name,
+      vehicle,
+      roadClass: scenario.roadClass,
+      lifted: scenario.liftedAxles,
+      items: scenario.items,
+      analysis: analyze(vehicle, scenario.items, { ...heavyOpts, samples: 200 }),
+      securing,
+      lashing,
+      stf_daN: effSec.stf,
+      directLc_daN: effSec.direct ? (effSec.directLc ?? 2000) : null,
+      needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
+      unload,
+      ekipage,
+      trailerItems: trailerItemsRaw,
+    });
   const toggleFullscreen = () => {
     const doc = document as Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> | void };
     const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
@@ -1576,8 +1412,8 @@ export function App() {
     }
   };
 
-  // ---------- Tangentbord ----------
-  const keyState = useRef({
+  // ---------- Globala kortkommandon ----------
+  useKeyboardShortcuts({
     hist,
     scenario,
     vehicle: activeVehicle,
@@ -1593,6 +1429,17 @@ export function App() {
     timeOfDay,
     road,
     saveName,
+    dispatch,
+    setMenu,
+    setPrintOpen,
+    setForkliftMode,
+    setTimeOfDay,
+    setRoad,
+    setSaveName,
+    setDepart,
+    clearFreeWeighing: () => setFreeWeighing(null),
+    setSideOpen,
+    setShowSecuring,
     startTestDrive,
     finishMission,
     curveTestRun,
@@ -1603,157 +1450,6 @@ export function App() {
     update,
     setNotice,
   });
-  keyState.current = {
-    hist,
-    scenario,
-    vehicle: activeVehicle,
-    activeItemsRaw,
-    activePlaceOpts,
-    effUnit,
-    menu,
-    mission,
-    testDrive,
-    forkliftMode,
-    printOpen,
-    depart,
-    timeOfDay,
-    road,
-    saveName,
-    startTestDrive,
-    finishMission,
-    curveTestRun,
-    unloadItem,
-    rotateItem,
-    bestFor,
-    frontFor,
-    update,
-    setNotice,
-  };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const ks = keyState.current;
-      // Om en modal dialog (t.ex. Hjälp/Kamerainställningar) är öppen ovanpå Provkörning eller Truckläge ska Esc stänga dialogen
-      if (e.key === 'Escape' && ks.printOpen) {
-        e.preventDefault();
-        setPrintOpen(false);
-        return;
-      }
-      if (e.key === 'Escape' && ks.menu && (ks.testDrive || ks.forkliftMode !== 'off')) {
-        if (ks.menu !== 'result') {
-          e.preventDefault();
-          setMenu(null);
-        }
-        return;
-      }
-      // Under provkörningen eller Truckläge styr 3D-scenen tangentbordet
-      if (ks.testDrive || ks.forkliftMode !== 'off') return;
-      const ctrl = e.ctrlKey || e.metaKey;
-      const field = isField(e.target);
-      if (ctrl && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        if (ks.depart) return;
-        if (ks.printOpen) window.print();
-        else setPrintOpen(true);
-        return;
-      }
-      if (e.key === 'Escape' && ks.printOpen) {
-        e.preventDefault();
-        setPrintOpen(false);
-        return;
-      }
-      if (ks.printOpen) return;
-      if ((e.key === 'y' || e.key === 'Y') && !ks.menu && !ks.depart && !field && !ctrl && !e.altKey) {
-        e.preventDefault();
-        setForkliftMode('counterbalance');
-        ks.setNotice('Truckläge: W/S kör · A/D bakhjulsstyrning · R/F gaffelhöjd · Mellanslag lyft/ställ ned · Esc/Y avsluta.');
-        return;
-      }
-      if ((e.key === 'n' || e.key === 'N') && !ks.menu && !field && !ctrl && !e.altKey) {
-        const order: TimeOfDay[] = ['day', 'evening', 'night'];
-        const next = order[(order.indexOf(ks.timeOfDay) + 1) % order.length]!;
-        setTimeOfDay(next);
-        ks.setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
-        return;
-      }
-      if ((e.key === 'p' || e.key === 'P') && !ks.menu && !ks.depart && !field && !ctrl && !e.altKey) {
-        e.preventDefault();
-        ks.startTestDrive();
-        return;
-      }
-      const { hist: h, vehicle: v, menu: mn, mission: ms } = ks;
-      if (e.key === 'Escape') {
-        if (ks.saveName !== null) setSaveName(null);
-        else if (mn === 'result') return;
-        else if (mn === 'weigh') {
-          setMenu(null);
-          setDepart(null);
-          setFreeWeighing(null);
-        } else if (mn) setMenu(null);
-        else if (h.selectedId) dispatch({ type: 'select', id: null });
-        else setMenu('start');
-        return;
-      }
-      if (mn || field || ks.depart) return;
-      if (ctrl && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
-        return;
-      }
-      if (ctrl && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        dispatch({ type: 'redo' });
-        return;
-      }
-      if (ctrl || e.altKey) return;
-      const it = ks.activeItemsRaw.find((i) => i.id === h.selectedId);
-      if (e.key.startsWith('Arrow') && it?.loaded) {
-        e.preventDefault();
-        const st = e.shiftKey ? 0.1 : 0.01;
-        const d = { ArrowLeft: [-st, 0], ArrowRight: [st, 0], ArrowUp: [0, st], ArrowDown: [0, -st] }[e.key] as [number, number] | undefined;
-        if (!d) return;
-        const p = nudge(it, d[0], d[1], ks.activeItemsRaw, v, ks.activePlaceOpts);
-        if (p) ks.update(it.id, p, false);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && it?.loaded) {
-        e.preventDefault();
-        ks.unloadItem(it.id);
-      } else if (e.key.toLowerCase() === 'r' && it) {
-        ks.rotateItem(it.id);
-      } else if (e.key.toLowerCase() === 'b' && it && !it.loaded) {
-        ks.bestFor(it);
-      } else if (e.key.toLowerCase() === 'f' && it && !it.loaded) {
-        ks.frontFor(it);
-      } else if (e.key === 'Tab') {
-        const dock = ks.activeItemsRaw.filter((i) => !i.loaded);
-        if (!dock.length) return;
-        e.preventDefault();
-        const k = dock.findIndex((i) => i.id === h.selectedId);
-        dispatch({ type: 'select', id: dock[(k + (e.shiftKey ? dock.length - 1 : 1)) % dock.length]!.id });
-      } else if (e.key === 'Enter' && ms) {
-        e.preventDefault();
-        ks.finishMission();
-      } else if (e.key.toLowerCase() === 'd') {
-        setSideOpen((o) => !o);
-      } else if (e.key.toLowerCase() === 'l') {
-        setShowSecuring((val) => !val);
-      } else if (e.key.toLowerCase() === 'k' && !ks.depart) {
-        ks.curveTestRun();
-      } else if (e.key.toLowerCase() === 'v') {
-        const order: RoadSurface[] = ['dry', 'wet', 'snow', 'ice'];
-        if (ms?.road) {
-          ks.setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[ms.road].label.toLowerCase()}.`);
-          return;
-        }
-        const next = order[(order.indexOf(ks.road) + 1) % order.length]!;
-        setRoad(next);
-        ks.setNotice(`Väglag: ${ROAD[next].label} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}, uppskattat).`);
-      } else if (e.key === 'F1' || e.key.toLowerCase() === 'h') {
-        e.preventDefault();
-        setMenu('info');
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
 
   const inMission = !!mission;
   const ended = game.kind === 'mission' && game.ended;
@@ -1856,7 +1552,7 @@ export function App() {
     <div className="game3d">
       <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
         <Scene3D
-          key={`${quality}-${activeVehicle.id}`}
+          key={quality}
           quality={quality}
           vehicle={activeVehicle}
           items={previewUnloadStop !== null ? activeItems : activeItemsRaw}
@@ -1888,6 +1584,8 @@ export function App() {
           timeOfDay={timeOfDay}
           cameraSettings={cameraSettings}
           onOpenCameraSettings={() => setMenu('info')}
+          showPerfHud={showPerfHud}
+          onPerfSnapshot={menu === 'info' ? setPerfSnap : undefined}
           companion={companion}
           axleLabMode={!mission && sideOpen && sideTab === 'axlar'}
           chassisLab={mission ? undefined : scenario.chassisLab}
@@ -1988,518 +1686,129 @@ export function App() {
 
       <div className={`hud ${mission ? 'has-left' : ''}`}>
         <div className="hud-top">
-          <header className={testDrive ? 'topbar topbar-drive' : 'topbar'}>
-            <button className="brand" onClick={() => setMenu('start')} title="Meny (Esc)">
-              <Icon name="truck" size={20} />
-              Lastsimulator<small>v{VERSION}</small>
-            </button>
-            {mission ? (
-              <span className="chip mode" title={`Uppdrag ${missionIndex + 1}: ${mission.title}`}>
-                {testDrive ? `Provkör · #${missionIndex + 1} ${mission.title}` : `Uppdrag ${missionIndex + 1}: ${mission.title}`}
-              </span>
-            ) : (
-              <span className="chip mode free">{testDrive ? 'Provkör · Fritt läge' : 'Fritt läge'}</span>
-            )}
-            {!testDrive && (
-              <>
-            <div className="tb-group">
-              {inMission ? (
-                <>
-                  <span className="small muted tb-info">
-                    {vehicle.registration} · {vehicle.make} {vehicle.model} · {scenario.roadClass}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setMenu('veh')}
-                    title="Avancerad fordonsinfo: tekniskt datablad, motor-/växellådsdiagram och dragkraft"
-                  >
-                    Fordonsinfo
-                  </button>
-                </>
-              ) : (
-                <>
-                  <select
-                    value={vehicle.id}
-                    aria-label="Fordon"
-                    title="Fordon"
-                    onChange={(e) => {
-                      const nextVeh = vehicles.find((x) => x.id === e.target.value);
-                      const isTractor = nextVeh?.category === 'tractor';
-                      const nextLab = scenario.chassisLab?.trailer ? { trailer: scenario.chassisLab.trailer } : undefined;
-                      const makeStarterSemi = (prefix: string) =>
-                        Array.from({ length: 18 }, (_, k) =>
-                          makePallet('EUR', 1000, 1.8 + Math.floor(k / 3) * 1.2, 0.05 + (k % 3) * 0.8, `${prefix} Pall ${k + 1}`),
-                        );
-                      dispatch({
-                        type: 'load',
-                        scenario: {
-                          ...scenario,
-                          vehicleId: e.target.value,
-                          liftedAxles: [],
-                          powertrainLab: undefined,
-                          ...(isTractor
-                            ? {
-                                roadClass: 'BK4',
-                                items: [],
-                                trailerId: null,
-                                hctPresetId: 'adouble34',
-                                hctUnitItems: { S1: makeStarterSemi('S1'), S2: makeStarterSemi('S2') },
-                              }
-                            : {
-                                hctPresetId:
-                                  scenario.hctPresetId && HCT_PRESETS[scenario.hctPresetId].requiredTractorCategory === 'tractor'
-                                    ? null
-                                    : scenario.hctPresetId,
-                              }),
-                          ...(nextLab ? { chassisLab: nextLab } : { chassisLab: undefined }),
-                        },
-                      });
-                      setActiveUnit(isTractor ? 'truck' : 'truck');
-                      if (isTractor) {
-                        setNotice(
-                          'Typdragbil 6×4 (TYP6X4) vald med 34,5 m A-dubbel HCT (BK4). Justera skjutbar vändskiva i Axellabbet eller klicka Kör rutt!',
-                        );
-                      }
-                    }}
-                  >
-                    {vehicles.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.registration} · {v.make} {v.model} {v.axleConfiguration}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className={`btn ${powertrainLabModified || chassisLabModified ? 'on' : ''}`}
-                    onClick={() => setMenu('veh')}
-                    title="Avancerad fordonsinfo, motor-/sågtands-/dragkraftsdiagram, Drivlinelabb, redigering & vågkalibrering"
-                  >
-                    Fordonsinfo{powertrainLabModified || chassisLabModified ? ' ●' : ''}
-                  </button>
-                  <select value={scenario.roadClass} aria-label="Bärighetsklass" title="Bärighetsklass" onChange={(e) => dispatch({ type: 'setRoadClass', roadClass: e.target.value as RoadClass })}>
-                    {(['BK1', 'BK2', 'BK3', 'BK4'] as RoadClass[]).map((b) => (
-                      <option key={b}>{b}</option>
-                    ))}
-                  </select>
-                  <select value={accessMode} aria-label="Lastning" title="Hur pallarna kommer in i lastutrymmet" onChange={(e) => setAccessMode(e.target.value as AccessMode)}>
-                    <option value="rear">Pallyft bakifrån</option>
-                    {openSides(vehicle).some((x) => x !== 'rear') && <option value="rearSide">Bak + öppningsbar sida</option>}
-                    <option value="free">Fri placering</option>
-                  </select>
-                  <select
-                    value={scenario.hctPresetId ? `hct:${scenario.hctPresetId}` : (scenario.trailerId ?? '')}
-                    aria-label="Tillkopplat släp eller HCT-ekipage"
-                    title="Koppla ett lastbart typsläp (Kajport B) eller 16,5–34,5 m vändskive-/HCT-ekipage"
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      if (raw.startsWith('hct:')) {
-                        const pid = raw.slice(4) as HctPresetId;
-                        const preset = HCT_PRESETS[pid];
-                        const defaultUnitItems: Record<string, CargoItem[]> = {};
-                        for (const u of preset.units) {
-                          if (u.boxLength_m <= 0) continue;
-                          const existing = scenario.hctUnitItems?.[u.id];
-                          if (existing && existing.length > 0) {
-                            defaultUnitItems[u.id] = existing;
-                          } else {
-                            const count = u.boxLength_m >= 12 ? 18 : 12;
-                            defaultUnitItems[u.id] = Array.from({ length: count }, (_, k) =>
-                              makePallet('EUR', 1000, 1.5 + Math.floor(k / 3) * 1.2, 0.05 + (k % 3) * 0.8, `${u.id} Pall ${k + 1}`),
-                            );
-                          }
-                        }
-                        dispatch({ type: 'setHctPreset', presetId: pid, unitItems: defaultUnitItems });
-                        setActiveUnit('truck');
-                        setNotice(`HCT-/vändskiveekipage kopplat: ${preset.label}. Växla enhet i toppraden eller klicka Kör rutt!`);
-                      } else {
-                        const val = (raw || null) as LoadableTrailerId | null;
-                        dispatch({ type: 'setTrailer', trailerId: val });
-                        setActiveUnit('truck');
-                        if (val) setNotice(`Typsläp kopplat vid Kajport B (${TRAILER_PRESETS[val].label}). Byt enhet med Dragbil / Släp.`);
-                      }
-                    }}
-                  >
-                    <option value="">Solo (inget släp)</option>
-                    {vehicle.category !== 'tractor' && (
-                      <optgroup label="Typsläp (Kajport B · ≤ 25,25 m)">
-                        {LOADABLE_TRAILERS.map((tid) => (
-                          <option key={tid} value={tid}>
-                            + {TRAILER_PRESETS[tid].label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    <optgroup label="Vändskiva & 34,5 m HCT (TSFS 2025:17)">
-                      {(Object.keys(HCT_PRESETS) as HctPresetId[])
-                        .filter((pid) =>
-                          vehicle.category === 'tractor'
-                            ? HCT_PRESETS[pid].requiredTractorCategory === 'tractor'
-                            : HCT_PRESETS[pid].requiredTractorCategory === 'rigid_truck',
-                        )
-                        .map((pid) => (
-                          <option key={pid} value={`hct:${pid}`}>
-                            + {HCT_PRESETS[pid].label}
-                          </option>
-                        ))}
-                    </optgroup>
-                  </select>
-                </>
-              )}
-              {hctAnalysis && (
-                <div className="unit-switch" role="group" aria-label="Aktiv enhet i HCT-fordonståg">
-                  <button
-                    type="button"
-                    className={`btn ${effUnit === 'truck' ? 'sel' : ''}`}
-                    onClick={() => {
-                      setPreview(null);
-                      dispatch({ type: 'select', id: null });
-                      setActiveUnit('truck');
-                    }}
-                    title="Visa dragfordonet (vändskiva / hytt)"
-                  >
-                    {vehicle.category === 'tractor' ? 'Dragbil' : 'Lastbil'}
-                  </button>
-                  {hctAnalysis.units
-                    .filter((u) => u.profile !== null)
-                    .map((u) => (
-                      <button
-                        key={u.spec.id}
-                        type="button"
-                        className={`btn ${effUnit === u.spec.id ? 'sel' : ''}`}
-                        onClick={() => {
-                          setPreview(null);
-                          dispatch({ type: 'select', id: null });
-                          setActiveUnit(u.spec.id);
-                        }}
-                        title={`Lasta ${u.spec.label}`}
-                      >
-                        {u.spec.id} ({u.spec.boxLength_m.toFixed(1).replace('.', ',')} m)
-                      </button>
-                    ))}
-                </div>
-              )}
-              {ekipage && (
-                <div className="unit-switch" role="group" aria-label="Aktiv enhet (dragbil eller släp)">
-                  <button
-                    type="button"
-                    className={`btn ${effUnit === 'truck' ? 'sel' : ''}`}
-                    onClick={() => {
-                      setPreview(null);
-                      dispatch({ type: 'select', id: null });
-                      setActiveUnit('truck');
-                    }}
-                    title="Lasta dragbilen vid Kajport A"
-                  >
-                    Dragbil (Kaj A)
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn ${effUnit === 'trailer' ? 'sel' : ''}`}
-                    onClick={() => {
-                      setPreview(null);
-                      dispatch({ type: 'select', id: null });
-                      setActiveUnit('trailer');
-                    }}
-                    title="Lasta tillkopplat släp vid Kajport B (antaget typsläp)"
-                  >
-                    Släp (Kaj B)
-                  </button>
-                </div>
-              )}
-              {effUnit === 'truck' && liftable.map((a) => (
-                <button
-                  key={a.id}
-                  className={`btn ${scenario.liftedAxles.includes(a.id) ? 'on' : ''}`}
-                  disabled={liftLocked}
-                  title={mission?.liftLocked ? 'Låst i det här uppdraget' : `Lyft eller sänk ${a.id}`}
-                  onClick={() => {
-                    dispatch({ type: 'toggleLift', axleId: a.id });
-                    countMove();
-                  }}
-                >
-                  <Icon name="axle" />
-                  {a.id} {scenario.liftedAxles.includes(a.id) ? 'upplyft' : 'nedsänkt'}
-                </button>
-              ))}
-            </div>
-            <div className="spacer" />
-            <div className="tb-group">
-              <button className="btn icon" onClick={() => dispatch({ type: 'undo' })} disabled={!hist.past.length || ended} title="Ångra (Ctrl+Z)" aria-label="Ångra">
-                <Icon name="undo" />
-              </button>
-              <button className="btn icon" onClick={() => dispatch({ type: 'redo' })} disabled={!hist.future.length || ended} title="Gör om (Ctrl+Y)" aria-label="Gör om">
-                <Icon name="redo" />
-              </button>
-            </div>
-            <div className="tb-group">
-              <button className="btn" onClick={() => setMenu('start')} title="Uppdrag och fritt läge">
-                <Icon name="flag" />
-                Uppdrag
-              </button>
-              <button
-                className={`btn ${forkliftMode !== 'off' ? 'on' : ''}`}
-                disabled={!!depart || !!testDrive || ended}
-                onClick={() => {
-                  const next = forkliftMode === 'off' ? 'counterbalance' : 'off';
-                  setForkliftMode(next);
-                  if (next !== 'off') setNotice('Truckläge: W/S kör · A/D bakhjulsstyrning · R/F gaffelhöjd · Mellanslag lyft/ställ ned · Y/Esc avsluta.');
-                }}
-                title="Kör 3D-motviktstruck / el-pallyft vid lastkajen (Y)"
-              >
-                Truck <kbd>Y</kbd>
-              </button>
-              <button
-                className="btn"
-                disabled={!!depart || !!testDrive}
-                onClick={() => setPrintOpen(true)}
-                title="Öppna utskrivbart grafiskt A4-lastblad / PDF (Ctrl+P)"
-              >
-                A4-blad
-              </button>
-              {inMission && !ended && (
-                <button className="btn" onClick={startTestDrive} disabled={!!depart || !!testDrive} title={mission?.defaultRoute ? 'Kör 3,4 km rutten från kaj till kund (P)' : 'Provkör på gården (P)'}>
-                  <Icon name="truck" />
-                  {mission?.defaultRoute ? 'Kör rutt' : 'Provkör'}
-                </button>
-              )}
-              {!inMission && (
-                <>
-                  <button
-                    className="btn primary"
-                    onClick={() => startRouteDrive()}
-                    disabled={!!depart || !!testDrive}
-                    title={`Kör vald rutt: ${getRouteById(selectedRouteId).name}`}
-                  >
-                    <Icon name="truck" />
-                    Kör rutt
-                  </button>
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      setCareerTab('contracts');
-                      setMenu('career');
-                    }}
-                    disabled={!!depart || !!testDrive}
-                    title={`Frakttavla, 4 svenska rutter, flotta/verkstad & åkerisaldo (${career.balance_kr.toLocaleString('sv-SE')} kr)`}
-                  >
-                    Rutter &amp; Åkeri
-                  </button>
-                  <MenuButton
-                    label="Verktyg"
-                    icon="tools"
-                    items={[
-                      { label: 'Lastplaner (optimering)', icon: 'plan', onSelect: () => setMenu('opt') },
-                      { label: 'Fordon, vägning och kalibrering', icon: 'truck', onSelect: () => setMenu('veh') },
-                      { label: 'Kör till vågen (simulerad)', icon: 'scale', disabled: !!depart, onSelect: weighFree },
-                      { label: 'Provbromsa 0,8 g', icon: 'brake', disabled: !!depart, onSelect: brakeTestRun },
-                      { label: 'Provsväng 0,5 g', icon: 'curve', disabled: !!depart, onSelect: () => curveTestRun() },
-                      { label: 'Körbar 3D-motviktstruck', icon: 'truck', hint: 'Y', disabled: !!depart, onSelect: () => setForkliftMode('counterbalance') },
-                      { label: 'Provkör på gården', icon: 'truck', hint: 'P', disabled: !!depart, onSelect: () => launchDrive(false) },
-                      { label: 'Svenska rutter & Åkeri', heading: true },
-                      ...ROUTE_LIST.map((rt): MenuItem => ({
-                        label: `Kör rutt: ${rt.name}`,
-                        icon: 'flag',
-                        disabled: !!depart,
-                        onSelect: () => {
-                          selectRouteId(rt.id);
-                          startRouteDrive(rt.id);
-                        },
-                      })),
-                      {
-                        label: `Åkeri & Körjournal (${career.balance_kr.toLocaleString('sv-SE')} kr)`,
-                        icon: 'plan',
-                        onSelect: () => {
-                          setCareerTab('company');
-                          setMenu('career');
-                        },
-                      },
-                    ]}
-                  />
-                  <MenuButton
-                    label="Arkiv"
-                    icon="folder"
-                    items={[
-                      { label: 'Spara som…', icon: 'save', onSelect: () => setSaveName(scenario.name) },
-                      { label: 'Öppna', heading: true },
-                      { label: `Grundscenario för ${vehicle.registration}`, icon: 'truck', onSelect: () => dispatch({ type: 'load', scenario: defaultScenarioFor(vehicle.id) }) },
-                      ...saved.map((x): MenuItem => ({ label: x.name, icon: 'folder', onSelect: () => dispatch({ type: 'load', scenario: x }) })),
-                      { label: 'Fil', heading: true },
-                      { label: 'Exportera scenario (JSON)', icon: 'unload', onSelect: () => downloadJson(`${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}.json`, scenario) },
-                      { label: 'Importera scenario (JSON)…', icon: 'folder', onSelect: () => fileRef.current?.click() },
-                      { label: 'Beräkningsbesked & utskrift', heading: true },
-                      { label: 'Skriv ut A4-lastblad / PDF…', icon: 'plan', hint: 'Ctrl+P', onSelect: () => setPrintOpen(true) },
-                      {
-                        label: 'Kopiera beräkningsbesked',
-                        icon: 'plan',
-                        onSelect: () => {
-                          const txt = formatLoadReport({
-                            version: VERSION,
-                            scenarioName: scenario.name,
-                            vehicle,
-                            roadClass: scenario.roadClass,
-                            lifted: scenario.liftedAxles,
-                            items: scenario.items,
-                            analysis: analyze(vehicle, scenario.items, { ...heavyOpts, samples: 200 }),
-                            securing,
-                            lashing,
-                            stf_daN: effSec.stf,
-                            directLc_daN: effSec.direct ? (effSec.directLc ?? 2000) : null,
-                            needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
-                            unload,
-                            ekipage,
-                            trailerItems: trailerItemsRaw,
-                          });
-                          navigator.clipboard?.writeText(txt).then(
-                            () => setNotice('Beräkningsbesked kopierat till urklipp.', 'ok'),
-                            () => setNotice('Kunde inte kopiera till urklipp – välj Exportera beräkningsbesked (.txt).', 'warn'),
-                          );
-                        },
-                      },
-                      {
-                        label: 'Exportera beräkningsbesked (.txt)',
-                        icon: 'save',
-                        onSelect: () => {
-                          const txt = formatLoadReport({
-                            version: VERSION,
-                            scenarioName: scenario.name,
-                            vehicle,
-                            roadClass: scenario.roadClass,
-                            lifted: scenario.liftedAxles,
-                            items: scenario.items,
-                            analysis: analyze(vehicle, scenario.items, { ...heavyOpts, samples: 200 }),
-                            securing,
-                            lashing,
-                            stf_daN: effSec.stf,
-                            directLc_daN: effSec.direct ? (effSec.directLc ?? 2000) : null,
-                            needsFrictionCertificate: frictionOption(effSec.frictionId).needsCertificate,
-                            unload,
-                            ekipage,
-                            trailerItems: trailerItemsRaw,
-                          });
-                          const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = `${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}_besked.txt`;
-                          a.click();
-                          setTimeout(() => URL.revokeObjectURL(url), 1000);
-                        },
-                      },
-                      ...(saved.length ? [{ label: 'Radera', heading: true } as MenuItem] : []),
-                      ...saved.map(
-                        (x): MenuItem => ({
-                          label: x.name,
-                          icon: 'close',
-                          danger: true,
-                          onSelect: () => {
-                            const next = saved.filter((q) => q.id !== x.id);
-                            setSaved(next);
-                            writeJson(KEYS.scenarios, next);
-                            setNotice(`Raderat: ${x.name}`);
-                          },
-                        }),
-                      ),
-                    ]}
-                  />
-                </>
-              )}
-            </div>
-              </>
-            )}
-            {testDrive && (
-              <>
-                <span className="small muted tb-info tb-drive-veh">
-                  {vehicle.registration} · {scenario.roadClass}
-                </span>
-                <div className="spacer" />
-                <button
-                  className="btn danger"
-                  onClick={() => {
-                    setTestDrive(null);
-                    setNotice('Provkörningen avslutad – bilen står vid kajen igen.');
-                  }}
-                  title="Avsluta provkörning och återgå till lastkajen (Esc)"
-                >
-                  ✕ Avsluta provkörning <kbd>Esc</kbd>
-                </button>
-              </>
-            )}
-            <div className="tb-group">
-              <button
-                className="btn"
-                onClick={() => {
-                  if (mission?.road) {
-                    setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[mission.road].label.toLowerCase()}.`);
-                    return;
-                  }
-                  const order: RoadSurface[] = ['dry', 'wet', 'snow', 'ice'];
-                  const next = order[(order.indexOf(road) + 1) % order.length]!;
-                  setRoad(next);
-                  setNotice(`Väglag: ${ROAD[next].label.toLowerCase()} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}).`);
-                }}
-                title="Byt väglag (V)"
-                aria-label="Byt väglag"
-              >
-                {({ dry: 'Torrt', wet: 'Vått', snow: 'Snö', ice: 'Is' } as const)[road]}
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  const order: TimeOfDay[] = ['day', 'evening', 'night'];
-                  const next = order[(order.indexOf(timeOfDay) + 1) % order.length]!;
-                  setTimeOfDay(next);
-                  setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
-                }}
-                title="Byt tid på dygnet (N)"
-                aria-label="Byt tid på dygnet"
-              >
-                {({ day: '☀ Dag', evening: '◐ Kväll', night: '☾ Natt' } as const)[timeOfDay]}
-              </button>
-              <button className="btn icon" onClick={() => setMenu('info')} title="Hjälp och inställningar (F1)" aria-label="Hjälp och inställningar">
-                <Icon name="help" />
-              </button>
-              <button
-                className="btn icon"
-                onClick={() => {
-                  setMuted(!muted);
-                  setMutedState(!muted);
-                }}
-                title={muted ? 'Slå på ljud' : 'Stäng av ljud'}
-                aria-label={muted ? 'Slå på ljud' : 'Stäng av ljud'}
-              >
-                <Icon name={muted ? 'mute' : 'sound'} />
-              </button>
-              <button className="btn icon" onClick={toggleFullscreen} title="Helskärm (F11)" aria-label="Helskärm">
-                <Icon name="full" />
-              </button>
-            </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="application/json"
-              hidden
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                try {
-                  const parsed: unknown = JSON.parse(await f.text());
-                  const res = sanitizeScenario(parsed, { validVehicleIds, fallbackVehicleId: 'CMO123' });
-                  if (!res.scenario) throw new Error(res.warnings[0] ?? 'Fel format');
-                  dispatch({ type: 'load', scenario: res.scenario });
-                  setNotice(
-                    res.warnings.length
-                      ? `Importerat: ${res.scenario.name} (${res.warnings.join(' ')})`
-                      : `Importerat: ${res.scenario.name}`,
-                    res.warnings.length ? 'warn' : 'ok',
-                  );
-                } catch (err) {
-                  setNotice(`Kunde inte läsa filen: ${(err as Error).message}`, 'error');
-                }
-                e.target.value = '';
-              }}
-            />
-          </header>
+          <TopBar
+            version={VERSION}
+            mission={mission}
+            missionIndex={missionIndex}
+            inMission={inMission}
+            ended={ended}
+            liftLocked={liftLocked}
+            testDrive={testDrive}
+            depart={depart}
+            forkliftMode={forkliftMode}
+            vehicle={vehicle}
+            vehicles={vehicles}
+            scenario={scenario}
+            accessMode={accessMode}
+            setAccessMode={setAccessMode}
+            effUnit={effUnit}
+            ekipage={ekipage}
+            hctAnalysis={hctAnalysis}
+            liftable={liftable}
+            powertrainLabModified={powertrainLabModified}
+            chassisLabModified={chassisLabModified}
+            canUndo={hist.past.length > 0}
+            canRedo={hist.future.length > 0}
+            selectedRouteId={selectedRouteId}
+            career={career}
+            saved={saved}
+            road={road}
+            timeOfDay={timeOfDay}
+            muted={muted}
+            fileRef={fileRef}
+            onOpenMenu={(m) => setMenu(m)}
+            onOpenCareer={(tab) => {
+              setCareerTab(tab);
+              setMenu('career');
+            }}
+            onLoadScenario={(s) => dispatch({ type: 'load', scenario: s })}
+            onSetRoadClass={(rc) => dispatch({ type: 'setRoadClass', roadClass: rc })}
+            onSetHctPreset={(pid, unitItems) => dispatch({ type: 'setHctPreset', presetId: pid, unitItems })}
+            onSetTrailer={(val) => dispatch({ type: 'setTrailer', trailerId: val })}
+            onSelectUnit={(u) => {
+              setPreview(null);
+              dispatch({ type: 'select', id: null });
+              setActiveUnit(u);
+            }}
+            onToggleLift={(axleId) => {
+              dispatch({ type: 'toggleLift', axleId });
+              countMove();
+            }}
+            onUndo={() => dispatch({ type: 'undo' })}
+            onRedo={() => dispatch({ type: 'redo' })}
+            onSetForkliftMode={setForkliftMode}
+            onOpenPrint={() => setPrintOpen(true)}
+            onStartTestDrive={startTestDrive}
+            onStartRouteDrive={startRouteDrive}
+            onLaunchYardDrive={() => launchDrive(false)}
+            onSelectRouteId={selectRouteId}
+            onWeighFree={weighFree}
+            onBrakeTestRun={brakeTestRun}
+            onCurveTestRun={() => curveTestRun()}
+            onOpenSaveDialog={() => setSaveName(scenario.name)}
+            onCopyReport={() => {
+              const txt = buildCurrentReportText();
+              navigator.clipboard?.writeText(txt).then(
+                () => setNotice('Beräkningsbesked kopierat till urklipp.', 'ok'),
+                () => setNotice('Kunde inte kopiera till urklipp – välj Exportera beräkningsbesked (.txt).', 'warn'),
+              );
+            }}
+            onExportReportTxt={() => {
+              const txt = buildCurrentReportText();
+              const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${scenario.name.replace(/[^\wåäöÅÄÖ-]+/g, '_')}_besked.txt`;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }}
+            onDeleteSaved={(x) => {
+              deleteSavedScenario(x.id);
+              setNotice(`Raderat: ${x.name}`);
+            }}
+            onEndTestDrive={() => {
+              setTestDrive(null);
+              setNotice('Provkörningen avslutad – bilen står vid kajen igen.');
+            }}
+            onCycleRoad={() => {
+              if (mission?.road) {
+                setNotice(`Väglaget är bestämt i uppdraget: ${ROAD[mission.road].label.toLowerCase()}.`);
+                return;
+              }
+              const order: RoadSurface[] = ['dry', 'wet', 'snow', 'ice'];
+              const next = order[(order.indexOf(road) + 1) % order.length]!;
+              setRoad(next);
+              setNotice(`Väglag: ${ROAD[next].label.toLowerCase()} (μ ≈ ${ROAD[next].mu.toLocaleString('sv-SE')}).`);
+            }}
+            onCycleTimeOfDay={() => {
+              const order: TimeOfDay[] = ['day', 'evening', 'night'];
+              const next = order[(order.indexOf(timeOfDay) + 1) % order.length]!;
+              setTimeOfDay(next);
+              setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
+            }}
+            onToggleMuted={() => {
+              setMuted(!muted);
+              setMutedState(!muted);
+            }}
+            onToggleFullscreen={toggleFullscreen}
+            onImportScenarioFile={async (f) => {
+              try {
+                const res = parseImportedScenario(await f.text());
+                if (!res.scenario) throw new Error(res.warnings[0] ?? 'Fel format');
+                dispatch({ type: 'load', scenario: res.scenario });
+                setNotice(
+                  res.warnings.length
+                    ? `Importerat: ${res.scenario.name} (${res.warnings.join(' ')})`
+                    : `Importerat: ${res.scenario.name}`,
+                  res.warnings.length ? 'warn' : 'ok',
+                );
+              } catch (err) {
+                setNotice(`Kunde inte läsa filen: ${(err as Error).message}`, 'error');
+              }
+            }}
+            setNotice={setNotice}
+          />
           {!testDrive && (
             <LiveStrip
               analysis={activeAnalysis}
@@ -2876,351 +2185,101 @@ export function App() {
         </div>
       </div>
 
-      {menu === 'start' && (
-        <Overlay title="Meny" wide onClose={() => setMenu(null)}>
-          <MissionSelect records={records} onStart={startMission} onFree={toFree} />
-        </Overlay>
-      )}
-      {menu === 'result' && mission && game.kind === 'mission' && game.score && (
-        <Overlay title={game.weighing && game.weighing.over.length > 0 ? `Underkänd vid vägning: ${mission.title}` : `Uppdrag klart: ${mission.title}`}>
-          <ResultDialog
-            mission={mission}
-            score={game.score}
-            record={records[mission.id]}
-            seconds={game.elapsed / 1000}
-            moves={game.moves}
-            margin={mState?.margin ?? null}
-            weighing={game.weighing}
-            hasNext={missionIndex < MISSIONS.length - 1}
-            onNext={() => startMission(MISSIONS[missionIndex + 1]!.id)}
-            onRetry={() => startMission(mission.id)}
-            onMenu={() => setMenu('start')}
-          />
-        </Overlay>
-      )}
-      {menu === 'weigh' && freeWeighing && (
-        <Overlay
-          title="Kontrollvägning (simulerad)"
-          onClose={() => {
-            setMenu(null);
-            setDepart(null);
-            setFreeWeighing(null);
-          }}
-        >
-          <WeighingReport weighing={freeWeighing} />
-          <div className="row result-actions">
-            <button
-              className="btn primary"
-              autoFocus
-              onClick={() => {
-                setMenu(null);
-                setDepart(null);
-                setFreeWeighing(null);
-              }}
-            >
-              Tillbaka till kajen
-            </button>
-          </div>
-        </Overlay>
-      )}
-      {menu === 'opt' && (
-        <Overlay title={effUnit === 'trailer' ? 'Lastplaner (släp)' : 'Lastplaner'} wide onClose={() => setMenu(null)}>
-          <OptimizerPanel
-            vehicle={activeVehicle}
-            items={activeItemsRaw}
-            roadClass={scenario.roadClass}
-            lifted={activeLifted}
-            extraLoads={effUnit === 'truck' ? heavyOpts.extraLoads : undefined}
-            onApply={(it) => {
-              setItems(it, effUnit === 'trailer' ? 'Lastplan använd på släpet.' : 'Lastplan använd på dragbilen.');
-              setMenu(null);
-            }}
-          />
-        </Overlay>
-      )}
-      {menu === 'veh' && (
-        <Overlay title={`Fordonsinfo & Drivlina – ${vehicle.registration}`} wide onClose={() => setMenu(null)}>
-          <AdvancedVehicleModal
-            baseVehicle={baseVehicle}
-            vehicle={vehicle}
-            vehicles={vehicles}
-            resolvedPowertrain={resolvedPowertrain}
-            powertrainLab={scenario.powertrainLab}
-            onChangePowertrainLab={(ov, rep) => dispatch({ type: 'setPowertrainLab', override: ov, replace: rep })}
-            chassisLabModified={chassisLabModified}
-            onResetChassisLab={() => dispatch({ type: 'resetChassisLab', scope: 'all' })}
-            grossMass_kg={ekipage ? ekipage.combination.trainGross_kg : analysis.gross.nominal}
-            driveLoad_kg={vehicle.axles
-              .filter((a) => a.driven)
-              .reduce((s, a) => {
-                const r = analysis.axles.find((x) => x.id === a.id);
-                return s + (r && !r.lifted ? r.load : 0);
-              }, 0)}
-            roadMu={roadMu}
-            hasTrailer={Boolean(ekipage)}
-            lockedMission={Boolean(mission)}
-            items={scenario.items}
-            lifted={scenario.liftedAxles}
-            measurements={measurements}
-            onUpdateVehicle={updateVehicle}
-            onImportVehicle={(p) => {
-              const exists = vehicles.some((v) => v.id === p.id);
-              const next = exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p];
-              setVehicles(next);
-              writeJson(KEYS.vehicles, filterStorableVehicles(next, BUILTIN_PROFILES));
-            }}
-            onResetVehicle={() => {
-              const b = BUILTIN_PROFILES.find((x) => x.id === baseVehicle.id);
-              if (b) updateVehicle(cloneProfile(b));
-            }}
-            onAddMeasurement={(m) => setMeasurements([...measurements, m])}
-            onRemoveMeasurement={(id) => setMeasurements(measurements.filter((m) => m.id !== id))}
-            onStartTestDrive={
-              !depart && !testDrive
-                ? () => {
-                    setMenu(null);
-                    startTestDrive();
-                  }
-                : undefined
-            }
-          />
-        </Overlay>
-      )}
-      {menu === 'info' && (
-        <Overlay title="Hjälp och information" wide onClose={() => setMenu(null)}>
-          <div className="col">
-            <div className="panel">
-              <h2>Inställningar</h2>
-              <label className="field" style={{ maxWidth: 360 }}>
-                <span>Grafiknivå</span>
-                <select value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
-                  <option value="ultra">Ultra – speldator / iPad Pro: 4× MSAA, skuggkarta 2048, n8ao full upplösning, speglingar i vått/is</option>
-                  <option value="high">Hög – skuggkarta 2048, n8ao full upplösning, HDR-bloom, 4× MSAA</option>
-                  <option value="medium">Medel – skuggkarta 2048, n8ao halv upplösning, HDR-bloom</option>
-                  <option value="low">Låg – skuggkarta 1024, utan efterbehandling (äldre datorer)</option>
-                </select>
-              </label>
-              <label className="field" style={{ maxWidth: 360, marginTop: 8 }}>
-                <span>Tid på dygnet</span>
-                <select value={timeOfDay} onChange={(e) => setTimeOfDay(e.target.value as TimeOfDay)}>
-                  <option value="day">Dag</option>
-                  <option value="evening">Kväll – låg sol, gatlyktor och strålkastare tända</option>
-                  <option value="night">Natt – månljus, gatlyktor, kajbelysning och strålkastare</option>
-                </select>
-              </label>
-              <GpuNotice />
-            </div>
-            <div className="panel">
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <h2 style={{ margin: 0 }}>Kamerainställningar</h2>
-                <button type="button" className="btn small" onClick={resetCameraSettings}>
-                  Återställ standard
-                </button>
-              </div>
-              <div className="cam-settings-grid">
-                <label className="field">
-                  <span>
-                    Synfält (FOV): <strong className="num">{cameraSettings.fovDeg}°</strong>
-                  </span>
-                  <input
-                    type="range"
-                    min={35}
-                    max={65}
-                    step={1}
-                    value={cameraSettings.fovDeg}
-                    onChange={(e) => updateCameraSettings({ fovDeg: Number(e.target.value) })}
-                  />
-                </label>
-                <label className="field">
-                  <span>
-                    Avstånd följekamera: <strong className="num">{Math.round(cameraSettings.chaseDistanceScale * 100)} %</strong>
-                  </span>
-                  <input
-                    type="range"
-                    min={0.7}
-                    max={1.6}
-                    step={0.05}
-                    value={cameraSettings.chaseDistanceScale}
-                    onChange={(e) => updateCameraSettings({ chaseDistanceScale: Number(e.target.value) })}
-                  />
-                </label>
-                <label className="field">
-                  <span>
-                    Rotationskänslighet: <strong className="num">{cameraSettings.rotateSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×</strong>
-                  </span>
-                  <input
-                    type="range"
-                    min={0.4}
-                    max={2.0}
-                    step={0.1}
-                    value={cameraSettings.rotateSpeed}
-                    onChange={(e) => updateCameraSettings({ rotateSpeed: Number(e.target.value) })}
-                  />
-                </label>
-                <label className="field">
-                  <span>
-                    Zoomkänslighet: <strong className="num">{cameraSettings.zoomSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×</strong>
-                  </span>
-                  <input
-                    type="range"
-                    min={0.4}
-                    max={2.0}
-                    step={0.1}
-                    value={cameraSettings.zoomSpeed}
-                    onChange={(e) => updateCameraSettings({ zoomSpeed: Number(e.target.value) })}
-                  />
-                </label>
-                <label className="field">
-                  <span>
-                    Panoreringskänslighet: <strong className="num">{cameraSettings.panSpeed.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×</strong>
-                  </span>
-                  <input
-                    type="range"
-                    min={0.4}
-                    max={2.0}
-                    step={0.1}
-                    value={cameraSettings.panSpeed}
-                    onChange={(e) => updateCameraSettings({ panSpeed: Number(e.target.value) })}
-                  />
-                </label>
-                <label className="field">
-                  <span>Ovanifrån-körkamera (orientering)</span>
-                  <select
-                    value={cameraSettings.topCamFollowHeading ? 'heading' : 'north'}
-                    onChange={(e) => updateCameraSettings({ topCamFollowHeading: e.target.value === 'heading' })}
-                  >
-                    <option value="north">Fast kartorientering (Nord upp)</option>
-                    <option value="heading">Fordonets färdriktning upp</option>
-                  </select>
-                </label>
-              </div>
-              <div className="cam-settings-checks">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={cameraSettings.damping}
-                    onChange={(e) => updateCameraSettings({ damping: e.target.checked })}
-                  />{' '}
-                  Mjuk kameradämpning vid lastkajen (OrbitControls)
-                </label>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={cameraSettings.driveFreeLook}
-                    onChange={(e) => updateCameraSettings({ driveFreeLook: e.target.checked })}
-                  />{' '}
-                  Fri kamerarotation (dra med mus/finger) &amp; mushjulszoom i Provkörning och Truckläge
-                </label>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={cameraSettings.driveAutoCenter}
-                    disabled={!cameraSettings.driveFreeLook}
-                    onChange={(e) => updateCameraSettings({ driveAutoCenter: e.target.checked })}
-                  />{' '}
-                  Återcentrera fri körkamera mjukt mot färdriktningen under färd
-                </label>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={cameraSettings.invertY}
-                    onChange={(e) => updateCameraSettings({ invertY: e.target.checked })}
-                  />{' '}
-                  Invertera vertikal styrning (upp/ned) vid fri kamerarotation
-                </label>
-              </div>
-              <div className="small muted" style={{ marginTop: 6 }}>
-                Tips: tryck <kbd>0</kbd> eller <kbd>Home</kbd> (eller dubbelklicka i körvyn) för att direkt centrera kameran. När Musratt (<kbd>N</kbd>) är aktiv pausas fri musrotation automatiskt.
-              </div>
-            </div>
-            <ControlsHelp />
-            <InfoPanel />
-          </div>
-        </Overlay>
-      )}
-      {activeContract && !mission && !testDrive && !depart && menu === null && (
-        <div className="dock-contract-banner" role="region" aria-label="Aktivt kontrakt">
-          <span>
-            <strong>📋 {activeContract.title}</strong> ({activeContract.customer}) ·{' '}
-            {getRouteById(activeContract.routeId).shortName} · ETA{' '}
-            {Math.floor(activeContract.targetTime_s / 60)}:{String(activeContract.targetTime_s % 60).padStart(2, '0')}
-            {activeContract.maxPeakG != null ? ` · ≤ ${activeContract.maxPeakG.toFixed(2).replace('.', ',')} g` : ''}
-          </span>
-          <button
-            type="button"
-            className="btn primary small"
-            onClick={() => startRouteDrive(activeContract.routeId)}
-          >
-            Kör kontrakt
-          </button>
-          <button
-            type="button"
-            className="btn ghost small"
-            onClick={() => setActiveContract(null)}
-            title="Avbryt aktivt kontrakt"
-          >
-            Avbryt
-          </button>
-        </div>
-      )}
-      {menu === 'career' && (
-        <CareerModal
-          initialTab={careerTab}
-          selectedRouteId={selectedRouteId}
-          routeEventsEnabled={routeEventsEnabled}
-          career={career}
-          activeContract={activeContract}
-          onSelectRoute={selectRouteId}
-          onToggleEvents={toggleRouteEvents}
-          onStartRoute={(id) => {
-            selectRouteId(id);
-            startRouteDrive(id);
-          }}
-          onAcceptContract={acceptContract}
-          onRefreshContracts={handleRefreshContracts}
-          onWorkshopService={handleWorkshopService}
-          onBuyUpgrade={handleBuyUpgrade}
-          onChangeFuelBlend={handleChangeFuelBlend}
-          onResetCareer={() => {
-            const fresh = resetCareerState();
-            commitCareer(fresh);
-            setActiveContract(null);
-            setNotice('Åkerisaldo, flotta, certifikat och körjournal nollställda.', 'info');
-          }}
-          onClose={() => setMenu(null)}
-        />
-      )}
-      {printOpen && (
-        <PrintLoadSheet
-          version={VERSION}
-          scenarioName={scenario.name}
-          vehicle={vehicle}
-          roadClass={scenario.roadClass}
-          lifted={scenario.liftedAxles}
-          items={scenario.items}
-          analysis={analysis}
-          securing={securing}
-          lashing={lashing}
-          stf_daN={effSec.stf}
-          directLc_daN={effSec.direct ? (effSec.directLc ?? 2000) : null}
-          needsFrictionCertificate={frictionOption(effSec.frictionId).needsCertificate}
-          unload={unload}
-          ekipage={ekipage}
-          trailerItems={trailerItemsRaw}
-          doubleDeck={truckDoubleDeck}
-          thermoWall={truckThermoWall}
-          trailerDoubleDeck={trailerDoubleDeck}
-          trailerThermoWall={trailerThermoWall}
-          chassisNote={
-            chassisLabModified
-              ? `Beräkningen bygger på ändrade axellägen från Chassi- & axellabbet (${vehicle.axles
-                  .map((a) => `${a.id} ${a.position_mm.toLocaleString('sv-SE')} mm`)
-                  .join(', ')}${activeTrailerOverride ? ', samt flyttade släpaxlar' : ''}). Detta är inte fordonets registrerade chassi.`
-              : null
+      <AppModals
+        version={VERSION}
+        menu={menu}
+        setMenu={setMenu}
+        records={records}
+        mission={mission}
+        missionIndex={missionIndex}
+        missionResult={
+          game.kind === 'mission' && game.score
+            ? { score: game.score, elapsed: game.elapsed, moves: game.moves, weighing: game.weighing }
+            : null
+        }
+        missionMargin={mState?.margin ?? null}
+        onStartMission={startMission}
+        onToFree={toFree}
+        freeWeighing={freeWeighing}
+        onCloseWeighing={() => {
+          setMenu(null);
+          setDepart(null);
+          setFreeWeighing(null);
+        }}
+        effUnit={effUnit}
+        activeVehicle={activeVehicle}
+        activeItemsRaw={activeItemsRaw}
+        activeLifted={activeLifted}
+        truckExtraLoads={heavyOpts.extraLoads}
+        onApplyOptimizedItems={setItems}
+        baseVehicle={baseVehicle}
+        vehicle={vehicle}
+        vehicles={vehicles}
+        scenario={scenario}
+        analysis={analysis}
+        resolvedPowertrain={resolvedPowertrain}
+        chassisLabModified={chassisLabModified}
+        activeTrailerOverride={activeTrailerOverride}
+        ekipage={ekipage}
+        roadMu={roadMu}
+        measurements={measurements}
+        depart={depart}
+        testDrive={testDrive}
+        onChangePowertrainLab={(ov, rep) => dispatch({ type: 'setPowertrainLab', override: ov, replace: rep })}
+        onResetChassisLab={() => dispatch({ type: 'resetChassisLab', scope: 'all' })}
+        onUpdateVehicle={updateVehicle}
+        onImportVehicle={importVehicle}
+        onResetVehicle={() => {
+          const b = resetBuiltinVehicle(baseVehicle.id);
+          if (b && b.powertrain?.engineBrake_kW !== vehicle.powertrain?.engineBrake_kW) {
+            setDynAdj((d) => (d.rpm === null ? d : { ...d, rpm: null }));
           }
-          onClose={() => setPrintOpen(false)}
-        />
-      )}
+        }}
+        onAddMeasurement={addMeasurement}
+        onRemoveMeasurement={removeMeasurement}
+        onStartTestDrive={startTestDrive}
+        quality={quality}
+        setQuality={setQuality}
+        timeOfDay={timeOfDay}
+        setTimeOfDay={setTimeOfDay}
+        showPerfHud={showPerfHud}
+        setShowPerfHud={setShowPerfHud}
+        perfSnap={perfSnap}
+        cameraSettings={cameraSettings}
+        updateCameraSettings={updateCameraSettings}
+        resetCameraSettings={resetCameraSettings}
+        activeContract={activeContract}
+        onCancelContract={() => setActiveContract(null)}
+        careerTab={careerTab}
+        selectedRouteId={selectedRouteId}
+        routeEventsEnabled={routeEventsEnabled}
+        career={career}
+        onSelectRoute={selectRouteId}
+        onToggleRouteEvents={toggleRouteEvents}
+        onStartRoute={(id) => startRouteDrive(id)}
+        onAcceptContract={acceptContract}
+        onRefreshContracts={handleRefreshContracts}
+        onWorkshopService={handleWorkshopService}
+        onBuyUpgrade={handleBuyUpgrade}
+        onChangeFuelBlend={handleChangeFuelBlend}
+        onResetCareer={() => {
+          const fresh = resetCareerState();
+          commitCareer(fresh);
+          setActiveContract(null);
+          setNotice('Åkerisaldo, flotta, certifikat och körjournal nollställda.', 'info');
+        }}
+        printOpen={printOpen}
+        onClosePrint={() => setPrintOpen(false)}
+        securing={securing}
+        lashing={lashing}
+        effSec={effSec}
+        unload={unload}
+        trailerItemsRaw={trailerItemsRaw}
+        truckDoubleDeck={truckDoubleDeck}
+        truckThermoWall={truckThermoWall}
+        trailerDoubleDeck={trailerDoubleDeck}
+        trailerThermoWall={trailerThermoWall}
+      />
     </div>
   );
 }
