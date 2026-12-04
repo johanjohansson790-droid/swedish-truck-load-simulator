@@ -1,5 +1,37 @@
 # Versionshistorik
 
+## 2.3.1 – 2026-12-04
+
+**"Helhetsgranskning, skärpt regel- och vågprecision, ESLint & CI-härdning"** — åtgärdar samtliga höga och medelstora fynd samt tillämpliga låga fynd ur helhetsgranskningen i [docs/GRANSKNING.md](docs/GRANSKNING.md) utan att ändra verifierade fordonsdata i `CMO123.ts` eller `EAO533.ts`.
+
+* **Uppdrag & obestämd laglighet (granskningspunkt 1 — `src/game/missions.ts`, `src/trailerUnit.ts`, `src/game/contracts.ts`):**
+  * `missionState` kräver nu strikt `ok` eller `near` (aldrig `indeterminate`) för HCT-tåg, påhängsvagnar och bil + släp-kombinationer.
+  * HCT-uppdragen (`m27`, `m28`, `m30`) och HCT-kontraktet anger nu uttryckliga utrustningspremisser (`hctPremises`: ESC 7 §, EBS 9 §, koppling TSFS 2019:127 m.m.) direkt i följesedeln, medan fritt läge fortsatt redovisar `"kan inte fastställas"` när uppgift saknas. Ägarbeslut 2026-12-04 bekräftar undantaget att okända tekniska gränser på typfordon inte blockerar uppdrag.
+* **Polisens flygande kontroll i ruttläget (granskningspunkt 2 & 22 — `src/game/route.ts`, `Scene3D.tsx`, `RouteHud.tsx`, `App.tsx`):**
+  * Kontrollen tar nu emot spelarens aktiva lastsäkringsval (`RouteSecuringConfig`: friktion, karossklass, surrning, spärrbalk, grimma, direktsurrning, golvöglekapacitet 15 §, 2-zons mellanvägg och Plan 2) med försiktig standard (`μ = 0,2` och okänd kaross — aldrig antaget sågat trä `0,45` eller `XL`).
+  * `verdict: 'passed' | 'failed' | 'indeterminate'` säkerställer att `indeterminate` aldrig ger grönt `"GODKÄND"` eller `"laglig hela vägen"` i Transportrapporten. Död kod (`extraTrainOverKg`) borttagen.
+* **HCT- och ekipagevägning samt överlastavgift (granskningspunkt 3, 6 & 7 — `src/trailerUnit.ts`, `src/game/weighing.ts`, `App.tsx`, `GameMenus.tsx`):**
+  * Ny `weighHctCombination` väger dragbilen med kaskadberäknad kingpinlast `U`, dolly och samtliga påhängsvagnar bakifrån och framåt samt redovisar hela tågets bruttovikt och samlad överlastavgift enligt lag (1972:435) 2–5 §§.
+  * `overloadFee` räknar enbart verkliga hjulaxlar (`!a.coupling && !lifted`) så att släpkärrans dragögla `K` inte längre ger fel 3 §-avdrag.
+  * `mergeWeighings` och nya `weighEkipage` använder `fullTrainOverloadFee` så att grundavgiften (`2 000 kr`) bara tas ut en gång och hela tågvikten prövas enligt 4 §.
+* **Svenska viktregler & källverifiering (granskningspunkt 5, 8, 9, 18 & 19 — `src/regulations/combination.ts`, `evaluate.ts`, `hct.ts`, `se-data.ts`, `types.ts`, `docs/REGLER.md`):**
+  * **BK1 släpvagnstabell:** ny `trailerGrossTableLimit` tillämpar bilaga 1:s särskilda släpvagnstabell direkt (≥ 6,6 m → max `38 t` vid ≥ 7,8 m, aldrig `40 t`) för enskilda släpvagnar i `comb.legal.trailerGross`, medan delkombinationer enligt 4 kap. 13 § 2 st. behåller `combinationSubLimit`.
+  * **Släpkärrans bruttovikt på väg (ägarbeslut 2026-12-04):** räknas nu exkl. stödlast `S` (enbart släpkärrans egna hjulaxlar enligt lag 2001:559 2 §) i både `evaluate.ts` och `combination.ts`, på samma sätt som påhängsvagnar.
+  * **Alternativt bränsle & utsläppsfri drift (bilaga 1 a/c/e & bilaga 2 a):** `ALTERNATIVE_FUEL_GROSS_BONUS` (+1 t resp. +2 t upp till faktisk teknikvikt `powertrain.alternativeFuelExtra_kg`, utan att höja bilaga 1 d `28 t` eller hitta på värden för `CMO123`/`EAO533`), källverifierad i `tests/regulations-source.test.ts`.
+  * **TSFS 2025:17 12 § (ägarbeslut 2026-12-04):** den konservativa tillämpningen (> 64 t för alla HCT > 25,25 m) behålls och tolkningsutrymmet (4 § vs rubrikplacering) dokumenteras i kod, `docs/REGLER.md` och `HANDOFF.md`.
+  * `areLegalRulesVerified` prövar nu samtliga juridiska kontroller utan att hoppa över kontroller som saknar källa.
+* **Stabilitet, React-hooks & fordonsregister (granskningspunkt 4, 10 & 11 — `App.tsx`, `LiveStrip.tsx`, `RouteHud.tsx`, `Scene3D.tsx`, `scenario.ts`, `registry.ts`, `ErrorBoundary.tsx`, `eslint.config.mjs`):**
+  * `hctAnalysis` och `hctUnitItemsRaw` tillagda i `mState`-beroendena så att HCT-uppdragsmålen uppdateras direkt när S1/S2 lastas. ESLint 10 med `eslint-plugin-react-hooks` (`rules-of-hooks` + `exhaustive-deps` som `error`) infört och övriga hook-varningar åtgärdade.
+  * `sanitizeScenario` validerar sparade och importerade scenarier (okänt `hctPresetId`, trasiga kollin, ogiltigt `vehicleId`), och ny svensk `ErrorBoundary` hindrar vit skärm med återställningsknapp.
+  * `filterStorableVehicles` och `resolveStoredVehicles` slutar spara oförändrade inbyggda fordonsprofiler och rensar äldre oförändrade kopior så profilrättelser alltid når fram.
+* **iPad/PWA, Electron & CI/CD (granskningspunkt 12–17 & 20 — `index.html`, `vite.config.ts`, `public/*.png`, `desktop/main.cjs`, `.github/workflows/*.yml`, `README.md`, `HANDOFF.md`, `docs/`):**
+  * Riktiga PNG-ikoner (`apple-touch-icon.png` 180×180, `icon-192.png`, `icon-512.png`) skapade och `maximum-scale=1, user-scalable=no` borttagna ur viewport.
+  * `desktop/main.cjs` låser `will-navigate` till appens egen `index.html` så en släppt lokal fil inte kan ersätta spelet.
+  * `pages.yml` kör `typecheck`, `lint` och `npm test` före publicering; `ci.yml` har `permissions: contents: read`, `lint` och `build:single`; `windows.yml` begränsar `contents: write` till ett separat `release`-jobb enbart på taggar och låser `softprops/action-gh-release` till verifierad commit-SHA (`3bb12739c298aeb8a4eeaf626c5b8d85266b0e65`).
+  * `npm audit`: de 4 måttliga sårbarheterna i byggverktygen (`glob`/`minimatch` via `vite-plugin-pwa@2.0.0` → `workbox-build@7.4.1`) gäller inte den byggda appen och inväntar uppströmsuppdatering av `workbox-build`.
+  * Dokumentation synkad (`README.md`, `HANDOFF.md`, `docs/REGLER.md`, `docs/TESTRESULTAT.md`, `docs/GRANSKNING.md`, `docs/WINDOWS.md`).
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 256 tester i 57 testfiler** (100 % gröna på Node 22, inkl. 14 nya regressionstester i `tests/v231-audit-fixes.test.ts` och utökad källverifiering i `tests/regulations-source.test.ts`), `npm run build` (`1,25 s`, 0 varningar) & `npm run build:single` (`1,05 s`, `2 199 kB`, 0 varningar) samt headless Chrome-röktest (startmeny, PNG-ikon/viewport, korrupt `stls.current.v1`-återhämtning, live `m28`-lastning och hel-tågs HCT-kontrollvägning, 0 konsol-/sid-/HTTP-fel).
+
 ## 2.3.0 – 2026-12-02
 
 **"Åkeri 2.0: Frakttavla, Flotta, Färdskrivare & Norrlands Skogsled"** — sluter hela kretsloppet mellan lastkaj, fyra svenska 3D-rutter, fysikkopplat fordonsslitage, digital färdskrivare och beständig åkeridrift (D1–D4). Samtliga verifierade fordonsprofiler (`CMO123.ts`, `EAO533.ts`) och författningstabeller (`se-data.ts`) är helt oförändrade; Fritt läge förblir 100 % upplåst och alla kommersiella tariffer/slitagekurvor är tydligt märkta som spelpremisser.

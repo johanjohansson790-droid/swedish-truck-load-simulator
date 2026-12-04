@@ -77,3 +77,28 @@ Granskningen är gjord genom att läsa koden och genom egna testkörningar utanf
 - Windows-appen och iPad har inte körts.
 - Fysikmotorn är bara granskad med stickprov.
 - Radnumren gäller version 2.3.0 och kan flytta sig vid senare ändringar.
+
+## Åtgärdat i v2.3.1 (2026-12-04)
+
+| Punkt | Status | Åtgärd / beslut |
+| --- | --- | --- |
+| 1 | Åtgärdad | `missionState` kräver nu strikt `ok`/`near` (aldrig `indeterminate`) för HCT och ekipage; `m27`, `m28`, `m30` och HCT-kontrakt anger sina spelpremisser (`hctPremises`) i följesedeln. Undantaget för okända tekniska gränser på typfordon bekräftat av ägaren. |
+| 2 | Åtgärdad | `evaluateRouteInspection` / `evaluateFlyingInspection` använder spelarens egna säkringsval (standard försiktigt μ 0,2 & okänd kaross) och returnerar aldrig `passed` på `indeterminate`. |
+| 3 | Åtgärdad | Ny `weighHctCombination` väger dragbil med kaskadberäknad kingpinlast `U`, dolly och påhängsvagnar samt visar full tågbruttovikt och samlad lag (1972:435) 2–5 §§-avgift. |
+| 4 | Åtgärdad | `hctAnalysis` och `hctUnitItemsRaw` tillagda i `mState`; ESLint med `react-hooks/exhaustive-deps` (`error`) installerat och övriga hook-varningar i `App.tsx`, `LiveStrip.tsx`, `RouteHud.tsx` och `Scene3D.tsx` åtgärdade. |
+| 5 | Beslutad | Ägarbeslut 2026-12-04: behåll den konservativa tolkningen att TSFS 2025:17 12 § gäller alla HCT > 25,25 m över 64 t (inkl. nordisk kombination); tolkningsutrymmet (4 § vs rubrik) dokumenterat i `hct.ts`, `docs/REGLER.md` och `HANDOFF.md`. |
+| 6 | Åtgärdad | `overloadFee` räknar enbart verkliga hjulaxlar (`!a.coupling && !lifted`) i 3 §-avdraget. |
+| 7 | Åtgärdad | `mergeWeighings` och nya `weighEkipage` tar ut grundavgiften (2 000 kr) en enda gång och prövar hela tågvikten enligt 4 § via `fullTrainOverloadFee`. |
+| 8 | Åtgärdad | Ny `trailerGrossTableLimit` använder bilaga 1:s släpvagnstabell direkt (≥ 6,6 m → max 38 t) i `comb.legal.trailerGross`. |
+| 9 | Åtgärdad | Ägarbeslut 2026-12-04: släpkärrans juridiska bruttovikt på väg räknas enbart på egna hjulaxlar (exkl. stödlast `S`) i `evaluate.ts` och `combination.ts` enligt lag (2001:559) 2 §. |
+| 10 | Åtgärdad | `sanitizeScenario` validerar inlästa och importerade scenarier (inkl. okänt `hctPresetId` och trasiga kollin) och ny React `ErrorBoundary` hindrar vit skärm. |
+| 11 | Åtgärdad | Oförändrade inbyggda fordonsprofiler sparas inte (`filterStorableVehicles`) och gamla oförändrade kopior rensas vid start (`resolveStoredVehicles`). |
+| 12–14 | Åtgärdade | `pages.yml` kör typkontroll, lint och tester före publicering; `ci.yml` har `contents: read`, lint och `build:single`; `windows.yml` begränsar `contents: write` till separat tagg-release-jobb låst till commit-SHA för `action-gh-release`. |
+| 15 | Dokumenterad | `vite-plugin-pwa@2.0.0` och `workbox-build@7.4.1` ligger på senaste version; de 4 måttliga sårbarheterna (`glob`/`minimatch`) gäller endast byggverktygen (ej med i appen) och inväntar uppströmsuppdatering. |
+| 16 | Åtgärdad | PNG-ikoner (`apple-touch-icon.png` 180×180, `icon-192.png`, `icon-512.png`) tillagda och `maximum-scale=1, user-scalable=no` borttagna ur `index.html`. |
+| 17 | Åtgärdad | `desktop/main.cjs` tillåter enbart navigering till appens egen `index.html`. |
+| 18 | Åtgärdad | `areLegalRulesVerified` kräver primärkälla på samtliga juridiska kontroller. |
+| 19 | Åtgärdad | Tillägg för alternativt bränsle (+1 t) och utsläppsfri drift (+2 t) enligt bilaga 1 (a, c, e) och bilaga 2 (a) implementerat i `se-data.ts`/`evaluate.ts` och verifierat mot källtexten. |
+| 20 | Åtgärdad | `README.md`, `HANDOFF.md` och `docs/TESTRESULTAT.md` uppdaterade (32 uppdrag, Electron 45, Vite 8, Vitest 5, Node 22). |
+| 21 | Planerad | Uppdelning av `Scene3D.tsx` och `App.tsx` dokumenterad som kommande underhållssteg i `HANDOFF.md`. |
+| 22 | Åtgärdad | Död kod (`extraTrainOverKg` i `src/game/route.ts`) borttagen. |

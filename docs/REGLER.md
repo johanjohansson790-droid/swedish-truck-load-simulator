@@ -82,6 +82,12 @@ drivaxlarna har dubbelmonterade hjul och vikten överstiger inte 9,5 t på någo
   * Bilaga 1 (BK1): två axlar 18 t (buss 19,5 t), **tre axlar 25 t, eller 28 t med villkor\*\***, fyra eller
     fler axlar 31 t, eller 32 t med villkor\*\*.
   * Bilaga 2 (BK2): endast två axlar, 18 t (buss 19,5 t).
+  * **Alternativt bränsle och utsläppsfri drift (v2.3.1, bilaga 1 a, c, e & bilaga 2 a):** om ett motorfordon drivs
+    helt eller delvis med alternativt bränsle får gränserna i bilaga 1 a (2 axlar, 18 t), c (3 axlar, 25 t) och
+    bilaga 2 a (2 axlar, 18 t) överskridas med den faktiska teknikvikten (`powertrain.alternativeFuelExtra_kg`), dock
+    högst **+1 t** (eller **+2 t** vid utsläppsfri drift, `powertrain.zeroEmission: true`). Tillägget höjer inte
+    villkorsgränsen 28 t (d) eller fyraxlade fordon (f/g). För CMO123 och EAO533 saknas uppgift om extra teknikvikt,
+    så inget tillägg antas.
   * Bilaga 3 och 4 innehåller ingen sådan begränsning. Axel- och boggigränserna begränsar ändå.
 
 \*\*Villkoret: drivaxeln har dubbelmonterade hjul och luftfjädring (eller likvärdig), eller varje drivaxel har
@@ -300,17 +306,18 @@ precis enligt 4 kap. 13 § andra stycket andra meningen.
   * **Bredd (4 kap. 15 §, 17 § 8–9, 17 f § 6–7):** upp till **2,55 m** generellt i `> 24 m` modulsystem; **2,56–2,60 m** kräver explicit egenskap `isTemperatureControlled: true` (saknad uppgift ger `'indeterminate'`, `false` ger `'over'`).
   * **Vändcirkel (4 kap. 17 § 10):** **12,50 m yttre / ≥ 5,30 m inre radie** prövas enbart på varje ingående **motordrivet fordon** (`motorVehiclePassesTrf17_10`). Tågets flerledade svepbredd visas enbart informativt utan lagstatus.
 * **TSFS 2025:17 (> 25,25 m fordonståg):** godkända kombinationer är **A-dubbel**, **AB-dubbel**, **B-dubbel** (link ≤ 12,0 m), **C-dubbel** och **Nordisk kombination**. `evaluateHct` prövar axelantal (5 §: lastbil ≥ 3, släp ≥ 2), styrbar axel ≤ 40 km/h (6 §), ESC (7 §), EBS (9 §), skyltning (11 § + TSFS 2026:74), bruttovikt > 64 t (12 §: ≥ 2 drivaxlar & ≥ 310 kW), fordonsgeometri för A-dubbel (13–17 §§), AB-dubbel (24–26 §§), B-dubbel (32–35 §§), C-dubbel (38–40 §§) samt kopplingsklasser/D-/Dc-/V-krav (18–22, 28–29, 37, 42, 44–46 §§). Saknad fordonsuppgift ger `'indeterminate'`.
+  * *Tolkningsnot om 12 § (ägarbeslut 2026-12-04):* 4 § hänvisar till 12–23 §§ under A-dubbel, men 12 § står under egen rubrik *Bruttovikt över 64 ton* före A-dubbelavsnittet och talar allmänt om *"lastbilen"*. Simulatorn tillämpar därför 12 § konservativt på samtliga HCT-fordonståg > 25,25 m över 64 t (inkl. nordisk kombination).
 * **TSFS 2018:40 (> 64 t och ≤ 25,25 m fordonståg):** `evaluateHct` prövar vältstabilitet ≥ 3,5 m/s² / 19,6° (7 §), RWA ≤ 2,4 vid 80 km/h (8 §), parkeringsbroms i 12 % (10 §), motoreffekt 5 kW/t t.o.m. 44 t + 2 kW/t 44–64 t (13 §) samt ≥ 20 % av tågvikten på drivaxlarna eller backstartsintyg (EU) 1230/2012 (14 § — för 6×2 `CMO123` vid 65 t blir drivaxelkvoten ≤ 17,7 %, vilket ger minst `'indeterminate'`).
-* **Påhängsvagnens bruttovikt, dollyboggi & full överlastavgift (`Lag (2001:559) 2 §`, `TrF 4 kap. 12 §`, `Lag (1972:435) 2–5 §§`):**
-  * I `evaluate.ts` prövas en påhängsvagns bruttovikt mot axelavståndstabellen som summan av lasterna via dess egna axlar, medan kingpin-lasten `U` bärs av dragbil/dolly och ingår i tågets bruttovikt (`evaluateMultiUnitCombination`).
+* **Släpets bruttovikt på väg, BK1 släpvagnstabell, dollyboggi & full överlastavgift (`Lag (2001:559) 2 §`, `TrF 4 kap. 12 §`, `Lag (1972:435) 2–5 §§`):**
+  * Enligt lag (2001:559) 2 § räknas både påhängsvagnens och släpkärrans (centralaxelsläpets) juridiska bruttovikt på väg i `evaluate.ts` och `combination.ts` som summan av lasterna via fordonets egna hjulaxlar (v2.3.1), medan kingpin-lasten `U` resp. stödlasten `S` bärs av dragbil/dolly och ingår i tågvikten.
+  * I BK1 tillämpas bilaga 1:s särskilda släpvagnstabell (≥ 6,6 m → max 38 t vid ≥ 7,8 m) i stället för huvudtabellen i både `evaluate.ts` och `combination.ts` (`trailerGrossTableLimit`, rättad v2.3.1), medan delkombinationer enligt 4 kap. 13 § 2 st. fortfarande använder `combinationSubLimit`.
   * `evaluateMultiUnitCombination` prövar samtliga enskilda axlar och axelgrupper (inkl. 2-axlig dollyboggi mot `BOGIE_BANDS`) samt flaggar negativ kopplingslast (`U < 0`) som `'over'`.
-  * `fullTrainOverloadFee` (`src/game/weighing.ts`) beräknar 2 § (axel/boggi/trippel över dragbil, dolly och alla släp), 4 § 1 st. (fordonståg med bevarat 3 §-avdrag: 5,6 t på 11 axlar = 0 kr), 4 § 2 st. (summa per ingående fordon) och tar det högsta beloppet enligt 5 §.
+  * `fullTrainOverloadFee` (`src/game/weighing.ts`) beräknar 2 § (axel/boggi/trippel över dragbil, dolly och alla släp med en enda 2 000 kr grundavgift), 4 § 1 st. (fordonståg med bevarat 3 §-avdrag över verkliga hjulaxlar — exkl. dragöglan `K`), 4 § 2 st. (summa per ingående fordon) och tar det högsta beloppet enligt 5 §.
 
 ## Inte implementerat
 
 * Verifierade släpvagnsprofiler för specifika registrerade släpfordon (kombinationskontrollen enligt 4 kap. 13 §, bilaga 1:s släpvagnstabell, D/Dc/V, `maxCenterAxleTrailer_kg` och 4 § överlastavgift finns för användarangivna släpdata, och fyra lastbara antagna typsläp med tydlig `estimated`-proveniens finns i v1.0.0 vid Kajport B och i provkörningen).
 * 4 kap. 14 §: undantag för internationell trafik (bland annat 26 t för treaxligt motorfordon).
-* Tillägg för alternativa bränslen (högst +1 t, eller +2 t vid utsläppsfri drift).
 * Transportstyrelsens föreskrifter om villkor för BK4, lokala trafikföreskrifter, dispenser, tillfälliga
   begränsningar (tjäle) och krav på däckens bärförmåga.
 * Mellanliggande spärrbalkar mellan rader i 3D och formellt lastsäkringsintyg enligt 11–13 §§ (grimma framåt,

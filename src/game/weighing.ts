@@ -183,7 +183,11 @@ export function overloadFee(v: VehicleProfile, ev: Evaluation, lifted: string[])
   if (grossChecks.length && (grossLimit === null || grossChecks.some((c) => c.category === 'legal' && c.status === 'indeterminate'))) {
     unknown.push('Bruttovikt');
   }
-  const fee = feeFromOverloads(units, grossLimit === null ? null : { overKg: grossValue - grossLimit, nAxles: v.axles.length });
+  const realAxles = v.axles.filter((a) => !a.coupling && !lifted.includes(a.id)).length;
+  const fee = feeFromOverloads(
+    units,
+    grossLimit === null || realAxles === 0 ? null : { overKg: grossValue - grossLimit, nAxles: realAxles },
+  );
   return { ...fee, unknown };
 }
 
@@ -419,12 +423,44 @@ export function overloadProbability(
   return valid ? over / valid : NaN;
 }
 
+export interface MergeTrainOptions {
+  /** Vägda fordonstågets totala bruttovikt [kg] */
+  trainGrossKg?: number;
+  /** Beräknad nominell bruttovikt för hela fordonståget [kg] */
+  trainGrossCalculated?: number;
+  /** Överlast på fordonstågets bruttovikt [kg] (lag 1972:435 4 § 1 st.) */
+  trainOverKg?: number;
+  /** Totalt antal verkliga aktiva axlar i tåget */
+  totalTrainAxles?: number;
+  /** Aktiva verkliga axlar på dragbilen */
+  truckAxles?: number;
+  /** Verkliga axlar på släpet */
+  trailerAxles?: number;
+  /** Dragbilens egna bruttoviktsöverlast [kg] */
+  truckGrossOverKg?: number;
+  /** Släpets egna bruttoviktsöverlast [kg] */
+  trailerGrossOverKg?: number;
+  /** Ytterligare fordonstågskontroller (t.ex. tågvikt 4 kap. 12 § / teknisk tågvikt / 4 kap. 13 §) */
+  trainChecks?: Check[];
+}
+
+function grossOverFromChecks(checks: Check[]): number {
+  let max = 0;
+  for (const c of checks) {
+    if (c.category === 'advisory' || c.isMinimum || c.limit === null) continue;
+    if (!c.id.includes('gross')) continue;
+    const over = c.value.nominal - c.limit;
+    if (over > max) max = over;
+  }
+  return max;
+}
+
 /**
  * Slå ihop kontrollvägning av dragbil (`w1`) och tillkopplat typsläp (`w2`) så att både
- * släpets vägda axlar, axelgrupper (boggi/trippel) och deras styrande lag-/teknikgränser
- * följer med i `WeighingReport` (i stället för att visas som "okänd").
+ * släpets vägda axlar, axelgrupper (boggi/trippel), tågvikt (4 §) och en gemensam
+ * lag (1972:435) 2–5 §§ överlastavgift (ett grundbelopp 2 000 kr) följer med i `WeighingReport`.
  */
-export function mergeWeighings(w1: Weighing, w2: Weighing): Weighing {
+export function mergeWeighings(w1: Weighing, w2: Weighing, trainOpts?: MergeTrainOptions): Weighing {
   const trailerAxles = w2.axles
     .filter((a) => w2.evaluation.checks.some((c) => c.id === `legal.axle.${a.id}` || c.id === `tech.axle.${a.id}`))
     .map((a) => ({ ...a, id: `Släp ${a.id}` }));
@@ -433,6 +469,14 @@ export function mergeWeighings(w1: Weighing, w2: Weighing): Weighing {
     id: `Släp ${g.id}`,
     label: `Släp ${g.label}`,
   }));
+  const hasTrainGross = trainOpts?.trainGrossKg != null;
+  const truckChecks: Check[] = hasTrainGross
+    ? w1.evaluation.checks.map((c) =>
+        c.category !== 'advisory' && c.id.includes('gross')
+          ? { ...c, id: `truck.${c.id.replace(/gross/gi, 'total')}`, label: `Dragbil: ${c.label}` }
+          : c,
+      )
+    : w1.evaluation.checks;
   const trailerChecks: Check[] = w2.evaluation.checks.map((c) => {
     if (c.id.startsWith('legal.axle.')) {
       return { ...c, id: `legal.axle.Släp ${c.id.slice('legal.axle.'.length)}`, label: `Släp: ${c.label}` };
@@ -446,26 +490,75 @@ export function mergeWeighings(w1: Weighing, w2: Weighing): Weighing {
     if (c.id.startsWith('tech.group.')) {
       return { ...c, id: `tech.group.Släp ${c.id.slice('tech.group.'.length)}`, label: `Släp: ${c.label}` };
     }
-    // Byt namn på släpets bruttoviktskontroller så de inte blandas ihop med dragbilens bruttogräns i WeighingReport
+    // Byt namn på släpets bruttoviktskontroller så de inte blandas ihop med tågets/dragbilens bruttogräns i WeighingReport
     return { ...c, id: `trailer.${c.id.replace(/gross/gi, 'total')}`, label: `Släp: ${c.label}` };
   });
+  const extraTrainChecks = trainOpts?.trainChecks ?? [];
+  const trainOverChecks = extraTrainChecks.filter(
+    (c) => c.category !== 'advisory' && !c.isMinimum && c.limit !== null && c.status === 'over',
+  );
+
+  // Gemensam 2–5 §§ överlastavgift för fordonståget: ett enda grundbelopp (2 000 kr) + 4 § tågviktsprövning
+  const axleUnits: OverloadUnit[] = [
+    ...w1.fee.axleLines.map((l) => ({
+      label: `Dragbil ${l.label}`,
+      overKg: l.overKg,
+      axles: Math.max(1, Math.round(l.deductionKg / 1000)),
+    })),
+    ...w2.fee.axleLines.map((l) => ({
+      label: `Släp ${l.label}`,
+      overKg: l.overKg,
+      axles: Math.max(1, Math.round(l.deductionKg / 1000)),
+    })),
+  ];
+  const truckAxles =
+    trainOpts?.truckAxles ??
+    w1.axles.filter(
+      (a) => !a.lifted && w1.evaluation.checks.some((c) => c.id === `legal.axle.${a.id}` || c.id === `tech.axle.${a.id}`),
+    ).length;
+  const trailerAxleCount = trainOpts?.trailerAxles ?? trailerAxles.length;
+  const truckGrossOverKg = trainOpts?.truckGrossOverKg ?? grossOverFromChecks(w1.evaluation.checks);
+  const trailerGrossOverKg = trainOpts?.trailerGrossOverKg ?? grossOverFromChecks(w2.evaluation.checks);
+  const trainOverKg = trainOpts?.trainOverKg ?? 0;
+  const totalTrainAxles = trainOpts?.totalTrainAxles ?? truckAxles + trailerAxleCount;
+
+  const fullFee = fullTrainOverloadFee({
+    trainOverKg,
+    totalTrainAxles,
+    vehicleGrossOverloads: [
+      { label: 'Dragbil', overKg: truckGrossOverKg, axles: truckAxles },
+      { label: 'Släp', overKg: trailerGrossOverKg, axles: trailerAxleCount },
+    ],
+    axleAndGroupUnits: axleUnits,
+  });
+
+  const combinedGrossLines: FeeLine[] =
+    fullFee.governingBasis === 'train'
+      ? fullFee.trainLines
+      : [
+          ...w1.fee.grossLines.map((l) => ({ ...l, label: `Dragbil ${l.label}` })),
+          ...w2.fee.grossLines.map((l) => ({ ...l, label: `Släp ${l.label}` })),
+        ];
+
   return {
     ...w1,
     axles: [...w1.axles, ...trailerAxles],
     groups: [...w1.groups, ...trailerGroups],
+    gross: hasTrainGross
+      ? { kg: trainOpts!.trainGrossKg!, calculated: trainOpts!.trainGrossCalculated ?? trainOpts!.trainGrossKg! }
+      : w1.gross,
     evaluation: {
       ...w1.evaluation,
-      checks: [...w1.evaluation.checks, ...trailerChecks],
+      checks: [...truckChecks, ...trailerChecks, ...extraTrainChecks],
     },
-    over: [...w1.over, ...w2.over.map((c) => ({ ...c, label: `Släp: ${c.label}` }))],
+    over: [...w1.over, ...w2.over.map((c) => ({ ...c, label: `Släp: ${c.label}` })), ...trainOverChecks],
     fee: {
-      ...w1.fee,
-      total: w1.fee.total + w2.fee.total,
-      axleBased: w1.fee.axleBased + w2.fee.axleBased,
-      grossBased: w1.fee.grossBased + w2.fee.grossBased,
-      basis: w1.fee.total + w2.fee.total > 0 ? (w1.fee.basis ?? w2.fee.basis) : null,
-      axleLines: [...w1.fee.axleLines, ...w2.fee.axleLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
-      grossLines: [...w1.fee.grossLines, ...w2.fee.grossLines.map((l) => ({ ...l, label: `Släp ${l.label}` }))],
+      total: fullFee.total,
+      axleBased: fullFee.axleBased,
+      grossBased: Math.max(fullFee.trainBased, fullFee.perVehicleSum),
+      basis: fullFee.total === 0 ? null : fullFee.governingBasis === 'axle' ? 'axle' : 'gross',
+      axleLines: fullFee.axleLines,
+      grossLines: combinedGrossLines,
       unknown: [...w1.fee.unknown, ...w2.fee.unknown],
     },
   };

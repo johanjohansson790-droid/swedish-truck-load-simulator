@@ -223,13 +223,32 @@ export interface AxleCountCap {
   bus: boolean | null;
   limit: number;
   raised?: number;
+  /**
+   * true om grundgränsen (`limit`) omfattas av bilaga 1/2:s tillägg för alternativt bränsle
+   * (bilaga 1 a, c, e samt bilaga 2 a; förordning 2020:1094). Gäller inte `raised` (d/g) eller f.
+   */
+  altFuelEligible?: boolean;
   source: RuleSource;
 }
 
+/**
+ * Tillägg för motordrivet fordon med alternativt bränsle i bilaga 1 (a, c, e) och bilaga 2 (a) till
+ * trafikförordningen (1998:1276), lydelse enligt förordning (2020:1094):
+ * den extra vikt som tekniken kräver, dock högst 1 000 kg (eller 2 000 kg vid utsläppsfri drift).
+ */
+export const ALTERNATIVE_FUEL_GROSS_BONUS = {
+  maxAlternativeFuel_kg: 1000,
+  maxZeroEmission_kg: 2000,
+  source: src(
+    'bilaga 1 (a, c, e – alternativt bränsle); bilaga 2 (a – alternativt bränsle)',
+    'Gäller endast den dokumenterade extra teknikvikten, dock högst +1 t (alternativt bränsle) eller +2 t (utsläppsfri drift).',
+  ),
+} as const;
+
 export const MOTOR_VEHICLE_AXLE_COUNT_CAP: AxleCountCap[] = [
-  { roadClasses: ['BK1', 'BK2'], axles: 2, orMore: false, bus: false, limit: 18000, source: src('bilaga 1 a; bilaga 2 a') },
+  { roadClasses: ['BK1', 'BK2'], axles: 2, orMore: false, bus: false, limit: 18000, altFuelEligible: true, source: src('bilaga 1 a; bilaga 2 a') },
   { roadClasses: ['BK1', 'BK2'], axles: 2, orMore: false, bus: true, limit: 19500, source: src('bilaga 1 b; bilaga 2 b') },
-  { roadClasses: ['BK1'], axles: 3, orMore: false, bus: false, limit: 25000, raised: 28000, source: src('bilaga 1 c–d') },
+  { roadClasses: ['BK1'], axles: 3, orMore: false, bus: false, limit: 25000, raised: 28000, altFuelEligible: true, source: src('bilaga 1 c–d') },
   { roadClasses: ['BK1'], axles: 4, orMore: true, bus: null, limit: 31000, raised: 32000, source: src('bilaga 1 f–g') },
 ];
 

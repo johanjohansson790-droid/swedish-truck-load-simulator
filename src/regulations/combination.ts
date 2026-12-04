@@ -141,7 +141,23 @@ export function minCouplingSpacing(bk: RoadClass, truckRear: AxleGroupKind, trai
   return COUPLED_AXLE_MIN_SPACING[coupledPairKind(truckRear, trailerFront)].min_m[bk];
 }
 
-/** Högsta tillåtna vikt [kg] för en delkombination av axlar enligt 4 kap. 13 § andra stycket (bilaga 1–4 inkl. släpvagnstabellen i BK1). */
+/**
+ * Högsta tillåtna bruttovikt [kg] för en enskild släpvagn enligt bilaga 1–4.
+ * I bilaga 1 gäller den särskilda släpvagnstabellen I STÄLLET FÖR huvudtabellen när axelavståndet är ≥ 6,6 m
+ * (tak 38 t vid ≥ 7,8 m, aldrig 40 t).
+ */
+export function trailerGrossTableLimit(bk: RoadClass, distance_m: number): number | null {
+  if (bk === 'BK1') {
+    const tr = bk1TrailerTableLimit(distance_m);
+    if (tr !== null) return tr;
+  }
+  return grossTableLimit(bk, distance_m).limit;
+}
+
+/**
+ * Högsta tillåtna vikt [kg] för en delkombination av axlar enligt 4 kap. 13 § andra stycket
+ * (bilaga 1–4; i BK1 får värdena för släpvagnar enligt 13 § 2 st. även tillämpas när dragfordonet ingår).
+ */
 export function combinationSubLimit(bk: RoadClass, distance_m: number): number | null {
   const base = grossTableLimit(bk, distance_m).limit;
   if (bk !== 'BK1') return base;
@@ -225,18 +241,20 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
     source: trainTable.source?.ref ?? `TrF bilaga (${bk})`,
   });
 
-  // 2. Släpvagnens bruttovikt enligt bilaga 1–4 (inkl. särskild släpvagnstabell i BK1 ≥ 6,6 m)
+  // 2. Släpvagnens bruttovikt på väg enligt bilaga 1–4 (särskild släpvagnstabell i BK1 ≥ 6,6 m;
+  // lag 2001:559 2 §: för släpkärra/centralaxelsläp räknas enbart vikten på kärrans egna hjul, exkl. stödlast S).
   if (trailerSpan_m > 0) {
-    const trLimit = combinationSubLimit(bk, trailerSpan_m);
+    const trLimit = trailerGrossTableLimit(bk, trailerSpan_m);
+    const trailerRoadGross_kg = trailer.kind === 'center_axle_trailer' ? effTrailerAxleSum_kg : trailer.gross_kg;
     checks.push({
       id: 'comb.legal.trailerGross',
       category: 'legal',
-      label: `Släpets bruttovikt enligt ${bk} (${trailerSpan_m.toFixed(2).replace('.', ',')} m)`,
-      value: trailer.gross_kg,
+      label: `Släpets bruttovikt på väg enligt ${bk} (${trailerSpan_m.toFixed(2).replace('.', ',')} m)`,
+      value: trailerRoadGross_kg,
       limit: trLimit,
       unit: 'kg',
-      status: maxStatus(trailer.gross_kg, trLimit),
-      message: bk === 'BK1' && trailerSpan_m >= 6.6 ? 'Inklusive bilaga 1 särskild släpvagnstabell (≥ 6,6 m).' : '',
+      status: maxStatus(trailerRoadGross_kg, trLimit),
+      message: bk === 'BK1' && trailerSpan_m >= 6.6 ? 'Enligt bilaga 1 särskild släpvagnstabell (≥ 6,6 m).' : '',
       source: `TrF 4 kap. 12 §, bilaga (${bk})`,
     });
   }

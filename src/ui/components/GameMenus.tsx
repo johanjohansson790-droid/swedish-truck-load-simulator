@@ -258,7 +258,7 @@ export function WeighingReport({ weighing: w }: { weighing: Weighing }) {
     })),
     ...w.groups.map((g) => ({
       key: g.id,
-      label: g.label.startsWith('Släp ') ? g.label : `Boggi ${g.label}`,
+      label: g.label.includes(' ') ? g.label : `Boggi ${g.label}`,
       calc: g.calculated,
       kg: g.kg,
       limit: governingLimit(checks, `legal.group.${g.id}`, `tech.group.${g.id}`),

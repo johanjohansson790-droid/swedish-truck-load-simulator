@@ -10,7 +10,7 @@ import type { CargoItem, TempZone } from '../cargo/types';
 import { makePallet } from '../cargo/scenario';
 import type { HctPresetId } from '../physics/multiArticulation';
 import type { RoadSurface } from '../physics/road';
-import type { LoadableTrailerId } from '../trailerUnit';
+import type { HctEquipmentPremises, LoadableTrailerId } from '../trailerUnit';
 import type { FleetUpgradeId } from './fleet';
 import type { CargoSpec } from './missions';
 import type { RouteId, RouteReport } from './route';
@@ -40,6 +40,8 @@ export interface FreightContract {
   vehicleId: string;
   trailerId?: LoadableTrailerId;
   hctPresetId?: HctPresetId;
+  /** Uttalade spelpremisser för utrustningskrav i TSFS 2025:17 på HCT-kontrakt */
+  hctPremises?: HctEquipmentPremises;
   roadClass: RoadClass;
   road: RoadSurface;
   timeOfDay: ContractTimeOfDay;
@@ -255,10 +257,11 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     title: 'E4 Högbron · 34,5 m / 74 t A-dubbel Express',
     category: 'hct',
     description:
-      'Tungt 34,5 m HCT-fjärrtåg (TYP6X4 + A-dubbel) i kustregnskur och 18 m/s sidvind över Högbron till Hamnterminalen. Kräver TSFS 2025:17-efterlevnad!',
+      'Tungt 34,5 m HCT-fjärrtåg (TYP6X4 + A-dubbel) i kustregnskur och 18 m/s sidvind över Högbron till Hamnterminalen. Kräver TSFS 2025:17-efterlevnad! Spelpremiss: fordonståget förutsätts ha ESC (7 §), EBS (9 §) och koppling enligt 18–19 §§ / TSFS 2019:127.',
     routeId: 'e4_hct',
     vehicleId: 'TYP6X4',
     hctPresetId: 'adouble34',
+    hctPremises: { hasEsc: true, hasEbs: true, couplingMeetsTsfs2019_127: true },
     roadClass: 'BK4',
     road: 'wet',
     timeOfDay: 'day',

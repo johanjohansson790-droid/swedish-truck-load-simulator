@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Analysis } from '../../analysis';
 import type { DeckUtilization } from '../../cargo/ldm';
 import type { CheckStatus } from '../../regulations/evaluate';
@@ -20,13 +20,13 @@ export function LiveStrip({
   utilization?: DeckUtilization | null;
   ekipageInfo?: { unitLabel: string; trainGross_kg: number; couplingLoad_kg: number; totalLdm: DeckUtilization; status: CheckStatus } | null;
 }) {
-  const cells = hudItems(analysis);
+  const cells = useMemo(() => hudItems(analysis), [analysis]);
   const { status: overall, techOver } = overallStatus(analysis.evaluation);
   const prev = useRef<Record<string, CheckStatus>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [flash, setFlash] = useState<Record<string, 'bad' | 'good'>>({});
 
-  // Jämför med förra renderingen; blinka celler vars status ändrats. (Timern hanteras via ref så att
+  // Jämför med förra analysen; blinka celler vars status ändrats. (Timern hanteras via ref så att
   // omrenderingen som blinkningen själv orsakar inte avbryter den.)
   useEffect(() => {
     const now: Record<string, CheckStatus> = {};
@@ -51,7 +51,7 @@ export function LiveStrip({
     }
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setFlash({}), 700);
-  });
+  }, [cells, overall]);
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
   }, []);

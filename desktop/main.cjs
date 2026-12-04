@@ -5,6 +5,7 @@
  */
 const { app, BrowserWindow, Menu, shell } = require('electron');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 // Bärbara speldatorer har ofta två grafikkort (t.ex. Ryzen-processorns inbyggda Radeon och ett RTX-kort).
 // Be Chromium om det kraftfulla kortet; spelet ber dessutom om "high-performance" när 3D-vyn skapas.
@@ -12,6 +13,9 @@ const path = require('node:path');
 app.commandLine.appendSwitch('force_high_performance_gpu');
 // Grafikkortet får inte strypas när fönstret tappar fokus mitt i en körning
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+
+const APP_HTML = path.join(__dirname, 'app', 'index.html');
+const APP_URL = pathToFileURL(APP_HTML).href;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -40,13 +44,15 @@ if (!app.requestSingleInstanceLock()) {
       if (/^https?:\/\//.test(url)) void shell.openExternal(url);
       return { action: 'deny' };
     });
+    // Tillåt enbart navigering till spelets egen index.html (förhindrar att drag-and-drop av lokala filer ersätter spelet).
     win.webContents.on('will-navigate', (e, url) => {
-      if (!url.startsWith('file:')) {
+      const base = url.split(/[?#]/)[0];
+      if (base !== APP_URL) {
         e.preventDefault();
         if (/^https?:\/\//.test(url)) void shell.openExternal(url);
       }
     });
-    void win.loadFile(path.join(__dirname, 'app', 'index.html'));
+    void win.loadFile(APP_HTML);
   };
 
   Menu.setApplicationMenu(

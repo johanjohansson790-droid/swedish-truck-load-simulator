@@ -23,6 +23,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
       - name: Bygg PWA för GitHub Pages
         env:
           STLS_BASE: /${{ github.event.repository.name }}/

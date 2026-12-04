@@ -258,6 +258,11 @@ export interface HctEvaluationInput {
   tractorCouplingD_kN?: number | null;
   tractorCouplingDc_kN?: number | null;
   tractorCouplingV_kN?: number | null;
+  /**
+   * Uppdragspremiss (spelpremiss, aldrig påhittad fordonsdata): true om fordonstågets kopplingsanordningar
+   * uttryckligen förutsätts uppfylla alternativet TSFS 2019:127 enligt TSFS 2025:17 18 / 36 / 43 §§.
+   */
+  couplingMeetsTsfs2019_127?: boolean | null;
   /** Detaljerad enhetsgeometri för TSFS 2025:17 13–17, 24–26, 33–35, 38–40 §§ */
   unitGeometry?: HctUnitGeometryInput;
   /** TSFS 2018:40 (> 64 t och ≤ 25,25 m): statisk/dynamisk stabilitet, parkeringsbroms och EU 1230/2012 backstart */
@@ -733,7 +738,11 @@ export function evaluateHct(inp: HctEvaluationInput): HctEvaluationResult {
       });
     }
 
-    // 12 §: Över 64 ton krävs minst två drivande axlar och minst 310 kW motoreffekt
+    // 12 §: Över 64 ton krävs minst två drivande axlar och minst 310 kW motoreffekt.
+    // Tolkningsnot (ägarbeslut 2026-12-04): 4 § anger 5–11 §§ som generella och 12–23 §§ under A-dubbel,
+    // men i föreskriftens text står 12 § före rubriken "Särskilda villkor för A-dubbel kombination" och
+    // talar om "lastbilen" (inte bara "dragbil"). Simulatorn tillämpar därför konservativt 12 § på alla
+    // HCT-kombinationer > 25,25 m med bruttovikt > 64 t (inkl. nordisk kombination).
     if (inp.trainGross_kg > TSFS_2025_17_HCT.heavyGrossThreshold_kg + 1e-6) {
       const axlesOk = inp.drivenAxleCount >= TSFS_2025_17_HCT.minDrivenAxlesOver64t;
       checks.push({
@@ -1041,16 +1050,18 @@ export function evaluateHct(inp: HctEvaluationInput): HctEvaluationResult {
       }
     }
 
-    // Kopplingsvärdeskontroll för dragfordonet enligt 19 § (A-dubbel), 37 § (B-dubbel), 44 § (Nordisk)
+    // Kopplingsvärdeskontroll för dragfordonet enligt 18–19 § (A-dubbel), 36–37 § (B-dubbel), 43–44 § (Nordisk)
     if (
       inp.tractorCouplingD_kN !== undefined ||
       inp.tractorCouplingDc_kN !== undefined ||
-      inp.tractorCouplingV_kN !== undefined
+      inp.tractorCouplingV_kN !== undefined ||
+      inp.couplingMeetsTsfs2019_127 !== undefined
     ) {
+      const premise127 = inp.couplingMeetsTsfs2019_127 === true;
       if (inp.combinationKind === 'a_double') {
         const d = inp.tractorCouplingD_kN ?? null;
         const st: CheckStatus =
-          d === null ? 'indeterminate' : d >= TSFS_2025_17_HCT.aDoubleMinD_kN - 1e-6 ? 'ok' : 'indeterminate';
+          premise127 || (d !== null && d >= TSFS_2025_17_HCT.aDoubleMinD_kN - 1e-6) ? 'ok' : 'indeterminate';
         checks.push({
           id: 'tsfs2025.19.tractorD',
           label: 'Dragbilens D-värde (TSFS 2025:17 18–19 §§)',
@@ -1059,17 +1070,19 @@ export function evaluateHct(inp: HctEvaluationInput): HctEvaluationResult {
           unit: 'kN',
           status: st,
           message:
-            d === null
-              ? 'Dragbilens D-värde saknas – 18–19 §§ (≥ 130 kN eller TSFS 2019:127) kan inte fastställas.'
-              : st !== 'ok'
-                ? `D-värde ${d} kN < 130 kN (19 §); kontrollera alternativet TSFS 2019:127 enligt 18 §.`
-                : '',
+            premise127 && (d === null || d < TSFS_2025_17_HCT.aDoubleMinD_kN - 1e-6)
+              ? 'Spelpremiss: sammankopplingen förutsätts uppfylla TSFS 2019:127 / 18–19 §§.'
+              : d === null
+                ? 'Dragbilens D-värde saknas – 18–19 §§ (≥ 130 kN eller TSFS 2019:127) kan inte fastställas.'
+                : st !== 'ok'
+                  ? `D-värde ${d} kN < 130 kN (19 §); kontrollera alternativet TSFS 2019:127 enligt 18 §.`
+                  : '',
           source: tsfsSrc('18–19 §§').ref,
         });
       } else if (inp.combinationKind === 'b_double') {
         const d = inp.tractorCouplingD_kN ?? null;
         const st: CheckStatus =
-          d === null ? 'indeterminate' : d >= TSFS_2025_17_HCT.bDoubleMinD_kN - 1e-6 ? 'ok' : 'indeterminate';
+          premise127 || (d !== null && d >= TSFS_2025_17_HCT.bDoubleMinD_kN - 1e-6) ? 'ok' : 'indeterminate';
         checks.push({
           id: 'tsfs2025.37.tractorD',
           label: 'Dragbilens D-värde (TSFS 2025:17 36–37 §§)',
@@ -1078,11 +1091,13 @@ export function evaluateHct(inp: HctEvaluationInput): HctEvaluationResult {
           unit: 'kN',
           status: st,
           message:
-            d === null
-              ? 'Dragbilens D-värde saknas – 36–37 §§ (≥ 135 kN eller TSFS 2019:127) kan inte fastställas.'
-              : st !== 'ok'
-                ? `D-värde ${d} kN < 135 kN (37 §); kontrollera alternativet TSFS 2019:127 enligt 36 §.`
-                : '',
+            premise127 && (d === null || d < TSFS_2025_17_HCT.bDoubleMinD_kN - 1e-6)
+              ? 'Spelpremiss: sammankopplingen förutsätts uppfylla TSFS 2019:127 / 36–37 §§.'
+              : d === null
+                ? 'Dragbilens D-värde saknas – 36–37 §§ (≥ 135 kN eller TSFS 2019:127) kan inte fastställas.'
+                : st !== 'ok'
+                  ? `D-värde ${d} kN < 135 kN (37 §); kontrollera alternativet TSFS 2019:127 enligt 36 §.`
+                  : '',
           source: tsfsSrc('36–37 §§').ref,
         });
       } else if (inp.combinationKind === 'nordic_combination') {
@@ -1098,7 +1113,7 @@ export function evaluateHct(inp: HctEvaluationInput): HctEvaluationResult {
         const meets44 =
           (dc != null && vVal != null && dc >= dcPrimary - 1e-6 && vVal >= 30 - 1e-6) ||
           (dc != null && d != null && vVal != null && dc >= dcAlt - 1e-6 && d >= dAlt - 1e-6 && vVal >= vAlt - 1e-6);
-        const st: CheckStatus = meets44 ? 'ok' : 'indeterminate';
+        const st: CheckStatus = meets44 || premise127 ? 'ok' : 'indeterminate';
         checks.push({
           id: 'tsfs2025.44.tractorCoupling',
           label: 'Lastbilens DC-/D-/V-värde (TSFS 2025:17 43–44 §§)',
@@ -1108,7 +1123,9 @@ export function evaluateHct(inp: HctEvaluationInput): HctEvaluationResult {
           status: st,
           message: meets44
             ? ''
-            : `Uppfyller ej schablonvärdena i 44 § (DC ≥ ${dcPrimary} kN & V ≥ 30 kN, eller DC ≥ ${dcAlt} / D ≥ ${dAlt} / V ≥ ${vAlt} kN) – prövning mot TSFS 2019:127 (43 §) kan inte fastställas utan släpets typgodkända värden.`,
+            : premise127
+              ? 'Spelpremiss: sammankopplingen förutsätts uppfylla TSFS 2019:127 enligt 43 §.'
+              : `Uppfyller ej schablonvärdena i 44 § (DC ≥ ${dcPrimary} kN & V ≥ 30 kN, eller DC ≥ ${dcAlt} / D ≥ ${dAlt} / V ≥ ${vAlt} kN) – prövning mot TSFS 2019:127 (43 §) kan inte fastställas utan släpets typgodkända värden.`,
           source: tsfsSrc('43–44 §§').ref,
         });
       }

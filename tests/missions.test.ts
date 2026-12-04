@@ -35,6 +35,7 @@ const stateOf = (
       routeAllowance: 'hct_345m',
       lifted,
       samples: 0,
+      equipmentPremises: m.hctPremises ?? null,
     });
     const o = { roadClass: m.roadClass, lifted };
     return missionState(m, v, items, hctAn.tractorAnalysis, unloadingPlan(v, items, o), lifted, null, undefined, hctAn, unitItems);

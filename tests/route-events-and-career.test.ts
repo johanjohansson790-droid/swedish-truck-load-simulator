@@ -242,11 +242,14 @@ describe('v2.2.0 Åkeriekonomi (SEK), Körjournal, Ruttbästa & Certifikat', () 
     runOk.inspectionDone = true;
     runOk.inspectionResult = {
       passed: true,
+      verdict: 'passed',
       axleLegalStatus: 'ok',
       overloadFee_kr: 0,
       securingOk: true,
+      securingStatus: 'ok',
       securingNote: 'OK',
       hctOk: true,
+      hctStatus: 'ok',
       findings: [],
     };
     const repOk = buildRouteReport(runOk, 20.0, E4_HCT_ROUTE);
@@ -278,11 +281,14 @@ describe('v2.2.0 Åkeriekonomi (SEK), Körjournal, Ruttbästa & Certifikat', () 
     runBad.inspectionDone = true;
     runBad.inspectionResult = {
       passed: false,
+      verdict: 'failed',
       axleLegalStatus: 'over',
       overloadFee_kr: 10_000,
       securingOk: false,
+      securingStatus: 'over',
       securingNote: 'Underkänd',
       hctOk: true,
+      hctStatus: 'ok',
       findings: ['Överlast A1'],
     };
     const repBad = buildRouteReport(runBad, 10.0, SWEDISH_ROUTE);
@@ -314,11 +320,14 @@ describe('v2.2.0 Åkeriekonomi (SEK), Körjournal, Ruttbästa & Certifikat', () 
       r.inspectionDone = true;
       r.inspectionResult = {
         passed: true,
+        verdict: 'passed',
         axleLegalStatus: 'ok',
         overloadFee_kr: 0,
         securingOk: true,
+        securingStatus: 'ok',
         securingNote: 'OK',
         hctOk: true,
+        hctStatus: 'ok',
         findings: [],
       };
       return buildRouteReport(r, payloadTon, route);

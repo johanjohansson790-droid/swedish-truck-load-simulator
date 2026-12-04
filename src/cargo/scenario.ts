@@ -171,3 +171,149 @@ export function defaultScenarioFor(vehicleId: string): Scenario {
   if (vehicleId === 'EAO533') return defaultScenarioEAO533();
   return { schemaVersion: 1, id: `empty-${vehicleId}`, name: 'Tom last', vehicleId, roadClass: 'BK1', liftedAxles: [], items: [], notes: '', updatedAt: new Date(0).toISOString() };
 }
+
+const VALID_ROAD_CLASSES = new Set<RoadClass>(['BK1', 'BK2', 'BK3', 'BK4']);
+const VALID_TRAILER_IDS = new Set(['box12', 'box18', 'full32', 'full38']);
+const VALID_CARGO_KINDS = new Set<string>([...PALLET_TYPES.map((p) => p.kind), 'colli']);
+const VALID_HCT_IDS = new Set<HctPresetId>(['semi136', 'nordic27', 'bdouble32', 'adouble34']);
+
+const isFiniteNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+
+function sanitizeCargoItem(raw: unknown): CargoItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !o.id.trim()) return null;
+  if (!isFiniteNum(o.mass) || o.mass <= 0) return null;
+  if (!isFiniteNum(o.length) || o.length <= 0 || !isFiniteNum(o.width) || o.width <= 0 || !isFiniteNum(o.height) || o.height <= 0) {
+    return null;
+  }
+  const kind = typeof o.kind === 'string' && VALID_CARGO_KINDS.has(o.kind) ? (o.kind as CargoKind) : 'colli';
+  const u = isFiniteNum(o.u) ? o.u : 0;
+  const v = isFiniteNum(o.v) ? o.v : 0;
+  const w = isFiniteNum(o.w) ? Math.max(0, o.w) : 0;
+  const cogHeight = isFiniteNum(o.cogHeight) && o.cogHeight >= 0 ? o.cogHeight : o.height / 2;
+  const stop = o.stop === null || o.stop === undefined ? null : isFiniteNum(o.stop) && o.stop >= 1 ? Math.round(o.stop) : null;
+  return {
+    ...(o as unknown as CargoItem),
+    id: o.id,
+    name: typeof o.name === 'string' && o.name.trim() ? o.name : 'Kolli',
+    kind,
+    length: o.length,
+    width: o.width,
+    height: o.height,
+    mass: o.mass,
+    cogHeight,
+    cogOffsetU: isFiniteNum(o.cogOffsetU) ? o.cogOffsetU : 0,
+    cogOffsetV: isFiniteNum(o.cogOffsetV) ? o.cogOffsetV : 0,
+    rotated: Boolean(o.rotated),
+    u,
+    v,
+    w,
+    loaded: Boolean(o.loaded),
+    stop,
+    fixed: Boolean(o.fixed),
+    stackable: Boolean(o.stackable),
+  };
+}
+
+export interface SanitizeScenarioResult {
+  scenario: Scenario | null;
+  warnings: string[];
+  droppedItems: number;
+}
+
+/**
+ * Defensiv validering och sanering av ett scenario från localStorage eller JSON-import.
+ * Skyddar mot korrupta fält, okända fordons-ID:n, borttagna HCT-förval eller ogiltiga kollin.
+ */
+export function sanitizeScenario(
+  raw: unknown,
+  opts?: { validVehicleIds?: readonly string[]; fallbackVehicleId?: string },
+): SanitizeScenarioResult {
+  const warnings: string[] = [];
+  if (!raw || typeof raw !== 'object') {
+    return { scenario: null, warnings: ['Ogiltigt scenario (inte ett JSON-objekt).'], droppedItems: 0 };
+  }
+  const o = raw as Record<string, unknown>;
+  if (o.schemaVersion !== 1 || !Array.isArray(o.items)) {
+    return { scenario: null, warnings: ['Ogiltigt scenarioformat (kräver schemaVersion 1 och kollilista).'], droppedItems: 0 };
+  }
+
+  let droppedItems = 0;
+  const cleanList = (arr: unknown): CargoItem[] => {
+    if (!Array.isArray(arr)) return [];
+    const out: CargoItem[] = [];
+    for (const el of arr) {
+      const it = sanitizeCargoItem(el);
+      if (it) out.push(it);
+      else droppedItems++;
+    }
+    return out;
+  };
+
+  const items = cleanList(o.items);
+  if (droppedItems > 0) warnings.push(`${droppedItems} ogiltiga kollin hoppades över.`);
+
+  let vehicleId = typeof o.vehicleId === 'string' && o.vehicleId.trim() ? o.vehicleId : (opts?.fallbackVehicleId ?? 'CMO123');
+  if (opts?.validVehicleIds && opts.validVehicleIds.length > 0 && !opts.validVehicleIds.includes(vehicleId)) {
+    const fb = opts.fallbackVehicleId ?? opts.validVehicleIds[0]!;
+    warnings.push(`Okänt fordon "${vehicleId}" ersattes med ${fb}.`);
+    vehicleId = fb;
+  }
+
+  let roadClass: RoadClass = 'BK1';
+  if (typeof o.roadClass === 'string' && VALID_ROAD_CLASSES.has(o.roadClass as RoadClass)) {
+    roadClass = o.roadClass as RoadClass;
+  } else if (o.roadClass !== undefined) {
+    warnings.push(`Okänd bärighetsklass "${String(o.roadClass)}" ersattes med BK1.`);
+  }
+
+  let trailerId: Scenario['trailerId'] = null;
+  if (o.trailerId != null) {
+    if (typeof o.trailerId === 'string' && VALID_TRAILER_IDS.has(o.trailerId)) {
+      trailerId = o.trailerId as Scenario['trailerId'];
+    } else {
+      warnings.push(`Okänt släp "${String(o.trailerId)}" kopplades bort.`);
+    }
+  }
+
+  let hctPresetId: HctPresetId | null = null;
+  if (o.hctPresetId != null) {
+    if (typeof o.hctPresetId === 'string' && VALID_HCT_IDS.has(o.hctPresetId as HctPresetId)) {
+      hctPresetId = o.hctPresetId as HctPresetId;
+    } else {
+      warnings.push(`Okänt HCT-förval "${String(o.hctPresetId)}" kopplades bort.`);
+    }
+  }
+
+  const liftedAxles = Array.isArray(o.liftedAxles) ? o.liftedAxles.filter((x): x is string => typeof x === 'string') : [];
+  const trailerItems = Array.isArray(o.trailerItems) ? cleanList(o.trailerItems) : undefined;
+  let hctUnitItems: Record<string, CargoItem[]> | undefined;
+  if (o.hctUnitItems && typeof o.hctUnitItems === 'object' && !Array.isArray(o.hctUnitItems)) {
+    hctUnitItems = {};
+    for (const [k, v] of Object.entries(o.hctUnitItems as Record<string, unknown>)) {
+      if (Array.isArray(v)) hctUnitItems[k] = cleanList(v);
+    }
+  }
+
+  const scenario: Scenario = {
+    ...(o as unknown as Scenario),
+    schemaVersion: 1,
+    id: typeof o.id === 'string' && o.id.trim() ? o.id : newId('sc'),
+    name: typeof o.name === 'string' && o.name.trim() ? o.name : 'Importerat scenario',
+    vehicleId,
+    roadClass,
+    liftedAxles,
+    items,
+    notes: typeof o.notes === 'string' ? o.notes : '',
+    updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : new Date().toISOString(),
+    trailerId,
+    ...(trailerItems !== undefined ? { trailerItems } : {}),
+    hctPresetId,
+    ...(hctUnitItems !== undefined ? { hctUnitItems } : {}),
+    couplingPos_m: isFiniteNum(o.couplingPos_m) ? o.couplingPos_m : null,
+    ...(isFiniteNum(o.ecasOffset_mm) ? { ecasOffset_mm: o.ecasOffset_mm } : {}),
+  };
+
+  return { scenario, warnings, droppedItems };
+}

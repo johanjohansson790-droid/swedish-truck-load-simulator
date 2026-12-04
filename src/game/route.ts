@@ -12,23 +12,35 @@
  *  - Transportrapport (`RouteReport`) vid målgång.
  */
 import { analyze, type Analysis } from '../analysis';
+import type { DoubleDeckConfig } from '../cargo/doubleDeck';
 import { cargoSpaceOf, type RoadClass } from '../cargo/scenario';
+import { thermoWallSpan, type ThermoWallConfig } from '../cargo/thermoWall';
 import type { CargoItem } from '../cargo/types';
+import { lashedIds, lashingPlan } from '../physics/lashing';
 import type { HctPresetId } from '../physics/multiArticulation';
 import type { RoadSurface } from '../physics/road';
-import { frictionOption, securingAnalysis, type BodyStrength, type SecuringResult } from '../physics/securing';
+import {
+  barrierLabel,
+  DIRS,
+  frictionOption,
+  securingAnalysis,
+  type BodyStrength,
+  type Dir,
+  type SecuringResult,
+} from '../physics/securing';
 import type { IsoRoadClass } from '../physics/suspension';
 import { worst, type CheckStatus } from '../regulations/evaluate';
 import type { HctRouteAllowance, HctEvaluationResult } from '../regulations/hct';
 import {
   analyzeEkipage,
   analyzeHctCombination,
+  type HctEquipmentPremises,
   type LoadableTrailerId,
 } from '../trailerUnit';
 import type { TrailerChassisOverride } from '../vehicles/chassisLab';
 import type { VehicleProfile } from '../vehicles/types';
 import { openSides, unloadSequence } from './access';
-import { fullTrainOverloadFee, overloadFee, trainOverloadFee, type OverloadUnit } from './weighing';
+import { fullTrainOverloadFee, overloadFee, type OverloadUnit } from './weighing';
 
 export type RouteId = 'kaj_till_kund' | 'vinterfjall' | 'e4_hct' | 'norrland_skog';
 export type RouteScenery = 'summer_rural' | 'alpine_winter' | 'highway_coast' | 'gravel_forest';
@@ -1303,17 +1315,39 @@ export interface InspectionAxleReading {
   over: boolean;
 }
 
+export type InspectionVerdict = 'passed' | 'failed' | 'indeterminate';
+
+export interface RouteSecuringConfig {
+  frictionId?: string;
+  body?: BodyStrength;
+  lashOn?: boolean;
+  stf_daN?: number;
+  lc_daN?: number | null;
+  deformable?: boolean;
+  bar?: { count: number; capacity_daN: number | null } | null;
+  loop?: { lc_daN: number } | null;
+  direct?: { lc_daN: number } | null;
+  anchorLc_daN?: number | null;
+  thermoWall?: ThermoWallConfig | null;
+  doubleDeck?: DoubleDeckConfig | null;
+}
+
 export interface FlyingInspectionResult {
   passed: boolean;
+  /** Samlat utfall: 'passed' endast när laglighet, lastsäkring, HCT och däck är fastställt godkända (aldrig indeterminate) */
+  verdict: InspectionVerdict;
   /** Juridisk axel-/boggi-/bruttostatus för kvarvarande gods vid kontrollplatsen */
   axleLegalStatus: 'ok' | 'near' | 'over' | 'indeterminate';
   /** Eventuell överlastavgift enligt lag (1972:435) [kr] */
   overloadFee_kr: number;
   /** Är kvarvarande last fortsatt säkrad (förstängd/surrad) enligt TSFS 2017:25? */
   securingOk: boolean;
+  /** Detaljerad status för lastsäkringen ('ok' | 'over' | 'indeterminate') */
+  securingStatus: CheckStatus;
   securingNote: string;
   /** HCT-status (längd & > 64 t krav) om tillämpligt */
   hctOk: boolean;
+  hctStatus: CheckStatus;
   findings: string[];
   /** Uppmätta axeltryck för Polisens vågsedel-banner (v2.3.0) */
   axleReadings?: InspectionAxleReading[];
@@ -1341,6 +1375,151 @@ function extractAxleReadings(an: Analysis): InspectionAxleReading[] {
     });
 }
 
+const ROUTE_DIR_SV: Record<Dir, string> = {
+  forward: 'framåt',
+  backward: 'bakåt',
+  left: 'åt vänster',
+  right: 'åt höger',
+};
+const ROUTE_WALL_SV: Record<Dir, string> = {
+  forward: 'framstammen',
+  backward: 'bakdörrarna',
+  left: 'vänster sida',
+  right: 'höger sida',
+};
+
+/**
+ * Gemensam lastsäkringsprövning vid Polisens flygande kontroll (TSFS 2017:25):
+ * använder spelarens egna säkringsval (standard försiktigt μ 0,2 & okänd kaross – aldrig påhittat XL/0,45).
+ */
+function evaluateRouteSecuring(
+  vehicle: VehicleProfile,
+  remainingItems: CargoItem[],
+  opts: {
+    frictionId?: string;
+    bodyStrength?: BodyStrength;
+    securing?: RouteSecuringConfig | null;
+    securingResultOverride?: SecuringResult;
+  },
+): { status: CheckStatus; ok: boolean; note: string; findings: string[] } {
+  const loadedRem = remainingItems.filter((i) => i.loaded);
+  if (loadedRem.length === 0 || vehicle.category === 'tractor') {
+    return { status: 'ok', ok: true, note: 'Inget kvarvarande gods på bilflaket.', findings: [] };
+  }
+  const space = cargoSpaceOf(vehicle);
+  const cfg = opts.securing ?? null;
+  const frictionId = cfg?.frictionId ?? opts.frictionId ?? 'none';
+  const body: BodyStrength = cfg?.body ?? opts.bodyStrength ?? 'unknown';
+  const dividerSpan = cfg?.thermoWall?.enabled && cfg.thermoWall.lockedInRails ? thermoWallSpan(cfg.thermoWall) : null;
+  const dividerCapacity_daN =
+    cfg?.thermoWall?.enabled && cfg.thermoWall.lockedInRails ? (cfg.thermoWall.ratedCapacity_daN ?? null) : null;
+  const deckHeight_m = cfg?.doubleDeck?.enabled ? cfg.doubleDeck.deckHeight_m : null;
+  const sec =
+    opts.securingResultOverride ??
+    securingAnalysis(loadedRem, space, {
+      mu: frictionOption(frictionId).mu,
+      body,
+      payload_kg: vehicle.weights.payloadMax_kg,
+      bar: cfg?.bar ?? null,
+      dividerSpan,
+      dividerCapacity_daN,
+      deckHeight_m,
+    });
+
+  let lashed = new Set<string>();
+  let planFinite = false;
+  let anchorOver = false;
+  if (cfg?.lashOn) {
+    const plan = lashingPlan(loadedRem, space, sec, {
+      stf_daN: cfg.stf_daN ?? 250,
+      lc_daN: cfg.lc_daN ?? null,
+      deformable: cfg.deformable ?? false,
+      loop: cfg.loop ?? null,
+      direct: cfg.direct ?? null,
+      anchorLc_daN: cfg.anchorLc_daN ?? null,
+    });
+    planFinite = Number.isFinite(plan.total);
+    if (planFinite) lashed = lashedIds(plan);
+    if (plan.total > 0 && plan.anchorCheck.ok === false) anchorOver = true;
+  }
+
+  const openDirs = new Set<Dir>();
+  let tipping = 0;
+  let rollingNeeds = 0;
+  for (const r of sec.items) {
+    const covered = lashed.has(r.id) && planFinite;
+    for (const d of DIRS) {
+      if (r.status[d] === 'needs' && !covered) {
+        openDirs.add(d);
+        if (r.rolls[d]) rollingNeeds++;
+      }
+    }
+    if (DIRS.some((d) => r.tips[d]) && !covered) tipping++;
+  }
+
+  const wallBad = [
+    ...DIRS.filter((d) => sec.walls[d].ok === false).map((d) => ROUTE_WALL_SV[d]),
+    ...sec.barriers.filter((b) => b.ok === false).map((b) => barrierLabel(b)),
+  ];
+  const wallUnknown = [
+    ...DIRS.filter((d) => sec.walls[d].ok === null).map((d) => ROUTE_WALL_SV[d]),
+    ...sec.barriers.filter((b) => b.ok === null).map((b) => barrierLabel(b)),
+  ];
+
+  const findings: string[] = [];
+  let status: CheckStatus = 'ok';
+  let note = 'Kvarvarande gods är säkrat enligt TSFS 2017:25.';
+
+  if (wallBad.length > 0) {
+    status = 'over';
+    note = `Förstängning mot ${wallBad[0]} överskrider väggens/barriärens hållfasthet.`;
+    findings.push(`TSFS 2017:25: ${note}`);
+  } else if (anchorOver) {
+    status = 'over';
+    note = 'Golvets surrningspunkter (15 §) överskrids av bandkraften.';
+    findings.push(`TSFS 2017:25: ${note}`);
+  } else if (tipping > 0) {
+    status = 'over';
+    note = `${tipping} kvarvarande kolli riskerar att tippa.`;
+    findings.push(`TSFS 2017:25: ${note}`);
+  } else if (rollingNeeds > 0) {
+    status = 'over';
+    note = `Rullande gods saknar klossning/vagga (${[...openDirs].map((d) => ROUTE_DIR_SV[d]).join(', ')}).`;
+    findings.push(`TSFS 2017:25: ${note}`);
+  } else if (openDirs.size > 0) {
+    status = 'over';
+    note = openDirs.has('forward')
+      ? `Kvarvarande gods saknar säkring framåt (0,8 g${openDirs.size > 1 ? ' m.fl.' : ''}).`
+      : `Kvarvarande gods saknar surrning/förstängning ${[...openDirs].map((d) => ROUTE_DIR_SV[d]).join(', ')}.`;
+    findings.push(`TSFS 2017:25: ${note}`);
+  } else if (sec.rollUnknown > 0) {
+    status = 'indeterminate';
+    note = 'Klosshöjd på rullande gods är okänd – kan inte fastställas.';
+    findings.push(`TSFS 2017:25: ${note}`);
+  } else if (wallUnknown.length > 0) {
+    status = 'indeterminate';
+    note = `Hållfasthet mot ${wallUnknown[0]} kan inte fastställas (karossklass/barriär okänd – välj EN 12642 kod L/XL i Säkring eller surra lasten).`;
+    findings.push(`TSFS 2017:25: ${note}`);
+  }
+
+  return { status, ok: status === 'ok', note, findings };
+}
+
+function finalizeVerdict(
+  axleLegalStatus: CheckStatus,
+  securingStatus: CheckStatus,
+  hctStatus: CheckStatus,
+  treadOk: boolean,
+): { verdict: InspectionVerdict; passed: boolean } {
+  if (axleLegalStatus === 'over' || securingStatus === 'over' || hctStatus === 'over' || !treadOk) {
+    return { verdict: 'failed', passed: false };
+  }
+  if (axleLegalStatus === 'indeterminate' || securingStatus === 'indeterminate' || hctStatus === 'indeterminate') {
+    return { verdict: 'indeterminate', passed: false };
+  }
+  return { verdict: 'passed', passed: true };
+}
+
 /**
  * Polisens flygande kontroll vid s ≈ 2 650 m: väger fordonet/tåget i aktuellt lasttillstånd
  * (efter Stopp 1), kontrollerar TSFS 2017:25 (förstängning kan ha försvunnit efter delavlastning!)
@@ -1352,16 +1531,16 @@ export function evaluateFlyingInspection(p: {
   currentAnalysis: Analysis;
   lifted: string[];
   hctResult?: HctEvaluationResult | null;
-  extraTrainOverKg?: number;
   frictionId?: string;
   bodyStrength?: BodyStrength;
+  securing?: RouteSecuringConfig | null;
   securingResultOverride?: SecuringResult;
 }): FlyingInspectionResult {
   const ev = p.currentAnalysis.evaluation;
   const techOver = ev?.technical === 'over';
-  const axleLegalStatus = techOver ? 'over' : ev ? ev.legal : 'indeterminate';
+  const axleLegalStatus: CheckStatus = techOver ? 'over' : ev ? ev.legal : 'indeterminate';
   const feeObj = ev ? overloadFee(p.vehicle, ev, p.lifted) : null;
-  let overloadFee_kr = feeObj?.total ?? 0;
+  const overloadFee_kr = feeObj?.total ?? 0;
 
   const findings: string[] = [];
   if (ev?.legal === 'over' || techOver) {
@@ -1373,66 +1552,40 @@ export function evaluateFlyingInspection(p: {
     findings.push('Laglighet kan inte fastställas (uppgift saknas i profilen).');
   }
 
-  if (p.extraTrainOverKg && p.extraTrainOverKg > 1) {
-    findings.push(`Fordonstågets bruttovikt överskriden med ${Math.round(p.extraTrainOverKg).toLocaleString('sv-SE')} kg.`);
-    const activeAxles = Math.max(2, p.vehicle.axles.filter((a) => !p.lifted.includes(a.id)).length);
-    const tFee = trainOverloadFee({
-      trainOverKg: p.extraTrainOverKg,
-      totalTrainAxles: activeAxles,
-      truckOverKg: 0,
-      truckAxles: activeAxles,
-      trailerOverKg: 0,
-      trailerAxles: 0,
-    });
-    overloadFee_kr = Math.max(overloadFee_kr, tFee.total);
-  }
+  // Lastsäkringskontroll (TSFS 2017:25) utifrån spelarens val (standard μ 0,2 & okänd kaross)
+  const secEval = evaluateRouteSecuring(p.vehicle, p.remainingItems, {
+    frictionId: p.frictionId,
+    bodyStrength: p.bodyStrength,
+    securing: p.securing,
+    securingResultOverride: p.securingResultOverride,
+  });
+  findings.push(...secEval.findings);
 
-  // Lastsäkringskontroll (TSFS 2017:25): bara om gods finns kvar på bilen
-  const loadedRem = p.remainingItems.filter((i) => i.loaded);
-  let securingOk = true;
-  let securingNote = 'Inget kvarvarande gods på bilflaket.';
-  if (loadedRem.length > 0 && p.vehicle.category !== 'tractor') {
-    const sec =
-      p.securingResultOverride ??
-      securingAnalysis(loadedRem, cargoSpaceOf(p.vehicle), {
-        mu: frictionOption(p.frictionId ?? 'sawn-ply').mu,
-        body: p.bodyStrength ?? 'XL',
-        payload_kg: p.vehicle.weights.payloadMax_kg,
-      });
-    const openDirs = (['forward', 'backward', 'left', 'right'] as const).filter((d) => sec.needs[d] > 0);
-    if (sec.tipping > 0) {
-      securingOk = false;
-      securingNote = `${sec.tipping} kvarvarande kolli riskerar att tippa efter delavlastning.`;
-      findings.push(`TSFS 2017:25: ${securingNote}`);
-    } else if (sec.needs.forward > 0) {
-      securingOk = false;
-      securingNote = `${sec.needs.forward} kvarvarande kolli saknar förstängning framåt (0,8 g).`;
-      findings.push(`TSFS 2017:25: ${securingNote}`);
-    } else if (openDirs.length > 0) {
-      securingNote = `Kvarvarande gods kräver surrning i ${openDirs.length} riktning(ar) efter delavlastning – säkra vid kundgården.`;
-    } else {
-      securingNote = 'Kvarvarande gods är fullt förstängt och stabilt enligt TSFS 2017:25.';
-    }
-  }
-
-  let hctOk = true;
-  if (p.hctResult && p.hctResult.status === 'over') {
-    hctOk = false;
+  const hctStatus: CheckStatus = p.hctResult ? p.hctResult.status : 'ok';
+  const hctOk = hctStatus === 'ok' || hctStatus === 'near';
+  if (p.hctResult && hctStatus === 'over') {
     for (const c of p.hctResult.checks.filter((x) => x.status === 'over')) {
       findings.push(`HCT/Längd: ${c.label} – ${c.message}`);
+    }
+  } else if (p.hctResult && hctStatus === 'indeterminate') {
+    for (const c of p.hctResult.checks.filter((x) => x.status === 'indeterminate')) {
+      findings.push(`HCT (kan inte fastställas): ${c.label} – ${c.message || 'uppgift saknas'}`);
     }
   }
 
   const axleReadings = extractAxleReadings(p.currentAnalysis);
   const gross_kg = Math.round(p.currentAnalysis.gross.nominal);
-  const passed = axleLegalStatus !== 'over' && !(p.extraTrainOverKg && p.extraTrainOverKg > 1) && securingOk && hctOk;
+  const { verdict, passed } = finalizeVerdict(axleLegalStatus, secEval.status, hctStatus, true);
   return {
     passed,
+    verdict,
     axleLegalStatus,
     overloadFee_kr,
-    securingOk,
-    securingNote,
+    securingOk: secEval.ok,
+    securingStatus: secEval.status,
+    securingNote: secEval.note,
     hctOk,
+    hctStatus,
     findings,
     axleReadings,
     gross_kg,
@@ -1449,6 +1602,7 @@ export interface RouteInspectionInput {
     unitItems: Record<string, CargoItem[]>;
     couplingPos_m?: number | null;
     routeAllowance?: HctRouteAllowance;
+    equipmentPremises?: HctEquipmentPremises | null;
   } | null;
   ekipage?: {
     trailerId: LoadableTrailerId;
@@ -1458,6 +1612,7 @@ export interface RouteInspectionInput {
   } | null;
   frictionId?: string;
   bodyStrength?: BodyStrength;
+  securing?: RouteSecuringConfig | null;
   securingResultOverride?: SecuringResult;
   /** Aktivt däckmönsterdjup i åkeriläget [mm] (spelpremiss; < 1,6 mm underkänner däckskick) */
   treadDepth_mm?: number | null;
@@ -1473,32 +1628,13 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
   const findings: string[] = [];
 
   // 1. Lastsäkringskontroll (TSFS 2017:25) på kvarvarande gods på bilflaket
-  const loadedRem = inp.remainingTruckItems.filter((i) => i.loaded);
-  let securingOk = true;
-  let securingNote = 'Inget kvarvarande gods på bilflaket.';
-  if (loadedRem.length > 0 && inp.vehicle.category !== 'tractor') {
-    const sec =
-      inp.securingResultOverride ??
-      securingAnalysis(loadedRem, cargoSpaceOf(inp.vehicle), {
-        mu: frictionOption(inp.frictionId ?? 'sawn-ply').mu,
-        body: inp.bodyStrength ?? 'XL',
-        payload_kg: inp.vehicle.weights.payloadMax_kg,
-      });
-    const openDirs = (['forward', 'backward', 'left', 'right'] as const).filter((d) => sec.needs[d] > 0);
-    if (sec.tipping > 0) {
-      securingOk = false;
-      securingNote = `${sec.tipping} kvarvarande kolli riskerar att tippa efter delavlastning.`;
-      findings.push(`TSFS 2017:25: ${securingNote}`);
-    } else if (sec.needs.forward > 0) {
-      securingOk = false;
-      securingNote = `${sec.needs.forward} kvarvarande kolli saknar förstängning framåt (0,8 g).`;
-      findings.push(`TSFS 2017:25: ${securingNote}`);
-    } else if (openDirs.length > 0) {
-      securingNote = `Kvarvarande gods kräver surrning i ${openDirs.length} riktning(ar) efter delavlastning – säkra vid kundgården.`;
-    } else {
-      securingNote = 'Kvarvarande gods är fullt förstängt och stabilt enligt TSFS 2017:25.';
-    }
-  }
+  const secEval = evaluateRouteSecuring(inp.vehicle, inp.remainingTruckItems, {
+    frictionId: inp.frictionId,
+    bodyStrength: inp.bodyStrength,
+    securing: inp.securing,
+    securingResultOverride: inp.securingResultOverride,
+  });
+  findings.push(...secEval.findings);
 
   // 2A. Flerledat vändskive-/HCT-ekipage: väg dragbil MED kingpin-last + dolly + alla påhängsvagnar + tågvikt
   if (inp.hct) {
@@ -1511,6 +1647,7 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       routeAllowance: inp.hct.routeAllowance,
       lifted: inp.lifted,
       couplingPos_m: inp.hct.couplingPos_m,
+      equipmentPremises: inp.hct.equipmentPremises,
       samples: 0,
     });
 
@@ -1547,12 +1684,19 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
         `Fordonståg/överlast: ${c.label} (${Math.round(c.value).toLocaleString('sv-SE')} ${c.unit} > ${Math.round(c.limit ?? 0).toLocaleString('sv-SE')} ${c.unit})`,
       );
     }
+    if (worstStatus === 'indeterminate') {
+      findings.push('Fordonstågets laglighet kan inte fastställas (uppgift saknas i profilen).');
+    }
 
-    let hctOk = true;
-    if (hctAn.hct.status === 'over') {
-      hctOk = false;
+    const hctStatus: CheckStatus = hctAn.hct.status;
+    const hctOk = hctStatus === 'ok' || hctStatus === 'near';
+    if (hctStatus === 'over') {
       for (const c of hctAn.hct.checks.filter((x) => x.status === 'over')) {
         findings.push(`HCT/Längd: ${c.label} – ${c.message}`);
+      }
+    } else if (hctStatus === 'indeterminate') {
+      for (const c of hctAn.hct.checks.filter((x) => x.status === 'indeterminate')) {
+        findings.push(`HCT (kan inte fastställas): ${c.label} – ${c.message || 'uppgift saknas'}`);
       }
     }
 
@@ -1563,14 +1707,17 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       );
     }
 
-    const passed = worstStatus !== 'over' && securingOk && hctOk && treadOk;
+    const { verdict, passed } = finalizeVerdict(worstStatus, secEval.status, hctStatus, treadOk);
     return {
       passed,
+      verdict,
       axleLegalStatus: worstStatus,
       overloadFee_kr: hctAn.trainFee.total,
-      securingOk,
-      securingNote,
+      securingOk: secEval.ok,
+      securingStatus: secEval.status,
+      securingNote: secEval.note,
       hctOk,
+      hctStatus,
       findings,
       axleReadings: extractAxleReadings(hctAn.tractorAnalysis),
       gross_kg: Math.round(hctAn.multiCombination.trainGross_kg),
@@ -1590,6 +1737,8 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       lifted: inp.lifted,
       couplingPos_m: inp.ekipage.couplingPos_m,
       trailerOverride: inp.ekipage.trailerOverride,
+      truckDoubleDeck: inp.securing?.doubleDeck ?? null,
+      truckThermoWall: inp.securing?.thermoWall ?? null,
       samples: 0,
     });
 
@@ -1617,6 +1766,9 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       findings.push(
         `Ekipage/överlast: ${c.label} (${Math.round(c.value).toLocaleString('sv-SE')} ${c.unit} > ${Math.round(c.limit ?? 0).toLocaleString('sv-SE')} ${c.unit})`,
       );
+    }
+    if (worstStatus === 'indeterminate') {
+      findings.push('Ekipagets laglighet kan inte fastställas (uppgift saknas i profilen).');
     }
 
     // Fullständig 2–5 §§ överlastavgift för bil + släp
@@ -1652,14 +1804,17 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       );
     }
 
-    const passed = worstStatus !== 'over' && securingOk && treadOk;
+    const { verdict, passed } = finalizeVerdict(worstStatus, secEval.status, 'ok', treadOk);
     return {
       passed,
+      verdict,
       axleLegalStatus: worstStatus,
       overloadFee_kr: fee.total,
-      securingOk,
-      securingNote,
+      securingOk: secEval.ok,
+      securingStatus: secEval.status,
+      securingNote: secEval.note,
       hctOk: true,
+      hctStatus: 'ok',
       findings,
       axleReadings: extractAxleReadings(truckAnalysis),
       gross_kg: Math.round(truckAnalysis.gross.nominal + ekipage.trailerAnalysis.gross.nominal - ekipage.couplingLoad_kg),
@@ -1672,6 +1827,8 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
   const soloAn = analyze(inp.vehicle, inp.remainingTruckItems, {
     roadClass: inp.roadClass,
     lifted: inp.lifted,
+    doubleDeck: inp.securing?.doubleDeck ?? null,
+    thermoWall: inp.securing?.thermoWall ?? null,
     samples: 0,
   });
   const soloRes = evaluateFlyingInspection({
@@ -1681,6 +1838,7 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
     lifted: inp.lifted,
     frictionId: inp.frictionId,
     bodyStrength: inp.bodyStrength,
+    securing: inp.securing,
     securingResultOverride: inp.securingResultOverride,
   });
   const treadOk = inp.treadDepth_mm == null || inp.treadDepth_mm >= 1.6;
@@ -1689,6 +1847,7 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       `Däckskick (spelpremiss): uppmätt mönsterdjup ${inp.treadDepth_mm!.toFixed(1).replace('.', ',')} mm (< 1,6 mm) – kör till verkstad och byt däck!`,
     );
     soloRes.passed = false;
+    soloRes.verdict = 'failed';
   }
   return {
     ...soloRes,
@@ -2087,8 +2246,11 @@ export function buildRouteReport(
         ? 2
         : 1;
 
+  const inspectionIndet = st.inspectionResult?.verdict === 'indeterminate';
   const summary = !passed
-    ? 'Transporten underkändes vid kontroll, kollision eller brorestriktion – se anmärkningar nedan.'
+    ? inspectionIndet && st.violations.every((v) => v.kind !== 'bk2_bridge' && v.kind !== 'ai_collision' && v.kind !== 'wildlife_collision' && v.kind !== 'trailer_rollover') && (!st.hasStop1Cargo || st.stop1Done)
+      ? 'Transporten kunde inte godkännas vid flygande kontroll (uppgift saknas – kan inte fastställas). Se anmärkningar nedan.'
+      : 'Transporten underkändes vid kontroll, kollision eller brorestriktion – se anmärkningar nedan.'
     : stars === 3
       ? `Mönstergill leverans längs ${route.shortName}: laglig hela vägen, säkrad last och mjuk körning!`
       : `Leveransen längs ${route.shortName} slutförd och godkänd vid flygande kontroll.`;

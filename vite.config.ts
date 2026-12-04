@@ -13,7 +13,7 @@ export default defineConfig({
     // STLS_NO_PWA=1: bygge utan service worker (t.ex. för inbäddad enfilsversion / Windows-app)
     isSingle ? null : VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg'],
+      includeAssets: ['icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'],
       manifest: {
         name: 'Swedish Truck Load Simulator',
         short_name: 'Lastsimulator',
@@ -26,11 +26,13 @@ export default defineConfig({
         display: 'standalone',
         orientation: 'any',
         icons: [
+          { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
           { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' },
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,json}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,json}'],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
       },
     }),

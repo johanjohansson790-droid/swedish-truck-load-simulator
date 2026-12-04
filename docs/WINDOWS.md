@@ -79,6 +79,6 @@ Installationsprogrammet (NSIS) kräver Wine på Linux. På Windows behövs inget
 
 * `desktop/main.cjs` öppnar ett fönster (maximerat, minst 1100×680) i **Electron 45** och laddar `app/index.html` (byggd med **Vite 8** `build:single` och paketerad med **electron-builder 26**).
 * Webbsidan körs i en sandlåda: `contextIsolation`, `sandbox` och ingen Node-integration.
-* Länkar till webben öppnas i standardwebbläsaren.
+* Länkar till webben öppnas i standardwebbläsaren, och navigering till andra lokala filer blockeras så att en släppt fil inte kan ersätta spelet.
 * Bara en instans kan köras åt gången.
 * Spelkoden är densamma som i webbversionen. Fysik och regler skiljer sig inte mellan versionerna.

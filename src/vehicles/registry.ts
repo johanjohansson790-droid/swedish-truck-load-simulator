@@ -106,3 +106,80 @@ export function migrateProfile(stored: VehicleProfile, builtin: VehicleProfile |
   }
   return { profile: next, migrated: true, kept, replacedByVerified };
 }
+
+/**
+ * Returnerar true om en lagrad kopia av en inbyggd profil innehåller egna användarändringar
+ * (manuella inmatningar eller användarens egna mätningar som inte finns i originalprofilen).
+ */
+export function hasUserProfileEdits(stored: VehicleProfile, builtin: VehicleProfile): boolean {
+  for (const [key, prov] of Object.entries(stored.provenance ?? {})) {
+    if (prov.source === MANUAL_SOURCE) return true;
+    const baseProv = builtin.provenance?.[key];
+    if (prov.status === 'measured' && (!baseProv || baseProv.source !== prov.source || baseProv.note !== prov.note)) {
+      return true;
+    }
+    if (prov.status === 'preliminary' && baseProv?.status !== 'preliminary') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Filtrera fordonslistan inför lagring i localStorage: spara aldrig inbyggda profiler som
+ * inte ändrats (annars fryses gamla data hos användaren och rättelser i nya versioner blockeras).
+ */
+export function filterStorableVehicles(
+  list: readonly VehicleProfile[],
+  builtins: readonly VehicleProfile[] = BUILTIN_PROFILES,
+): VehicleProfile[] {
+  const byId = new Map(builtins.map((b) => [b.id, b]));
+  return list.filter((v) => {
+    const b = byId.get(v.id);
+    if (!b) return true;
+    return JSON.stringify(v) !== JSON.stringify(b);
+  });
+}
+
+/**
+ * Slå ihop inbyggda fordonsprofiler med användarens lagrade lista:
+ *  - Egna importerade/skapade profiler behålls.
+ *  - Inbyggda profiler utan användarändringar använder alltid den färska inbyggda profilen (och rensas ur lagringen).
+ *  - Inbyggda profiler med användarändringar migreras vid nyare revision.
+ */
+export function resolveStoredVehicles(
+  stored: readonly VehicleProfile[],
+  builtins: readonly VehicleProfile[] = BUILTIN_PROFILES,
+): { vehicles: VehicleProfile[]; messages: string[]; shouldRewriteStorage: boolean } {
+  const out = builtins.map(cloneProfile);
+  const messages: string[] = [];
+  let shouldRewriteStorage = false;
+  for (const u of stored) {
+    if (!u || typeof u !== 'object' || typeof u.id !== 'string') {
+      shouldRewriteStorage = true;
+      continue;
+    }
+    const k = out.findIndex((p) => p.id === u.id);
+    if (k < 0) {
+      out.push(u);
+      continue;
+    }
+    const builtin = builtins[k]!;
+    if (!hasUserProfileEdits(u, builtin)) {
+      // Oförändrad kopia av inbyggd profil (t.ex. från äldre version) – behåll färsk inbyggd profil och rensa lagringen
+      shouldRewriteStorage = true;
+      continue;
+    }
+    const m = migrateProfile(u, builtin);
+    out[k] = m.profile;
+    if (m.migrated) {
+      shouldRewriteStorage = true;
+      messages.push(
+        `Fordonsprofilen ${u.registration} har uppdaterats med verifierade registeruppgifter.` +
+          (m.kept.length ? ` Dina egna värden behölls (${m.kept.length} st).` : '') +
+          (m.replacedByVerified.length ? ` ${m.replacedByVerified.length} egna värden ersattes av registeruppgifter.` : ''),
+      );
+    }
+  }
+  return { vehicles: out, messages, shouldRewriteStorage };
+}

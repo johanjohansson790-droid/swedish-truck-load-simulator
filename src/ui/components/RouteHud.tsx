@@ -100,9 +100,10 @@ function TachographChart({
   const toX = (s: number) => 28 + (Math.max(0, Math.min(maxS, s)) / maxS) * 444;
 
   const { primaryPts, secondaryPts, yMaxLabel, yMidLabel, primaryColor, secondaryLabel } = useMemo(() => {
+    const mapX = (s: number) => 28 + (Math.max(0, Math.min(maxS, s)) / maxS) * 444;
     if (ch === 'speed') {
-      const p1 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.speed_kmh / 100) * 64).toFixed(1)}`).join(' ');
-      const p2 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.speedLimit_kmh / 100) * 64).toFixed(1)}`).join(' ');
+      const p1 = samples.map((p) => `${mapX(p.s).toFixed(1)},${(74 - Math.min(1, p.speed_kmh / 100) * 64).toFixed(1)}`).join(' ');
+      const p2 = samples.map((p) => `${mapX(p.s).toFixed(1)},${(74 - Math.min(1, p.speedLimit_kmh / 100) * 64).toFixed(1)}`).join(' ');
       return {
         primaryPts: p1,
         secondaryPts: p2,
@@ -114,8 +115,8 @@ function TachographChart({
     }
     if (ch === 'brake') {
       const maxT = Math.max(400, report.peakBrakeTemp_C + 40);
-      const p1 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.brakeTemp_C / maxT) * 64).toFixed(1)}`).join(' ');
-      const p2 = samples.map((p) => `${toX(p.s).toFixed(1)},${(p.vebActive ? 16 : 72).toFixed(1)}`).join(' ');
+      const p1 = samples.map((p) => `${mapX(p.s).toFixed(1)},${(74 - Math.min(1, p.brakeTemp_C / maxT) * 64).toFixed(1)}`).join(' ');
+      const p2 = samples.map((p) => `${mapX(p.s).toFixed(1)},${(p.vebActive ? 16 : 72).toFixed(1)}`).join(' ');
       return {
         primaryPts: p1,
         secondaryPts: p2,
@@ -126,8 +127,8 @@ function TachographChart({
       };
     }
     const maxG = Math.max(0.6, eco.peakCombinedG + 0.1);
-    const p1 = samples.map((p) => `${toX(p.s).toFixed(1)},${(74 - Math.min(1, p.combinedG / maxG) * 64).toFixed(1)}`).join(' ');
-    const p2 = samples.map((p) => `${toX(p.s).toFixed(1)},${(42 - Math.max(-1, Math.min(1, p.gradePct / 10)) * 26).toFixed(1)}`).join(' ');
+    const p1 = samples.map((p) => `${mapX(p.s).toFixed(1)},${(74 - Math.min(1, p.combinedG / maxG) * 64).toFixed(1)}`).join(' ');
+    const p2 = samples.map((p) => `${mapX(p.s).toFixed(1)},${(42 - Math.max(-1, Math.min(1, p.gradePct / 10)) * 26).toFixed(1)}`).join(' ');
     return {
       primaryPts: p1,
       secondaryPts: p2,
@@ -446,8 +447,16 @@ export function RouteHud({
         )}
 
         {snap.policeSlipVisible && snap.inspectionResult && (
-          <div className={`route-live-slip num ${snap.inspectionResult.passed ? 'ok' : 'err'}`}>
-            <strong>🚓 Polisens vågsedel ({snap.inspectionResult.passed ? 'GODKÄND ✓' : 'UNDERKÄND ✕'}):</strong>{' '}
+          <div className={`route-live-slip num ${snap.inspectionResult.passed ? 'ok' : snap.inspectionResult.verdict === 'indeterminate' ? 'warn' : 'err'}`}>
+            <strong>
+              🚓 Polisens vågsedel (
+              {snap.inspectionResult.passed
+                ? 'GODKÄND ✓'
+                : snap.inspectionResult.verdict === 'indeterminate'
+                  ? 'KAN INTE FASTSTÄLLAS'
+                  : 'UNDERKÄND ✕'}
+              ):
+            </strong>{' '}
             {snap.inspectionResult.axleReadings?.map((ax) => (
               <span key={ax.id} className={`rls-item ${ax.over ? 'err' : ''}`}>
                 {ax.id} <b>{fmt1(ax.load_kg / 1000)} t</b>
@@ -483,7 +492,11 @@ export function RouteHud({
                 <p className="small muted">{snap.report.summary}</p>
               </div>
               <div className={`route-stars ${snap.report.passed ? 'ok' : 'err'}`}>
-                {snap.report.passed ? '★'.repeat(snap.report.stars) + '☆'.repeat(3 - snap.report.stars) : 'UNDERKÄND'}
+                {snap.report.passed
+                  ? '★'.repeat(snap.report.stars) + '☆'.repeat(3 - snap.report.stars)
+                  : snap.report.inspection?.verdict === 'indeterminate'
+                    ? 'EJ FASTSTÄLLD'
+                    : 'UNDERKÄND'}
               </div>
             </div>
 

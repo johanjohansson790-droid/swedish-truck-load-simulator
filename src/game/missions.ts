@@ -7,7 +7,7 @@ import type { Analysis } from '../analysis';
 import { cargoSpaceOf, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
 import type { CargoItem, CargoKind } from '../cargo/types';
 import type { CheckStatus } from '../regulations/evaluate';
-import type { EkipageAnalysis, HctCombinationAnalysis, LoadableTrailerId } from '../trailerUnit';
+import type { EkipageAnalysis, HctCombinationAnalysis, HctEquipmentPremises, LoadableTrailerId } from '../trailerUnit';
 import type { UnloadPlan } from '../unloading';
 import { overallStatus, tightest } from '../ui/components/limits';
 import type { VehicleProfile } from '../vehicles/types';
@@ -85,6 +85,11 @@ export interface Mission {
   hctPresetId?: HctPresetId;
   /** Gods per lastbar HCT-enhet (t.ex. { S1: [...], S2: [...] }) */
   hctUnitCargo?: Record<string, CargoSpec[]>;
+  /**
+   * Uttalade spelpremisser för utrustningskrav i TSFS 2025:17 (ESC, EBS, koppling m.m.).
+   * Ska alltid framgå av följesedeln (`briefing`), aldrig hitta på fordonsdata.
+   */
+  hctPremises?: HctEquipmentPremises;
   /** Starta direkt i ruttläget när provkörning öppnas */
   defaultRoute?: boolean;
   /** Vald svensk rutt för detta uppdrag (standard 'kaj_till_kund') */
@@ -795,7 +800,8 @@ export const MISSIONS: Mission[] = [
     briefing:
       'Svensk 26,4 m Nordisk kombination (> 25,25 m enligt TSFS 2025:17): skåpbilen CMO123 (6×2, 1 drivaxel) + 2-axlig långdolly + 13,6 m påhängsvagn i BK4. ' +
       'Eftersom CMO123 bara har EN drivande axel sätter TSFS 2025:17 12 § en skarp juridisk gräns på högst 64 ton tågvikt! ' +
-      'Lasta 12 × 900 kg på CMO123 och 22 × 1 100 kg på påhängsvagnen S1 (~58,7 t totalt) utan axel- eller tågöverlast och kör ruttens BK4-omfart förbi BK2-bron.',
+      'Lasta 12 × 900 kg på CMO123 och 22 × 1 100 kg på påhängsvagnen S1 (~58,7 t totalt) utan axel- eller tågöverlast och kör ruttens BK4-omfart förbi BK2-bron. ' +
+      'Spelpremiss: fordonståget förutsätts uppfylla utrustningskraven i TSFS 2025:17 (ESC 7 §, EBS 9 §, hastighetslåst stödaxel > 40 km/h 6 §, temperaturkontrollerat skåp för 2,60 m och sammankoppling enligt 43 § / TSFS 2019:127).',
     summary: '26,4 m Nordisk kombination (CMO123 + långdolly + semitrailer S1): laglig under 64 t-spärren i TSFS 2025:17 12 §.',
     tip: 'Fördela de 22 pallarna på S1 jämnt från framstammen mot mitten så varken dollyboggin (≤ 18 t) eller trippelaxeln (≤ 24 t) slår över. På rutten måste du välja BK4-omfarten till höger vid Älvbron!',
     vehicleId: 'CMO123',
@@ -805,6 +811,13 @@ export const MISSIONS: Mission[] = [
     cargo: [{ kind: 'EUR', mass: 900, count: 12, name: 'Bilpall' }],
     hctUnitCargo: {
       S1: [{ kind: 'EUR', mass: 1100, count: 22, name: 'Semipall S1' }],
+    },
+    hctPremises: {
+      hasEsc: true,
+      hasEbs: true,
+      hasNonFrontSteerOver40: false,
+      isTemperatureControlled: true,
+      couplingMeetsTsfs2019_127: true,
     },
     goals: { allLoaded: true, requireHctLoaded: true },
     parSeconds: 360,
@@ -821,7 +834,8 @@ export const MISSIONS: Mission[] = [
     briefing:
       'Svenskt 34,5 m / 74 t HCT-flaggskepp (A-dubbel enligt TrF 4 kap. 17 f § & TSFS 2025:17)! ' +
       'Typdragbilen TYP6X4 (6×4 tandem, 2 drivaxlar, 441 kW – antaget typfordon) drar två 13,6 m påhängsvagnar (S1 + S2) kopplade med 2-axlig dolly (11 axlar, 69,6 t totalt). ' +
-      'Lasta 21 × 1 000 kg i S1 och 21 × 1 000 kg i S2, finjustera gärna skjutbar vändskiva i Axellabbet och kör 3-ledståget längs landsvägen och BK4-omfarten!',
+      'Lasta 21 × 1 000 kg i S1 och 21 × 1 000 kg i S2, finjustera gärna skjutbar vändskiva i Axellabbet och kör 3-ledståget längs landsvägen och BK4-omfarten! ' +
+      'Spelpremiss: fordonståget förutsätts uppfylla utrustningskraven i TSFS 2025:17 (ESC 7 §, EBS 9 § och sammankoppling enligt 18–19 §§ / TSFS 2019:127).',
     summary: '34,5 m A-dubbel HCT (TYP6X4 + S1 + Dolly + S2, 69,6 t i BK4): lasta båda 13,6 m semitrailers och kör 3-ledståget.',
     tip: 'Dragbilen har inget eget flak – byt aktiv enhet till S1 resp. S2 i toppraden och lasta 21 pallar i vardera semitrailer. Håll koll på kingpin-trycket U mot framaxeln A1 och ta BK4-omfarten vid älvbron!',
     vehicleId: 'TYP6X4',
@@ -832,6 +846,11 @@ export const MISSIONS: Mission[] = [
     hctUnitCargo: {
       S1: [{ kind: 'EUR', mass: 1000, count: 21, name: 'Fjärrpall S1' }],
       S2: [{ kind: 'EUR', mass: 1000, count: 21, name: 'Fjärrpall S2' }],
+    },
+    hctPremises: {
+      hasEsc: true,
+      hasEbs: true,
+      couplingMeetsTsfs2019_127: true,
     },
     goals: { requireHctLoaded: true },
     parSeconds: 420,
@@ -870,7 +889,8 @@ export const MISSIONS: Mission[] = [
     trafficDensity: 'normal',
     briefing:
       'Fjärrexpress längs den 4,5 km breda BK4/HCT-korridoren E4 och 420 m snedkabel-Högbron i 18 m/s sidvind! ' +
-      'Lasta 20 × 950 kg i S1 och 20 × 950 kg i S2 på TYP6X4 + 34,5 m A-dubbel (alla 11 axlar inom BK4-gräns) och kör förbi TMA-vägarbetet, två ATK-kameror, Högbron och HCT-vågstationen till Hamnterminalen.',
+      'Lasta 20 × 950 kg i S1 och 20 × 950 kg i S2 på TYP6X4 + 34,5 m A-dubbel (alla 11 axlar inom BK4-gräns) och kör förbi TMA-vägarbetet, två ATK-kameror, Högbron och HCT-vågstationen till Hamnterminalen. ' +
+      'Spelpremiss: fordonståget förutsätts uppfylla utrustningskraven i TSFS 2025:17 (ESC 7 §, EBS 9 § och sammankoppling enligt 18–19 §§ / TSFS 2019:127).',
     summary: '34,5 m A-dubbel längs 4,5 km E4-korridoren: lasta 20 + 20 pallar och kör över Högbron i 18 m/s sidvind.',
     tip: 'Högbron på E4 är klassad BK4/HCT hela vägen (ingen BK2-omfart behövs), men håll koll på TMA-vägarbetet (50 km/h) och de två ATK-kamerorna (80 km/h)!',
     vehicleId: 'TYP6X4',
@@ -881,6 +901,11 @@ export const MISSIONS: Mission[] = [
     hctUnitCargo: {
       S1: [{ kind: 'EUR', mass: 950, count: 20, name: 'Högbro S1' }],
       S2: [{ kind: 'EUR', mass: 950, count: 20, name: 'Högbro S2' }],
+    },
+    hctPremises: {
+      hasEsc: true,
+      hasEbs: true,
+      couplingMeetsTsfs2019_127: true,
     },
     goals: { requireHctLoaded: true },
     parSeconds: 420,
@@ -1108,10 +1133,10 @@ export function missionState(
     obj.push({ id: 'payload', text: `Lasta minst ${kg(m.goals.minPayload_kg)}`, done: p >= m.goals.minPayload_kg, detail: `${kg(p)} lastat` });
   }
   const placementOk = a.placement.length === 0;
-  // För typdragbil (category === 'tractor') saknas tekniska maxgränser (indeterminate) – pröva juridisk status & icke-over
-  const tractorOnlyLegalOk =
-    v.category === 'tractor' && a.ok && placementOk && !techOver && (a.evaluation?.legal === 'ok' || a.evaluation?.legal === 'near');
-  const legalOk = tractorOnlyLegalOk || (a.ok && placementOk && !techOver && (status === 'ok' || status === 'near'));
+  // Okända tekniska maxgränser (t.ex. typdragbilen TYP6X4, typsläp och CMO123 A2/A3) blockerar inte
+  // uppdraget (bekräftat ägarbeslut 2026-12-04); juridisk status måste däremot alltid vara fastställd (ok/near).
+  const isLegalPass = (st: CheckStatus | undefined) => st === 'ok' || st === 'near';
+  const legalOk = a.ok && placementOk && !techOver && isLegalPass(status);
   const hasTractorCargo = v.category === 'tractor' ? Boolean(hctAnalysis) : loaded.length > 0;
   obj.push({
     id: 'legal',
@@ -1119,7 +1144,7 @@ export function missionState(
     done: legalOk && hasTractorCargo,
     detail: !placementOk
       ? 'kollision eller utanför flaket'
-      : status === 'indeterminate' && v.category !== 'tractor'
+      : status === 'indeterminate'
         ? 'kan inte fastställas – uppgift saknas'
         : status === 'over' || techOver
           ? 'en gräns överskrids'
@@ -1133,14 +1158,14 @@ export function missionState(
         .every(
           (u) =>
             u.analysis!.placement.length === 0 &&
-            (u.analysis!.evaluation?.legal === 'ok' || u.analysis!.evaluation?.legal === 'near') &&
+            isLegalPass(u.analysis!.evaluation?.legal) &&
             u.analysis!.evaluation?.technical !== 'over',
         );
-    const combOk =
-      Boolean(hctAnalysis) &&
-      hctAnalysis!.multiCombination.legal !== 'over' &&
-      hctAnalysis!.multiCombination.technical !== 'over';
-    const hctRuleOk = Boolean(hctAnalysis) && hctAnalysis!.hct.status !== 'over';
+    const combLegal = hctAnalysis?.multiCombination.legal;
+    const combTechOver = hctAnalysis?.multiCombination.technical === 'over';
+    const combOk = Boolean(hctAnalysis) && isLegalPass(combLegal) && !combTechOver;
+    const hctStatus = hctAnalysis?.hct.status;
+    const hctRuleOk = Boolean(hctAnalysis) && isLegalPass(hctStatus);
     obj.push({
       id: 'hctLegal',
       text: 'HCT-fordonståg lagligt (4 kap. 12–13, 17 f §§ & TSFS 2025:17)',
@@ -1148,11 +1173,17 @@ export function missionState(
       detail: !hctAnalysis
         ? 'HCT-ekipage inte aktivt'
         : !unitsOk
-          ? 'axel- eller placeringfel på påhängsvagn'
+          ? hctAnalysis.units.some((u) => u.analysis?.evaluation?.legal === 'indeterminate')
+            ? 'påhängsvagnens laglighet kan inte fastställas – uppgift saknas'
+            : 'axel- eller placeringsfel på påhängsvagn'
           : !combOk
-            ? 'fordonstågets vikt- eller kopplingsgräns överskrids'
+            ? combLegal === 'indeterminate'
+              ? 'fordonstågets laglighet kan inte fastställas – uppgift saknas'
+              : 'fordonstågets vikt- eller kopplingsgräns överskrids'
             : !hctRuleOk
-              ? 'längd- eller TSFS 2025:17-krav (> 64 t) överskrids'
+              ? hctStatus === 'indeterminate'
+                ? 'HCT-/TSFS 2025:17-krav kan inte fastställas – uppgift saknas'
+                : 'längd- eller TSFS 2025:17-krav (> 64 t) överskrids'
               : undefined,
     });
   }
@@ -1160,9 +1191,9 @@ export function missionState(
     const trAn = ekipage?.trailerAnalysis ?? null;
     const trEv = trAn?.evaluation ?? null;
     const trPlaceOk = !!trAn && trAn.placement.length === 0;
-    const trLegalOk = !!trEv && (trEv.legal === 'ok' || trEv.legal === 'near') && trEv.technical !== 'over';
+    const trLegalOk = !!trEv && isLegalPass(trEv.legal) && trEv.technical !== 'over';
     const comb = ekipage?.combination ?? null;
-    const combOk = !!comb && comb.legal !== 'over' && comb.technical !== 'over';
+    const combOk = !!comb && isLegalPass(comb.legal) && comb.technical !== 'over';
     const trLoadedCount = (trailerItems ?? []).filter((i) => i.loaded).length;
     obj.push({
       id: 'trailerLegal',
@@ -1173,9 +1204,13 @@ export function missionState(
         : !trPlaceOk
           ? 'kollision eller utanför släpets flak'
           : !trLegalOk
-            ? 'axel-/boggi- eller totalviktsgräns på släpet överskrids'
+            ? trEv?.legal === 'indeterminate'
+              ? 'släpets laglighet kan inte fastställas – uppgift saknas'
+              : 'axel-/boggi- eller totalviktsgräns på släpet överskrids'
             : !combOk
-              ? 'fordonstågets vikt- eller kopplingsgräns överskrids'
+              ? comb?.legal === 'indeterminate'
+                ? 'fordonstågets laglighet kan inte fastställas – uppgift saknas'
+                : 'fordonstågets vikt- eller kopplingsgräns överskrids'
               : undefined,
     });
   }

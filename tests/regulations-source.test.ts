@@ -138,3 +138,31 @@ describe('Lag (2001:559) om vägtrafikdefinitioner 2 § – boggi och trippelaxe
     expect(triple5000.limit).toBeNull();
   });
 });
+
+describe('Bilaga 1 och 2 – tillägg för alternativt bränsle och utsläppsfri drift mot författningstext', () => {
+  it('bilaga 1 (a, c, e) och bilaga 2 (a) medger +1 t resp. +2 t i källtexten och se-data.ts', async () => {
+    const { ALTERNATIVE_FUEL_GROSS_BONUS, MOTOR_VEHICLE_AXLE_COUNT_CAP } = await import('../src/regulations/se-data');
+    const b1Start = text.indexOf('Bilaga 1 till trafikförordningen');
+    const b2Start = text.indexOf('Bilaga 2 till trafikförordningen');
+    const b3Start = text.indexOf('Bilaga 3 till trafikförordningen');
+    const b1Flat = text.slice(b1Start, b2Start).replace(/\s+/g, ' ');
+    const b2Flat = text.slice(b2Start, b3Start).replace(/\s+/g, ' ');
+
+    expect(b1Flat).toContain(
+      'Om ett motorfordon drivs helt eller delvis med alternativt bränsle får de bruttovikter som anges i a, c och e överskridas med den extra vikt som tekniken för det alternativa bränslet kräver. Bruttovikten får dock inte överskridas med mer än ett ton eller, om driften är utsläppsfri, två ton.',
+    );
+    expect(b2Flat).toContain(
+      'Om ett motordrivet fordon drivs helt eller delvis med alternativt bränsle får den bruttovikt som anges i a överskridas med den extra vikt som tekniken för det alternativa bränslet kräver. Bruttovikten får dock inte överskridas med mer än ett ton eller, om driften är utsläppsfri, två ton.',
+    );
+    expect(ALTERNATIVE_FUEL_GROSS_BONUS.maxAlternativeFuel_kg).toBe(1000);
+    expect(ALTERNATIVE_FUEL_GROSS_BONUS.maxZeroEmission_kg).toBe(2000);
+    expect(ALTERNATIVE_FUEL_GROSS_BONUS.source.verification).toBe('primary');
+
+    const cap2Bk12 = MOTOR_VEHICLE_AXLE_COUNT_CAP.find((c) => c.axles === 2 && !c.bus)!;
+    const cap3Bk1 = MOTOR_VEHICLE_AXLE_COUNT_CAP.find((c) => c.axles === 3 && !c.bus)!;
+    const cap4Bk1 = MOTOR_VEHICLE_AXLE_COUNT_CAP.find((c) => c.axles === 4 && !c.bus)!;
+    expect(cap2Bk12.altFuelEligible).toBe(true);
+    expect(cap3Bk1.altFuelEligible).toBe(true);
+    expect(cap4Bk1.altFuelEligible).toBeFalsy();
+  });
+});

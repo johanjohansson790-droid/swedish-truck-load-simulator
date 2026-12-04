@@ -3,17 +3,34 @@ import { analyze } from '../analysis';
 import { canPlace } from '../cargo/collision';
 import { deckUtilization } from '../cargo/ldm';
 import { formatLoadReport } from '../report';
-import { analyzeEkipage, analyzeHctCombination, LOADABLE_TRAILERS, trailerAxleLayout, type LoadableTrailerId } from '../trailerUnit';
+import {
+  analyzeEkipage,
+  analyzeHctCombination,
+  LOADABLE_TRAILERS,
+  trailerAxleLayout,
+  weighEkipage,
+  weighHctCombination,
+  type LoadableTrailerId,
+} from '../trailerUnit';
 import { HCT_PRESETS, type HctPresetId } from '../physics/multiArticulation';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
 import type { Measurement } from '../calibration/calibration';
-import { cargoSpaceOf, DEFAULT_FLOOR_HEIGHT_M, defaultScenarioCMO123, defaultScenarioFor, makePallet, type RoadClass, type Scenario } from '../cargo/scenario';
+import {
+  cargoSpaceOf,
+  DEFAULT_FLOOR_HEIGHT_M,
+  defaultScenarioCMO123,
+  defaultScenarioFor,
+  makePallet,
+  sanitizeScenario,
+  type RoadClass,
+  type Scenario,
+} from '../cargo/scenario';
 import { seedMeasurementsCMO123 } from '../calibration/calibration';
 import type { CargoItem } from '../cargo/types';
 import { coachTip, MISSIONS, missionExtraLoads, missionScenario, missionState, recordResult, scoreMission, type MissionRecord, type Score } from '../game/missions';
-import { getRouteById, ROUTE_LIST, type RouteId, type RouteReport } from '../game/route';
+import { getRouteById, ROUTE_LIST, type RouteId, type RouteReport, type RouteSecuringConfig } from '../game/route';
 import {
   loadCareerState,
   recordCompletedRoute,
@@ -33,7 +50,7 @@ import {
 } from '../game/fleet';
 import type { EcoCoachReport } from '../game/telemetry';
 import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
-import { mergeWeighings, weigh, type Weighing } from '../game/weighing';
+import { weigh, type Weighing } from '../game/weighing';
 import { CareerModal, type CareerTab } from './components/CareerModal';
 import type { DepartPlan, Quality, TestDriveSpec, TimeOfDay } from './three/Scene3D';
 import {
@@ -44,7 +61,7 @@ import {
   type CameraSettings,
 } from './three/cameraConfig';
 import { downloadJson, initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
-import { BUILTIN_PROFILES, cloneProfile, MANUAL_SOURCE, migrateProfile } from '../vehicles/registry';
+import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, MANUAL_SOURCE, resolveStoredVehicles } from '../vehicles/registry';
 import {
   applyTruckChassisOverride,
   hasAnyChassisOverride,
@@ -117,7 +134,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.3.0';
+const VERSION = '2.3.1';
 
 type Menu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh' | 'career';
 /** Lastning i fritt läge: bakifrån med pallyft, bak + öppningsbar sida, eller fri placering (planering) */
@@ -140,31 +157,14 @@ type Game =
       weighing: Weighing | null;
     };
 
-/** Ladda fordon: inbyggda profiler + användarens sparade. Äldre sparade revisioner migreras (se migrateProfile). */
+/** Ladda fordon: inbyggda profiler + användarens sparade. Oförändrade inbyggda profiler sparas aldrig. */
 function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } {
   const user = readJson<VehicleProfile[]>(KEYS.vehicles, []);
-  const out = BUILTIN_PROFILES.map(cloneProfile);
-  const messages: string[] = [];
-  let changed = false;
-  for (const u of user) {
-    const k = out.findIndex((p) => p.id === u.id);
-    if (k < 0) {
-      out.push(u);
-      continue;
-    }
-    const m = migrateProfile(u, BUILTIN_PROFILES[k]);
-    out[k] = m.profile;
-    if (m.migrated) {
-      changed = true;
-      messages.push(
-        `Fordonsprofilen ${u.registration} har uppdaterats med verifierade registeruppgifter.` +
-          (m.kept.length ? ` Dina egna värden behölls (${m.kept.length} st).` : '') +
-          (m.replacedByVerified.length ? ` ${m.replacedByVerified.length} egna värden ersattes av registeruppgifter.` : ''),
-      );
-    }
+  const res = resolveStoredVehicles(Array.isArray(user) ? user : [], BUILTIN_PROFILES);
+  if (res.shouldRewriteStorage) {
+    writeJson(KEYS.vehicles, filterStorableVehicles(res.vehicles, BUILTIN_PROFILES));
   }
-  if (changed) writeJson(KEYS.vehicles, out);
-  return { vehicles: out, message: messages.length ? messages.join(' ') : null };
+  return { vehicles: res.vehicles, message: res.messages.length ? res.messages.join(' ') : null };
 }
 
 type ToastKind = 'info' | 'ok' | 'warn' | 'error';
@@ -217,8 +217,17 @@ export function App() {
     return !done;
   });
   const [hadPrevious] = useState(() => readJson<Scenario | null>(KEYS.current, null) !== null);
-  const freeScenario = (consumeMigration = false) =>
-    (consumeMigration && switchedToCmo ? null : readJson<Scenario | null>(KEYS.current, null)) ?? defaultScenarioCMO123();
+  const validVehicleIds = useMemo(
+    () => [...new Set(vehicles.flatMap((v) => [v.id, v.registration]))],
+    [vehicles],
+  );
+  const freeScenario = (consumeMigration = false) => {
+    if (consumeMigration && switchedToCmo) return defaultScenarioCMO123();
+    const raw = readJson<unknown>(KEYS.current, null);
+    if (!raw) return defaultScenarioCMO123();
+    const res = sanitizeScenario(raw, { validVehicleIds, fallbackVehicleId: 'CMO123' });
+    return res.scenario ?? defaultScenarioCMO123();
+  };
   const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(freeScenario(true)));
   const [game, setGame] = useState<Game>({ kind: 'free' });
   const [menu, setMenu] = useState<Menu>('start');
@@ -248,7 +257,14 @@ export function App() {
   const [preview, setPreview] = useState<{ id: string; u: number; v: number; w?: number } | null>(null);
   const [activeDeckLevel, setActiveDeckLevel] = useState<1 | 2>(1);
   const [sideWallOpen, setSideWallOpen] = useState(false);
-  const [saved, setSaved] = useState<Scenario[]>(() => readJson<Scenario[]>(KEYS.scenarios, []));
+  const [saved, setSaved] = useState<Scenario[]>(() => {
+    const raw = readJson<unknown>(KEYS.scenarios, []);
+    if (!Array.isArray(raw)) return [];
+    const ids = [...new Set(initial.vehicles.flatMap((v) => [v.id, v.registration]))];
+    return raw
+      .map((s) => sanitizeScenario(s, { validVehicleIds: ids, fallbackVehicleId: 'CMO123' }).scenario)
+      .filter((s): s is Scenario => s !== null);
+  });
   const [measurements, setMeasurements] = useState<Measurement[]>(() => {
     const stored = readJson<Measurement[]>(KEYS.measurements, []);
     if (stored.some((m) => m.vehicleId === 'CMO123')) return stored;
@@ -372,7 +388,7 @@ export function App() {
   const hctUnitItemsRaw = useMemo(() => scenario.hctUnitItems ?? {}, [scenario.hctUnitItems]);
   const hctLoadableIds = useMemo(
     () =>
-      scenario.hctPresetId
+      scenario.hctPresetId && HCT_PRESETS[scenario.hctPresetId]
         ? HCT_PRESETS[scenario.hctPresetId].units.filter((u) => u.boxLength_m > 0).map((u) => u.id)
         : [],
     [scenario.hctPresetId],
@@ -482,20 +498,24 @@ export function App() {
     };
   }, [hctUnitItemsRaw, preview, isHctUnit, effUnit]);
 
+  const activeHctPremises = mission?.hctPremises ?? (!mission ? activeContract?.hctPremises : undefined) ?? null;
   const hctAnalysis = useMemo(() => {
     if (!scenario.hctPresetId) return null;
+    const preset = HCT_PRESETS[scenario.hctPresetId];
+    if (!preset) return null;
     return analyzeHctCombination({
       tractor: vehicle,
       tractorItems: items,
       presetId: scenario.hctPresetId,
       unitItems: hctUnitItemsWithPreview,
       roadClass: scenario.roadClass,
-      routeAllowance: HCT_PRESETS[scenario.hctPresetId].nominalTotalLength_m > 25.25 ? 'hct_345m' : 'public_road',
+      routeAllowance: preset.nominalTotalLength_m > 25.25 ? 'hct_345m' : 'public_road',
       lifted: scenario.liftedAxles,
       couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
+      equipmentPremises: activeHctPremises,
       samples: preview ? 0 : 120,
     });
-  }, [scenario.hctPresetId, vehicle, items, hctUnitItemsWithPreview, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, mission, preview]);
+  }, [scenario.hctPresetId, vehicle, items, hctUnitItemsWithPreview, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, mission, activeHctPremises, preview]);
 
   // Under dragning: snabb analys utan Monte Carlo. Annars full analys med osäkerhetsband.
   const analysis = useMemo(
@@ -519,7 +539,10 @@ export function App() {
   const activeHctEntry = isHctUnit && hctAnalysis ? hctAnalysis.units.find((u) => u.spec.id === effUnit) ?? null : null;
   const activeVehicle = activeHctEntry?.profile ?? (effUnit === 'trailer' && ekipage ? ekipage.trailerProfile : vehicle);
   const activeItemsRaw = isHctUnit ? (hctUnitItemsRaw[effUnit] ?? []) : effUnit === 'trailer' && ekipage ? trailerItemsRaw : scenario.items;
-  const activeItems = isHctUnit ? (hctUnitItemsWithPreview[effUnit] ?? []) : effUnit === 'trailer' && ekipage ? trailerItems : items;
+  const activeItems = useMemo(
+    () => (isHctUnit ? (hctUnitItemsWithPreview[effUnit] ?? []) : effUnit === 'trailer' && ekipage ? trailerItems : items),
+    [isHctUnit, hctUnitItemsWithPreview, effUnit, ekipage, trailerItems, items],
+  );
   const activeAnalysis = activeHctEntry?.analysis ?? (effUnit === 'trailer' && ekipage ? ekipage.trailerAnalysis : analysis);
   const activeSpace = useMemo(() => cargoSpaceOf(activeVehicle), [activeVehicle]);
   const activeLifted = useMemo(() => (effUnit === 'truck' ? scenario.liftedAxles : []), [effUnit, scenario.liftedAxles]);
@@ -605,7 +628,20 @@ export function App() {
       hctAnalysis,
       hctUnitItemsRaw,
     );
-  }, [mission, vehicle, scenario.items, scenario.trailerId, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, trailerItemsRaw, missionExtras, heavyOpts]);
+  }, [
+    mission,
+    vehicle,
+    scenario.items,
+    scenario.trailerId,
+    scenario.roadClass,
+    scenario.liftedAxles,
+    scenario.couplingPos_m,
+    trailerItemsRaw,
+    missionExtras,
+    heavyOpts,
+    hctAnalysis,
+    hctUnitItemsRaw,
+  ]);
   const liftable = useMemo(() => vehicle.axles.filter((a) => a.liftable), [vehicle]);
   const liftInfo = useMemo(() => {
     const base = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 });
@@ -1088,6 +1124,21 @@ export function App() {
       routeTrailerItems: !scenario.hctPresetId && scenario.trailerId ? scenario.trailerItems : undefined,
       routeTrailerOverride: !scenario.hctPresetId && scenario.trailerId ? (scenario.chassisLab?.trailer?.[scenario.trailerId] ?? null) : null,
       routeCargoItems: scenario.items,
+      routeSecuring: {
+        frictionId: effSec.frictionId,
+        body: effSec.body,
+        lashOn: effSec.lashOn,
+        stf_daN: effSec.stf,
+        lc_daN: effSec.topLc ?? null,
+        deformable: effSec.deformable,
+        bar: barOpt,
+        loop: !effSec.direct && effSec.loop ? { lc_daN: effSec.loopLc } : null,
+        direct: effSec.direct ? { lc_daN: effSec.directLc ?? 2000 } : null,
+        anchorLc_daN: effSec.anchorLc ?? null,
+        thermoWall: truckThermoWall,
+        doubleDeck: truckDoubleDeck,
+      } satisfies RouteSecuringConfig,
+      hctPremises: activeHctPremises,
       activeContract:
         routeMode && !mission && activeContract && activeContract.routeId === (routeIdOverride ?? selectedRouteId)
           ? activeContract
@@ -1343,6 +1394,48 @@ export function App() {
     setMenu(null);
     setNotice(null);
   };
+  const runCurrentWeighing = (seed: number) => {
+    if (scenario.hctPresetId && HCT_PRESETS[scenario.hctPresetId]) {
+      const preset = HCT_PRESETS[scenario.hctPresetId];
+      return weighHctCombination({
+        tractor: vehicle,
+        tractorItems: scenario.items,
+        presetId: scenario.hctPresetId,
+        unitItems: hctUnitItemsRaw,
+        roadClass: scenario.roadClass,
+        routeAllowance: preset.nominalTotalLength_m > 25.25 ? 'hct_345m' : 'public_road',
+        lifted: scenario.liftedAxles,
+        couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
+        equipmentPremises: activeHctPremises,
+        seed,
+      });
+    }
+    if (scenario.trailerId && ekipage) {
+      return weighEkipage({
+        truck: vehicle,
+        truckItems: scenario.items,
+        trailerId: scenario.trailerId,
+        trailerItems: trailerItemsRaw,
+        roadClass: scenario.roadClass,
+        lifted: scenario.liftedAxles,
+        couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
+        otherExtraLoads: missionExtras,
+        trailerOverride: activeTrailerOverride,
+        truckDoubleDeck,
+        truckThermoWall,
+        trailerDoubleDeck,
+        trailerThermoWall,
+        seed,
+      });
+    }
+    const w = weigh(vehicle, scenario.items, heavyOpts, seed);
+    if (!w) return null;
+    return {
+      weighing: w,
+      tractorReadings: w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })),
+      trainGrossKg: w.gross.kg,
+    };
+  };
   const finishMission = () => {
     if (game.kind !== 'mission' || game.ended || !mission || !mState) return;
     if (!mState.passed) {
@@ -1356,11 +1449,8 @@ export function App() {
     const secs = seconds;
     // Kontrollvägning: verkligheten är ett stickprov inom fordonsdatans osäkerhet (nytt frö varje försök).
     const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
-    const w = weigh(vehicle, scenario.items, heavyOpts, seed);
-    const wTrailer = ekipage
-      ? weigh(ekipage.trailerProfile, trailerItemsRaw, { roadClass: scenario.roadClass, lifted: [] }, (seed ^ 0x9e3779b9) >>> 0)
-      : null;
-    const mergedWeighing: Weighing | null = w && wTrailer ? mergeWeighings(w, wTrailer) : w;
+    const res = runCurrentWeighing(seed);
+    const mergedWeighing: Weighing | null = res?.weighing ?? null;
     const weighedOk = !!mergedWeighing && mergedWeighing.over.length === 0;
     const score: Score = weighedOk
       ? scoreMission(mission, { passed: true, margin: mState.margin, seconds: secs, moves: game.moves, hints: game.hints })
@@ -1372,29 +1462,24 @@ export function App() {
       writeJson(KEYS.missions, rec);
     }
     dispatch({ type: 'select', id: null });
-    const departGross =
-      w && wTrailer && ekipage
-        ? w.gross.kg + wTrailer.gross.kg - Math.max(0, ekipage.couplingLoad_kg)
-        : (w?.gross.kg ?? null);
-    setDepart({ readings: w ? w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })) : null, gross: departGross });
+    setDepart({
+      readings: res?.tractorReadings ?? null,
+      gross: res?.trainGrossKg ?? null,
+    });
   };
   /** Fritt läge: kör till vågen (simulerad vägning med samma osäkerhetsmodell). */
   const weighFree = () => {
-    if (!scenario.items.some((i) => i.loaded) && !trailerItemsRaw.some((i) => i.loaded))
+    const hasHctLoaded = Object.values(hctUnitItemsRaw).some((list) => list.some((i) => i.loaded));
+    if (!scenario.items.some((i) => i.loaded) && !trailerItemsRaw.some((i) => i.loaded) && !hasHctLoaded)
       return setNotice('Lasta något på fordonet först.');
     setForkliftMode('off');
     if (effUnit !== 'truck') setActiveUnit('truck');
     const seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
-    const w = weigh(vehicle, scenario.items, heavyOpts, seed);
-    if (!w) return setNotice('Lastfallet kan inte vägas (fysikaliskt orimligt).');
-    const wTrailer = ekipage
-      ? weigh(ekipage.trailerProfile, trailerItemsRaw, { roadClass: scenario.roadClass, lifted: [] }, (seed ^ 0x9e3779b9) >>> 0)
-      : null;
-    const mergedWeighing: Weighing = wTrailer ? mergeWeighings(w, wTrailer) : w;
+    const res = runCurrentWeighing(seed);
+    if (!res) return setNotice('Lastfallet kan inte vägas (fysikaliskt orimligt).');
     dispatch({ type: 'select', id: null });
-    setFreeWeighing(mergedWeighing);
-    const departGross = wTrailer && ekipage ? w.gross.kg + wTrailer.gross.kg - Math.max(0, ekipage.couplingLoad_kg) : w.gross.kg;
-    setDepart({ readings: w.axles.map((a) => ({ id: a.id, kg: a.kg, lifted: a.lifted })), gross: departGross });
+    setFreeWeighing(res.weighing);
+    setDepart({ readings: res.tractorReadings, gross: res.trainGrossKg });
   };
   const onDepartDone = () => {
     const w = game.kind === 'mission' ? game.weighing : freeWeighing;
@@ -1454,11 +1539,7 @@ export function App() {
     }
     const next = vehicles.map((v) => (v.id === p.id ? p : v));
     setVehicles(next);
-    const builtinIds = new Set(BUILTIN_PROFILES.map((b) => b.id));
-    writeJson(
-      KEYS.vehicles,
-      next.filter((v) => !builtinIds.has(v.id) || JSON.stringify(v) !== JSON.stringify(BUILTIN_PROFILES.find((b) => b.id === v.id))),
-    );
+    writeJson(KEYS.vehicles, filterStorableVehicles(next, BUILTIN_PROFILES));
   };
   const saveScenario = (raw: string) => {
     const name = raw.trim();
@@ -2402,10 +2483,16 @@ export function App() {
                 const f = e.target.files?.[0];
                 if (!f) return;
                 try {
-                  const sc = JSON.parse(await f.text()) as Scenario;
-                  if (sc.schemaVersion !== 1 || !Array.isArray(sc.items)) throw new Error('Fel format');
-                  dispatch({ type: 'load', scenario: sc });
-                  setNotice(`Importerat: ${sc.name}`, 'ok');
+                  const parsed: unknown = JSON.parse(await f.text());
+                  const res = sanitizeScenario(parsed, { validVehicleIds, fallbackVehicleId: 'CMO123' });
+                  if (!res.scenario) throw new Error(res.warnings[0] ?? 'Fel format');
+                  dispatch({ type: 'load', scenario: res.scenario });
+                  setNotice(
+                    res.warnings.length
+                      ? `Importerat: ${res.scenario.name} (${res.warnings.join(' ')})`
+                      : `Importerat: ${res.scenario.name}`,
+                    res.warnings.length ? 'warn' : 'ok',
+                  );
                 } catch (err) {
                   setNotice(`Kunde inte läsa filen: ${(err as Error).message}`, 'error');
                 }
@@ -2880,7 +2967,7 @@ export function App() {
               const exists = vehicles.some((v) => v.id === p.id);
               const next = exists ? vehicles.map((v) => (v.id === p.id ? p : v)) : [...vehicles, p];
               setVehicles(next);
-              writeJson(KEYS.vehicles, next);
+              writeJson(KEYS.vehicles, filterStorableVehicles(next, BUILTIN_PROFILES));
             }}
             onResetVehicle={() => {
               const b = BUILTIN_PROFILES.find((x) => x.id === baseVehicle.id);

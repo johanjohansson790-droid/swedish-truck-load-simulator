@@ -119,6 +119,7 @@ import {
   type RouteId,
   type RouteReport,
   type RouteRunState,
+  type RouteSecuringConfig,
   type Stop1AxleSnapshot,
 } from '../../game/route';
 import {
@@ -316,6 +317,10 @@ export interface TestDriveSpec {
   routeTrailerOverride?: import('../../vehicles/chassisLab').TrailerChassisOverride | null;
   /** Kopia av lastade kollin (inkl. stoppnummer) för live-delavlastning vid Stopp 1 i ruttläget */
   routeCargoItems?: CargoItem[];
+  /** Spelarens (eller uppdragets) lastsäkringsinställningar för Polisens flygande kontroll */
+  routeSecuring?: RouteSecuringConfig | null;
+  /** Uttalade HCT-utrustningspremisser (endast uppdrag/kontrakt med följesedel; null i fritt läge) */
+  hctPremises?: import('../../trailerUnit').HctEquipmentPremises | null;
   /** Aktivt åkerikontrakt från Frakttavlan (ETA-mål & ev. max G-kraft, v2.3.0) */
   activeContract?: FreightContract | null;
   /** Aktivt däckmönsterdjup från åkeriflottan [mm] (matas direkt in i vattenplaning/grepp, v2.3.0) */
@@ -2560,7 +2565,6 @@ export default function Scene3D(props: Scene3DProps) {
     if (!t) return;
     t.setTimeOfDay(props.timeOfDay ?? 'day');
     t.kick();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.timeOfDay, vehicle.id, quality]);
 
   // ---------- Påbyggnad i 3D: Dubbla lastplan (Plan 2), 2-zons mellanvägg, ECAS & viksida ----------
@@ -2570,7 +2574,6 @@ export default function Scene3D(props: Scene3DProps) {
     syncDoubleDeckVisual(t.truck, vehicle, props.doubleDeck, t.cache);
     syncThermoWallVisual(t.truck, vehicle, props.thermoWall, t.cache);
     t.kick();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.doubleDeck, props.thermoWall, vehicle, quality]);
 
   useEffect(() => {
@@ -4593,6 +4596,7 @@ export default function Scene3D(props: Scene3DProps) {
               remainingTruckItems: routeItems,
               roadClass: propsRef.current.roadClass,
               lifted: propsRef.current.lifted,
+              securing: td.routeSecuring ?? null,
               treadDepth_mm: td.fleetTreadDepth_mm ?? null,
               hct: activeHctPresetId
                 ? {
@@ -4600,6 +4604,7 @@ export default function Scene3D(props: Scene3DProps) {
                     unitItems: td.hctUnitItems ?? {},
                     couplingPos_m: td.hctCouplingPos_m ?? null,
                     routeAllowance: proj.effectiveAllowance,
+                    equipmentPremises: td.hctPremises ?? null,
                   }
                 : null,
               ekipage:
@@ -4614,9 +4619,15 @@ export default function Scene3D(props: Scene3DProps) {
             });
             routeRun.inspectionResult = insp;
             policeSlipUntil = now + 9500;
-            if (insp.passed) {
+            if (insp.verdict === 'passed') {
               sfx.success();
               showRouteToast('Polisens flygande kontroll: GODKÄND ✓ – lagliga axeltryck och säkrad last!', 7500);
+            } else if (insp.verdict === 'indeterminate') {
+              sfx.fail();
+              showRouteToast(
+                `Polisens kontroll: KAN INTE FASTSTÄLLAS – ${insp.findings[0] ?? insp.securingNote}`,
+                9500,
+              );
             } else {
               sfx.fail();
               showRouteToast(
@@ -7344,7 +7355,6 @@ export default function Scene3D(props: Scene3DProps) {
       }
     }
     t.render();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.securing, props.lashed, props.depart, items, vehicle.id, quality]);
 
   // ---------- Spännband: överfallssurrning över varje rad som behöver band ----------
@@ -7721,7 +7731,6 @@ export default function Scene3D(props: Scene3DProps) {
     s.renderOrder = 20;
     t.info.add(overlay(s));
     t.render();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoverId, selectedId, items, props.depart, props.testDrive]);
 
   const cams = (

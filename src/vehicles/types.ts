@@ -113,6 +113,14 @@ export interface PowertrainProfile {
   rearAxleRatio: number | null;
   fuelTank_l: number | null;
   adBlueTank_l: number | null;
+  /**
+   * Extra teknikvikt för alternativt bränsle [kg] enligt registreringsbevis/typgodkännande
+   * (TrF bilaga 1 a, c, e & bilaga 2 a: högst +1 000 kg, eller +2 000 kg vid utsläppsfri drift).
+   * null/saknas = inget tillägg räknas.
+   */
+  alternativeFuelExtra_kg?: number | null;
+  /** true = utsläppsfri drift (t.ex. batteriel/bränslecell → max +2 000 kg i bilaga 1 a, c, e & bilaga 2 a) */
+  zeroEmission?: boolean | null;
 }
 
 /**

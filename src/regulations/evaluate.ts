@@ -7,6 +7,7 @@ import type { RoadClass } from '../cargo/scenario';
 import type { VehicleProfile } from '../vehicles/types';
 import {
   ADVISORY_DEFAULTS,
+  ALTERNATIVE_FUEL_GROSS_BONUS,
   AXLE_GROUP_DEFINITION,
   AXLE_LIMITS,
   bk1TrailerTableLimit,
@@ -247,10 +248,13 @@ export function evaluate(inp: EvalInput): Evaluation {
   const distance = (active[active.length - 1]!.position_mm - active[0]!.position_mm) / 1000;
   {
     const isTrailer = v.category === 'full_trailer' || v.category === 'center_axle_trailer' || v.category === 'semi_trailer';
-    // Lag (2001:559) 2 §: för påhängsvagn är bruttovikten på vägen summan av axeltrycken på påhängsvagnens
-    // egna axlar (kopplingstrycket U på vändskivan bärs av dragbilens/dollyns axlar och ingår i tågvikten).
+    // Lag (2001:559) 2 §: bruttovikt på fordon är den sammanlagda statiska vikt som fordonets egna hjul
+    // för över till vägbanan. För både påhängsvagn (kingpin U) och centralaxelsläp/släpkärra (stödlast S)
+    // bärs kopplingslasten av dragfordonets/dollyns hjul och ingår i tågvikten – inte i släpets egna hjulaxlar.
     const roadGross =
-      v.category === 'semi_trailer' ? add(active.map((a) => inp.axleLoads[a.id]!)) : inp.gross;
+      v.category === 'semi_trailer' || v.category === 'center_axle_trailer'
+        ? add(active.map((a) => inp.axleLoads[a.id]!))
+        : inp.gross;
     // Bilaga 1: för en släpvagn med minst 6,6 m mellan första och sista axel gäller i stället den särskilda släpvagnstabellen.
     const trailerTable = isTrailer && bk === 'BK1' ? bk1TrailerTableLimit(distance) : null;
     const base = grossTableLimit(bk, distance);
@@ -265,7 +269,9 @@ export function evaluate(inp: EvalInput): Evaluation {
           ? `Bruttovikt enligt släpvagnstabellen BK1 (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`
           : v.category === 'semi_trailer'
             ? `Påhängsvagnens axelgrupp på väg ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`
-            : `Bruttovikt enligt bruttoviktstabell ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`,
+            : v.category === 'center_axle_trailer'
+              ? `Släpkärrans bruttovikt på väg ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`
+              : `Bruttovikt enligt bruttoviktstabell ${bk} (första–sista axel ${distance.toFixed(3).replace('.', ',')} m)`,
       value: roadGross,
       limit: tableLimit,
       ...s,
@@ -280,7 +286,19 @@ export function evaluate(inp: EvalInput): Evaluation {
       (c) => c.roadClasses.includes(bk) && (c.orMore ? n >= c.axles : n === c.axles) && c.bus !== true,
     );
     if (cap) {
-      const r = limitWithCondition(cap.limit, cap.raised, condGross, inp.gross, wf);
+      // Bilaga 1 (a, c, e) & bilaga 2 (a): extra teknikvikt för alternativt bränsle (max +1 t, utsläppsfri max +2 t)
+      const rawExtra = cap.altFuelEligible ? (v.powertrain?.alternativeFuelExtra_kg ?? 0) : 0;
+      const maxBonus = v.powertrain?.zeroEmission
+        ? ALTERNATIVE_FUEL_GROSS_BONUS.maxZeroEmission_kg
+        : ALTERNATIVE_FUEL_GROSS_BONUS.maxAlternativeFuel_kg;
+      const altBonus = rawExtra > 0 ? Math.min(rawExtra, maxBonus) : 0;
+      const effBase = cap.limit + altBonus;
+      const effRaised = cap.raised !== undefined ? Math.max(cap.raised, effBase) : undefined;
+      const r = limitWithCondition(effBase, effRaised, condGross, inp.gross, wf);
+      const bonusNote =
+        altBonus > 0 && (r.limit === effBase || effRaised === undefined)
+          ? ` Inklusive +${Math.round(altBonus).toLocaleString('sv-SE')} kg för ${v.powertrain?.zeroEmission ? 'utsläppsfri drift' : 'alternativt bränsle'} (bilaga ${bk === 'BK2' ? '2 a' : '1 a/c'}).`
+          : '';
       checks.push({
         id: 'legal.gross.axlecount',
         category: 'legal',
@@ -289,7 +307,7 @@ export function evaluate(inp: EvalInput): Evaluation {
         limit: r.limit,
         status: r.status,
         margin: r.margin,
-        message: r.note,
+        message: `${r.note}${bonusNote}`.trim(),
         source: cap.source,
       });
     }
@@ -394,9 +412,7 @@ export function evaluate(inp: EvalInput): Evaluation {
     if (c.category === 'legal') legal = worst(legal, c.status);
     if (c.category === 'technical') technical = worst(technical, c.status);
   }
-  const legalRulesVerified = checks
-    .filter((c) => c.category === 'legal' && typeof c.source === 'object')
-    .every((c) => (c.source as RuleSource).verification === 'primary');
+  const legalRulesVerified = areLegalRulesVerified(checks);
 
   const word: Record<CheckStatus, string> = {
     ok: 'inom gränserna',
@@ -409,4 +425,13 @@ export function evaluate(inp: EvalInput): Evaluation {
     (legalRulesVerified ? '' : ' Regeldata är inte verifierade mot författningstext i denna version.') +
     ` Bruttovikt ${t(inp.gross.nominal)}.`;
   return { checks, legal, technical, legalRulesVerified, summary };
+}
+
+/** Sant endast när samtliga juridiska kontroller har en verifierad primärkälla (inga källösa undantag). */
+export function areLegalRulesVerified(checks: readonly Check[]): boolean {
+  const legalChecks = checks.filter((c) => c.category === 'legal');
+  return (
+    legalChecks.length > 0 &&
+    legalChecks.every((c) => typeof c.source === 'object' && c.source !== null && c.source.verification === 'primary')
+  );
 }

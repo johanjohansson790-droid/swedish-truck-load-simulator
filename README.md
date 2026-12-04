@@ -125,7 +125,7 @@ pallyft in den genom bakdörrarna, och den kan bara komma fram där vägen är f
   överskrids, rött att den inte kan det. Lila betyder att det inte kan fastställas.
 * **Den orange kulan** är lastens tyngdpunkt. **Siffrorna vid hjulen** är axeltrycken mot styrande gräns.
   Vikten står på varje pall. Flakets sviktning är överdriven för att synas och är inte beräknad.
-* **Uppdrag:** tjugofyra nivåer med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
+* **Uppdrag:** trettiotvå uppdrag med en följesedel och mål, till exempel att lasta allt, ha minsta marginal, kunna lossa
   varje stopp utan att flytta annat gods (bakifrån, eller från vänster sida med truck), säkra last enligt TSFS 2017:25,
   starta i vinterbacke eller uppfylla BK2.
   * Tryck **Kör iväg** när du är klar. Bilen kör till **axelvågen**, och vid överlast underkänns uppdraget med
@@ -179,9 +179,9 @@ Teknik:
 
 * React 18 och TypeScript (strict) för HUD och menyer.
 * three.js för 3D-scenen.
-* Vite bygger. vite-plugin-pwa ger offlinestöd i webbversionen.
-* Vitest kör testerna.
-* Electron 33 paketerar Windows-appen. Arbetsflödet `.github/workflows/windows.yml` bygger den på `windows-latest`.
+* Vite 8 bygger. vite-plugin-pwa ger offlinestöd i webbversionen.
+* Vitest 5 kör testerna och ESLint kontrollerar React-hooks.
+* Electron 45 paketerar Windows-appen. Arbetsflödet `.github/workflows/windows.yml` bygger den på `windows-latest`.
 
 ## Dokumentation
 

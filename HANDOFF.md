@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v2.3.0, 2026-12-02)
+# Överlämning – Lastsimulator (v2.3.1, 2026-12-04)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -21,15 +21,16 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Gränssnitt | React 18, TypeScript (strict), **Vite 8.4** (Rolldown, modulär `codeSplitting` för PWA + singelfil för Electron) |
 | 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`), `src/components/SimulationCanvas.tsx` samt `src/ui/three/Scene3D.tsx`, `cameraConfig.ts`, `models.ts`, `roadMesh.ts`, `trafficMesh.ts`, `textures.ts` |
 | Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `routeEvents.ts`, `contracts.ts`, `fleet.ts`, `telemetry.ts`, `career.ts`, `missions.ts` 32 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester | **Vitest 5.1**: `npm test`, **1 241 tester (56 testfiler)**, alla gröna i v2.3.0 |
-| Windows-app | **Electron 45.5** + **electron-builder 26.18** i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation) |
-| iPad / PWA | `vite-plugin-pwa 2.0`, `.github/workflows/pages.yml` publicerar PWA till GitHub Pages vid push till `main` (live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
-| CI | `.github/workflows/ci.yml` kör typkontroll och tester (Node ≥ 22) |
+| Tester & Lint | **Vitest 5.1**: `npm test`, **1 256 tester (57 testfiler)**, alla gröna i v2.3.1; **ESLint 10** (`eslint-plugin-react-hooks`, `npm run lint`) |
+| Windows-app | **Electron 45.5** + **electron-builder 26.18** i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation; separat `release`-jobb enbart vid `v*`-tagg) |
+| iPad / PWA | `vite-plugin-pwa 2.0`, PNG-hemskärmsikoner (`180/192/512 px`), `.github/workflows/pages.yml` kör typkontroll, lint och tester före GitHub Pages-publicering (live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
+| CI | `.github/workflows/ci.yml` kör typkontroll, ESLint, tester, webb- och enfilsbygge (`permissions: contents: read`, Node ≥ 22) |
 
 **Kommandon:**
 
 * `npm ci`
 * `npx tsc --noEmit`
+* `npm run lint`
 * `npm test`
 * `npm run build`
 * `npm run build:single` bygger den fristående HTML-filen som Windows-appen laddar.
@@ -57,13 +58,17 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
    räkneexempel.
 6. **Spellogik och fysik ska ligga i rena TS-moduler med tester**, inte i 3D-koden. 3D-scenen visar bara det
    analysen räknat fram.
-7. **Före varje commit** ska `npx tsc --noEmit` och `npm test` vara gröna. Uppdatera `CHANGELOG.md`,
+7. **Före varje commit** ska `npx tsc --noEmit`, `npm run lint` och `npm test` vara gröna. Uppdatera `CHANGELOG.md`,
    `docs/TESTRESULTAT.md` och berörda dokument, och höj versionen på tre ställen: `package.json`,
    `desktop/package.json` och `VERSION` i `src/ui/App.tsx`.
 8. **Ingen release eller tagg** utan att ägaren uttryckligen ber om det.
 
 ## Beslut som bara finns i chatthistoriken
 
+* **Ägarbeslut från helhetsgranskningen (2026-12-04, v2.3.1 — se `docs/GRANSKNING.md`):**
+  * **TSFS 2025:17 12 §:** Behåll den konservativa tolkningen att 12 § (≥ 2 drivaxlar & ≥ 310 kW över 64 t) gäller alla HCT-fordonståg > 25,25 m (inkl. nordisk kombination), och dokumentera tolkningsutrymmet (4 § vs rubriken före A-dubbelavsnittet och ordalydelsen *"lastbilen"*) i kod och `docs/REGLER.md`.
+  * **Släpkärrans juridiska bruttovikt (lag 2001:559 2 §):** Räknas enbart på släpkärrans egna hjulaxlar (exkl. stödlast `S` på dragkroken), på samma sätt som påhängsvagnar (exkl. kingpin `U`).
+  * **Uppdrag med obestämd laglighet & typfordon:** Alla juridiska/HCT-/kombinationsmål i uppdragen kräver nu strikt `ok`/`near` (aldrig `indeterminate`); HCT-uppdragen (`m27`, `m28`, `m30`) och HCT-kontraktet anger uttryckliga utrustningspremisser (`hctPremises`) i följesedeln. Det befintliga undantaget att okända *tekniska* axel-/totalviktsgränser på typfordon (`TYP6X4`, typsläp, `CMO123` A2/A3) inte blockerar uppdrag är bekräftat av ägaren.
 * **iPad Pro 13" (M5) + Windows-app.** Från v0.19 till v0.26 var webbversionen pausad till förmån för Windows-appen;
   i v0.27 bad ägaren om stöd för sin iPad Pro 13" (M5) med multitouch-reglage i provkörningen och automatisk
   GitHub Pages-publicering (PWA). Både Windows-appen och iPad/PWA underhålls nu.
@@ -92,6 +97,7 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 * **Uppdragens förutsättningar är spelpremisser**, inte uppgifter om bilen, och står uttryckligen i följesedeln:
   * *Säkrad last* antar att skåpet är EN 12642 kod L, att banden har STF 500 daN och att friktionen är μ 0,2.
   * *Vinterbacken* antar packad snö.
+  * *HCT-uppdragen (`m27`, `m28`, `m30`)* antar ESC (7 §), EBS (9 §), koppling enligt TSFS 2019:127 samt (vid behov) temperaturkontrollerat skåp.
 * Ägaren har nämnt "fem frågor" från en annan källa som aldrig visades här. Fråga om de fortfarande är aktuella.
 * En tidigare PR (#1, bromsljus och bromsstart vid axelvågen) är granskad och sammanslagen.
 
@@ -152,11 +158,9 @@ Alla är märkta i koden:
    profiler för specifika registrerade släpfordon återstår.
 4. **Prestanda på målmaskinen.** Mät på RTX 3070-laptopen och justera Ultra om bildfrekvensen blir för låg.
 5. **Fler fordon** med verifierade profiler.
-6. **Beroendeunderhåll (kvar från granskningen 2026-12-01):**
-   * Electron 33 får inte längre säkerhetsuppdateringar (uppgradering till nyare Electron-major kräver byggtest på
-     Windows). Utvecklingsverktygen (`vitest 2`, `vite 5`) har kända säkerhetshål som inte följer med i den byggda
-     appen. (Samtliga funktionella punkter från granskningen – märkt mellanväggskapacitet, CMO123 överväxellåda,
-     `3 släpaxel`, `setPtHistory`-strypning, svenskt decimalkomma och 4 MiB Workbox-gräns – är åtgärdade i v1.5.0.)
+6. **Kodstruktur & beroendeunderhåll (från `docs/GRANSKNING.md` punkt 15 & 21):**
+   * Dela upp de två stora UI-filerna `src/ui/three/Scene3D.tsx` (~9 400 rader) och `src/ui/App.tsx` (~3 200 rader) i mindre delmoduler för enklare granskning och underhåll.
+   * `npm audit` rapporterar 4 måttliga byggverktygs-sårbarheter i `glob`/`minimatch` via `vite-plugin-pwa@2.0.0` → `workbox-build@7.4.1` (båda på senaste utgåva; följer inte med i den byggda appen). Uppdatera när `workbox-build` släpper en ny version.
 
 ## Var saker finns
 
