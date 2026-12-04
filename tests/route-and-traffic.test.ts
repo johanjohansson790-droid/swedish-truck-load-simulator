@@ -389,44 +389,44 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
     const cache = new Cache();
     const world = buildRouteWorld(cache, SWEDISH_ROUTE);
     expect(typeof world.setNightMode).toBe('function');
-    // Regressionstest: ALLA FrontSide-väg-, linje-, omfarts- och släntgeometrier måste ha uppåtriktad winding (cross.y > 0)
+    // Regressionstest: ALLA FrontSide-väg-, linje-, omfarts- och släntgeometrier (även efter v2.6.0-batchning i routeSurfaces) måste ha uppåtriktad winding (cross.y > 0)
     const v0 = new THREE.Vector3();
     const v1 = new THREE.Vector3();
     const v2 = new THREE.Vector3();
     const e1 = new THREE.Vector3();
     const e2 = new THREE.Vector3();
     const cross = new THREE.Vector3();
-    let checkedStripMeshes = 0;
+    const surfaceGroup = world.group.getObjectByName('routeSurfaces');
+    expect(surfaceGroup).toBeDefined();
+    let checkedSurfaceMeshes = 0;
     let checkedTriangles = 0;
-    for (const child of world.group.children) {
-      if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) continue;
-      if (
-        child.geometry instanceof THREE.BoxGeometry ||
-        child.geometry instanceof THREE.PlaneGeometry ||
-        child.geometry instanceof THREE.CylinderGeometry
-      ) {
-        continue;
-      }
+    surfaceGroup!.traverse((child) => {
+      if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) return;
       const mat = child.material as THREE.MeshStandardMaterial;
-      if (mat.side !== THREE.FrontSide) continue;
+      if (mat.side !== THREE.FrontSide) return;
       const pos = child.geometry.getAttribute('position');
+      if (!pos) return;
       const idx = child.geometry.getIndex();
-      if (!pos || !idx || idx.count < 3) continue;
-      checkedStripMeshes++;
-      const step = Math.max(3, Math.floor(idx.count / 90) * 3);
-      for (let i = 0; i + 2 < idx.count; i += step) {
-        v0.fromBufferAttribute(pos, idx.getX(i));
-        v1.fromBufferAttribute(pos, idx.getX(i + 1));
-        v2.fromBufferAttribute(pos, idx.getX(i + 2));
+      const count = idx ? idx.count : pos.count;
+      if (count < 3) return;
+      checkedSurfaceMeshes++;
+      const step = Math.max(3, Math.floor(count / 120) * 3);
+      for (let i = 0; i + 2 < count; i += step) {
+        const i0 = idx ? idx.getX(i) : i;
+        const i1 = idx ? idx.getX(i + 1) : i + 1;
+        const i2 = idx ? idx.getX(i + 2) : i + 2;
+        v0.fromBufferAttribute(pos, i0);
+        v1.fromBufferAttribute(pos, i1);
+        v2.fromBufferAttribute(pos, i2);
         e1.subVectors(v1, v0);
         e2.subVectors(v2, v0);
         cross.crossVectors(e1, e2);
         expect(cross.y).toBeGreaterThan(0);
         checkedTriangles++;
       }
-    }
-    expect(checkedStripMeshes).toBeGreaterThanOrEqual(18);
-    expect(checkedTriangles).toBeGreaterThan(100);
+    });
+    expect(checkedSurfaceMeshes).toBeGreaterThanOrEqual(5);
+    expect(checkedTriangles).toBeGreaterThan(200);
     world.setNightMode(true);
     world.setNightMode(false);
     world.dispose();
@@ -538,34 +538,37 @@ describe('Ruttmotor (Från kaj till kund) & IDM AI-trafik', () => {
       expect(minRadius).toBeGreaterThanOrEqual(145);
 
       const world = buildRouteWorld(cache, rt, { eventsEnabled: true });
-      let stripCount = 0;
-      for (const child of world.group.children) {
-        if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) continue;
-        if (
-          child.geometry instanceof THREE.BoxGeometry ||
-          child.geometry instanceof THREE.PlaneGeometry ||
-          child.geometry instanceof THREE.CylinderGeometry
-        ) {
-          continue;
-        }
+      const surfGroup = world.group.getObjectByName('routeSurfaces');
+      expect(surfGroup).toBeDefined();
+      let surfaceMeshCount = 0;
+      let triChecked = 0;
+      surfGroup!.traverse((child) => {
+        if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) return;
         const mat = child.material as THREE.MeshStandardMaterial;
-        if (mat.side !== THREE.FrontSide) continue;
+        if (mat.side !== THREE.FrontSide) return;
         const pos = child.geometry.getAttribute('position');
+        if (!pos) return;
         const idx = child.geometry.getIndex();
-        if (!pos || !idx || idx.count < 3) continue;
-        stripCount++;
-        const step = Math.max(3, Math.floor(idx.count / 60) * 3);
-        for (let i = 0; i + 2 < idx.count; i += step) {
-          v0.fromBufferAttribute(pos, idx.getX(i));
-          v1.fromBufferAttribute(pos, idx.getX(i + 1));
-          v2.fromBufferAttribute(pos, idx.getX(i + 2));
+        const count = idx ? idx.count : pos.count;
+        if (count < 3) return;
+        surfaceMeshCount++;
+        const step = Math.max(3, Math.floor(count / 150) * 3);
+        for (let i = 0; i + 2 < count; i += step) {
+          const i0 = idx ? idx.getX(i) : i;
+          const i1 = idx ? idx.getX(i + 1) : i + 1;
+          const i2 = idx ? idx.getX(i + 2) : i + 2;
+          v0.fromBufferAttribute(pos, i0);
+          v1.fromBufferAttribute(pos, i1);
+          v2.fromBufferAttribute(pos, i2);
           e1.subVectors(v1, v0);
           e2.subVectors(v2, v0);
           cross.crossVectors(e1, e2);
           expect(cross.y).toBeGreaterThan(0);
+          triChecked++;
         }
-      }
-      expect(stripCount).toBeGreaterThanOrEqual(18);
+      });
+      expect(surfaceMeshCount).toBeGreaterThanOrEqual(5);
+      expect(triChecked).toBeGreaterThan(200);
       world.triggerCameraFlash(0);
       world.triggerStop1Forklift();
       world.updateDynamic(1.2, true);

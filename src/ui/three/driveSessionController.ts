@@ -22,9 +22,13 @@ import {
   type TrackStartPreset,
 } from '../../game/drivingTests';
 import {
+  computeSurfaceAudioLevels,
+  detectRouteSurfaceHits,
   projectOntoRoute,
+  routeGravelAt,
   routeIsoClassAt,
   routeRoadSurfaceImpulse_m,
+  type RouteAxlePositions,
 } from '../../game/route';
 import { stepCargoDyn } from '../../physics/cargoDynamics';
 import {
@@ -312,6 +316,9 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
   let conesKnocked = 0;
   let prevFrontBump = -1;
   let prevRearBump = -1;
+  let prevRouteAxles: RouteAxlePositions | null = null;
+  const lastJointAudioByAxle: Record<'front' | 'drive' | 'tag', number> = { front: -1, drive: -1, tag: -1 };
+  let lastFrostAudioAt = -1;
   const lastEvent: Record<string, number> = {};
   const inputState: DriveInputState = {
     keys: new Set<string>(),
@@ -939,6 +946,9 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
     lastStop = null;
     prevFrontBump = -1;
     prevRearBump = -1;
+    prevRouteAxles = null;
+    lastJointAudioByAxle.front = lastJointAudioByAxle.drive = lastJointAudioByAxle.tag = -1;
+    lastFrostAudioAt = -1;
     suspState = initSuspensionState();
     camRig.resetCabSuspension();
     ptHistBuf.length = 0;
@@ -969,6 +979,9 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
   };
   const spawnAtRouteStart = () => {
     hctRolloverLogged = false;
+    prevRouteAxles = null;
+    lastJointAudioByAxle.front = lastJointAudioByAxle.drive = lastJointAudioByAxle.tag = -1;
+    lastFrostAudioAt = -1;
     const { startPreset, sp } = routeMgr.resetForSpawn(activeTrailerId);
     st = makeStart(startPreset);
     camRig.resetCabSuspension();
@@ -1278,6 +1291,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
     let lastWindSpeed_ms = 0;
     let lastWindLat_kN = 0;
     let inWaterPoolNow = false;
+    let maxWaterDepthFrame_mm = 0;
     const truckAero = {
       sideArea_m2: Math.max(12, (g.rearEnd + g.frontOverhang) * g.boxTop * 0.88),
       cpX_m: (g.rearEnd - g.frontOverhang) * 0.5,
@@ -1353,6 +1367,29 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
       const impFront = isRouteMode ? routeRoadSurfaceImpulse_m(routeSNow, activeRoute) : 0;
       const impDrive = isRouteMode ? routeRoadSurfaceImpulse_m(routeSNow - curParams.wheelbase, activeRoute) : 0;
       const impTag = isRouteMode ? routeRoadSurfaceImpulse_m(routeSNow - curParams.wheelbase - 1.35, activeRoute) : 0;
+      if (isRouteMode) {
+        const hasTagDown = (curParams.rearNonDrivenLoad_kg ?? 0) > 100;
+        const currAxles: RouteAxlePositions = {
+          front_s: routeSNow,
+          drive_s: routeSNow - curParams.wheelbase,
+          tag_s: hasTagDown ? routeSNow - curParams.wheelbase - 1.35 : null,
+        };
+        if (prevRouteAxles) {
+          const surfaceHits = detectRouteSurfaceHits(prevRouteAxles, currAxles, st.v, activeRoute);
+          for (const hit of surfaceHits) {
+            if (hit.kind === 'bridge_joint') {
+              if (driveElapsed_s - lastJointAudioByAxle[hit.axle] >= 0.055) {
+                lastJointAudioByAxle[hit.axle] = driveElapsed_s;
+                sfx.bridgeJoint(hit.intensity, hit.axle === 'front');
+              }
+            } else if (driveElapsed_s - lastFrostAudioAt >= 0.16) {
+              lastFrostAudioAt = driveElapsed_s;
+              sfx.frostHeave(hit.intensity);
+            }
+          }
+        }
+        prevRouteAxles = currAxles;
+      }
       const roadZAt = (wx: number, wz: number) =>
         isoRoadElevation(wx, wz, isoCls) * microScale + (isRouteMode ? 0 : bumpElevationAt(wx, wz, t.yard.bumps));
       suspOut = stepSuspension(
@@ -1385,6 +1422,8 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
       const weatherWater = isRouteMode ? (evtNow?.weatherWaterDepth_mm ?? 0) : 0;
       const frontWaterStep = Math.max(sampleWaterDepth(flX, flZ), sampleWaterDepth(frX, frZ), weatherWater);
       const rearWaterStep = Math.max(sampleWaterDepth(rlX, rlZ), sampleWaterDepth(rrX, rrZ), weatherWater);
+      if (frontWaterStep > maxWaterDepthFrame_mm) maxWaterDepthFrame_mm = frontWaterStep;
+      if (rearWaterStep > maxWaterDepthFrame_mm) maxWaterDepthFrame_mm = rearWaterStep;
       if (frontWaterStep >= 4 || rearWaterStep >= 4) inWaterPoolNow = true;
 
       // I ruttläget: mata vägbanans exakta lutning in i drivlinan & färdbromsarna!
@@ -1817,7 +1856,16 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
     });
 
     lastSteeringFeel_Nm = out.steeringFeel_Nm;
-    // Kontinuerligt Web Audio-körljud med faktiskt motorvarvtal, I-Shift-klonk, turboladdtryck & 3-stegs VEB+
+    const onGravelNow = isRouteMode && routeGravelAt(routeMgr.routeRun.s, activeRoute).isGravel;
+    const weatherWetnessNow = isRouteMode ? (routeMgr.lastRouteEvt?.weatherWetness ?? 0) : 0;
+    const surfaceAudio = computeSurfaceAudioLevels({
+      speed_ms: st.v,
+      onGravel: onGravelNow,
+      road: rdNow,
+      weatherWetness: weatherWetnessNow,
+      waterDepth_mm: maxWaterDepthFrame_mm,
+    });
+    // Kontinuerligt Web Audio-körljud med faktiskt motorvarvtal, I-Shift-klonk, turboladdtryck, 3-stegs VEB+, grusknaster & vattenstänk
     driveAudio.update({
       speed_ms: st.v,
       throttle: baseInp.throttle,
@@ -1837,6 +1885,8 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
       engineCylinders: curParams.powertrain?.cylinders,
       fanActive: out.fanActive,
       isRangeShift: out.isRangeShift,
+      gravelLevel: surfaceAudio.gravelLevel,
+      wetSprayLevel: surfaceAudio.wetSprayLevel,
     });
 
     // Automatisk bromssträckemätare (registrerar stoppsträckan vid full inbromsning från ≥ 15 km/h)

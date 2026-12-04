@@ -1129,6 +1129,127 @@ export function routeWindAt(
   return { windSpeed_ms: 0, windDir_rad: Math.PI / 2, label: null };
 }
 
+export interface RouteAxlePositions {
+  front_s: number;
+  drive_s: number;
+  tag_s: number | null;
+}
+
+export interface RouteSurfaceHit {
+  kind: 'bridge_joint' | 'frost_heave';
+  axle: 'front' | 'drive' | 'tag';
+  /** Normaliserad styrka 0..1 baserad på hastighet och ojämnhetsdjup */
+  intensity: number;
+  s: number;
+}
+
+/**
+ * Deterministisk detektion av axelpassager över broexpansionsfogar (`bridgeJoints_s`) och
+ * tjälskottsvågor (`frostHeaves`, samma 9,0 m våglängd som `routeRoadSurfaceImpulse_m`).
+ * Skyddar automatiskt mot teleportering/omstart (`|Δs| > 12 m`).
+ */
+export function detectRouteSurfaceHits(
+  prevAxles: RouteAxlePositions,
+  currAxles: RouteAxlePositions,
+  speed_ms: number,
+  route: RouteDefinition = SWEDISH_ROUTE,
+): RouteSurfaceHit[] {
+  if (Math.abs(currAxles.front_s - prevAxles.front_s) > 12) return [];
+  const spd = Math.abs(speed_ms);
+  if (spd < 1.2) return [];
+
+  const crossed = (a: number, b: number, target: number) =>
+    (a < target && b >= target) || (a > target && b <= target);
+
+  const hits: RouteSurfaceHit[] = [];
+  const axles: { id: 'front' | 'drive' | 'tag'; prev: number; curr: number }[] = [
+    { id: 'front', prev: prevAxles.front_s, curr: currAxles.front_s },
+    { id: 'drive', prev: prevAxles.drive_s, curr: currAxles.drive_s },
+  ];
+  if (prevAxles.tag_s !== null && currAxles.tag_s !== null) {
+    axles.push({ id: 'tag', prev: prevAxles.tag_s, curr: currAxles.tag_s });
+  }
+
+  // 1. Broexpansionsfogar: varje axel ger egen träff med verklig hjulbasfördröjning
+  const jointIntensity = Math.max(0.25, Math.min(1, spd / 20));
+  for (const ax of axles) {
+    for (const j of route.bridgeJoints_s) {
+      if (crossed(ax.prev, ax.curr, j)) {
+        hits.push({ kind: 'bridge_joint', axle: ax.id, intensity: jointIntensity, s: j });
+      }
+    }
+  }
+
+  // 2. Tjälskott: vågtoppar vid sStart + (k + 0,5)·9,0 m (fram- och drivaxel)
+  if (spd >= 1.5 && route.frostHeaves.length > 0) {
+    const spdScale = Math.min(1, spd / 14);
+    for (const ax of axles) {
+      if (ax.id === 'tag') continue;
+      const lo = Math.min(ax.prev, ax.curr);
+      const hi = Math.max(ax.prev, ax.curr);
+      for (const fh of route.frostHeaves) {
+        if (hi < fh.sStart || lo > fh.sEnd) continue;
+        const span = Math.max(1, fh.sEnd - fh.sStart);
+        const depthScale = Math.min(1, fh.depth_m / 0.044);
+        const kStart = Math.max(0, Math.floor((lo - fh.sStart) / 9.0 - 0.5));
+        const kEnd = Math.ceil((hi - fh.sStart) / 9.0 - 0.5);
+        for (let k = kStart; k <= kEnd; k++) {
+          const sCrest = fh.sStart + (k + 0.5) * 9.0;
+          if (sCrest <= fh.sStart || sCrest >= fh.sEnd) continue;
+          if (crossed(ax.prev, ax.curr, sCrest)) {
+            const u = (sCrest - fh.sStart) / span;
+            const env = Math.sin(Math.PI * u);
+            const intensity = Math.max(0.2, Math.min(1, env * depthScale * spdScale));
+            hits.push({ kind: 'frost_heave', axle: ax.id, intensity, s: sCrest });
+          }
+        }
+      }
+    }
+  }
+
+  return hits;
+}
+
+export interface SurfaceAudioInput {
+  speed_ms: number;
+  onGravel: boolean;
+  road: RoadSurface;
+  weatherWetness: number;
+  waterDepth_mm: number;
+}
+
+export interface SurfaceAudioLevels {
+  /** Kontinuerligt grusknaster & grusmuller 0..1 */
+  gravelLevel: number;
+  /** Kontinuerligt våt-asfalt- & vattenstänkbrus 0..1 */
+  wetSprayLevel: number;
+}
+
+/**
+ * Beräknar normaliserade underlagsljudsnivåer (grusvägsknaster & vattenstänk) ur fysikens
+ * hastighet, vägunderlag, väderfront och vattendjup.
+ */
+export function computeSurfaceAudioLevels(inp: SurfaceAudioInput): SurfaceAudioLevels {
+  const spd = Math.abs(inp.speed_ms);
+  const gravelLevel = inp.onGravel && spd > 1.0 ? Math.max(0, Math.min(1, (spd - 1.0) / 17.0)) : 0;
+
+  const speedFactor = spd > 2.0 ? Math.max(0, Math.min(1, (spd - 2.0) / 20.0)) : 0;
+  const isWinterSurface = inp.road === 'snow' || inp.road === 'ice';
+  const roadWet = inp.road === 'wet' ? 0.48 : 0;
+  const weatherWet = isWinterSurface ? 0 : Math.max(0, Math.min(1, inp.weatherWetness)) * 0.72;
+  const waterWet = isWinterSurface
+    ? inp.waterDepth_mm >= 1.0
+      ? inp.waterDepth_mm / 3.5
+      : 0
+    : Math.max(0, inp.waterDepth_mm) / 3.5;
+  const wetnessFactor = Math.max(0, Math.min(1, Math.max(roadWet, weatherWet, waterWet)));
+
+  return {
+    gravelLevel,
+    wetSprayLevel: speedFactor * wetnessFactor,
+  };
+}
+
 /** Interpolera vägsample vid godtycklig båglängd s [m]. */
 export function sampleRouteAt(route: RouteDefinition, s: number): RouteSample {
   const clamped = Math.max(0, Math.min(route.totalLength_m, s));

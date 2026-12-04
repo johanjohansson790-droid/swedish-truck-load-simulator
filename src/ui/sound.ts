@@ -145,6 +145,19 @@ export const sfx = {
     const k = Math.max(0.2, Math.min(1, intensity));
     tone(78, 0.14, 'sine', 0.16 * k, 0, 38);
   },
+  /** Metallisk-gummidunk över broexpansionsfog (framaxel något högre pitch än tung bakboggi) */
+  bridgeJoint: (intensity = 0.6, isFront = true) => {
+    const k = Math.max(0.2, Math.min(1, intensity));
+    tone(isFront ? 92 : 74, 0.095, 'triangle', 0.15 * k, 0, isFront ? 42 : 34);
+    tone(isFront ? 270 : 215, 0.055, 'sine', 0.055 * k, 0.004, isFront ? 155 : 125);
+    hiss(0.055, 0.032 * k, isFront ? 980 : 760);
+  },
+  /** Tung, dov fjädringssmäll vid tjälskott / grov vägskada */
+  frostHeave: (intensity = 0.7) => {
+    const k = Math.max(0.2, Math.min(1, intensity));
+    tone(62, 0.17, 'triangle', 0.19 * k, 0, 26);
+    hiss(0.11, 0.048 * k, 280);
+  },
   /** I-Shift pneumatisk växlingsimpuls (split/range-luftventil + mekaniskt klonk) */
   gearShift: (skipShift = false, isRangeShift = false) => {
     hiss(isRangeShift ? 0.13 : 0.085, isRangeShift ? 0.048 : 0.036, isRangeShift ? 1900 : 2500);
@@ -292,6 +305,10 @@ export interface DriveAudioState {
   fanActive?: boolean;
   /** Range-växling (6 ↔ 7) ger djupare pneumatisk skiftpuls */
   isRangeShift?: boolean;
+  /** Kontinuerligt grusvägsknaster & rullmuller (0…1, t.ex. Norrlands Skogsled) */
+  gravelLevel?: number;
+  /** Kontinuerligt vatten-/regnstänkbrus (0…1, våt asfalt, E4 regnskur & vattenbassäng) */
+  wetSprayLevel?: number;
 }
 
 export interface DriveAudio {
@@ -302,7 +319,7 @@ export interface DriveAudio {
 /**
  * Kontinuerligt, helt syntetiserat körljud för provkörningen (Web Audio, inga ljudfiler):
  * motor (illustrativ 12-stegs växling), VEB+/motorbroms, däckskrik/snöfras vid sladd eller hjulspinn,
- * backvarnare och tryckluftspys vid inbromsning till stopp. Respekterar alltid ljud-av-inställningen.
+ * grusvägsknaster, vattenstänk, backvarnare och tryckluftspys vid inbromsning till stopp. Respekterar alltid ljud-av-inställningen.
  */
 export function createDriveAudio(): DriveAudio {
   let started = false;
@@ -323,6 +340,12 @@ export function createDriveAudio(): DriveAudio {
   let windGain: GainNode | null = null;
   let fanFilter: BiquadFilterNode | null = null;
   let fanGain: GainNode | null = null;
+  let gravelFilter: BiquadFilterNode | null = null;
+  let gravelGain: GainNode | null = null;
+  let gravelLowFilter: BiquadFilterNode | null = null;
+  let gravelLowGain: GainNode | null = null;
+  let sprayFilter: BiquadFilterNode | null = null;
+  let sprayGain: GainNode | null = null;
   let v8SubOsc: OscillatorNode | null = null;
   let v8SubGain: GainNode | null = null;
   let lastBeep = 0;
@@ -422,6 +445,32 @@ export function createDriveAudio(): DriveAudio {
       fanGain = a.createGain();
       fanGain.gain.value = 0.0001;
       skidSrc.connect(fanFilter).connect(fanGain).connect(master);
+
+      // Grusvägsknaster & lågt rullmuller (återanvänder samma brusbuffert – noll extra AudioBuffer)
+      gravelFilter = a.createBiquadFilter();
+      gravelFilter.type = 'bandpass';
+      gravelFilter.frequency.value = 2100;
+      gravelFilter.Q.value = 0.85;
+      gravelGain = a.createGain();
+      gravelGain.gain.value = 0.0001;
+      skidSrc.connect(gravelFilter).connect(gravelGain).connect(master);
+
+      gravelLowFilter = a.createBiquadFilter();
+      gravelLowFilter.type = 'bandpass';
+      gravelLowFilter.frequency.value = 195;
+      gravelLowFilter.Q.value = 0.9;
+      gravelLowGain = a.createGain();
+      gravelLowGain.gain.value = 0.0001;
+      skidSrc.connect(gravelLowFilter).connect(gravelLowGain).connect(master);
+
+      // Vatten- och regnstänkbrus (våt asfalt, E4 kustregnskur & vattenbassäng)
+      sprayFilter = a.createBiquadFilter();
+      sprayFilter.type = 'bandpass';
+      sprayFilter.frequency.value = 1150;
+      sprayFilter.Q.value = 0.65;
+      sprayGain = a.createGain();
+      sprayGain.gain.value = 0.0001;
+      skidSrc.connect(sprayFilter).connect(sprayGain).connect(master);
 
       const now = a.currentTime;
       eng1.start(now);
@@ -556,6 +605,22 @@ export function createDriveAudio(): DriveAudio {
         windGain.gain.setTargetAtTime(wInt > 0 ? 0.032 * wInt : 0.0001, now, 0.14);
       }
 
+      // Grusvägsknaster & rullmuller på skogsbilväg
+      if (gravelFilter && gravelGain && gravelLowFilter && gravelLowGain) {
+        const gLvl = Math.max(0, Math.min(1, s.gravelLevel ?? 0));
+        gravelFilter.frequency.setTargetAtTime(1650 + gLvl * 1200, now, 0.1);
+        gravelGain.gain.setTargetAtTime(gLvl > 0.01 ? 0.026 * gLvl : 0.0001, now, 0.12);
+        gravelLowFilter.frequency.setTargetAtTime(175 + gLvl * 85, now, 0.1);
+        gravelLowGain.gain.setTargetAtTime(gLvl > 0.01 ? 0.036 * gLvl : 0.0001, now, 0.12);
+      }
+
+      // Vatten- och regnstänkbrus på våt asfalt, i regnskur & genom vattenbassäng
+      if (sprayFilter && sprayGain) {
+        const sLvl = Math.max(0, Math.min(1, s.wetSprayLevel ?? 0));
+        sprayFilter.frequency.setTargetAtTime(820 + sLvl * 1130, now, 0.1);
+        sprayGain.gain.setTargetAtTime(sLvl > 0.01 ? 0.034 * sLvl : 0.0001, now, 0.1);
+      }
+
       // Tryckluftspys när bilen bromsas ned till stillastående
       if (s.brake > 0.15 && spd > 1.5) wasBrakingFast = true;
       else if (wasBrakingFast && spd < 0.08) {
@@ -580,7 +645,7 @@ export function createDriveAudio(): DriveAudio {
     } catch {
       /* redan stoppat */
     }
-    master = eng1 = eng2 = v8SubOsc = v8SubGain = engFilter = engGain = turboOsc = turboGain = retOsc = retGain = skidSrc = skidFilter = skidGain = windFilter = windGain = fanFilter = fanGain = null;
+    master = eng1 = eng2 = v8SubOsc = v8SubGain = engFilter = engGain = turboOsc = turboGain = retOsc = retGain = skidSrc = skidFilter = skidGain = windFilter = windGain = fanFilter = fanGain = gravelFilter = gravelGain = gravelLowFilter = gravelLowGain = sprayFilter = sprayGain = null;
   };
 
   return { update, dispose };

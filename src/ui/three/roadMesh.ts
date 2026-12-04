@@ -9,7 +9,7 @@
  */
 import * as THREE from 'three';
 import { routeWorldPoint, SWEDISH_ROUTE, type RouteDefinition, type RouteSample } from '../../game/route';
-import type { Cache } from './models';
+import { mergeStaticMeshes, noPick, type Cache } from './modelUtils';
 import { plateTexture } from './textures';
 
 export interface RouteWorldOptions {
@@ -261,11 +261,14 @@ function buildMooseRig(cache: Cache, coatMat: THREE.Material, antlerMat: THREE.M
   const neck = new THREE.Mesh(cache.box(0.55, 0.68, 0.36), coatMat);
   neck.position.set(-0.98, 1.72, 0);
   neck.rotation.z = 0.42;
+  neck.castShadow = true;
   const head = new THREE.Mesh(cache.box(0.62, 0.34, 0.32), coatMat);
   head.position.set(-1.38, 1.92, 0);
   head.rotation.z = -0.18;
+  head.castShadow = true;
   const hump = new THREE.Mesh(cache.box(0.62, 0.25, 0.56), coatMat);
   hump.position.set(-0.45, 1.82, 0);
+  hump.castShadow = true;
 
   // Skovelhorn
   const antL = new THREE.Mesh(cache.box(0.24, 0.42, 0.48), antlerMat);
@@ -291,6 +294,8 @@ function buildMooseRig(cache: Cache, coatMat: THREE.Material, antlerMat: THREE.M
     legs.push(leg);
   }
   root.add(body, neck, head, hump, antL, antR);
+  // Slå ihop statisk överkropp + horn men lämna de fyra pendlande benen orörda
+  mergeStaticMeshes(root, cache, new Set<THREE.Object3D>(legs));
   return { root, legs };
 }
 
@@ -318,14 +323,17 @@ function buildSlowTractorRig(cache: Cache, beaconMat: THREE.Material): SlowTract
   cab.position.set(-0.95, 2.05, 0);
   const cabRoof = new THREE.Mesh(cache.box(1.5, 0.16, 1.5), tractorGreen);
   cabRoof.position.set(-0.95, 2.82, 0);
+  cabRoof.castShadow = true;
   const beaconMesh = new THREE.Mesh(cache.cyl(0.11, 0.22, 8), beaconMat);
   beaconMesh.position.set(-0.95, 3.01, 0);
 
-  // Stora bakhjul + mindre framhjul på traktorn
-  const rearWheelGeo = cache.cyl(0.72, 0.42, 10);
-  rearWheelGeo.rotateX(Math.PI / 2);
-  const frontWheelGeo = cache.cyl(0.46, 0.3, 10);
-  frontWheelGeo.rotateX(Math.PI / 2);
+  // Stora bakhjul + mindre framhjul på traktorn (engångsroterade i Cache – ingen in-place-mutation)
+  const rearWheelGeo = cache.get('routeLgfRearWheel', () =>
+    new THREE.CylinderGeometry(0.72, 0.72, 0.42, 10).rotateX(Math.PI / 2),
+  );
+  const frontWheelGeo = cache.get('routeLgfFrontWheel', () =>
+    new THREE.CylinderGeometry(0.46, 0.46, 0.3, 10).rotateX(Math.PI / 2),
+  );
   for (const s of [-1, 1]) {
     const rw = new THREE.Mesh(rearWheelGeo, tyreMat);
     rw.position.set(-1.0, 0.72, s * 0.92);
@@ -357,6 +365,7 @@ function buildSlowTractorRig(cache: Cache, beaconMat: THREE.Material): SlowTract
   lgfInner.position.set(4.67, 1.32, 0);
 
   root.add(hood, cab, cabRoof, beaconMesh, drawbar, bed, load, lgfOuter, lgfInner);
+  mergeStaticMeshes(root, cache, new Set<THREE.Object3D>([beaconMesh]));
   return { root, beaconMesh };
 }
 
@@ -400,9 +409,11 @@ function buildStop1ForkliftRig(cache: Cache): Stop1ForkliftRig {
   pallet.visible = false;
   pallet.name = 'unloadPallet';
   forks.add(forkL, forkR, pallet);
+  mergeStaticMeshes(forks, cache, new Set<THREE.Object3D>([pallet]));
 
-  const wh = cache.cyl(0.28, 0.22, 8);
-  wh.rotateZ(Math.PI / 2);
+  const wh = cache.get('routeStop1FlWheel', () =>
+    new THREE.CylinderGeometry(0.28, 0.28, 0.22, 8).rotateZ(Math.PI / 2),
+  );
   for (const [wx, wz] of [[-0.65, 0.65], [0.65, 0.65], [-0.62, -0.7], [0.62, -0.7]] as const) {
     const w = new THREE.Mesh(wh, tyreMat);
     w.position.set(wx, 0.28, wz);
@@ -410,6 +421,7 @@ function buildStop1ForkliftRig(cache: Cache): Stop1ForkliftRig {
   }
 
   root.add(body, roof, mastL, mastR, forks);
+  mergeStaticMeshes(root, cache, new Set<THREE.Object3D>([forks]));
   return { root, forks, baseZ: -3.8, timer_s: 0 };
 }
 
@@ -522,6 +534,12 @@ export function buildRouteWorld(
   const camFlashTimers: number[] = [];
 
   // 1. 3D-profilerade grusvägrenar, sluttande diken och brett nordiskt landskap (öppna över brospann)
+  // Samtliga uppåtriktade FrontSide-väg-, slänt- och linjeremsor samlas i `routeSurfaces` för separat batchning och winding-kontroll.
+  const surfaceGroup = new THREE.Group();
+  surfaceGroup.name = 'routeSurfaces';
+  g.add(surfaceGroup);
+  const skipMerge = new Set<THREE.Object3D>([surfaceGroup]);
+
   const halfW = route.roadWidth_m / 2;
   const br = route.bridgeSpan;
   const landSpans: [number, number][] = br
@@ -539,28 +557,28 @@ export function buildRouteWorld(
         gravelMat,
       );
       gravel.receiveShadow = true;
-      g.add(gravel);
+      surfaceGroup.add(gravel);
 
       const innerDitch = new THREE.Mesh(
         trackGeo(buildSlopedVergeGeometry(route.samples, side * (halfW + 1.2), -0.09, side * (halfW + 3.4), -0.85, s0, s1)),
         ditchMat,
       );
       innerDitch.receiveShadow = true;
-      g.add(innerDitch);
+      surfaceGroup.add(innerDitch);
 
       const outerBank = new THREE.Mesh(
         trackGeo(buildSlopedVergeGeometry(route.samples, side * (halfW + 3.4), -0.85, side * (halfW + 13.0), -0.18, s0, s1)),
         shoulderMat,
       );
       outerBank.receiveShadow = true;
-      g.add(outerBank);
+      surfaceGroup.add(outerBank);
 
       const meadowOut = new THREE.Mesh(
         trackGeo(buildSlopedVergeGeometry(route.samples, side * (halfW + 13.0), -0.18, side * (halfW + 88.0), -0.35, s0, s1)),
         shoulderMat,
       );
       meadowOut.receiveShadow = true;
-      g.add(meadowOut);
+      surfaceGroup.add(meadowOut);
     }
   }
 
@@ -571,7 +589,7 @@ export function buildRouteWorld(
     startMeadow.rotation.x = -Math.PI / 2;
     startMeadow.position.set(spStart.x - spStart.tx * 120, spStart.y - 0.36, spStart.z - spStart.tz * 120);
     startMeadow.receiveShadow = true;
-    g.add(startMeadow);
+    surfaceGroup.add(startMeadow);
     const spBack: RouteSample = {
       ...spStart,
       s: -40,
@@ -581,7 +599,7 @@ export function buildRouteWorld(
     };
     const startApron = new THREE.Mesh(trackGeo(buildStripGeometry([spBack, spStart], -halfW, halfW, 0.035, -50, 1)), asphaltMat);
     startApron.receiveShadow = true;
-    g.add(startApron);
+    surfaceGroup.add(startApron);
   }
   const spEnd = route.samples[route.samples.length - 1];
   if (spEnd) {
@@ -589,13 +607,13 @@ export function buildRouteWorld(
     endMeadow.rotation.x = -Math.PI / 2;
     endMeadow.position.set(spEnd.x + spEnd.tx * 120, spEnd.y - 0.36, spEnd.z + spEnd.tz * 120);
     endMeadow.receiveShadow = true;
-    g.add(endMeadow);
+    surfaceGroup.add(endMeadow);
   }
 
   // Asfalterad huvudkörbana med delat PBR-material och sanna 3D-lutningsnormaler
   const road = new THREE.Mesh(trackGeo(buildStripGeometry(route.samples, -halfW, halfW, 0.035)), asphaltMat);
   road.receiveShadow = true;
-  g.add(road);
+  surfaceGroup.add(road);
 
   // Grus-/skogsbilvägssektioner (t.ex. Norrlands Skogsled, täcker linjer med korrekt uppåtriktad winding)
   for (const gs of route.gravelSpans) {
@@ -604,7 +622,7 @@ export function buildRouteWorld(
       gravelRoadMat,
     );
     gravelRoad.receiveShadow = true;
-    g.add(gravelRoad);
+    surfaceGroup.add(gravelRoad);
   }
 
   // Tjälskott / grova vägskador (synliga mörka lappningar/sprickor över vägbanan)
@@ -614,17 +632,18 @@ export function buildRouteWorld(
       frostPatchMat,
     );
     patch.receiveShadow = true;
-    g.add(patch);
+    surfaceGroup.add(patch);
   }
 
-  // 2. Vita heldragna kantlinjer + streckad svensk mittlinje
+  // 2. Vita heldragna kantlinjer + streckad svensk mittlinje (samma UV-attribut så alla 3 linjer slås ihop till 1 DC)
   for (const edgeLat of [-halfW + 0.32, halfW - 0.32]) {
     const edgeLine = new THREE.Mesh(trackGeo(buildStripGeometry(route.samples, edgeLat - 0.08, edgeLat + 0.08, 0.055)), lineWhite);
-    g.add(edgeLine);
+    surfaceGroup.add(edgeLine);
   }
   {
     const pos: number[] = [];
     const norm: number[] = [];
+    const uv: number[] = [];
     const idx: number[] = [];
     let vBase = 0;
     for (let i = 0; i < route.samples.length - 1; i++) {
@@ -641,14 +660,21 @@ export function buildRouteWorld(
         b.x + b.rx * hw, b.y + 0.055, b.z + b.rz * hw,
       );
       norm.push(nax, nay, naz, nax, nay, naz, nbx, nby, nbz, nbx, nby, nbz);
+      uv.push(
+        -hw / 300, a.s / 300,
+        hw / 300, a.s / 300,
+        -hw / 300, b.s / 300,
+        hw / 300, b.s / 300,
+      );
       idx.push(vBase, vBase + 1, vBase + 2, vBase + 1, vBase + 3, vBase + 2);
       vBase += 4;
     }
     const dashGeo = trackGeo(new THREE.BufferGeometry());
     dashGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     dashGeo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    dashGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     dashGeo.setIndex(idx);
-    g.add(new THREE.Mesh(dashGeo, lineWhite));
+    surfaceGroup.add(new THREE.Mesh(dashGeo, lineWhite));
   }
 
   // 3. W-profil vägräcken i backar och broanslutningar (datadrivet)
@@ -663,7 +689,7 @@ export function buildRouteWorld(
   if (bypassGeo) {
     const bypassMesh = new THREE.Mesh(trackGeo(bypassGeo), asphaltMat);
     bypassMesh.receiveShadow = true;
-    g.add(bypassMesh);
+    surfaceGroup.add(bypassMesh);
   }
 
   // 5. Brokonstruktion (Älvbron 2.0 BK2-fackverk ELLER E4 snedkabel-Högbro BK4)
@@ -845,11 +871,12 @@ export function buildRouteWorld(
     roof.position.set(0, 5.55, -8.5);
     yard.add(roof);
 
-    // Extra timmertravar på Norrlands Timmerupplag
+    // Extra timmertravar på Norrlands Timmerupplag (engångsroterad i Cache – ingen in-place-mutation)
     if (isGravelForest) {
       const logMat = cache.std(0x6b4728, { roughness: 0.92 });
-      const logGeo = cache.cyl(0.28, 7.2, 8);
-      logGeo.rotateZ(Math.PI / 2);
+      const logGeo = cache.get('routeTimberLog', () =>
+        new THREE.CylinderGeometry(0.28, 0.28, 7.2, 8).rotateZ(Math.PI / 2),
+      );
       for (const stackX of [-19, 19]) {
         for (let row = 0; row < 3; row++) {
           for (let col = 0; col < 4 - row; col++) {
@@ -864,6 +891,7 @@ export function buildRouteWorld(
 
     // Kundens 3D-motviktstruck väntar vid hallen och kör ut mot lastbilen vid [U]
     stop1Forklift.root.position.set(0, 0.06, stop1Forklift.baseZ);
+    skipMerge.add(stop1Forklift.root);
     yard.add(stop1Forklift.root);
     g.add(yard);
   }
@@ -894,6 +922,8 @@ export function buildRouteWorld(
     blueLightL.position.set(-4.5, 2.29, -4.32);
     const blueLightR = new THREE.Mesh(cache.box(0.32, 0.17, 0.56), policeBlueRightMat);
     blueLightR.position.set(-4.5, 2.29, -3.68);
+    skipMerge.add(blueLightL);
+    skipMerge.add(blueLightR);
     bay.add(vanBody, vanStripe, vanNeon, blueLightL, blueLightR);
     g.add(bay);
   }
@@ -1158,6 +1188,7 @@ export function buildRouteWorld(
       camFlashTimers.push(0);
       const flashLamp = new THREE.Mesh(cache.box(0.06, 0.2, 0.2), flashMat);
       flashLamp.position.set(0.19, 3.0, 0);
+      skipMerge.add(flashLamp);
       cg.add(pole, head, lens, flashLamp);
       g.add(cg);
     }
@@ -1180,6 +1211,7 @@ export function buildRouteWorld(
       board.position.set(2.38, 2.35, 0);
       const arrowGlow = new THREE.Mesh(cache.box(0.06, 0.9, 1.5), tmaArrowMat);
       arrowGlow.position.set(2.47, 2.45, 0);
+      skipMerge.add(arrowGlow);
       tg.add(truckBody, cushion, board, arrowGlow);
       g.add(tg);
 
@@ -1207,6 +1239,7 @@ export function buildRouteWorld(
       const pt = routeWorldPoint(route, wz.s, wz.startSide * (halfW + 7.5));
       rig.root.position.set(pt.x, pt.y, pt.z);
       rig.root.visible = true;
+      skipMerge.add(rig.root);
       g.add(rig.root);
       mooseRigs.push(rig);
     }
@@ -1222,13 +1255,18 @@ export function buildRouteWorld(
       rig.root.rotation.order = 'YXZ';
       rig.root.rotation.y = pt.heading;
       rig.root.visible = true;
+      skipMerge.add(rig.root);
       g.add(rig.root);
       slowRigs.push(rig);
     }
   }
 
-  // Avaktivera raycast på all ruttgeometri så lastningsklick aldrig störs
-  g.traverse((o) => (o.raycast = () => undefined));
+  // 14. Statisk mesh-batchning: vägytor (separat för winding-garanti) + hela ruttens broar, räcken, skyltstolpar & byggnader
+  mergeStaticMeshes(surfaceGroup, cache);
+  mergeStaticMeshes(g, cache, skipMerge);
+
+  // Avaktivera raycast på all ruttgeometri (inkl. nybildade batchade meshar) så lastningsklick aldrig störs
+  noPick(g);
 
   const setNightMode = (isDark: boolean) => {
     lampGlowMat.emissiveIntensity = isDark ? 3.2 : 0.0;
@@ -1344,8 +1382,21 @@ export function buildRouteWorld(
     syncSlowVehicle,
     triggerStop1Forklift,
     dispose: () => {
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      g.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh && m.geometry && !cache.hasGeo(m.geometry) && !disposedGeos.has(m.geometry)) {
+          disposedGeos.add(m.geometry);
+          m.geometry.dispose();
+        }
+      });
       for (const inst of ownedInsts) inst.dispose();
-      for (const geo of ownedGeos) geo.dispose();
+      for (const geo of ownedGeos) {
+        if (!disposedGeos.has(geo)) {
+          disposedGeos.add(geo);
+          geo.dispose();
+        }
+      }
       for (const mat of ownedMats) mat.dispose();
     },
   };

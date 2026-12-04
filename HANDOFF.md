@@ -1,4 +1,4 @@
-# Överlämning – Lastsimulator (v2.5.0, 2026-12-04)
+# Överlämning – Lastsimulator (v2.6.0, 2026-12-04)
 
 Det här dokumentet är till den AI eller utvecklare som tar över, just nu Gemini. Det samlar beslut och arbetssätt
 som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
@@ -19,9 +19,9 @@ som inte syns i koden. Läs också `README.md`, `CHANGELOG.md` och `docs/`.
 | Del | Teknik |
 | --- | --- |
 | Gränssnitt | React 18, TypeScript (strict), **Vite 8.4** (Rolldown, modulär `codeSplitting` för PWA + singelfil för Electron), modulär UI-struktur (`App.tsx`, `TopBar.tsx`, `AppModals.tsx`, `useVehicleStore.ts`, `useScenarioPersistence.ts`, `useKeyboardShortcuts.ts`) |
-| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`) samt `src/ui/three/` (`Scene3D.tsx` med persistent WebGL-motor, `dockRig.ts`, `perfMonitor.ts`, `dockPointerController.ts`, `forkliftController.ts`, `driveSessionController.ts` + `driveSessionInput/Camera/Sync/Route/Visuals.ts`, `DriveHudOverlay.tsx`, `useDriveControlsState.ts`, `cameraConfig.ts`, `models.ts` barrel → `modelUtils/truckModel/trailerModels/cargoModels/yardModel.ts` med `InstancedMesh` + `mergeStaticMeshes`, `roadMesh.ts`, `trafficMesh.ts`, `textures.ts`) |
-| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts`, `routeEvents.ts`, `contracts.ts`, `fleet.ts`, `telemetry.ts`, `career.ts`, `testDriveBuilder.ts`, `missions.ts` 32 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
-| Tester & Lint | **Vitest 5.1**: `npm test`, **1 271 tester (61 testfiler)**, alla gröna i v2.5.0; **ESLint 10** (`eslint-plugin-react-hooks`, `npm run lint`) |
+| 3D & PBR-rendering | three.js 0.170, `postprocessing` 6.39 & `n8ao` 2.1: `src/rendering/` (`GraphicsConfig`, `LightingRig`, `PostProcessingPipeline`, `MaterialLibrary`, `AsphaltMaterial`, `SceneController`) samt `src/ui/three/` (`Scene3D.tsx` med persistent WebGL-motor, `dockRig.ts`, `perfMonitor.ts`, `dockPointerController.ts`, `forkliftController.ts`, `driveSessionController.ts` + `driveSessionInput/Camera/Sync/Route/Visuals.ts`, `DriveHudOverlay.tsx`, `useDriveControlsState.ts`, `cameraConfig.ts`, `models.ts` barrel → `modelUtils/truckModel/trailerModels/cargoModels/yardModel.ts` + `roadMesh.ts` med `InstancedMesh` + `mergeStaticMeshes`, `trafficMesh.ts`, `textures.ts`) |
+| Fysik och regler | Rena TS-moduler i `src/physics` (inkl. `driverControls.ts`, `powertrain.ts`, `multiArticulation.ts`, `traffic.ts`), `src/regulations` (inkl. `hct.ts`, `combination.ts`), `src/game` (inkl. `route.ts` med underlags-/ljuddetektion, `routeEvents.ts`, `contracts.ts`, `fleet.ts`, `telemetry.ts`, `career.ts`, `testDriveBuilder.ts`, `missions.ts` 32 uppdrag), `src/analysis.ts`, `src/trailerUnit.ts`, `src/cargo/ldm.ts`, `src/report.ts` |
+| Tester & Lint | **Vitest 5.1**: `npm test`, **1 276 tester (62 testfiler)**, alla gröna i v2.6.0; **ESLint 10** (`eslint-plugin-react-hooks`, `npm run lint`) |
 | Windows-app | **Electron 45.5** + **electron-builder 26.18** i `desktop/`, byggs av GitHub Actions `.github/workflows/windows.yml` (portabel `.exe` + installation; separat `release`-jobb enbart vid `v*`-tagg) |
 | iPad / PWA | `vite-plugin-pwa 2.0`, PNG-hemskärmsikoner (`180/192/512 px`), `.github/workflows/pages.yml` kör typkontroll, lint och tester före GitHub Pages-publicering (live: <https://johanjohansson790-droid.github.io/swedish-truck-load-simulator/>). Vid tillfälligt `503` i `deploy-pages`: kör om jobbet. |
 | CI | `.github/workflows/ci.yml` kör typkontroll, ESLint, tester, webb- och enfilsbygge (`permissions: contents: read`, Node ≥ 22) |
@@ -155,7 +155,7 @@ Alla är märkta i koden:
    live lastfördelning och tvåvägs realtidsfysik (RWA, inskärning, knäckning och egen krängningspendel i
    `src/physics/trailer.ts`) finns från v0.25–v0.37 för användarangivna släpdata och antagna typsläp. Verifierade
    profiler för specifika registrerade släpfordon återstår.
-4. **Prestanda på målmaskinerna.** Den inbyggda passiva FPS-/GPU-prestandamätaren (Hjälp → Inställningar) med 1-klicks nedväxling vid `< 30 FPS`, live planspegel-reglage och v2.5.0:s 3D draw-call-optimering (~81 % färre draw calls i scengrafen) är klar för direkt verifiering på RTX 3070-laptopen och iPad Pro M5.
+4. **Prestanda på målmaskinerna.** Den inbyggda passiva FPS-/GPU-prestandamätaren (Hjälp → Inställningar) med 1-klicks nedväxling vid `< 30 FPS`, live planspegel-reglage samt 3D draw-call-optimeringen i v2.5.0–v2.6.0 (~81 % färre draw calls i kaj-scengrafen och 62–68 % färre draw calls på samtliga 4 svenska 3D-rutter) är klara för direkt verifiering på RTX 3070-laptopen och iPad Pro M5.
 5. **Fler fordon** med verifierade profiler.
 6. **Beroendeunderhåll (från `docs/GRANSKNING.md` punkt 15):**
    * Punkt 21 (`Scene3D.tsx`, `App.tsx`, `models.ts` och `driveSessionController.ts`) är helt åtgärdad i v2.4.0–v2.5.0.
