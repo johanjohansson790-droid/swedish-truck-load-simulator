@@ -10,10 +10,11 @@ import { deckUtilization } from './cargo/ldm';
 import { cargoSpaceOf, type RoadClass } from './cargo/scenario';
 import type { CargoItem } from './cargo/types';
 import type { LashingPlan } from './physics/lashing';
+import { HCT_PRESETS } from './physics/multiArticulation';
 import { rollingChecks } from './physics/rolling';
 import { barrierLabel, DIRS, type Dir, type SecuringResult } from './physics/securing';
-import type { CheckStatus } from './regulations/evaluate';
-import type { EkipageAnalysis } from './trailerUnit';
+import { worst, type CheckStatus } from './regulations/evaluate';
+import type { EkipageAnalysis, HctCombinationAnalysis } from './trailerUnit';
 import type { UnloadPlan } from './unloading';
 import type { VehicleProfile } from './vehicles/types';
 
@@ -34,6 +35,20 @@ const DIR_SV: Record<Dir, string> = {
 const kg = (x: number) => `${Math.round(x).toLocaleString('sv-SE')} kg`;
 const daN = (n: number) => `${Math.round(n / 10).toLocaleString('sv-SE')} daN`;
 
+function formatCargoItemLine(it: CargoItem): string {
+  const wedgeNote =
+    it.cradleAngle_deg && it.cradleAngle_deg > 0
+      ? `, stålvagga ${it.cradleAngle_deg}°`
+      : it.wedgeHeight_mm === null
+        ? ', klosshöjd okänd'
+        : it.wedgeHeight_mm && it.wedgeHeight_mm > 0
+          ? `, kloss ${it.wedgeHeight_mm} mm`
+          : '';
+  return `${it.name} (${it.kind}${it.rotated ? ', roterad' : ''}${wedgeNote}): ${kg(it.mass)}, u=${Math.round(it.u * 100)} cm, v=${Math.round(it.v * 100)} cm${
+    it.stop !== null ? `, stopp ${it.stop}` : ''
+  }`;
+}
+
 export interface LoadReportInput {
   version: string;
   scenarioName: string;
@@ -52,13 +67,19 @@ export interface LoadReportInput {
   /** Eventuell ekipagelastning (dragbil + lastbart typsläp vid Kajport B) */
   ekipage?: EkipageAnalysis | null;
   trailerItems?: CargoItem[];
+  /** Eventuellt vändskive-/HCT-ekipage (semitrailer, nordisk, B-dubbel, 34,5 m A-dubbel) */
+  hctAnalysis?: HctCombinationAnalysis | null;
+  hctUnitItems?: Record<string, CargoItem[]>;
 }
 
 export function formatLoadReport(inp: LoadReportInput): string {
   const { vehicle: v, analysis: a, securing: sec, lashing: plan } = inp;
   const loaded = inp.items.filter((i) => i.loaded);
+  const hct = inp.hctAnalysis ?? null;
+  const isTractorWithHct = Boolean(hct && v.category === 'tractor');
   const util = deckUtilization(inp.items, cargoSpaceOf(v), v.weights.payloadMax_kg);
   const fmt2 = (x: number) => x.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmt1 = (x: number) => x.toLocaleString('sv-SE', { maximumFractionDigits: 1 });
   const lines: string[] = [];
 
   lines.push(`BERÄKNINGSUNDERLAG – LASTSIMULATOR v${inp.version}`);
@@ -67,10 +88,25 @@ export function formatLoadReport(inp: LoadReportInput): string {
   lines.push(`Scenario:       ${inp.scenarioName}`);
   lines.push(`Fordon:         ${v.registration} – ${v.make} ${v.model} (${v.axleConfiguration})`);
   lines.push(`Bärighetsklass: ${inp.roadClass}${inp.lifted.length ? ` · Upplyfta axlar: ${inp.lifted.join(', ')}` : ' · Alla axlar nedsänkta'}`);
-  lines.push(`Lastat gods:    ${loaded.length} kollin, summa ${kg(a.payload)} · Bruttovikt ${kg(a.gross.nominal)} (95 %-band ${kg(a.gross.low)}–${kg(a.gross.high)})`);
-  lines.push(
-    `Utnyttjande:    ${fmt2(util.floorLdm)} / ${fmt2(util.deckLdm)} LDM (längd ${fmt2(util.occupiedLength_m)} m, ${util.eurEquivalents.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} / ${util.eurSlots} EUR-platser, golvyta ${Math.round(util.floorShare * 100)} %)`,
-  );
+  if (isTractorWithHct && hct) {
+    const preset = HCT_PRESETS[hct.presetId];
+    const hctLoaded = Object.values(inp.hctUnitItems ?? {}).flatMap((list) => list.filter((i) => i.loaded));
+    const hctPayload = hctLoaded.reduce((s, i) => s + i.mass, 0);
+    lines.push(
+      `Ekipage:        ${preset.label} (totallängd ${fmt2(hct.totalLength_m)} m, samlad lastlängd ${fmt2(hct.cargoLength_m)} m)`,
+    );
+    lines.push(
+      `Lastat gods:    ${hctLoaded.length} kollin i påhängsvagnar, summa ${kg(hctPayload)} · Samlad tågvikt ${kg(hct.multiCombination.trainGross_kg)} (dragbil ${kg(a.gross.nominal)} inkl. vändskivelast U = ${kg(hct.cascade.tractorCouplingLoad_kg)})`,
+    );
+    lines.push(
+      `Utnyttjande:    ${fmt2(hct.totalLdm.floorLdm)} / ${fmt2(hct.totalLdm.deckLdm)} LDM (${fmt1(hct.totalLdm.eurEquivalents)} / ${hct.totalLdm.eurSlots} EUR-platser, golvyta ${Math.round(hct.totalLdm.floorShare * 100)} %)`,
+    );
+  } else {
+    lines.push(`Lastat gods:    ${loaded.length} kollin, summa ${kg(a.payload)} · Bruttovikt ${kg(a.gross.nominal)} (95 %-band ${kg(a.gross.low)}–${kg(a.gross.high)})`);
+    lines.push(
+      `Utnyttjande:    ${fmt2(util.floorLdm)} / ${fmt2(util.deckLdm)} LDM (längd ${fmt2(util.occupiedLength_m)} m, ${util.eurEquivalents.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} / ${util.eurSlots} EUR-platser, golvyta ${Math.round(util.floorShare * 100)} %)`,
+    );
+  }
   if (a.overRisk !== null) {
     lines.push(`Risk vid vägning (osäkerhetsmodell): ${(a.overRisk * 100).toLocaleString('sv-SE', { maximumFractionDigits: 1 })} %`);
   }
@@ -186,25 +222,22 @@ export function formatLoadReport(inp: LoadReportInput): string {
   }
   lines.push('');
 
-  lines.push('4. PLACERADE KOLLIN – DRAGBIL (cm från framstam / vänster innervägg)');
-  if (loaded.length === 0) {
-    lines.push('  (inga kollin lastade)');
-  } else {
-    for (const it of [...loaded].sort((x, y) => x.u - y.u || x.v - y.v)) {
-      const wedgeNote =
-        it.cradleAngle_deg && it.cradleAngle_deg > 0
-          ? `, stålvagga ${it.cradleAngle_deg}°`
-          : it.wedgeHeight_mm === null
-            ? ', klosshöjd okänd'
-            : it.wedgeHeight_mm && it.wedgeHeight_mm > 0
-              ? `, kloss ${it.wedgeHeight_mm} mm`
-              : '';
-      lines.push(
-        `  - ${it.name} (${it.kind}${it.rotated ? ', roterad' : ''}${wedgeNote}): ${kg(it.mass)}, u=${Math.round(it.u * 100)} cm, v=${Math.round(it.v * 100)} cm${
-          it.stop !== null ? `, stopp ${it.stop}` : ''
-        }`,
-      );
+  if (!isTractorWithHct || loaded.length > 0) {
+    lines.push('4. PLACERADE KOLLIN – DRAGBIL (cm från framstam / vänster innervägg)');
+    if (loaded.length === 0) {
+      lines.push('  (inga kollin lastade)');
+    } else {
+      for (const it of [...loaded].sort((x, y) => x.u - y.u || x.v - y.v)) {
+        lines.push(`  - ${formatCargoItemLine(it)}`);
+      }
     }
+  } else if (hct) {
+    lines.push('4. DRAGBIL – VÄNDSKIVEKOPPLING');
+    lines.push(
+      `  Dragbilen bär inget eget skåpgods. Vertikal vändskivelast U = ${kg(hct.cascade.tractorCouplingLoad_kg)}${
+        v.coupling?.position_mm != null ? ` vid ${v.coupling.position_mm.toLocaleString('sv-SE')} mm bakom A1` : ''
+      }.`,
+    );
   }
 
   if (inp.ekipage) {
@@ -235,7 +268,84 @@ export function formatLoadReport(inp: LoadReportInput): string {
     if (trLoaded.length > 0) {
       lines.push('  Placerade kollin på släpet:');
       for (const it of [...trLoaded].sort((x, y) => x.u - y.u || x.v - y.v)) {
-        lines.push(`    - ${it.name} (${it.kind}): ${kg(it.mass)}, u=${Math.round(it.u * 100)} cm, v=${Math.round(it.v * 100)} cm`);
+        lines.push(`    - ${formatCargoItemLine(it)}`);
+      }
+    }
+  }
+
+  if (hct) {
+    const preset = HCT_PRESETS[hct.presetId];
+    const combinedLegal = worst(hct.multiCombination.legal, hct.hct.status);
+    lines.push('');
+    lines.push('5. HCT- & VÄNDSKIVEEKIPAGE (ANTAGNA TYPSLÄP – EJ REGISTRERADE FORDON)');
+    lines.push(`  Ekipage:        ${preset.label}`);
+    lines.push(
+      `  Mått & LDM:     Totallängd ${fmt2(hct.totalLength_m)} m · Lastlängd ${fmt2(hct.cargoLength_m)} m · ${fmt2(hct.totalLdm.floorLdm)} / ${fmt2(hct.totalLdm.deckLdm)} LDM (${fmt1(hct.totalLdm.eurEquivalents)} / ${hct.totalLdm.eurSlots} EUR)`,
+    );
+    lines.push(
+      `  Tågvikt & U:    Samlad tågvikt ${kg(hct.multiCombination.trainGross_kg)} · Vändskive-/kopplingslast på dragfordon U = ${kg(hct.cascade.tractorCouplingLoad_kg)}${
+        hct.multiCombination.requiredFifthWheelD_kN !== null
+          ? ` · Erforderligt D-värde (UNECE R55) ${fmt1(hct.multiCombination.requiredFifthWheelD_kN)} kN`
+          : ''
+      }`,
+    );
+    if (hct.cascade.hasNegativeCouplingLoad) {
+      lines.push('  ! VARNING: Negativ (lyftande) vertikal kopplingslast upptäckt i kingpin-kaskaden!');
+    }
+    lines.push('  Enheter & kingpin-kaskad:');
+    for (const u of hct.units) {
+      const cas = hct.cascade.units.find((x) => x.unitId === u.spec.id);
+      const uLoaded = (inp.hctUnitItems?.[u.spec.id] ?? []).filter((i) => i.loaded);
+      const axTxt = cas
+        ? cas.perAxleLoads_kg.map((load, idx) => `A${idx + 1} ${kg(load)}`).join(', ')
+        : '';
+      const payloadNote =
+        u.spec.boxLength_m > 0
+          ? `${uLoaded.length} kollin (${kg(uLoaded.reduce((s, i) => s + i.mass, 0))})`
+          : 'kopplingsenhet (dolly)';
+      lines.push(
+        `  - ${u.spec.id} ${u.spec.label}: ${payloadNote} · axelgrupp ${cas ? kg(cas.axleGroupLoad_kg) : '–'} (${axTxt})${
+          cas && Math.abs(cas.receivedFromRear_kg) >= 1 ? ` · mottar U_bak ${kg(cas.receivedFromRear_kg)}` : ''
+        } · överför U_fram ${cas ? kg(cas.transferredForward_kg) : '–'}`,
+      );
+    }
+    lines.push(
+      `  Regelkontroll:  Samlad juridisk status ${STATUS_SV[combinedLegal]} (4 kap. 13 § ${STATUS_SV[hct.multiCombination.legal]} · HCT/TSFS 2025:17 ${STATUS_SV[hct.hct.status]} · Tekniskt ${STATUS_SV[hct.multiCombination.technical]})`,
+    );
+    for (const c of hct.multiCombination.checks) {
+      const limStr = c.limit === null ? 'kan inte fastställas' : `${fmt1(c.limit)} ${c.unit}`;
+      lines.push(`  - [${STATUS_SV[c.status]}] ${c.label}: ${fmt1(c.value)} ${c.unit} mot ${limStr}`);
+    }
+    for (const c of hct.hct.checks) {
+      const valStr = c.value === null ? 'okänt' : `${fmt1(c.value)}${c.unit ? ` ${c.unit}` : ''}`;
+      const limStr = c.limit === null ? 'kan inte fastställas' : `${fmt1(c.limit)}${c.unit ? ` ${c.unit}` : ''}`;
+      lines.push(`  - [${STATUS_SV[c.status]}] ${c.label}: ${valStr} mot ${limStr} (${c.source})`);
+    }
+    const sp = hct.sweptPath;
+    lines.push(
+      `  Vändcirkel:     Dragfordon TrF 4 kap. 17 § 10 (yttre ${fmt2(sp.outerRadius_m)} m / inre ${fmt2(sp.motorVehicleInnerRadius_m)} m ≥ 5,30 m): ${
+        sp.motorVehiclePassesTrf17_10 ? 'OK' : 'ÖVERSKRIDS'
+      } · Informativ tåg-inskärning ${fmt2(sp.offTracking_m)} m, svepbredd ${fmt2(sp.sweptWidth_m)} m`,
+    );
+    if (hct.trainFee.total > 0) {
+      const basisTxt =
+        hct.trainFee.governingBasis === 'axle'
+          ? '2 § axel-/gruppöverlast'
+          : hct.trainFee.governingBasis === 'train'
+            ? '4 § 1 st. tågvikt'
+            : '4 § 2 st. summa per fordon';
+      lines.push(`  Överlastavgift fordonståg (lag 1972:435 2–5 §§): ${hct.trainFee.total.toLocaleString('sv-SE')} kr (styrande: ${basisTxt})`);
+    }
+    for (const u of hct.units) {
+      if (u.spec.boxLength_m <= 0) continue;
+      const uLoaded = (inp.hctUnitItems?.[u.spec.id] ?? []).filter((i) => i.loaded);
+      lines.push(`  Placerade kollin – ${u.spec.id} (${u.spec.label}):`);
+      if (uLoaded.length === 0) {
+        lines.push('    (inga kollin lastade)');
+      } else {
+        for (const it of [...uLoaded].sort((x, y) => x.u - y.u || x.v - y.v)) {
+          lines.push(`    - ${formatCargoItemLine(it)}`);
+        }
       }
     }
   }

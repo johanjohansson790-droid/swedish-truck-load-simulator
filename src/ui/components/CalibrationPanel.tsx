@@ -1,7 +1,16 @@
-import { useMemo, useState } from 'react';
-import { applySuggestions, calibrate, SCALE_DEFAULT_UNCERTAINTY, type Measurement, type ScaleType } from '../../calibration/calibration';
+import { useMemo, useRef, useState } from 'react';
+import {
+  applySuggestions,
+  calibrate,
+  exportMeasurementsJson,
+  parseMeasurementsJson,
+  SCALE_DEFAULT_UNCERTAINTY,
+  type Measurement,
+  type ScaleType,
+} from '../../calibration/calibration';
 import { newId } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
+import { downloadJson } from '../../state/store';
 import type { VehicleProfile } from '../../vehicles/types';
 import { kgs } from './format';
 
@@ -12,12 +21,22 @@ const SCALE_TEXT: Record<ScaleType, string> = {
   other: 'Annan',
 };
 
-export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMeasurement, onRemoveMeasurement, onApplyProfile }: {
+export function CalibrationPanel({
+  vehicle,
+  items,
+  lifted,
+  measurements,
+  onAddMeasurement,
+  onImportMeasurements,
+  onRemoveMeasurement,
+  onApplyProfile,
+}: {
   vehicle: VehicleProfile;
   items: CargoItem[];
   lifted: string[];
   measurements: Measurement[];
   onAddMeasurement: (m: Measurement) => void;
+  onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
   onApplyProfile: (p: VehicleProfile) => void;
 }) {
@@ -27,9 +46,16 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [desc, setDesc] = useState('');
   const [readings, setReadings] = useState<Record<string, string>>({});
+  const [bogieReading, setBogieReading] = useState('');
   const [formErr, setFormErr] = useState<string | null>(null);
-  const mine = measurements.filter((m) => m.vehicleId === vehicle.id);
+  const [ioMsg, setIoMsg] = useState<{ kind: 'info' | 'err'; text: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const mine = useMemo(() => measurements.filter((m) => m.vehicleId === vehicle.id), [measurements, vehicle.id]);
   const report = useMemo(() => calibrate(vehicle, mine), [vehicle, mine]);
+  const bogieGroup = useMemo(() => vehicle.groups.find((g) => g.axleIds.length >= 2) ?? null, [vehicle.groups]);
+  const bogieHasLifted = Boolean(bogieGroup?.axleIds.some((id) => lifted.includes(id)));
+  const hasLiftableAxle = vehicle.axles.some((a) => a.liftable);
 
   const save = () => {
     const r: Record<string, number | null> = {};
@@ -38,8 +64,30 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
       const v = t === undefined || t.trim() === '' ? null : parseFloat(t.replace(',', '.'));
       r[a.id] = v !== null && Number.isFinite(v) && v >= 0 ? v : null;
     }
-    if (!Object.values(r).some((v) => v !== null)) {
-      setFormErr('Ange minst ett giltigt axelvärde (kg) innan mätningen sparas.');
+    let groupReadings: Record<string, number | null> | undefined;
+    if (bogieGroup && !bogieHasLifted && bogieReading.trim() !== '') {
+      const bv = parseFloat(bogieReading.replace(',', '.'));
+      if (!(Number.isFinite(bv) && bv >= 0)) {
+        setFormErr('Ange ett giltigt tal (≥ 0 kg) för samlad boggivikt.');
+        return;
+      }
+      const individualBogieEntered = bogieGroup.axleIds.some((id) => r[id] !== null);
+      if (individualBogieEntered) {
+        setFormErr(
+          `Fyll i antingen enskilda boggiaxlars vikter (${bogieGroup.axleIds.join('/')}) eller samlad boggivikt – inte båda samtidigt.`,
+        );
+        return;
+      }
+      groupReadings = { [bogieGroup.id]: bv };
+    }
+    const hasAnyAxle = Object.values(r).some((v) => v !== null);
+    const hasAnyGroup = Boolean(groupReadings && Object.values(groupReadings).some((v) => v !== null));
+    if (!hasAnyAxle && !hasAnyGroup) {
+      setFormErr(
+        bogieGroup
+          ? 'Ange minst ett giltigt axel- eller boggivärde (kg) innan mätningen sparas.'
+          : 'Ange minst ett giltigt axelvärde (kg) innan mätningen sparas.',
+      );
       return;
     }
     setFormErr(null);
@@ -52,11 +100,46 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
       uncertainty_kg: unc,
       lifted: [...lifted],
       axleReadings: r,
+      ...(groupReadings ? { groupReadings } : {}),
       items: withLoad ? JSON.parse(JSON.stringify(items.filter((i) => i.loaded))) : [],
       notes: '',
     });
     setReadings({});
+    setBogieReading('');
     setDesc('');
+  };
+
+  const handleExport = () => {
+    const json = exportMeasurementsJson(measurements, vehicle);
+    downloadJson(`vagprotokoll-${vehicle.registration}.json`, JSON.parse(json));
+    setIoMsg({ kind: 'info', text: `Exporterade ${mine.length} mätning(ar) för ${vehicle.registration}.` });
+  };
+
+  const handleImport = async (file: File) => {
+    const res = parseMeasurementsJson(await file.text(), vehicle);
+    if (res.errors.length) {
+      setIoMsg({ kind: 'err', text: res.errors.join(' ') });
+      return;
+    }
+    let added = 0;
+    if (onImportMeasurements) {
+      added = onImportMeasurements(res.measurements);
+    } else {
+      const existing = new Set(measurements.map((m) => m.id));
+      for (const m of res.measurements) {
+        if (!existing.has(m.id)) {
+          onAddMeasurement(m);
+          added++;
+        }
+      }
+    }
+    setIoMsg({
+      kind: 'info',
+      text:
+        added > 0
+          ? `Importerade ${added} ny(a) mätning(ar) för ${vehicle.registration}.`
+          : `Samtliga ${res.measurements.length} mätningar i filen fanns redan registrerade.`,
+    });
   };
 
   return (
@@ -92,7 +175,12 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
         </div>
         <label className="field" style={{ marginTop: 8 }}>
           <span>Beskrivning</span>
-          <input type="text" value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="t.ex. Tom, full tank, förare i hytten" />
+          <input
+            type="text"
+            value={desc}
+            onChange={(e) => setDesc(e.target.value)}
+            placeholder="t.ex. Tom, full tank, förare i hytten"
+          />
         </label>
         <div className="grid3" style={{ marginTop: 8 }}>
           {vehicle.axles.map((a) => (
@@ -109,15 +197,34 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
               />
             </label>
           ))}
+          {bogieGroup && (
+            <label className="field">
+              <span>
+                Hela boggin vägd samlat (kg){bogieHasLifted ? ' – stödaxel lyft' : ''}
+              </span>
+              <input
+                type="number"
+                inputMode="decimal"
+                disabled={bogieHasLifted}
+                placeholder={`valfritt (${bogieGroup.axleIds.join(' + ')})`}
+                value={bogieReading}
+                onChange={(e) => setBogieReading(e.target.value)}
+              />
+            </label>
+          )}
         </div>
         <div className="row" style={{ marginTop: 8 }}>
           <label className="check">
-            <input type="checkbox" checked={withLoad} onChange={(e) => setWithLoad(e.target.checked)} /> Mätningen gjordes med nuvarande last (positioner och vikter från lastplanen)
+            <input type="checkbox" checked={withLoad} onChange={(e) => setWithLoad(e.target.checked)} /> Mätningen gjordes med
+            nuvarande last (positioner och vikter från lastplanen)
           </label>
         </div>
         <p className="small muted">
-          Utan last = tomviktsmätning. Lyftstatus för stödaxeln tas från huvudvyn. Lastens vikter och positioner måste vara
-          kända för att mätningen ska kunna kalibrera boggifördelningen.
+          Utan last = tomviktsmätning.
+          {hasLiftableAxle ? ' Lyftstatus för stödaxeln tas från huvudvyn.' : ''}
+          {bogieGroup
+            ? ` Väger fordonsvågen hela boggin på en gång kan du lämna ${bogieGroup.axleIds.join('/')} tomma och fylla i "Hela boggin vägd samlat". För att kalibrera boggins inbördes fördelning krävs enskilda axelvärden med känd last.`
+            : ' För 2-axliga fordon (4×2) kalibrerar tomviktsmätningar fram- och bakaxelns egenvikt direkt.'}
         </p>
         {formErr && <div className="notice err small">{formErr}</div>}
         <button className="btn primary" onClick={save}>
@@ -126,8 +233,30 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
       </div>
 
       <div className="panel">
-        <h2>Kalibreringsrapport</h2>
-        <div className={`notice ${report.reliability === 'hög' ? 'info' : ''}`}>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <h2 style={{ margin: 0 }}>Kalibreringsrapport</h2>
+          <div className="row" style={{ gap: 6 }}>
+            <button type="button" className="btn small" disabled={mine.length === 0} onClick={handleExport}>
+              Exportera vågprotokoll (JSON)
+            </button>
+            <button type="button" className="btn small" onClick={() => fileRef.current?.click()}>
+              Importera vågprotokoll
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImport(f);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        </div>
+        {ioMsg && <div className={`notice ${ioMsg.kind} small`} style={{ marginTop: 8 }}>{ioMsg.text}</div>}
+        <div className={`notice ${report.reliability === 'hög' ? 'info' : ''}`} style={{ marginTop: 8 }}>
           Tillförlitlighet: <strong>{report.reliability}</strong>. {report.reliabilityText}
         </div>
         {report.suggestions.length > 0 && (
@@ -142,16 +271,29 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
                       <div className="msg">{s.note}</div>
                     </td>
                     <td className="r num">
-                      {s.parameter.includes('share') ? s.current.toFixed(3) : kgs(s.current)} → <strong>{s.parameter.includes('share') ? s.suggested.toFixed(3) : kgs(s.suggested)}</strong>
+                      {s.parameter.includes('share') ? s.current.toFixed(3) : kgs(s.current)} →{' '}
+                      <strong>{s.parameter.includes('share') ? s.suggested.toFixed(3) : kgs(s.suggested)}</strong>
                       <div className="msg">
-                        ± {s.standardError !== null ? (s.parameter.includes('share') ? (2 * s.standardError).toFixed(3) : kgs(2 * s.standardError)) : '–'} (≈95 %) · {s.basedOn} mätn.
+                        ±{' '}
+                        {s.standardError !== null
+                          ? s.parameter.includes('share')
+                            ? (2 * s.standardError).toFixed(3)
+                            : kgs(2 * s.standardError)
+                          : '–'}{' '}
+                        (≈95 %) · {s.basedOn} mätn.
                       </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <button className="btn" style={{ marginTop: 8 }} onClick={() => onApplyProfile(applySuggestions(vehicle, report.suggestions, `Kalibrering ${new Date().toISOString().slice(0, 10)}`))}>
+            <button
+              className="btn"
+              style={{ marginTop: 8 }}
+              onClick={() =>
+                onApplyProfile(applySuggestions(vehicle, report.suggestions, `Kalibrering ${new Date().toISOString().slice(0, 10)}`))
+              }
+            >
               Godkänn och uppdatera fordonsprofilen
             </button>
           </>
@@ -172,6 +314,10 @@ export function CalibrationPanel({ vehicle, items, lifted, measurements, onAddMe
               </div>
               <div className="small muted">
                 {SCALE_TEXT[m.scaleType]} ± {m.uncertainty_kg} kg · {m.items.length} kollin · lyft: {m.lifted.join(', ') || 'ingen'}
+                {c && c.grossMeasured !== null
+                  ? ` · Brutto uppmätt ${kgs(c.grossMeasured)} vs simulerat ${kgs(c.grossSimulated)}`
+                  : ''}
+                {c && Number.isFinite(c.rmsKg) ? ` · RMS ${Math.round(c.rmsKg)} kg` : ''}
               </div>
               <table className="checks">
                 <tbody>

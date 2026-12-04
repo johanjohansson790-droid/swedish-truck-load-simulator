@@ -71,6 +71,18 @@ export function useVehicleStore() {
   };
 
   const addMeasurement = (m: Measurement) => setMeasurements((prev) => [...prev, m]);
+  const importMeasurements = (incoming: readonly Measurement[]) => {
+    const existingIds = new Set(measurements.map((x) => x.id));
+    const freshCount = incoming.filter((m) => !existingIds.has(m.id)).length;
+    if (freshCount > 0) {
+      setMeasurements((prev) => {
+        const ids = new Set(prev.map((x) => x.id));
+        const toAdd = incoming.filter((m) => !ids.has(m.id));
+        return toAdd.length ? [...prev, ...toAdd] : prev;
+      });
+    }
+    return freshCount;
+  };
   const removeMeasurement = (id: string) => setMeasurements((prev) => prev.filter((m) => m.id !== id));
 
   return {
@@ -83,6 +95,7 @@ export function useVehicleStore() {
     deleteCustomVehicle,
     resetBuiltinVehicle,
     addMeasurement,
+    importMeasurements,
     removeMeasurement,
   };
 }

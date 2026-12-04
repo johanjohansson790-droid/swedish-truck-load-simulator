@@ -43,20 +43,25 @@ function ProvChip({ status, title }: { status: ProvenanceStatus; title?: string 
   );
 }
 
-/** Skalriktig 2D-sidoprofil i SVG med måttkedjor för totallängd, axelavstånd, boggi, överhäng, skåp och höjd. */
+/** Skalriktig 2D-sidoprofil i SVG med måttkedjor för totallängd, axelavstånd, boggi, överhäng, skåp/vändskiva och höjd. */
 function VehicleSideProfileSvg({ vehicle }: { vehicle: VehicleProfile }) {
+  const isTractor = vehicle.category === 'tractor';
   const a1 = vehicle.axles[0]?.position_mm ?? 0;
   const lastAx = vehicle.axles.at(-1)?.position_mm ?? 6000;
-  const rearOv = vehicle.rearOverhang_mm ?? 2400;
+  const rearOv = vehicle.rearOverhang_mm ?? (isTractor ? 850 : 2400);
+  const lenKnown = vehicle.dimensions?.length_mm != null;
+  const heightKnown = vehicle.dimensions?.height_mm != null;
   const totalLen = vehicle.dimensions?.length_mm ?? lastAx + rearOv + 1350;
   const frontOv = Math.max(850, totalLen - lastAx - rearOv);
-  const totalH = vehicle.dimensions?.height_mm ?? 4300;
+  const totalH = vehicle.dimensions?.height_mm ?? (isTractor ? 3850 : 4300);
   const floorH = vehicle.cargoSpace.floorHeight_mm ?? 1200;
   const boxFront = vehicle.cargoSpace.front_mm;
   const boxLen = vehicle.cargoSpace.length_mm;
+  const fwPos = isTractor ? (vehicle.coupling?.position_mm ?? Math.round(lastAx - 700)) : null;
+  const fwEstimated = isTractor && vehicle.provenance['coupling.position_mm']?.status !== 'verified' && vehicle.provenance['coupling.position_mm']?.status !== 'measured';
 
   const padL = 56;
-  const padR = 64;
+  const padR = 88;
   const padT = 26;
   const padB = 56;
   const W = 660;
@@ -68,14 +73,20 @@ function VehicleSideProfileSvg({ vehicle }: { vehicle: VehicleProfile }) {
   const yPx = (mmAboveGround: number) => groundY - mmAboveGround * scale;
 
   const cabX0 = xPx(-frontOv);
-  const cabX1 = xPx(Math.max(500, boxFront - 120));
-  const cabTopY = yPx(Math.min(totalH - 250, 3450));
+  const cabEndMm = isTractor
+    ? Math.max(950, Math.min((fwPos ?? 2600) - 700, 1750))
+    : Math.max(500, boxFront - 120);
+  const cabX1 = xPx(cabEndMm);
+  const cabTopY = yPx(isTractor ? totalH : Math.min(totalH - 250, 3450));
   const boxX0 = xPx(boxFront);
   const boxX1 = xPx(boxFront + boxLen);
   const boxTopY = yPx(totalH);
   const floorY = yPx(floorH);
   const frameY = yPx(920);
   const rearX = xPx(lastAx + rearOv);
+  const fwX = fwPos !== null ? xPx(fwPos) : null;
+  const fwTopY = yPx(1250);
+  const dimTopY = isTractor ? cabTopY : boxTopY;
 
   return (
     <div className="avm-svg-wrap">
@@ -101,17 +112,37 @@ function VehicleSideProfileSvg({ vehicle }: { vehicle: VehicleProfile }) {
           strokeWidth="1"
         />
 
-        {/* Skåp / Lastutrymme */}
-        <rect x={boxX0} y={boxTopY} width={Math.max(40, boxX1 - boxX0)} height={Math.max(20, floorY - boxTopY)} rx="2" fill="rgba(148,163,184,0.14)" stroke="#94a3b8" strokeWidth="1.4" />
-        <text x={(boxX0 + boxX1) / 2} y={(boxTopY + floorY) / 2 + 4} textAnchor="middle" fontSize="11" fill="#cdd6e0" fontWeight="600">
-          Lastutrymme {(boxLen / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m ×{' '}
-          {(vehicle.cargoSpace.width_mm / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m
-        </text>
+        {isTractor && fwX !== null && fwPos !== null ? (
+          /* Vändskiva (kingpin-sadel) för dragbil */
+          <g>
+            {/* Sadelplatta & konsol */}
+            <path
+              d={`M ${fwX - 24} ${frameY} L ${fwX - 18} ${fwTopY} L ${fwX + 18} ${fwTopY} L ${fwX + 26} ${frameY} Z`}
+              fill="rgba(245,158,11,0.28)"
+              stroke="#f59e0b"
+              strokeWidth="1.5"
+            />
+            <line x1={fwX} y1={fwTopY - 22} x2={fwX} y2={frameY + 2} stroke="#f59e0b" strokeWidth="1.4" strokeDasharray="3 2" />
+            <circle cx={fwX} cy={fwTopY} r={3.5} fill="#fbbf24" stroke="#0e1520" strokeWidth="1" />
+            <text x={fwX} y={fwTopY - 27} textAnchor="middle" fontSize="10" fill="#fbbf24" fontWeight="600">
+              Vändskiva {fwPos.toLocaleString('sv-SE')} mm bakom A1{fwEstimated ? ' (uppsk.)' : ''}
+            </text>
+          </g>
+        ) : (
+          /* Skåp / Lastutrymme */
+          <>
+            <rect x={boxX0} y={boxTopY} width={Math.max(40, boxX1 - boxX0)} height={Math.max(20, floorY - boxTopY)} rx="2" fill="rgba(148,163,184,0.14)" stroke="#94a3b8" strokeWidth="1.4" />
+            <text x={(boxX0 + boxX1) / 2} y={(boxTopY + floorY) / 2 + 4} textAnchor="middle" fontSize="11" fill="#cdd6e0" fontWeight="600">
+              Lastutrymme {(boxLen / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m ×{' '}
+              {(vehicle.cargoSpace.width_mm / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m
+            </text>
+          </>
+        )}
 
         {/* Axlar & Hjul */}
         {vehicle.axles.map((ax) => {
           const parsed = parseTyreSize(ax.tyre?.size);
-          const rMm = (parsed ? parsed.diameter * 500 : 506);
+          const rMm = parsed ? parsed.diameter * 500 : 506;
           const rPx = Math.max(10, rMm * scale);
           const cx = xPx(ax.position_mm);
           const cy = groundY - rPx;
@@ -128,12 +159,17 @@ function VehicleSideProfileSvg({ vehicle }: { vehicle: VehicleProfile }) {
 
         {/* Måttkedja: Totalhöjd till höger */}
         <g stroke="#79c0ff" strokeWidth="1" fill="#79c0ff" fontSize="9.5">
-          <line x1={rearX + 14} y1={boxTopY} x2={rearX + 14} y2={groundY} />
-          <line x1={rearX + 9} y1={boxTopY} x2={rearX + 19} y2={boxTopY} />
+          <line x1={rearX + 14} y1={dimTopY} x2={rearX + 14} y2={groundY} />
+          <line x1={rearX + 9} y1={dimTopY} x2={rearX + 19} y2={dimTopY} />
           <line x1={rearX + 9} y1={groundY} x2={rearX + 19} y2={groundY} />
-          <text x={rearX + 20} y={(boxTopY + groundY) / 2 + 3} stroke="none" fontWeight="600">
-            {totalH.toLocaleString('sv-SE')} mm
+          <text x={rearX + 20} y={(dimTopY + groundY) / 2 + 3} stroke="none" fontWeight="600">
+            {heightKnown ? `${totalH.toLocaleString('sv-SE')} mm` : `~${totalH.toLocaleString('sv-SE')} mm`}
           </text>
+          {!heightKnown && (
+            <text x={rearX + 20} y={(dimTopY + groundY) / 2 + 14} stroke="none" fontSize="8" fill="#94a3b8">
+              (ej angivet)
+            </text>
+          )}
         </g>
 
         {/* Måttkedja 1 (under mark): Axelavstånd & överhäng */}
@@ -170,7 +206,8 @@ function VehicleSideProfileSvg({ vehicle }: { vehicle: VehicleProfile }) {
           <line x1={cabX0} y1={groundY + 33} x2={cabX0} y2={groundY + 43} stroke="#58a6ff" strokeWidth="1.2" />
           <line x1={rearX} y1={groundY + 33} x2={rearX} y2={groundY + 43} stroke="#58a6ff" strokeWidth="1.2" />
           <text x={(cabX0 + rearX) / 2} y={groundY + 51} textAnchor="middle" fontWeight="700">
-            Totallängd {totalLen.toLocaleString('sv-SE')} mm · Orange = drivaxel, Cyan = styrd axel
+            Totallängd {lenKnown ? `${totalLen.toLocaleString('sv-SE')} mm` : `~${totalLen.toLocaleString('sv-SE')} mm (ej angivet)`} ·
+            Orange = drivaxel, Cyan = styrd axel
           </text>
         </g>
       </svg>
@@ -577,6 +614,7 @@ export function AdvancedVehicleModal({
   onDeleteVehicle,
   onResetVehicle,
   onAddMeasurement,
+  onImportMeasurements,
   onRemoveMeasurement,
   onStartTestDrive,
 }: {
@@ -602,6 +640,7 @@ export function AdvancedVehicleModal({
   onDeleteVehicle?: (vehicleId: string) => void;
   onResetVehicle: () => void;
   onAddMeasurement: (m: Measurement) => void;
+  onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
   onStartTestDrive?: () => void;
 }) {
@@ -1276,11 +1315,13 @@ export function AdvancedVehicleModal({
       {/* ==================== FLIK 4: KALIBRERING & VÅGPROTOKOLL ==================== */}
       {tab === 'calibration' && (
         <CalibrationPanel
+          key={baseVehicle.id}
           vehicle={baseVehicle}
           items={items}
           lifted={lifted}
           measurements={measurements}
           onAddMeasurement={onAddMeasurement}
+          onImportMeasurements={onImportMeasurements}
           onRemoveMeasurement={onRemoveMeasurement}
           onApplyProfile={onUpdateVehicle}
         />

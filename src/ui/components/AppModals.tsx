@@ -21,7 +21,7 @@ import type { LashingPlan } from '../../physics/lashing';
 import type { PowertrainOverride, resolvePowertrain } from '../../physics/powertrain';
 import { frictionOption, type SecuringResult } from '../../physics/securing';
 import type { PointLoad } from '../../physics/types';
-import type { EkipageAnalysis } from '../../trailerUnit';
+import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
 import type { unloadingPlan } from '../../unloading';
 import type { TrailerChassisOverride } from '../../vehicles/chassisLab';
 import type { VehicleProfile } from '../../vehicles/types';
@@ -72,6 +72,8 @@ export interface AppModalsProps {
   chassisLabModified: boolean;
   activeTrailerOverride: TrailerChassisOverride | undefined;
   ekipage: EkipageAnalysis | null;
+  hctAnalysis?: HctCombinationAnalysis | null;
+  hctUnitItems?: Record<string, CargoItem[]>;
   roadMu: number;
   measurements: Measurement[];
   depart: DepartPlan | null;
@@ -84,6 +86,7 @@ export interface AppModalsProps {
   onDeleteVehicle: (vehicleId: string) => void;
   onResetVehicle: () => void;
   onAddMeasurement: (m: Measurement) => void;
+  onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
   onStartTestDrive: () => void;
   quality: Quality;
@@ -151,6 +154,8 @@ export function AppModals(p: AppModalsProps) {
     chassisLabModified,
     activeTrailerOverride,
     ekipage,
+    hctAnalysis,
+    hctUnitItems,
     roadMu,
     measurements,
     depart,
@@ -250,7 +255,13 @@ export function AppModals(p: AppModalsProps) {
             onChangePowertrainLab={p.onChangePowertrainLab}
             chassisLabModified={chassisLabModified}
             onResetChassisLab={p.onResetChassisLab}
-            grossMass_kg={ekipage ? ekipage.combination.trainGross_kg : analysis.gross.nominal}
+            grossMass_kg={
+              hctAnalysis
+                ? hctAnalysis.multiCombination.trainGross_kg
+                : ekipage
+                  ? ekipage.combination.trainGross_kg
+                  : analysis.gross.nominal
+            }
             driveLoad_kg={vehicle.axles
               .filter((a) => a.driven)
               .reduce((s, a) => {
@@ -258,7 +269,7 @@ export function AppModals(p: AppModalsProps) {
                 return s + (r && !r.lifted ? r.load : 0);
               }, 0)}
             roadMu={roadMu}
-            hasTrailer={Boolean(ekipage)}
+            hasTrailer={Boolean(ekipage || hctAnalysis)}
             lockedMission={Boolean(mission)}
             items={scenario.items}
             lifted={scenario.liftedAxles}
@@ -269,6 +280,7 @@ export function AppModals(p: AppModalsProps) {
             onDeleteVehicle={p.onDeleteVehicle}
             onResetVehicle={p.onResetVehicle}
             onAddMeasurement={p.onAddMeasurement}
+            onImportMeasurements={p.onImportMeasurements}
             onRemoveMeasurement={p.onRemoveMeasurement}
             onStartTestDrive={
               !depart && !testDrive
@@ -524,6 +536,8 @@ export function AppModals(p: AppModalsProps) {
           unload={unload}
           ekipage={ekipage}
           trailerItems={trailerItemsRaw}
+          hctAnalysis={hctAnalysis}
+          hctUnitItems={hctUnitItems}
           doubleDeck={truckDoubleDeck}
           thermoWall={truckThermoWall}
           trailerDoubleDeck={trailerDoubleDeck}

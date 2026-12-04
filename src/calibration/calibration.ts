@@ -122,14 +122,16 @@ const isEmpty = (m: Measurement) => m.items.filter((i) => i.loaded).length === 0
 const sameLifted = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 const clampShare = (s: number) => Math.max(0.01, Math.min(0.99, s));
 
+const hasValidReading = (m: Measurement) =>
+  Object.values(m.axleReadings ?? {}).some((val) => typeof val === 'number' && Number.isFinite(val) && val >= 0) ||
+  Object.values(m.groupReadings ?? {}).some((val) => typeof val === 'number' && Number.isFinite(val) && val >= 0);
+
 /**
  * Föreslå tomvikt per axel ur tomviktsmätningar (vägt medelvärde, vikt 1/σ²)
  * och boggifördelning ur lastade mätningar (både fast andel och lastberoende tabellmodell som CMO123).
  */
 export function calibrate(v: VehicleProfile, measurements: Measurement[]): CalibrationReport {
-  const ms = measurements.filter(
-    (m) => m.vehicleId === v.id && Object.values(m.axleReadings).some((val) => typeof val === 'number' && Number.isFinite(val)),
-  );
+  const ms = measurements.filter((m) => m.vehicleId === v.id && hasValidReading(m));
   const suggestions: Suggestion[] = [];
 
   // --- Tomvikt per axel ---
@@ -321,4 +323,154 @@ export function seedMeasurementsCMO123(cargo: CargoItem): Measurement[] {
       groupReadings: { bogie: 8260 },
     },
   ];
+}
+
+export interface MeasurementExportFile {
+  schemaVersion: 1;
+  vehicleId: string;
+  registration: string;
+  exportedAt: string;
+  measurements: Measurement[];
+}
+
+const VALID_SCALES = new Set<ScaleType>(['axle_scale', 'weighbridge_per_axle', 'axle_load_indicator', 'other']);
+
+/** Exportera ett fordons vågprotokoll till JSON för säkerhetskopiering eller överföring mellan enheter. */
+export function exportMeasurementsJson(
+  measurements: readonly Measurement[],
+  vehicle: Pick<VehicleProfile, 'id' | 'registration'>,
+): string {
+  const payload: MeasurementExportFile = {
+    schemaVersion: 1,
+    vehicleId: vehicle.id,
+    registration: vehicle.registration,
+    exportedAt: new Date().toISOString(),
+    measurements: measurements.filter((m) => m.vehicleId === vehicle.id),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/** Tolka och validera importerat vågprotokoll (JSON) mot aktiv fordonsprofil. */
+export function parseMeasurementsJson(
+  text: string,
+  vehicle: VehicleProfile,
+): { measurements: Measurement[]; errors: string[] } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    return { measurements: [], errors: [`Ogiltig JSON i vågprotokoll: ${(e as Error).message}`] };
+  }
+
+  let list: unknown[];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw && typeof raw === 'object' && Array.isArray((raw as { measurements?: unknown }).measurements)) {
+    const obj = raw as { vehicleId?: unknown; registration?: unknown; measurements: unknown[] };
+    const fileVid = typeof obj.vehicleId === 'string' ? obj.vehicleId.trim() : null;
+    const fileReg = typeof obj.registration === 'string' ? obj.registration.trim().toUpperCase() : null;
+    if (fileVid && fileVid !== vehicle.id && fileVid.toUpperCase() !== vehicle.registration.toUpperCase()) {
+      return {
+        measurements: [],
+        errors: [`Vågprotokollet tillhör fordon ${fileReg ?? fileVid}, inte ${vehicle.registration}.`],
+      };
+    }
+    list = obj.measurements;
+  } else {
+    return { measurements: [], errors: ['Filen saknar en giltig lista med mätningar ("measurements").'] };
+  }
+
+  const validAxles = new Set(vehicle.axles.map((a) => a.id));
+  const validGroups = new Set(vehicle.groups.map((g) => g.id));
+  const out: Measurement[] = [];
+  const errors: string[] = [];
+
+  list.forEach((entry, idx) => {
+    const row = idx + 1;
+    if (!entry || typeof entry !== 'object') {
+      errors.push(`Mätning ${row}: ogiltigt objekt.`);
+      return;
+    }
+    const r = entry as Record<string, unknown>;
+    if (
+      typeof r.vehicleId === 'string' &&
+      r.vehicleId !== vehicle.id &&
+      r.vehicleId.toUpperCase() !== vehicle.registration.toUpperCase()
+    ) {
+      errors.push(`Mätning ${row}: tillhör fordon ${r.vehicleId}, inte ${vehicle.registration}.`);
+      return;
+    }
+    const scaleType = typeof r.scaleType === 'string' && VALID_SCALES.has(r.scaleType as ScaleType)
+      ? (r.scaleType as ScaleType)
+      : null;
+    if (!scaleType) {
+      errors.push(`Mätning ${row}: okänd mätmetod.`);
+      return;
+    }
+    const unc = typeof r.uncertainty_kg === 'number' && Number.isFinite(r.uncertainty_kg) && r.uncertainty_kg >= 0
+      ? r.uncertainty_kg
+      : null;
+    if (unc === null) {
+      errors.push(`Mätning ${row}: osäkerhet (kg) måste vara ett tal ≥ 0.`);
+      return;
+    }
+
+    const axleReadings: Record<string, number | null> = {};
+    const rawAx = r.axleReadings && typeof r.axleReadings === 'object' ? (r.axleReadings as Record<string, unknown>) : {};
+    for (const axId of validAxles) {
+      const val = rawAx[axId];
+      if (val === undefined || val === null) {
+        axleReadings[axId] = null;
+      } else if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        axleReadings[axId] = val;
+      } else {
+        errors.push(`Mätning ${row}: ogiltigt axelvärde för ${axId}.`);
+        return;
+      }
+    }
+
+    let groupReadings: Record<string, number | null> | undefined;
+    if (r.groupReadings && typeof r.groupReadings === 'object') {
+      const parsedGr: Record<string, number | null> = {};
+      for (const [gid, val] of Object.entries(r.groupReadings as Record<string, unknown>)) {
+        if (!validGroups.has(gid)) continue;
+        if (val === null || val === undefined) continue;
+        if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+          parsedGr[gid] = val;
+        } else {
+          errors.push(`Mätning ${row}: ogiltigt gruppvärde för ${gid}.`);
+          return;
+        }
+      }
+      if (Object.keys(parsedGr).length > 0) groupReadings = parsedGr;
+    }
+
+    const lifted = Array.isArray(r.lifted)
+      ? r.lifted.filter((x): x is string => typeof x === 'string' && validAxles.has(x))
+      : [];
+    const items = Array.isArray(r.items) ? (r.items as CargoItem[]) : [];
+
+    const m: Measurement = {
+      id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `imp-${vehicle.id}-${row}-${Date.now()}`,
+      vehicleId: vehicle.id,
+      date: typeof r.date === 'string' && r.date.trim() ? r.date.trim() : new Date().toISOString().slice(0, 10),
+      description: typeof r.description === 'string' ? r.description : '',
+      scaleType,
+      uncertainty_kg: unc,
+      lifted,
+      axleReadings,
+      ...(groupReadings ? { groupReadings } : {}),
+      items,
+      notes: typeof r.notes === 'string' ? r.notes : '',
+    };
+    if (!hasValidReading(m)) {
+      errors.push(`Mätning ${row}: saknar giltigt axel- eller gruppvärde.`);
+      return;
+    }
+    out.push(m);
+  });
+
+  if (errors.length) return { measurements: [], errors };
+  if (out.length === 0) return { measurements: [], errors: ['Filen innehöll inga mätningar att importera.'] };
+  return { measurements: out, errors: [] };
 }

@@ -124,7 +124,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.7.0';
+const VERSION = '2.8.0';
 
 type Menu = AppMenu;
 
@@ -194,6 +194,7 @@ export function App() {
     deleteCustomVehicle,
     resetBuiltinVehicle,
     addMeasurement,
+    importMeasurements,
     removeMeasurement,
   } = useVehicleStore();
   const {
@@ -540,11 +541,11 @@ export function App() {
     () => ({
       roadClass: scenario.roadClass,
       lifted: scenario.liftedAxles,
-      extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? [])],
+      extraLoads: [...missionExtras, ...(ekipage?.couplingExtraLoads ?? []), ...(hctAnalysis?.tractorCouplingLoads ?? [])],
       doubleDeck: truckDoubleDeck,
       thermoWall: truckThermoWall,
     }),
-    [scenario.roadClass, scenario.liftedAxles, missionExtras, ekipage, truckDoubleDeck, truckThermoWall],
+    [scenario.roadClass, scenario.liftedAxles, missionExtras, ekipage, hctAnalysis, truckDoubleDeck, truckThermoWall],
   );
   const unload = useMemo(() => unloadingPlan(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const activeUnload = useMemo(
@@ -1459,6 +1460,8 @@ export function App() {
       unload,
       ekipage,
       trailerItems: trailerItemsRaw,
+      hctAnalysis,
+      hctUnitItems: hctUnitItemsRaw,
     });
   const toggleFullscreen = () => {
     const doc = document as Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> | void };
@@ -2294,6 +2297,8 @@ export function App() {
         chassisLabModified={chassisLabModified}
         activeTrailerOverride={activeTrailerOverride}
         ekipage={ekipage}
+        hctAnalysis={hctAnalysis}
+        hctUnitItems={hctUnitItemsRaw}
         roadMu={roadMu}
         measurements={measurements}
         depart={depart}
@@ -2311,6 +2316,7 @@ export function App() {
           }
         }}
         onAddMeasurement={addMeasurement}
+        onImportMeasurements={importMeasurements}
         onRemoveMeasurement={removeMeasurement}
         onStartTestDrive={startTestDrive}
         quality={quality}

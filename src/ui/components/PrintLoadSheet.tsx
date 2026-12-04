@@ -5,10 +5,11 @@ import { cargoSpaceOf, type RoadClass } from '../../cargo/scenario';
 import { TEMP_ZONES, type ThermoWallConfig } from '../../cargo/thermoWall';
 import { footprint, isCylinderKind, type CargoItem } from '../../cargo/types';
 import type { LashingPlan } from '../../physics/lashing';
+import { HCT_PRESETS } from '../../physics/multiArticulation';
 import { itemRollThreshold, rollDirection, rollingChecks } from '../../physics/rolling';
 import { barrierLabel, DIRS, type Dir, type SecuringResult } from '../../physics/securing';
-import type { CheckStatus } from '../../regulations/evaluate';
-import type { EkipageAnalysis } from '../../trailerUnit';
+import { worst, type CheckStatus } from '../../regulations/evaluate';
+import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
 import type { UnloadPlan } from '../../unloading';
 import type { VehicleProfile } from '../../vehicles/types';
 
@@ -28,6 +29,9 @@ export interface PrintLoadSheetProps {
   unload: UnloadPlan | null;
   ekipage?: EkipageAnalysis | null;
   trailerItems?: CargoItem[];
+  /** Eventuellt vändskive-/HCT-ekipage (semitrailer, nordisk, B-dubbel, 34,5 m A-dubbel) */
+  hctAnalysis?: HctCombinationAnalysis | null;
+  hctUnitItems?: Record<string, CargoItem[]>;
   /** Varning om flyttade axlar i Chassi- & axellabbet (experimentläge, ej registervärden) */
   chassisNote?: string | null;
   doubleDeck?: DoubleDeckConfig;
@@ -302,7 +306,18 @@ function DeckPlanSvg({
 
 export function PrintLoadSheet(p: PrintLoadSheetProps) {
   const { vehicle: v, analysis: a, securing: sec, lashing: plan, ekipage } = p;
+  const hct = p.hctAnalysis ?? null;
+  const isTractorWithHct = Boolean(hct && v.category === 'tractor');
   const loaded = p.items.filter((i) => i.loaded);
+  const hctLoaded = hct
+    ? Object.values(p.hctUnitItems ?? {}).flatMap((list) => list.filter((i) => i.loaded))
+    : [];
+  const totalPayloadKg =
+    loaded.reduce((s, i) => s + i.mass, 0) + hctLoaded.reduce((s, i) => s + i.mass, 0);
+  const totalItemCount = loaded.length + hctLoaded.length;
+  const hctCombinedLegal: CheckStatus = hct
+    ? worst(hct.multiCombination.legal, hct.hct.status)
+    : a.evaluation?.legal ?? 'indeterminate';
   const util = deckUtilization(p.items, cargoSpaceOf(v), v.weights.payloadMax_kg);
   const rChecks = rollingChecks(p.items);
   const dateStr = new Date().toLocaleDateString('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -333,6 +348,7 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
             <h1>LASTPLAN &amp; LASTSÄKRINGSBLAD</h1>
             <div className="ps-sub">
               Scenario: <strong>{p.scenarioName}</strong> · Datum: {dateStr} {timeStr} · Lastsimulator v{p.version}
+              {hct ? ` · ${HCT_PRESETS[hct.presetId].label}` : ''}
             </div>
           </div>
           <div className="ps-veh-box">
@@ -357,45 +373,111 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
         )}
 
         <section className="ps-kpis">
-          <div>
-            <span>Nyttolast (gods)</span>
-            <strong>{kg(loaded.reduce((s, i) => s + i.mass, 0))}</strong>
-            <small>
-              {loaded.length} kollin
-              {ekipage && Math.abs(ekipage.couplingLoad_kg) >= 1 ? ` · S ${kg(ekipage.couplingLoad_kg)}` : ''}
-            </small>
-          </div>
-          <div>
-            <span>Bruttovikt</span>
-            <strong>{t2(a.gross.nominal)}</strong>
-            <small>
-              95 %: {t2(a.gross.low)}–{t2(a.gross.high)}
-            </small>
-          </div>
-          <div>
-            <span>Flakmeter (LDM)</span>
-            <strong>
-              {nf(util.floorLdm, 2)} / {nf(util.deckLdm, 2)}
-            </strong>
-            <small>
-              {nf(util.eurEquivalents, 1)} / {util.eurSlots} EUR · {Math.round(util.floorShare * 100)} % yta
-            </small>
-          </div>
-          <div>
-            <span>Volym</span>
-            <strong>{nf(util.volume_m3, 1)} m³</strong>
-            <small>{util.deckVolume_m3 != null ? `av ${nf(util.deckVolume_m3, 1)} m³` : 'takhöjd okänd'}</small>
-          </div>
-          <div>
-            <span>Status ({p.roadClass})</span>
-            <strong className={`ps-st-${a.evaluation?.legal ?? 'indeterminate'}`}>
-              {STATUS_SV[a.evaluation?.legal ?? 'indeterminate']}
-            </strong>
-            <small>Tekniskt: {STATUS_SV[a.evaluation?.technical ?? 'indeterminate']}</small>
-          </div>
+          {hct ? (
+            <>
+              <div>
+                <span>Nyttolast (hela tåget)</span>
+                <strong>{kg(totalPayloadKg)}</strong>
+                <small>
+                  {totalItemCount} kollin · Vändskiva U {kg(hct.cascade.tractorCouplingLoad_kg)}
+                </small>
+              </div>
+              <div>
+                <span>Samlad tågvikt</span>
+                <strong>{t2(hct.multiCombination.trainGross_kg)}</strong>
+                <small>Dragbil {t2(a.gross.nominal)} (inkl. U)</small>
+              </div>
+              <div>
+                <span>Flakmeter (HCT)</span>
+                <strong>
+                  {nf(hct.totalLdm.floorLdm, 2)} / {nf(hct.totalLdm.deckLdm, 2)}
+                </strong>
+                <small>
+                  {nf(hct.totalLdm.eurEquivalents, 1)} / {hct.totalLdm.eurSlots} EUR · {Math.round(hct.totalLdm.floorShare * 100)} % yta
+                </small>
+              </div>
+              <div>
+                <span>Ekipagelängd</span>
+                <strong>{nf(hct.totalLength_m, 2)} m</strong>
+                <small>Lastlängd {nf(hct.cargoLength_m, 2)} m</small>
+              </div>
+              <div>
+                <span>HCT-status ({p.roadClass})</span>
+                <strong className={`ps-st-${hctCombinedLegal}`}>{STATUS_SV[hctCombinedLegal]}</strong>
+                <small>
+                  4 kap. 13 §: {STATUS_SV[hct.multiCombination.legal]} · TSFS: {STATUS_SV[hct.hct.status]}
+                </small>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <span>Nyttolast (gods)</span>
+                <strong>{kg(loaded.reduce((s, i) => s + i.mass, 0))}</strong>
+                <small>
+                  {loaded.length} kollin
+                  {ekipage && Math.abs(ekipage.couplingLoad_kg) >= 1 ? ` · S ${kg(ekipage.couplingLoad_kg)}` : ''}
+                </small>
+              </div>
+              <div>
+                <span>Bruttovikt</span>
+                <strong>{t2(a.gross.nominal)}</strong>
+                <small>
+                  95 %: {t2(a.gross.low)}–{t2(a.gross.high)}
+                </small>
+              </div>
+              <div>
+                <span>Flakmeter (LDM)</span>
+                <strong>
+                  {nf(util.floorLdm, 2)} / {nf(util.deckLdm, 2)}
+                </strong>
+                <small>
+                  {nf(util.eurEquivalents, 1)} / {util.eurSlots} EUR · {Math.round(util.floorShare * 100)} % yta
+                </small>
+              </div>
+              <div>
+                <span>Volym</span>
+                <strong>{nf(util.volume_m3, 1)} m³</strong>
+                <small>{util.deckVolume_m3 != null ? `av ${nf(util.deckVolume_m3, 1)} m³` : 'takhöjd okänd'}</small>
+              </div>
+              <div>
+                <span>Status ({p.roadClass})</span>
+                <strong className={`ps-st-${a.evaluation?.legal ?? 'indeterminate'}`}>
+                  {STATUS_SV[a.evaluation?.legal ?? 'indeterminate']}
+                </strong>
+                <small>Tekniskt: {STATUS_SV[a.evaluation?.technical ?? 'indeterminate']}</small>
+              </div>
+            </>
+          )}
         </section>
 
-        {p.doubleDeck?.enabled ? (
+        {isTractorWithHct && hct ? (
+          <section className="ps-block">
+            <h2>1. Dragbil &amp; Vändskivekoppling – {v.registration}</h2>
+            <div className="ps-meta">
+              <strong>
+                {v.make} {v.model} ({v.axleConfiguration})
+              </strong>{' '}
+              · Vertikal vändskivelast <strong>U = {kg(hct.cascade.tractorCouplingLoad_kg)}</strong>
+              {v.coupling?.position_mm != null
+                ? ` · Vändskiveläge ${v.coupling.position_mm.toLocaleString('sv-SE')} mm bakom A1`
+                : ''}{' '}
+              · Axellaster:{' '}
+              <strong>
+                {a.axles
+                  .filter((ax) => !ax.lifted)
+                  .map((ax) => `${ax.id} ${t2(ax.load)}`)
+                  .join(' · ')}
+              </strong>{' '}
+              · Brutto <strong>{t2(a.gross.nominal)}</strong>
+            </div>
+            {hct.cascade.hasNegativeCouplingLoad && (
+              <div className="ps-disclaimer" style={{ borderColor: '#dc2626', background: '#fef2f2', marginTop: 6 }}>
+                <strong>VARNING:</strong> Negativ (lyftande) vertikal kopplingslast upptäckt i kingpin-kaskaden!
+              </div>
+            )}
+          </section>
+        ) : p.doubleDeck?.enabled ? (
           <>
             <DeckPlanSvg
               title={`1a. Lastplan Plan 1 (Golv) – ${v.registration}`}
@@ -633,6 +715,109 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                 ))}
               </tbody>
             </table>
+          </section>
+        )}
+
+        {hct && (
+          <section className="ps-block ps-ekipage">
+            <h2>5. HCT- &amp; Vändskiveekipage (ANTAGNA TYPSLÄP – EJ REGISTRERADE FORDON)</h2>
+            <div className="ps-meta">
+              <strong>{HCT_PRESETS[hct.presetId].label}</strong> · Totallängd <strong>{nf(hct.totalLength_m, 2)} m</strong> · Samlad
+              tågvikt <strong>{t2(hct.multiCombination.trainGross_kg)}</strong> · Vändskivelast{' '}
+              <strong>U = {kg(hct.cascade.tractorCouplingLoad_kg)}</strong> · Totalt{' '}
+              <strong>
+                {nf(hct.totalLdm.floorLdm, 2)} / {nf(hct.totalLdm.deckLdm, 2)} LDM
+              </strong>{' '}
+              ({nf(hct.totalLdm.eurEquivalents, 1)} / {hct.totalLdm.eurSlots} EUR)
+              {hct.multiCombination.requiredFifthWheelD_kN !== null
+                ? ` · Erforderligt D-värde (UNECE R55) ${nf(hct.multiCombination.requiredFifthWheelD_kN, 1)} kN`
+                : ''}
+            </div>
+
+            {hct.units.map((u) => {
+              if (u.spec.boxLength_m <= 0 || !u.profile || !u.analysis) return null;
+              const uItems = p.hctUnitItems?.[u.spec.id] ?? [];
+              return (
+                <DeckPlanSvg
+                  key={u.spec.id}
+                  title={`Lastplan ${u.spec.id} – ${u.spec.label}`}
+                  vehicle={u.profile}
+                  items={uItems}
+                  analysis={u.analysis}
+                />
+              );
+            })}
+
+            <table className="ps-table" style={{ marginTop: 8 }}>
+              <thead>
+                <tr>
+                  <th>Enhet &amp; Kingpin-kaskad</th>
+                  <th className="r">Egen bruttovikt</th>
+                  <th className="r">Mottar bak</th>
+                  <th className="r">Axelgrupp</th>
+                  <th className="r">Överför U fram</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hct.cascade.units.map((cu) => (
+                  <tr key={cu.unitId} className={cu.transferredForward_kg < 0 ? 'ps-over' : ''}>
+                    <td>
+                      <strong>{cu.unitId}</strong> · {cu.label}
+                    </td>
+                    <td className="r num">{t2(cu.ownGross_kg)}</td>
+                    <td className="r num">{Math.abs(cu.receivedFromRear_kg) >= 1 ? kg(cu.receivedFromRear_kg) : '–'}</td>
+                    <td className="r num">
+                      {t2(cu.axleGroupLoad_kg)} ({cu.perAxleLoads_kg.map((x) => t2(x)).join(' / ')})
+                    </td>
+                    <td className="r num">{kg(cu.transferredForward_kg)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <table className="ps-table" style={{ marginTop: 8 }}>
+              <thead>
+                <tr>
+                  <th>Fordonstågs- &amp; HCT-kontroll (TrF 4 kap. 13/17 § · TSFS 2025:17 · UNECE R55)</th>
+                  <th className="r">Värde</th>
+                  <th className="r">Gräns</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hct.multiCombination.checks.map((c) => (
+                  <tr key={`mc-${c.id}`} className={c.status === 'over' ? 'ps-over' : ''}>
+                    <td>{c.label}</td>
+                    <td className="r num">
+                      {nf(c.value, 1)} {c.unit}
+                    </td>
+                    <td className="r num">{c.limit === null ? 'kan ej fastställas' : `${nf(c.limit, 1)} ${c.unit}`}</td>
+                    <td>{STATUS_SV[c.status]}</td>
+                  </tr>
+                ))}
+                {hct.hct.checks.map((c) => (
+                  <tr key={`hct-${c.id}`} className={c.status === 'over' ? 'ps-over' : ''}>
+                    <td>
+                      {c.label} <small>({c.source})</small>
+                    </td>
+                    <td className="r num">{c.value === null ? 'okänt' : `${nf(c.value, 1)}${c.unit ? ` ${c.unit}` : ''}`}</td>
+                    <td className="r num">
+                      {c.limit === null ? 'kan ej fastställas' : `${nf(c.limit, 1)}${c.unit ? ` ${c.unit}` : ''}`}
+                    </td>
+                    <td>{STATUS_SV[c.status]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="ps-meta" style={{ marginTop: 6 }}>
+              <strong>Vändcirkel (TrF 4 kap. 17 § 10):</strong> Dragfordon yttre {nf(hct.sweptPath.outerRadius_m, 2)} m / inre{' '}
+              {nf(hct.sweptPath.motorVehicleInnerRadius_m, 2)} m ({hct.sweptPath.motorVehiclePassesTrf17_10 ? 'OK' : 'ÖVERSKRIDS'}) ·
+              Informativ tåg-inskärning {nf(hct.sweptPath.offTracking_m, 2)} m, svepbredd {nf(hct.sweptPath.sweptWidth_m, 2)} m
+              {hct.trainFee.total > 0
+                ? ` · Beräknad överlastavgift (lag 1972:435 2–5 §§): ${hct.trainFee.total.toLocaleString('sv-SE')} kr`
+                : ''}
+            </div>
           </section>
         )}
 
