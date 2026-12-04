@@ -1,10 +1,24 @@
 import { gpuInfo } from '../three/gpu';
-import { formatPerfHudSummary, hardwarePresetHint, type PerfSnapshot } from '../three/perfMonitor';
+import {
+  QUALITY_LABELS,
+  formatPerfHudSummary,
+  hardwarePresetHint,
+  recommendedStepDownQuality,
+  type PerfQuality,
+  type PerfSnapshot,
+} from '../three/perfMonitor';
 
 /** Visar grafikkort, rekommenderad grafiknivå, prestandastatus och tips vid inbyggd/programvarugrafik. */
-export function GpuNotice({ perf }: { perf?: PerfSnapshot | null }) {
+export function GpuNotice({
+  perf,
+  onSelectQuality,
+}: {
+  perf?: PerfSnapshot | null;
+  onSelectQuality?: (q: PerfQuality) => void;
+}) {
   const g = gpuInfo();
   const name = g.renderer?.replace(/^ANGLE \((.*)\)$/, '$1') ?? 'okänt';
+  const stepDown = perf?.lowFpsWarning ? recommendedStepDownQuality(perf.quality) : null;
   return (
     <div className="small" style={{ marginTop: 8 }}>
       <div>
@@ -20,8 +34,17 @@ export function GpuNotice({ perf }: { perf?: PerfSnapshot | null }) {
         </div>
       )}
       {perf?.lowFpsWarning && (
-        <div className="notice small" style={{ marginTop: 6 }}>
-          {perf.lowFpsWarning}
+        <div className="notice small" style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <span style={{ flex: '1 1 220px' }}>{perf.lowFpsWarning}</span>
+          {stepDown && onSelectQuality && (
+            <button
+              type="button"
+              className="btn small primary"
+              onClick={() => onSelectQuality(stepDown)}
+            >
+              Sänk till {QUALITY_LABELS[stepDown]}
+            </button>
+          )}
         </div>
       )}
       {(g.integrated || g.software) && (

@@ -186,6 +186,21 @@ export function formatPerfHudSummary(snap: PerfSnapshot): string {
   return `${fpsStr} · ${p95Str} · ${snap.drawCalls} DC`;
 }
 
+/** Svenska visningsnamn för grafiknivåerna. */
+export const QUALITY_LABELS: Record<PerfQuality, string> = {
+  low: 'Låg',
+  medium: 'Medel',
+  high: 'Hög',
+  ultra: 'Ultra',
+};
+
+/** Rekommenderad nästa lägre grafiknivå vid ihållande låg FPS (< 30 FPS), eller null om redan Medel/Låg. */
+export function recommendedStepDownQuality(q: PerfQuality): PerfQuality | null {
+  if (q === 'ultra') return 'high';
+  if (q === 'high') return 'medium';
+  return null;
+}
+
 /** Kort rekommendation för grafiknivå utifrån detekterad GPU (inkl. RTX och Apple Silicon / iPad Pro). */
 export function hardwarePresetHint(gpu: GpuInfo): string {
   const n = gpu.renderer ?? '';

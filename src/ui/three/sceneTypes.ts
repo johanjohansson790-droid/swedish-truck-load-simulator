@@ -195,6 +195,8 @@ export interface Scene3DProps {
   onOpenCameraSettings?: () => void;
   /** Visa kompakt FPS- & GPU-prestandamätare i 3D-vyn (av som standard; 0 % vilo-GPU) */
   showPerfHud?: boolean;
+  /** Tillåt planspegel i våt asfalt & is på grafiknivå Ultra (standard: true; växlar live utan omstart av WebGL) */
+  wetReflections?: boolean;
   /** Passiv prestandauppdatering (högst ~2 ggr/s under aktiv rendering + en gång vid viloläge) */
   onPerfSnapshot?: (snap: PerfSnapshot) => void;
 }

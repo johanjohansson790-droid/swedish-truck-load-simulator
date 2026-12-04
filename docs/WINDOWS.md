@@ -34,9 +34,10 @@ GeForce RTX 3070 Laptop GPU**.
   * texelsnappad skuggkarta 2048 × 2048
   * `n8ao` ambient occlusion i full upplösning (4 denoise-sampel) och selektiv HDR-bloom
   * full anisotrop filtrering (16×)
-  * planspegel i våt asfalt och is samt tätare regn och snö
+  * planspegel i våt asfalt och is (valbart av/på live i **Hjälp → Inställningar** utan omstart av 3D-motorn) samt tätare regn och snö
+  * hårdvaruoptimerad 3D-geometri med `InstancedMesh` och statisk mesh-batchning (v2.5.0: 65 % färre live WebGL draw calls och 81,4 % färre i den samlade 3D-scengrafen)
 
-  Hög, Medel och Låg finns kvar under Hjälp → Inställningar. Där finns även en passiv **FPS- & GPU-prestandamätare** (mäter endast aktiva bildrutor och behåller 0 % GPU-last i viloläge vid lastkajen) samt maskinspecifik vägledning för bl.a. RTX 3070 och Apple M-serien (iPad Pro 120 Hz).
+  Hög, Medel och Låg finns kvar under Hjälp → Inställningar. Där finns även en passiv **FPS- & GPU-prestandamätare** (mäter endast aktiva bildrutor och behåller 0 % GPU-last i viloläge vid lastkajen), en **1-klicksknapp** för att sänka grafiknivå om bildhastigheten ligger ihållande under 30 FPS på Hög/Ultra samt maskinspecifik vägledning för bl.a. RTX 3070 och Apple M-serien (iPad Pro 120 Hz).
 * **Två grafikkort:** Ryzen-processorns inbyggda Radeon och RTX-kortet. Appen ber Chromium om det kraftfulla
   kortet (`force_high_performance_gpu`) och WebGL om `high-performance`. Windows kan ändå välja det inbyggda.
   Inställningarna visar vilket kort som används och varnar om det är det inbyggda. Byt då kort så här:

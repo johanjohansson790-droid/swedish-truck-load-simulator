@@ -1986,7 +1986,8 @@ export default function Scene3D(props: Scene3DProps) {
       t.asphaltPbr.macroStrengthUniform.value = 0.0;
     }
     if (t.reflector) {
-      const showRefl = !propsRef.current.testDrive?.routeMode && (road === 'wet' || road === 'ice');
+      const allowRefl = propsRef.current.wetReflections !== false;
+      const showRefl = allowRefl && !propsRef.current.testDrive?.routeMode && (road === 'wet' || road === 'ice');
       t.reflector.visible = showRefl;
       if (showRefl) {
         const mat = t.reflector.material as THREE.ShaderMaterial;
@@ -2093,6 +2094,20 @@ export default function Scene3D(props: Scene3DProps) {
     t.kick();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.road, rigKey, quality, engineRestartNonce]);
+
+  // ---------- Live-växling av planspegel i våt asfalt & is (Ultra, 0 ms utan WebGL-omstart) ----------
+  useEffect(() => {
+    const t = three.current;
+    if (!t?.reflector) return;
+    const road = propsRef.current.road ?? 'dry';
+    const showRefl = props.wetReflections !== false && !propsRef.current.testDrive?.routeMode && (road === 'wet' || road === 'ice');
+    t.reflector.visible = showRefl;
+    if (showRefl) {
+      const mat = t.reflector.material as THREE.ShaderMaterial;
+      mat.uniforms.opacity!.value = road === 'ice' ? 0.38 : 0.22;
+    }
+    t.kick();
+  }, [props.wetReflections, quality, engineRestartNonce]);
 
   // ---------- Provbromsning: osäkrade pallar glider fram och tillbaka ----------
   useEffect(() => {

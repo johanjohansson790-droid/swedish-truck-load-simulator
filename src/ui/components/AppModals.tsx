@@ -90,6 +90,8 @@ export interface AppModalsProps {
   setTimeOfDay: (t: TimeOfDay) => void;
   showPerfHud: boolean;
   setShowPerfHud: (show: boolean) => void;
+  wetReflections: boolean;
+  setWetReflections: (enabled: boolean) => void;
   perfSnap: PerfSnapshot | null;
   cameraSettings: CameraSettings;
   updateCameraSettings: (patch: Partial<CameraSettings>) => void;
@@ -157,6 +159,8 @@ export function AppModals(p: AppModalsProps) {
     setTimeOfDay,
     showPerfHud,
     setShowPerfHud,
+    wetReflections,
+    setWetReflections,
     perfSnap,
     cameraSettings,
     updateCameraSettings,
@@ -303,7 +307,17 @@ export function AppModals(p: AppModalsProps) {
                 />{' '}
                 Visa FPS- &amp; GPU-prestandamätare i 3D-vyn (mäter endast aktiva bildrutor; 0 % GPU i viloläge)
               </label>
-              <GpuNotice perf={perfSnap} />
+              {quality === 'ultra' && (
+                <label className="check" style={{ marginTop: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={wetReflections}
+                    onChange={(e) => setWetReflections(e.target.checked)}
+                  />{' '}
+                  Planspegel i våt asfalt &amp; is (Ultra – extra renderpass; slå av för att spara eller mäta FPS)
+                </label>
+              )}
+              <GpuNotice perf={perfSnap} onSelectQuality={setQuality} />
             </div>
             <div className="panel">
               <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>

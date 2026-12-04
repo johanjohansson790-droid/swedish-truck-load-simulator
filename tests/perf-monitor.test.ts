@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   FramePerfTracker,
   PERF_IDLE_TIMEOUT_MS,
+  QUALITY_LABELS,
   formatPerfHudSummary,
   hardwarePresetHint,
+  recommendedStepDownQuality,
 } from '../src/ui/three/perfMonitor';
 
 describe('FramePerfTracker (0 % vilo-GPU + P95 + låg-FPS-varning)', () => {
@@ -107,5 +109,14 @@ describe('FramePerfTracker (0 % vilo-GPU + P95 + låg-FPS-varning)', () => {
     expect(hardwarePresetHint({ renderer: 'Apple M5 GPU', software: false, integrated: false, discrete: true })).toContain('120 Hz');
     expect(hardwarePresetHint({ renderer: 'Intel(R) UHD Graphics', software: false, integrated: true, discrete: false })).toContain('Medel');
     expect(hardwarePresetHint({ renderer: 'Google SwiftShader', software: true, integrated: false, discrete: false })).toContain('Låg');
+  });
+
+  it('rekommenderar korrekt nedväxlingssteg (Ultra → Hög → Medel → null)', () => {
+    expect(recommendedStepDownQuality('ultra')).toBe('high');
+    expect(recommendedStepDownQuality('high')).toBe('medium');
+    expect(recommendedStepDownQuality('medium')).toBeNull();
+    expect(recommendedStepDownQuality('low')).toBeNull();
+    expect(QUALITY_LABELS[recommendedStepDownQuality('ultra')!]).toBe('Hög');
+    expect(QUALITY_LABELS[recommendedStepDownQuality('high')!]).toBe('Medel');
   });
 });

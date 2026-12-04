@@ -123,7 +123,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 
 type Menu = AppMenu;
 
@@ -216,6 +216,8 @@ export function App() {
   const [quality, setQuality] = useState<Quality>(() => readJson<Quality>('stls.quality.v1', isDesktopApp() && gpuInfo().discrete ? 'ultra' : 'high'));
   const [showPerfHud, setShowPerfHud] = useState<boolean>(() => readJson<boolean>('stls.perfHud.v1', false));
   useEffect(() => void writeJson('stls.perfHud.v1', showPerfHud), [showPerfHud]);
+  const [wetReflections, setWetReflections] = useState<boolean>(() => readJson<boolean>('stls.wetReflections.v1', true));
+  useEffect(() => void writeJson('stls.wetReflections.v1', wetReflections), [wetReflections]);
   const [perfSnap, setPerfSnap] = useState<PerfSnapshot | null>(null);
   const [cameraSettings, setCameraSettings] = useState<CameraSettings>(loadCameraSettings);
   const updateCameraSettings = (patch: Partial<CameraSettings>) => {
@@ -1585,6 +1587,7 @@ export function App() {
           cameraSettings={cameraSettings}
           onOpenCameraSettings={() => setMenu('info')}
           showPerfHud={showPerfHud}
+          wetReflections={wetReflections}
           onPerfSnapshot={menu === 'info' ? setPerfSnap : undefined}
           companion={companion}
           axleLabMode={!mission && sideOpen && sideTab === 'axlar'}
@@ -2244,6 +2247,8 @@ export function App() {
         setTimeOfDay={setTimeOfDay}
         showPerfHud={showPerfHud}
         setShowPerfHud={setShowPerfHud}
+        wetReflections={wetReflections}
+        setWetReflections={setWetReflections}
         perfSnap={perfSnap}
         cameraSettings={cameraSettings}
         updateCameraSettings={updateCameraSettings}
