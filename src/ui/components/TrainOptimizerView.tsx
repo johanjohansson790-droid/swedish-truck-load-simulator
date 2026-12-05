@@ -88,7 +88,20 @@ export function TrainOptimizerView({
                           {u.loadedCount} st · {kgs(u.payload_kg)} · {u.ldm.toFixed(1).replace('.', ',')} ldm
                         </span>
                       </div>
-                      <MiniTop vehicle={u.vehicle} items={u.items} cargoCog={u.cargoCog} />
+                      <MiniTop
+                        vehicle={u.vehicle}
+                        items={u.items}
+                        cargoCog={u.cargoCog}
+                        thermoWall={
+                          trainInput.mode === 'ekipage'
+                            ? u.unitId === 'truck'
+                              ? trainInput.truckThermoWall
+                              : u.unitId === 'trailer'
+                                ? trainInput.trailerThermoWall
+                                : undefined
+                            : undefined
+                        }
+                      />
                       <div className="small num muted">{u.axleText}</div>
                     </div>
                   ))}

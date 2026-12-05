@@ -3,7 +3,8 @@ import { analyze, analyzeWithCouplingLoad, type Analysis } from '../../analysis'
 import type { RoadClass } from '../../cargo/scenario';
 import { THERMO_WALL_MODEL } from '../../cargo/thermoWall';
 import type { CargoItem } from '../../cargo/types';
-import { FRAME_TORSION_MODEL, type Rollover, type TorsionalRollover, type WheelLoad } from '../../physics/stability';
+import type { DynamicsSummary } from '../../physics/dynamicsSummary';
+import { FRAME_TORSION_MODEL, type Rollover, type WheelLoad } from '../../physics/stability';
 import {
   barrierLabel,
   BLOCKING_MAX_FREE,
@@ -22,24 +23,19 @@ import {
   ROAD,
   ROAD_DEFAULTS,
   ROAD_NOTE,
-  type AuxBrakeHold,
-  type CruiseEnergyBudget,
   type CurveLimit,
-  type DownhillThermal,
   type RoadSurface,
-  type RoadWearEsal,
   type StoppingDistance,
   type TractionComparison,
-  type UphillSpeed,
 } from '../../physics/road';
-import { EU_TURNING_CIRCLE, type EuTurningCheck, type TurningScrub } from '../../physics/turning';
-import { CHASSIS_MODEL, type HandlingMetrics } from '../../physics/inertia';
-import { TRAILER_PNEUMATIC_MODEL, type BrakeCompatibilityResult } from '../../physics/pneumatics';
-import { SLOSH_MODEL, type SloshSummary } from '../../physics/slosh';
-import { SUSPENSION_MODEL, type SuspensionSummary } from '../../physics/suspension';
-import { TRAILER_MODEL, type TrailerAnalytics, type TrailerSpec } from '../../physics/trailer';
-import { BLOWOUT_MODEL, HYDROPLANING_MODEL, type BlowoutAnalysisSummary, type HydroplaningSummary, type SplitMuSummary } from '../../physics/tyres';
-import { WIND_MODEL, type CrosswindSummary } from '../../physics/wind';
+import { EU_TURNING_CIRCLE } from '../../physics/turning';
+import { CHASSIS_MODEL } from '../../physics/inertia';
+import { TRAILER_PNEUMATIC_MODEL } from '../../physics/pneumatics';
+import { SLOSH_MODEL } from '../../physics/slosh';
+import { SUSPENSION_MODEL } from '../../physics/suspension';
+import { TRAILER_MODEL } from '../../physics/trailer';
+import { BLOWOUT_MODEL, HYDROPLANING_MODEL } from '../../physics/tyres';
+import { WIND_MODEL } from '../../physics/wind';
 import { G } from '../../physics/units';
 import { evaluateCombination, type AxleGroupKind, type TrailerKind } from '../../regulations/combination';
 import { trainOverloadFee } from '../../game/weighing';
@@ -648,65 +644,27 @@ export function DynamicsPanel({
   curveBraking: { speed: number; radius: number; r: { ay: number; ax: number; share: number } | null }[];
   combined: { decel: number; ay: number; wheels: WheelLoad[]; min: WheelLoad | null } | null;
   onDynAdj: (p: { rpm?: number | null; rollG?: number | null }) => void;
-  vehicleDyn: {
-    retard_kW: number | null;
-    auxBrake: string | null;
-    power_kW: number | null;
-    curve: { rpm: number; kW: number }[] | null;
-    rpm: number | null;
-    rollEst: {
-      lifted: boolean;
-      range: { g: number; min: number; max: number };
-      chosen: number;
-      firstWheel: number | null;
-      roll_deg: number | null;
-      note: string;
-    } | null;
-    hold: { slopePct: number; r: AuxBrakeHold | null }[];
-    thermal: { slopePct: number; speed_kmh: number; distance_km: number; r: DownhillThermal }[];
-    uphill: { slopePct: number; r: UphillSpeed | null }[];
-    rollRigid: number | null;
-    rollWith: number | null;
-    rollTorsion: TorsionalRollover;
-    brake: { decel: number; axle: string } | null;
-    roadMu: number;
-    turning: EuTurningCheck | null;
-    scrub: TurningScrub | null;
-    energy: CruiseEnergyBudget | null;
-    wear: RoadWearEsal;
-    wearLifted: RoadWearEsal | null;
-    handling: HandlingMetrics;
-    handlingLifted: HandlingMetrics | null;
-    slosh: SloshSummary;
-    trailers: TrailerAnalytics[];
-    crosswind: CrosswindSummary | null;
-    tyres: {
-      id: string;
-      twin: boolean;
-      lifted: boolean;
-      deflection_mm: number;
-      contactLength_mm: number;
-      meanPressure_kPa: number;
-    }[];
-    splitMu: SplitMuSummary | null;
-    blowout: BlowoutAnalysisSummary | null;
-    hydroplaning: HydroplaningSummary;
-    suspension: SuspensionSummary;
-    brakeCompat: {
-      spec: TrailerSpec;
-      ebs: BrakeCompatibilityResult | null;
-      delayed: BrakeCompatibilityResult | null;
-    }[];
-  };
-  cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string } | null;
-  cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string } | null;
+  vehicleDyn: DynamicsSummary;
+  cargoAy: { ay: number; reason: 'slide' | 'tip'; id: string; unitLabel?: string } | null;
+  cargoAx?: { ax: number; reason: 'slide' | 'tip'; id: string; unitLabel?: string } | null;
 }) {
   const g = (a: number | null) => (a === null ? '–' : `${nf(a, 1)} m/s² (${nf(a / G, 2)} g)`);
   const pct = (x: number | null) => (x === null ? 'kan inte fastställas' : `${nf(x, 1)} %`);
   const lim = (l: 'grip' | 'wheelLift' | null) => (l === 'wheelLift' ? ' · en axel avlastas helt' : l === null ? ' · över 84 %' : '');
   const LIMIT_NAME = { skid: 'sladd', rollover: 'tippning', cargo: 'godset' } as const;
+  const tc = vehicleDyn.trainContext;
   return (
     <div className="phys">
+      {tc.kind !== 'solo' && (
+        <div className="notice info small" style={{ marginBottom: 8 }}>
+          <strong>
+            {tc.kind === 'hct' ? 'Hela HCT-fordonståget' : 'Hela ekipaget'}: {kgs(tc.gross_kg)}
+          </strong>{' '}
+          ({tc.label} · {tc.totalAxles} axlar{tc.couplingText ? ` · ${tc.couplingText}` : ''} · drivaxel{' '}
+          {nf(tc.driveShareOfTrain * 100, 1)} %). Backtagning, motorbroms, bromsvärme, uppförsbacke, transportenergi,
+          vägslitage (ESAL), skvalp och godsgräns räknas nu på hela fordonståget.
+        </div>
+      )}
       <div className="kpis">
         <div className="kpi">
           <div className="l">Tyngdpunktens höjd</div>
@@ -1073,9 +1031,9 @@ export function DynamicsPanel({
       <div className="small muted">
         v = √(a·R). Tippning: stel kropp, en övre gräns.{' '}
         {cargoAy
-          ? `Godset i sidled: osäkrat gods ${cargoAy.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAy.ay / G, 2)} g.`
+          ? `Godset i sidled${cargoAy.unitLabel ? ` (${cargoAy.unitLabel})` : ''}: osäkrat gods ${cargoAy.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAy.ay / G, 2)} g.`
           : 'Godset i sidled: allt är förstängt eller surrat.'}{' '}
-        {cargoAx && `Framåt vid inbromsning: osäkrat gods ${cargoAx.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAx.ax / G, 2)} g. `}
+        {cargoAx && `Framåt vid inbromsning${cargoAx.unitLabel ? ` (${cargoAx.unitLabel})` : ''}: osäkrat gods ${cargoAx.reason === 'slide' ? 'glider' : 'tippar'} vid ${nf(cargoAx.ax / G, 2)} g. `}
         Skyltad hastighet gäller alltid.
       </div>
 
@@ -1403,11 +1361,11 @@ export function DynamicsPanel({
 
             {vehicleDyn.trailers.length > 0 && (
               <>
-                <h3>Ledat ekipage – typsläp (inskärning, RWA &amp; bromssynk R13)</h3>
+                <h3>Ledat ekipage – släp (inskärning, RWA &amp; bromssynk R13)</h3>
                 <table className="checks phys-table">
                   <thead>
                     <tr>
-                      <td>Typsläp</td>
+                      <td>Släp</td>
                       <td className="r">Tågvikt</td>
                       <td className="r">Inskärn. R16</td>
                       <td className="r">RWA 60 / 80</td>
@@ -1415,9 +1373,9 @@ export function DynamicsPanel({
                   </thead>
                   <tbody>
                     {vehicleDyn.trailers.map((tr) => (
-                      <tr key={tr.spec.id} className={tr.rwa80 >= 1.5 ? 'over' : ''}>
+                      <tr key={`${tr.isActiveAttached ? 'active-' : ''}${tr.spec.id}`} className={tr.rwa80 >= 1.5 ? 'over' : ''}>
                         <td>
-                          {tr.spec.short}
+                          {tr.isActiveAttached ? <strong>★ {tr.spec.short}</strong> : tr.spec.short}
                           <div className="small muted">f_φ {nf(tr.rollFreq_Hz, 2)} Hz · R25 {nf(tr.offTrackingR25_m * 100, 0)} cm</div>
                         </td>
                         <td className="r num">{nf(tr.combinationMass_kg / 1000, 1)} t</td>
@@ -1442,8 +1400,8 @@ export function DynamicsPanel({
                     </thead>
                     <tbody>
                       {vehicleDyn.brakeCompat.map((bc) => (
-                        <tr key={bc.spec.id} className={bc.delayed?.status === 'push' ? 'over' : ''}>
-                          <td>{bc.spec.short}</td>
+                        <tr key={`${bc.isActiveAttached ? 'active-' : ''}${bc.spec.id}`} className={bc.delayed?.status === 'push' ? 'over' : ''}>
+                          <td>{bc.isActiveAttached ? <strong>★ {bc.spec.short}</strong> : bc.spec.short}</td>
                           <td className="r num">
                             {bc.ebs
                               ? `${bc.ebs.drawbarTension_kN >= 0 ? '+' : '−'}${nf(Math.abs(bc.ebs.drawbarTension_kN), 1)} kN`
@@ -1560,7 +1518,10 @@ export function DynamicsPanel({
         </>
       )}
 
-      <h3>Transportenergi på hjulen (80 km/h) &amp; vägslitage</h3>
+      <h3>
+        Transportenergi på hjulen (80 km/h) &amp; vägslitage
+        {tc.kind !== 'solo' ? ` – ${kgs(tc.gross_kg)}` : ''}
+      </h3>
       {vehicleDyn.energy === null ? (
         <div className="small">Transportenergi: kan inte fastställas (yttermått saknas för luftmotstånd).</div>
       ) : (
@@ -1587,7 +1548,7 @@ export function DynamicsPanel({
               </td>
             </tr>
             <tr>
-              <td>Relativt vägslitage Σ(N/10 t)⁴</td>
+              <td>Relativt vägslitage dragbil Σ(N/10 t)⁴</td>
               <td className="r num">
                 {nf(vehicleDyn.wear.totalEsal, 2)} ESAL
                 {vehicleDyn.wearLifted && (
@@ -1595,6 +1556,19 @@ export function DynamicsPanel({
                 )}
               </td>
             </tr>
+            {vehicleDyn.trainWear && (
+              <tr>
+                <td>
+                  <strong>Totalt vägslitage hela tåget ({tc.totalAxles} axlar)</strong>
+                </td>
+                <td className="r num">
+                  <strong>{nf(vehicleDyn.trainWear.totalEsal, 2)} ESAL</strong>
+                  {vehicleDyn.trainWear.dominantAxle && (
+                    <span className="small muted"> (störst: {vehicleDyn.trainWear.dominantAxle})</span>
+                  )}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       )}

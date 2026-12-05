@@ -1274,6 +1274,18 @@ td > kbd { margin-left: 0; }
   color: #991b1b;
   font-weight: 600;
 }
+.ps-cap-chart {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #0f172a;
+  break-inside: avoid;
+}
+.ps-cap-chart svg {
+  display: block;
+}
 .ps-footer {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

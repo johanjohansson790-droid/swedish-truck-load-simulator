@@ -101,10 +101,17 @@ const driveLoadAt = (v: VehicleProfile, items: CargoItem[], o: Opts, theta: numb
 /** Högsta lutning som prövas [rad] (≈ 84 %, under fysikmotorns gräns π/4) */
 const THETA_MAX = 0.7;
 
-export function startability(v: VehicleProfile, items: CargoItem[], o: Opts, mu: number, crr: number = DRIVE_DEFAULTS.crr): Startability {
+export function startability(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: Opts,
+  mu: number,
+  crr: number = DRIVE_DEFAULTS.crr,
+  trainMass_kg?: number,
+): Startability {
   const flat = driveLoadAt(v, items, o, 0);
   if (!flat || flat.drive <= 0 || flat.gross <= 0) return { maxGradePct: null, limitedBy: null, driveLoad: flat?.drive ?? 0, driveShare: 0 };
-  const m = flat.gross;
+  const m = trainMass_kg != null && trainMass_kg > 0 ? trainMass_kg : flat.gross;
   const base = { driveLoad: flat.drive, driveShare: flat.drive / m };
   // f > 0: greppet räcker. null: någon axel avlastas helt (t.ex. framaxeln lyfter i brant backe) – räknas som gräns.
   const f = (theta: number): number | null => {
@@ -137,12 +144,18 @@ export interface TractionComparison {
 }
 
 /** Startförmåga med stödaxeln nere respektive upplyft. */
-export function tractionComparison(v: VehicleProfile, items: CargoItem[], o: Opts, mu: number): TractionComparison {
-  const normal = startability(v, items, o, mu);
+export function tractionComparison(
+  v: VehicleProfile,
+  items: CargoItem[],
+  o: Opts,
+  mu: number,
+  trainMass_kg?: number,
+): TractionComparison {
+  const normal = startability(v, items, o, mu, undefined, trainMass_kg);
   const tag = v.axles.find((x) => x.liftable && !x.driven && !o.lifted.includes(x.id));
   if (!tag) return { normal, tagLifted: null };
   const lifted = [...o.lifted, tag.id];
-  const s = startability(v, items, { ...o, lifted }, mu);
+  const s = startability(v, items, { ...o, lifted }, mu, undefined, trainMass_kg);
   const a = analyze(v, items, { ...o, lifted, samples: 0 });
   return { normal, tagLifted: { ...s, axle: tag.id, legal: a.evaluation?.legal ?? 'indeterminate', technical: a.evaluation?.technical ?? 'indeterminate' } };
 }
@@ -283,11 +296,12 @@ export function downhillAuxBrakeHold(
   slopePct: number,
   mu: number,
   crr: number = DRIVE_DEFAULTS.crr,
+  trainMass_kg?: number,
 ): AuxBrakeHold | null {
   if (retard_kW === null || !(retard_kW > 0)) return null;
   const flat = driveLoadAt(v, items, o, 0);
   if (!flat || flat.gross <= 0) return null;
-  const m = flat.gross;
+  const m = trainMass_kg != null && trainMass_kg > 0 ? trainMass_kg : flat.gross;
   const th = Math.atan(slopePct / 100);
   const down = driveLoadAt(v, items, o, -th);
   const slopeForce_N = Math.max(0, m * G * (Math.sin(th) - crr * Math.cos(th)));
@@ -380,7 +394,7 @@ export function uphillBalanceSpeed(
   o: Opts,
   slopePct: number,
   mu: number,
-  cfg: { eta?: number; crr?: number; rho?: number; cd?: number; maxSpeed_kmh?: number } = {},
+  cfg: { eta?: number; crr?: number; rho?: number; cd?: number; maxSpeed_kmh?: number; trainMass_kg?: number } = {},
 ): UphillSpeed | null {
   const power_kW = v.powertrain?.power_kW ?? null;
   const w_mm = v.dimensions?.width_mm ?? null;
@@ -393,7 +407,7 @@ export function uphillBalanceSpeed(
   const rho = cfg.rho ?? ROAD_DEFAULTS.rho;
   const cd = cfg.cd ?? ROAD_DEFAULTS.cd;
   const maxSpeed_kmh = cfg.maxSpeed_kmh ?? ROAD_DEFAULTS.speedLimiter_kmh;
-  const m = flat.gross;
+  const m = cfg.trainMass_kg != null && cfg.trainMass_kg > 0 ? cfg.trainMass_kg : flat.gross;
   const th = Math.atan(slopePct / 100);
   const up = driveLoadAt(v, items, o, th);
   if (!up) return { speed_kmh: 0, limitedBy: 'wheelLift' };

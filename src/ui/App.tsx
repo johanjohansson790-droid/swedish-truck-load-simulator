@@ -56,7 +56,7 @@ import {
 } from './three/cameraConfig';
 import { exportFleetBackupJson, mergeFleetBackup, parseFleetBackupJson } from '../state/fleetBackup';
 import { initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
-import { BUILTIN_PROFILES, cloneProfile, MANUAL_SOURCE } from '../vehicles/registry';
+import { BUILTIN_PROFILES, cloneProfile } from '../vehicles/registry';
 import {
   applyTruckChassisOverride,
   hasAnyChassisOverride,
@@ -72,10 +72,14 @@ import type { VehicleModalTab } from './components/AdvancedVehicleModal';
 import { AxleLabPanel } from './components/AxleLabPanel';
 import { BodyEquipPanel } from './components/BodyEquipPanel';
 import { bestPlacement } from '../placement';
+import type { CapacityOptions } from '../capacity';
+import { captureLoadSnapshot, type LoadSnapshot } from '../comparison';
 import { thermoWallSpan } from '../cargo/thermoWall';
 import { evaluateDockLevel } from '../physics/dockLeveling';
 import { UnloadingPanel } from './components/UnloadingPanel';
 import { CargoPanel } from './components/CargoPanel';
+import { LoadCapacityChart } from './components/LoadCapacityChart';
+import { LoadComparisonCard } from './components/LoadComparisonCard';
 import { kgs, statusColor } from './components/format';
 import { findFree, rotate } from './components/cargoActions';
 import { LiveStrip } from './components/LiveStrip';
@@ -99,37 +103,22 @@ import { CombinationPanel, DynamicsPanel, SecuringPanel, type SecuringSettings }
 import { frictionOption, securingAnalysis, slideForward, slideSideways } from '../physics/securing';
 import { lashedIds, lashingPlan } from '../physics/lashing';
 import {
-  brakeLimit,
   brakingInCurve,
-  cargoForwardLimit,
-  cargoLateralLimit,
-  cruiseEnergyBudget,
   curveLimit,
-  downhillAuxBrakeHold,
-  downhillBrakePower,
   ROAD,
-  roadWearEsal,
   stoppingDistance,
-  tractionComparison,
-  uphillBalanceSpeed,
   type RoadSurface,
 } from '../physics/road';
-import { euTurningCircle, turningScrub } from '../physics/turning';
-import { computeHandlingMetrics } from '../physics/inertia';
-import { analyzeBrakeCompatibility } from '../physics/pneumatics';
-import { analyzeSlosh } from '../physics/slosh';
-import { analyzeSuspension } from '../physics/suspension';
-import { analyzeTrailerCombination, TRAILER_PRESETS } from '../physics/trailer';
-import { analyzeBlowout, analyzeHydroplaning, analyzeSplitMu, computeTyreDeflection, parseTyreSize } from '../physics/tyres';
-import { analyzeCrosswind } from '../physics/wind';
-import { brakingLoads, combinedWheelLoads, rolloverThreshold, rolloverWithRoll, torsionalRolloverThreshold } from '../physics/stability';
+import { computeDynamicsSummary, computeTrainCargoLimits } from '../physics/dynamicsSummary';
+import { TRAILER_PRESETS } from '../physics/trailer';
+import { brakingLoads, combinedWheelLoads, rolloverThreshold } from '../physics/stability';
 import { G, kgToN } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.13.0';
+const VERSION = '2.14.0';
 
 type Menu = AppMenu;
 
@@ -308,6 +297,7 @@ export function App() {
   const [activeUnit, setActiveUnit] = useState<string>('truck');
   const [forkliftMode, setForkliftMode] = useState<'off' | ForkliftKind>('off');
   const [printOpen, setPrintOpen] = useState(false);
+  const [compareRef, setCompareRef] = useState<LoadSnapshot | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [camSlot, setCamSlot] = useState<HTMLDivElement | null>(null);
 
@@ -662,34 +652,130 @@ export function App() {
           }),
     [effUnit, unload, activeVehicle, activeDeferredItems, scenario.roadClass, activeHctExtraLoads, activeDoubleDeck, activeThermoWall],
   );
+  const activeCouplingBounds = useMemo<{ minKg?: number; maxKg?: number | null } | undefined>(() => {
+    if (effUnit === 'truck') return undefined;
+    if (effUnit === 'trailer') {
+      if (activeVehicle.category !== 'center_axle_trailer') return undefined;
+      const maxCands = [vehicle.coupling?.maxVertical_kg, activeCustomTrailer?.maxVertical_kg].filter(
+        (x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0,
+      );
+      return { minKg: 50, maxKg: maxCands.length ? Math.min(...maxCands) : null };
+    }
+    const hctIdx = hctAnalysis?.units.findIndex((u) => u.spec.id === effUnit) ?? -1;
+    const isDirectOnTractor = hctIdx === 0 && vehicle.category === 'tractor';
+    const maxKingpin = isDirectOnTractor ? (vehicle.coupling?.maxVertical_kg ?? null) : null;
+    return { minKg: 500, maxKg: maxKingpin };
+  }, [effUnit, activeVehicle.category, vehicle, activeCustomTrailer, hctAnalysis]);
+
+  useEffect(() => {
+    setCompareRef(null);
+  }, [vehicle.id]);
+
+  const activeCapacityOptions = useMemo<CapacityOptions>(
+    () =>
+      effUnit === 'truck'
+        ? {
+            roadClass: scenario.roadClass,
+            lifted: scenario.liftedAxles,
+            extraLoads: heavyOpts.extraLoads,
+            doubleDeck: truckDoubleDeck,
+            thermoWall: truckThermoWall,
+          }
+        : effUnit === 'trailer'
+          ? {
+              roadClass: scenario.roadClass,
+              lifted: [],
+              doubleDeck: trailerDoubleDeck,
+              thermoWall: trailerThermoWall,
+              couplingBounds: activeCouplingBounds,
+            }
+          : {
+              roadClass: scenario.roadClass,
+              lifted: [],
+              extraLoads: activeHctExtraLoads,
+              couplingBounds: activeCouplingBounds,
+            },
+    [
+      effUnit,
+      scenario.roadClass,
+      scenario.liftedAxles,
+      heavyOpts.extraLoads,
+      truckDoubleDeck,
+      truckThermoWall,
+      trailerDoubleDeck,
+      trailerThermoWall,
+      activeCouplingBounds,
+      activeHctExtraLoads,
+    ],
+  );
+
+  const currentLoadSnapshot = useMemo<LoadSnapshot>(() => {
+    const trainGross_kg = hctAnalysis
+      ? hctAnalysis.multiCombination.trainGross_kg
+      : ekipage
+        ? ekipage.combination.trainGross_kg
+        : null;
+    let couplingSymbol: 'S' | 'U' | null = null;
+    let couplingLoad_kg: number | null = null;
+    if (effUnit === 'truck') {
+      if (hctAnalysis) {
+        couplingSymbol = vehicle.category === 'tractor' ? 'U' : 'S';
+        couplingLoad_kg = hctAnalysis.cascade.tractorCouplingLoad_kg;
+      } else if (ekipage && ekipage.trailerProfile.category === 'center_axle_trailer') {
+        couplingSymbol = 'S';
+        couplingLoad_kg = ekipage.couplingLoad_kg;
+      }
+    } else if (effUnit === 'trailer' && ekipage && ekipage.trailerProfile.category === 'center_axle_trailer') {
+      couplingSymbol = 'S';
+      couplingLoad_kg = ekipage.couplingLoad_kg;
+    } else if (isHctUnit && activeHctEntry) {
+      const kAx = activeAnalysis.axles.find((a) => a.id === 'K');
+      if (kAx) {
+        couplingSymbol = 'U';
+        couplingLoad_kg = kAx.load;
+      }
+    }
+    return captureLoadSnapshot({
+      unitId: effUnit,
+      unitLabel: activeUnitMeta.shortLabel,
+      vehicle: activeVehicle,
+      analysis: activeAnalysis,
+      utilization: activeUtil,
+      trainGross_kg,
+      couplingSymbol,
+      couplingLoad_kg,
+    });
+  }, [
+    effUnit,
+    activeUnitMeta.shortLabel,
+    activeVehicle,
+    activeAnalysis,
+    activeUtil,
+    ekipage,
+    hctAnalysis,
+    vehicle.category,
+    isHctUnit,
+    activeHctEntry,
+  ]);
+
   const activeRemedy = useMemo(() => {
     if (effUnit === 'truck') {
       return shiftRemedy(vehicle, deferredItems, heavyOpts);
     }
     if (effUnit === 'trailer') {
-      const maxCands = [vehicle.coupling?.maxVertical_kg, activeCustomTrailer?.maxVertical_kg].filter(
-        (x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0,
-      );
       return shiftRemedy(activeVehicle, activeDeferredItems, {
         roadClass: scenario.roadClass,
         lifted: [],
         doubleDeck: trailerDoubleDeck,
         thermoWall: trailerThermoWall,
-        couplingBounds:
-          activeVehicle.category === 'center_axle_trailer'
-            ? { minKg: 50, maxKg: maxCands.length ? Math.min(...maxCands) : null }
-            : undefined,
+        couplingBounds: activeCouplingBounds,
       });
     }
-    // HCT-enhet (S1, L1, S2)
-    const hctIdx = hctAnalysis?.units.findIndex((u) => u.spec.id === effUnit) ?? -1;
-    const isDirectOnTractor = hctIdx === 0 && vehicle.category === 'tractor';
-    const maxKingpin = isDirectOnTractor ? (vehicle.coupling?.maxVertical_kg ?? null) : null;
     return shiftRemedy(activeVehicle, activeDeferredItems, {
       roadClass: scenario.roadClass,
       lifted: [],
       extraLoads: activeHctExtraLoads,
-      couplingBounds: { minKg: 500, maxKg: maxKingpin },
+      couplingBounds: activeCouplingBounds,
     });
   }, [
     effUnit,
@@ -701,8 +787,7 @@ export function App() {
     scenario.roadClass,
     trailerDoubleDeck,
     trailerThermoWall,
-    activeCustomTrailer,
-    hctAnalysis,
+    activeCouplingBounds,
     activeHctExtraLoads,
   ]);
   const mState = useMemo(() => {
@@ -950,7 +1035,6 @@ export function App() {
   const roadMu = ROAD[road].mu;
   // Tunga dynamikberäkningar (bisektioner med många analyser) körs bara när Dynamikfliken visas
   const dynOpen = sideOpen && sideTab === 'dynamik';
-  const traction = useMemo(() => (dynOpen ? tractionComparison(vehicle, deferredItems, heavyOpts, roadMu) : null), [dynOpen, vehicle, deferredItems, heavyOpts, roadMu]);
   const [slope, setSlope] = useState(0);
   const stopping = useMemo(() => [30, 50, 70, 80].map((s) => stoppingDistance(s, roadMu, undefined, slope)), [roadMu, slope]);
   const curveBraking = useMemo(
@@ -970,8 +1054,33 @@ export function App() {
     const r = combinedWheelLoads(vehicle, deferredItems, heavyOpts, decel, -ay);
     return r.wheels.length ? { decel, ay, wheels: r.wheels, min: r.min } : null;
   }, [dynOpen, vehicle, deferredItems, heavyOpts, roadMu]);
-  const cargoAy = useMemo(() => cargoLateralLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
-  const cargoAx = useMemo(() => cargoForwardLimit(deferredItems, securing, lashed), [deferredItems, securing, lashed]);
+  const { cargoAy, cargoAx } = useMemo(() => {
+    const units: Array<{ unitId: string; unitLabel: string; items: CargoItem[]; securing: typeof securing; lashed: Set<string> }> = [];
+    if (vehicle.category !== 'tractor' || deferredItems.some((i) => i.loaded)) {
+      units.push({ unitId: 'truck', unitLabel: vehicle.registration, items: deferredItems, securing, lashed });
+    }
+    if (trailerSecuringSummary) {
+      units.push({
+        unitId: 'trailer',
+        unitLabel: trailerSecuringSummary.label,
+        items: trailerSecuringSummary.items,
+        securing: trailerSecuringSummary.securing,
+        lashed: effSec.lashOn ? lashedIds(trailerSecuringSummary.lashing) : new Set<string>(),
+      });
+    }
+    if (hctUnitSecurings) {
+      for (const u of hctUnitSecurings) {
+        units.push({
+          unitId: u.unitId,
+          unitLabel: u.unitId,
+          items: u.items,
+          securing: u.securing,
+          lashed: effSec.lashOn ? lashedIds(u.lashing) : new Set<string>(),
+        });
+      }
+    }
+    return computeTrainCargoLimits(units);
+  }, [vehicle.category, vehicle.registration, deferredItems, securing, lashed, trailerSecuringSummary, hctUnitSecurings, effSec.lashOn]);
   const rollover = useMemo(() => rolloverThreshold(vehicle, deferredItems, heavyOpts), [vehicle, deferredItems, heavyOpts]);
   const braking = useMemo(() => [0.3, 0.5, 0.8].map((gf) => ({ decel: gf * G, analysis: brakingLoads(vehicle, deferredItems, heavyOpts, gf * G) })), [vehicle, deferredItems, heavyOpts]);
   // Fordonsdata för dynamiken (null tills användaren anger dem under Fordon)
@@ -984,156 +1093,41 @@ export function App() {
     const chosen = dynAdj.rollG === null ? r.g : Math.min(r.max, Math.max(r.min, dynAdj.rollG));
     return { lifted, range: r, chosen, firstWheel: lifted ? (est.tagLifted.firstWheelLift_g ?? null) : null, roll_deg: lifted ? (est.tagLifted.roll_deg ?? null) : null, note: est.note };
   }, [vehicle, heavyOpts, dynAdj.rollG]);
-  const vehicleDyn = useMemo(() => {
-    if (!dynOpen) return null;
-    const dyn = vehicle.dynamics ?? null;
-    const baseAn = analyze(vehicle, deferredItems, { ...heavyOpts, samples: 0 });
-    const gross = baseAn.gross.nominal;
-    const axleMap = Object.fromEntries(baseAn.axles.map((a) => [a.id, a.load]));
-    const curve = dyn?.engineBrakeCurve ?? null;
-    const manualEngineBrake = vehicle.provenance['powertrain.engineBrake_kW']?.source === MANUAL_SOURCE;
-    const point = !manualEngineBrake && curve && dynAdj.rpm !== null ? curve.find((p) => p.rpm === dynAdj.rpm) : null;
-    const retard = point ? point.kW : (vehicle.powertrain?.engineBrake_kW ?? null);
-    const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
-    const hold = [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: downhillAuxBrakeHold(vehicle, deferredItems, heavyOpts, retard, slopePct, roadMu) }));
-    const frontArea =
-      vehicle.dimensions?.width_mm && vehicle.dimensions?.height_mm
-        ? (vehicle.dimensions.width_mm / 1000) * (vehicle.dimensions.height_mm / 1000)
-        : null;
-    const thermal = [
-      [6, 60],
-      [8, 70],
-      [10, 60],
-    ].map(([slopePct, speed_kmh]) => {
-      const h = hold.find((x) => x.slopePct === slopePct)?.r ?? null;
-      return {
-        slopePct: slopePct!,
-        speed_kmh: speed_kmh!,
-        distance_km: 6,
-        r: downhillBrakePower(gross, slopePct!, speed_kmh!, { retard_kW: retard, driveGrip_N: h?.driveGrip_N ?? null, frontArea_m2: frontArea, distance_km: 6 }),
-      };
-    });
-    const tag = vehicle.axles.find((x) => x.liftable && !x.driven && !heavyOpts.lifted.includes(x.id));
-    const liftedAn = tag ? analyze(vehicle, deferredItems, { ...heavyOpts, lifted: [...heavyOpts.lifted, tag.id], samples: 0 }) : null;
-    const handling = computeHandlingMetrics(vehicle, deferredItems, baseAn, heavyOpts.lifted);
-    const floorH = vehicle.cargoSpace.floorHeight_mm != null ? vehicle.cargoSpace.floorHeight_mm / 1000 : DEFAULT_FLOOR_HEIGHT_M;
-    const wbM = (baseAn.theoreticalWheelbase ?? vehicle.axles.at(-1)!.position_mm) / 1000;
-    const hitchM =
-      (vehicle.coupling?.position_mm ?? (vehicle.axles.at(-1)!.position_mm + (vehicle.rearOverhang_mm ?? 2600))) / 1000;
-    const trailers = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18, TRAILER_PRESETS.full32, TRAILER_PRESETS.full38].map((sp) =>
-      analyzeTrailerCombination(gross, wbM, hitchM, sp),
-    );
-    const rollTorsion = torsionalRolloverThreshold(vehicle, deferredItems, heavyOpts);
-    const frontTrackMm = vehicle.axles[0]?.trackWidth_mm ?? null;
-    const driveTrackMm = vehicle.axles.find((x) => x.driven)?.trackWidth_mm ?? null;
-    const crosswind =
-      vehicle.dimensions?.length_mm != null &&
-      vehicle.dimensions?.height_mm != null &&
-      frontTrackMm != null &&
-      driveTrackMm != null
-        ? analyzeCrosswind(
-            vehicle.dimensions.length_mm / 1000,
-            vehicle.dimensions.height_mm / 1000,
-            (vehicle.dimensions.length_mm / 1000) * 0.42,
-            handling.mass.a_m,
-            handling.mass.cog.z - handling.mass.rollArm_m,
-            gross,
-            (frontTrackMm + driveTrackMm) / 2000,
-          )
-        : null;
-    const tyres = vehicle.axles.map((ax) => {
-      const res = baseAn.axles.find((a) => a.id === ax.id);
-      const lifted = Boolean(res?.lifted);
-      const parsed = parseTyreSize(ax.tyre?.size);
-      const radiusM = (parsed?.diameter ?? 1.0) / 2;
-      const twin = ax.twinTyres === true;
-      const sideKg = lifted || !res ? 0 : Math.max(res.left ?? res.load / 2, res.right ?? res.load / 2);
-      const defl = computeTyreDeflection(sideKg, radiusM, twin);
-      return {
-        id: ax.id,
-        twin,
-        lifted,
-        deflection_mm: defl.deflection_m * 1000,
-        contactLength_mm: defl.contactLength_m * 1000,
-        meanPressure_kPa: defl.meanPressure_kPa,
-      };
-    });
-    const knownTracks = vehicle.axles.map((a) => a.trackWidth_mm).filter((t): t is number => t != null && t > 500);
-    const splitTrackM = knownTracks.length > 0 ? knownTracks.reduce((s, x) => s + x, 0) / knownTracks.length / 1000 : null;
-    const frontStaticKg = baseAn.axles[0] && !baseAn.axles[0].lifted ? baseAn.axles[0].load : 0;
-    const driveStaticKg = vehicle.axles
-      .filter((a) => a.driven)
-      .reduce((s, a) => {
-        const r = baseAn.axles.find((x) => x.id === a.id);
-        return s + (r && !r.lifted ? r.load : 0);
-      }, 0);
-    const splitMu = analyzeSplitMu(gross, frontStaticKg, driveStaticKg, splitTrackM, wbM, 0.8, 0.1);
-    const frontTrackRaw = vehicle.axles[0]?.trackWidth_mm;
-    const driveAxleObj = vehicle.axles.find((a) => a.driven);
-    const driveTrackRaw = driveAxleObj?.trackWidth_mm;
-    const blowout = analyzeBlowout(
-      frontStaticKg,
-      driveStaticKg,
-      frontTrackRaw != null && frontTrackRaw > 500 ? frontTrackRaw / 1000 : null,
-      driveTrackRaw != null && driveTrackRaw > 500 ? driveTrackRaw / 1000 : null,
-      wbM,
-      vehicle.axles[0]?.twinTyres === true,
-      driveAxleObj?.twinTyres === true,
-    );
-    const hydroplaning = analyzeHydroplaning(tyres, 6);
-    const suspension = analyzeSuspension(
-      vehicle.axles.map((ax) => {
-        const res = baseAn.axles.find((a) => a.id === ax.id);
-        return {
-          id: ax.id,
-          load_kg: res?.load ?? 0,
-          lifted: Boolean(res?.lifted),
-          steered: ax.steered === true,
-          driven: ax.driven === true,
-          twin: ax.twinTyres === true,
-        };
-      }),
-      80,
-    );
-    const brakeCompat = [TRAILER_PRESETS.box12, TRAILER_PRESETS.box18, TRAILER_PRESETS.full32, TRAILER_PRESETS.full38].map((sp) => ({
-      spec: sp,
-      ebs: analyzeBrakeCompatibility(gross, sp.mass_kg, 4.5, 'ebs'),
-      delayed: analyzeBrakeCompatibility(gross, sp.mass_kg, 4.5, 'delayed'),
-    }));
-    return {
-      retard_kW: retard,
-      auxBrake: vehicle.powertrain?.auxBrake ?? null,
-      power_kW: vehicle.powertrain?.power_kW ?? null,
-      curve,
-      rpm: point ? point.rpm : (curve?.find((p) => p.kW === retard)?.rpm ?? null),
+  const vehicleDyn = useMemo(
+    () =>
+      dynOpen
+        ? computeDynamicsSummary({
+            vehicle,
+            items: deferredItems,
+            heavyOpts,
+            rollover,
+            rollEst,
+            roadMu,
+            dynRpm: dynAdj.rpm,
+            ekipage,
+            activeCustomTrailer,
+            trailerItems: trailerItemsRaw,
+            hctAnalysis,
+            hctUnitItems: hctUnitItemsRaw,
+          })
+        : null,
+    [
+      dynOpen,
+      vehicle,
+      deferredItems,
+      heavyOpts,
+      rollover,
       rollEst,
-      hold,
-      thermal,
-      uphill: [4, 6, 8, 10].map((slopePct) => ({ slopePct, r: uphillBalanceSpeed(vehicle, deferredItems, heavyOpts, slopePct, roadMu) })),
-      rollRigid: rigid,
-      rollWith: rolloverWithRoll(rigid, rollover.cogHeight, dyn?.rollRate_degPerG ?? null, dyn?.rollAxisHeight_mm != null ? dyn.rollAxisHeight_mm / 1000 : null),
-      rollTorsion,
-      brake: brakeLimit(vehicle, deferredItems, heavyOpts, roadMu, dyn?.brakeShares ?? null),
       roadMu,
-      turning: euTurningCircle(vehicle, axleMap, heavyOpts.lifted),
-      scrub: turningScrub(vehicle, axleMap, heavyOpts.lifted, roadMu),
-      energy: cruiseEnergyBudget(vehicle, gross, 80, 0),
-      wear: roadWearEsal(baseAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))),
-      wearLifted: liftedAn?.ok ? roadWearEsal(liftedAn.axles.map((a) => ({ id: a.id, load_kg: a.load, lifted: a.lifted }))) : null,
-      handling,
-      handlingLifted:
-        tag && liftedAn?.ok ? computeHandlingMetrics(vehicle, deferredItems, liftedAn, [...heavyOpts.lifted, tag.id]) : null,
-      slosh: analyzeSlosh(deferredItems, gross, floorH, handling.mass.cog.z - handling.mass.rollArm_m),
-      trailers,
-      crosswind,
-      tyres,
-      splitMu,
-      blowout,
-      hydroplaning,
-      suspension,
-      brakeCompat,
-    };
-  }, [dynOpen, vehicle, deferredItems, heavyOpts, rollover, roadMu, dynAdj.rpm, rollEst]);
+      dynAdj.rpm,
+      ekipage,
+      activeCustomTrailer,
+      trailerItemsRaw,
+      hctAnalysis,
+      hctUnitItemsRaw,
+    ],
+  );
+  const traction = vehicleDyn?.traction ?? null;
   const curves = useMemo(() => {
     const rigid = rollover.leftTurn === null || rollover.rightTurn === null ? null : Math.min(rollover.leftTurn, rollover.rightTurn);
     // Med en extern uppskattning (fjädring, däck) räknas den lägsta av den och appens stela gräns
@@ -2301,7 +2295,8 @@ export function App() {
           analysis={activeAnalysis}
           roadClass={scenario.roadClass}
           lifted={activeLifted}
-          extraLoads={effUnit === 'truck' ? heavyOpts.extraLoads : undefined}
+          extraLoads={effUnit === 'truck' ? heavyOpts.extraLoads : activeHctExtraLoads}
+          couplingBounds={activeCouplingBounds}
           doubleDeck={activeDoubleDeck}
           activeDeckLevel={activeDeckLevel}
           thermoWall={activeThermoWall}
@@ -2757,6 +2752,24 @@ export function App() {
                         {l.legal === 'over' ? ' → ÖVERLAST' : ''}
                       </div>
                     ))}
+                    <LoadComparisonCard
+                      reference={compareRef}
+                      current={currentLoadSnapshot}
+                      onCapture={() => {
+                        setCompareRef(currentLoadSnapshot);
+                        setNotice(`Referensläge sparat (${currentLoadSnapshot.unitLabel}).`, 'info');
+                      }}
+                      onClear={() => setCompareRef(null)}
+                    />
+                    {activeVehicle.category !== 'tractor' && activeVehicle.cargoSpace.length_mm > 0 && (
+                      <LoadCapacityChart
+                        vehicle={activeVehicle}
+                        items={activeDeferredItems}
+                        options={activeCapacityOptions}
+                        cargoCog={activeAnalysis.cargoCog}
+                        thermoWall={activeThermoWall}
+                      />
+                    )}
                     <AxleLabPanel
                       baseTruck={baseVehicle}
                       truck={vehicle}

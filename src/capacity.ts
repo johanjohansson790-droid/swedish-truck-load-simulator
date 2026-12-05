@@ -16,7 +16,9 @@
  * Beräkningen använder nominella värden (inga osäkerhetsband) och en punktlast på centrumlinjen.
  * Den tar inte hänsyn till om golvytan vid positionen är ledig.
  */
+import { doubleDeckBeamLoads, type DoubleDeckConfig } from './cargo/doubleDeck';
 import { DEFAULT_FLOOR_HEIGHT_M, itemsToLoads, type RoadClass } from './cargo/scenario';
+import { thermoWallLoad, type ThermoWallConfig } from './cargo/thermoWall';
 import type { CargoItem } from './cargo/types';
 import { failingChecks, fastEvaluate, isAllowed, isLimitCheck, type FastEval } from './fastEval';
 import { PhysicsInputError, solveAxleLoads } from './physics/solver';
@@ -63,8 +65,14 @@ export interface CapacityOptions {
   includeTechnical?: boolean;
   /** Övre sökgräns [kg] (standard 40 000) */
   maxKg?: number;
-  /** Ytterligare punktlaster (t.ex. vertikal stödlast S på dragkopplingen) */
+  /** Ytterligare punktlaster (t.ex. vertikal stödlast S eller bakre kingpinlast U) */
   extraLoads?: PointLoad[];
+  /** Aktivt dubbeldäck / bomplan (egen vikt för bommar tas med i baslasten) */
+  doubleDeck?: DoubleDeckConfig | null;
+  /** Aktiv 2-zons termovägg (väggens egenvikt tas med i baslasten) */
+  thermoWall?: ThermoWallConfig | null;
+  /** Tillåtet intervall för kopplingslast K (stödlast S på släpkärra eller kingpinlast U på semi) */
+  couplingBounds?: { minKg?: number; maxKg?: number | null };
 }
 
 export function limitRef(c: Check): LimitRef {
@@ -89,20 +97,46 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
   const L = mmToM(v.cargoSpace.length_mm);
   const z = (v.cargoSpace.floorHeight_mm === null ? DEFAULT_FLOOR_HEIGHT_M : mmToM(v.cargoSpace.floorHeight_mm)) + 0.6;
   const empty: CapacityResult = { points: [], baseAllowed: false, baseProblems: [], ignored: [], best: null };
+  if (v.category === 'tractor' || !(L > 0)) return empty;
 
   let baseLoads: PointLoad[];
   try {
-    baseLoads = o.extraLoads?.length ? [...itemsToLoads(v, items), ...o.extraLoads] : itemsToLoads(v, items);
+    const equipLoads: PointLoad[] = [
+      ...doubleDeckBeamLoads(v, o.doubleDeck),
+      ...thermoWallLoad(v, o.thermoWall),
+    ];
+    baseLoads = [
+      ...itemsToLoads(v, items),
+      ...(o.extraLoads ?? []),
+      ...equipLoads,
+    ];
   } catch {
     return { ...empty, baseProblems: ['Ogiltiga kollin.'] };
   }
+
+  const hasCoupling = v.axles.some((a) => a.coupling);
+  const cBounds = hasCoupling ? o.couplingBounds : undefined;
+  const couplingSymbol = v.category === 'semi_trailer' ? 'Kingpinlast U' : 'Stödlast S';
+
+  const couplingFailure = (e: FastEval): LimitRef | null => {
+    if (!cBounds) return null;
+    const k = e.axleKg.K;
+    if (k === undefined) return null;
+    if (cBounds.minKg !== undefined && k < cBounds.minKg - 1e-6) {
+      return { id: 'coupling.min', label: `${couplingSymbol} under min (${Math.round(cBounds.minKg)} kg)`, limit: cBounds.minKg };
+    }
+    if (cBounds.maxKg != null && k > cBounds.maxKg + 1e-6) {
+      return { id: 'coupling.max', label: `${couplingSymbol} över max (${Math.round(cBounds.maxKg)} kg)`, limit: cBounds.maxKg };
+    }
+    return null;
+  };
 
   const ev = (u: number | null, kg: number): FastEval =>
     fastEvaluate(v, unit, u === null || kg <= 0 ? baseLoads : [...baseLoads, { id: '__probe__', forceN: kgToN(kg), x: x0 + u, y: 0, z }], {
       roadClass: o.roadClass,
       lifted,
     });
-  const ok = (e: FastEval) => isAllowed(e, includeTechnical);
+  const ok = (e: FastEval) => isAllowed(e, includeTechnical) && couplingFailure(e) === null;
 
   const base = ev(null, 0);
   const ignored = base.checks.filter((c) => c.category === 'technical' && c.limit === null).map((c) => c.label);
@@ -112,8 +146,14 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
 
   if (!ok(base)) {
     const f = failingChecks(base, includeTechnical);
+    const cf = couplingFailure(base);
     const baseProblems =
-      f === 'invalid' ? ['Lastfallet är fysikaliskt orimligt.'] : f.map((c) => `${limitRef(c).label}${c.status === 'indeterminate' ? ' (kan inte fastställas)' : ' (överskriden)'}`);
+      f === 'invalid'
+        ? ['Lastfallet är fysikaliskt orimligt.']
+        : [
+            ...f.map((c) => `${limitRef(c).label}${c.status === 'indeterminate' ? ' (kan inte fastställas)' : ' (överskriden)'}`),
+            ...(cf ? [cf.label] : []),
+          ];
     return { points: positions.map((u) => ({ u, kg: 0, limitedBy: null })), baseAllowed: false, baseProblems, ignored, best: null };
   }
 
@@ -142,10 +182,12 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
   const firstFailure = (e: FastEval): LimitRef | null => {
     const f = failingChecks(e, includeTechnical);
     if (f === 'invalid') return { id: 'physics', label: 'Axel lyfter (fysikaliskt orimligt)', limit: null };
-    if (!f.length) return null;
-    // Störst relativ överskridning först
-    const rel = (c: Check) => (c.limit ? (c.value.nominal - c.limit) / c.limit : 0);
-    return limitRef([...f].sort((a, b) => rel(b) - rel(a))[0]!);
+    if (f.length > 0) {
+      // Störst relativ överskridning först
+      const rel = (c: Check) => (c.limit ? (c.value.nominal - c.limit) / c.limit : 0);
+      return limitRef([...f].sort((a, b) => rel(b) - rel(a))[0]!);
+    }
+    return couplingFailure(e);
   };
 
   const points: CapacityPoint[] = positions.map((u) => {
@@ -171,10 +213,24 @@ export function capacityProfile(v: VehicleProfile, items: CargoItem[], o: Capaci
       if (lifted.includes(id) || !pa) continue;
       const slope = dAxle[id]!;
       if (slope < -1e-9) {
-        const b = R / -slope;
+        const minAllow = id === 'K' && cBounds?.minKg !== undefined ? cBounds.minKg : 0;
+        const b = Math.max(0, R - minAllow) / -slope;
         if (b < mLin) {
           mLin = b;
-          arg = { id: `physics.${id}`, label: `${id} lyfter (fysikaliskt orimligt)`, limit: null };
+          arg =
+            id === 'K' && cBounds?.minKg !== undefined
+              ? { id: 'coupling.min', label: `${couplingSymbol} under min (${Math.round(cBounds.minKg)} kg)`, limit: cBounds.minKg }
+              : { id: `physics.${id}`, label: `${id} lyfter (fysikaliskt orimligt)`, limit: null };
+        }
+      }
+    }
+    if (cBounds?.maxKg != null && pa && base.axleKg.K !== undefined) {
+      const kSlope = dAxle.K ?? 0;
+      if (kSlope > 1e-9) {
+        const b = Math.max(0, cBounds.maxKg - base.axleKg.K) / kSlope;
+        if (b < mLin) {
+          mLin = b;
+          arg = { id: 'coupling.max', label: `${couplingSymbol} över max (${Math.round(cBounds.maxKg)} kg)`, limit: cBounds.maxKg };
         }
       }
     }

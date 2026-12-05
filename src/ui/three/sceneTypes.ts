@@ -172,6 +172,8 @@ export interface Scene3DProps {
   onSelectUnit?: (unit: 'truck' | 'trailer') => void;
   /** Ytterligare punktlaster (t.ex. vertikal stödlast S på dragkopplingen) för 3D-golvets kapacitetszoner */
   extraLoads?: PointLoad[];
+  /** Tillåtet kopplingslastintervall K (stödlast S / kingpinlast U) för 3D-golvets kapacitetszoner */
+  couplingBounds?: { minKg?: number; maxKg?: number | null };
   /** Körbar 3D-motviktstruck / el-pallyft vid lastkajen (Truckläge [Y]) */
   forkliftMode?: 'off' | ForkliftKind;
   onForkliftMode?: (mode: 'off' | ForkliftKind) => void;

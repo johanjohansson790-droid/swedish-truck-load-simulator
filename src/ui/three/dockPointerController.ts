@@ -273,7 +273,17 @@ export function attachDockPointerHandlers(ctx: DockPointerContext): () => void {
     sfx.lift();
     try {
       const others = P.items.map((i) => (i.id === id ? { ...i, loaded: false } : i));
-      showZones(it, capacityProfile(P.vehicle, others, { roadClass: P.roadClass, lifted: P.lifted, extraLoads: P.extraLoads }));
+      showZones(
+        it,
+        capacityProfile(P.vehicle, others, {
+          roadClass: P.roadClass,
+          lifted: P.lifted,
+          extraLoads: P.extraLoads,
+          doubleDeck: P.doubleDeck,
+          thermoWall: P.thermoWall,
+          couplingBounds: P.couplingBounds,
+        }),
+      );
     } catch {
       tNow.zones.clear();
     }

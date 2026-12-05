@@ -13,6 +13,7 @@ import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit'
 import type { UnitSecuringSummary } from '../../report';
 import type { UnloadPlan } from '../../unloading';
 import type { VehicleProfile } from '../../vehicles/types';
+import { LoadCapacityChart } from './LoadCapacityChart';
 
 export interface PrintLoadSheetProps {
   version: string;
@@ -540,6 +541,23 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                   ))}
               </tbody>
             </table>
+            {!isTractorWithHct && v.cargoSpace.length_mm > 0 && (
+              <LoadCapacityChart
+                compact
+                title={`Lastdiagram (${p.roadClass}) – max tilläggslast längs flaket`}
+                vehicle={v}
+                items={p.items}
+                options={{
+                  roadClass: p.roadClass,
+                  lifted: p.lifted,
+                  extraLoads: p.ekipage ? p.ekipage.couplingExtraLoads : undefined,
+                  doubleDeck: p.doubleDeck,
+                  thermoWall: p.thermoWall,
+                }}
+                cargoCog={a.cargoCog}
+                thermoWall={p.thermoWall}
+              />
+            )}
           </section>
 
           <section className="ps-block">
