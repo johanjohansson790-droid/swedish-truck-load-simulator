@@ -65,6 +65,11 @@ import {
   pruneTrailerOverride,
   type TrailerChassisOverride,
 } from './vehicles/chassisLab';
+import {
+  customTrailerToProfile,
+  customTrailerToSpec,
+  type CustomTrailerProfile,
+} from './vehicles/trailerBuilder';
 import type { VehicleAxleProfile, VehicleProfile } from './vehicles/types';
 
 export type LoadableTrailerId = Exclude<TrailerPresetId, 'none'>;
@@ -117,9 +122,13 @@ export interface TrailerAxleLayout {
   firstRealAxle_m: number;
 }
 
-/** Axellayout ur typsläpets geometri (samma mått som 3D-modellen och provkörningen). */
-export function trailerAxleLayout(id: LoadableTrailerId, override?: TrailerChassisOverride | null): TrailerAxleLayout {
-  const sp = applyTrailerSpecOverride(TRAILER_PRESETS[id], override);
+/** Axellayout ur typsläpets eller den egna släpprofilens geometri (samma mått som 3D-modellen och provkörningen). */
+export function trailerAxleLayout(
+  id: LoadableTrailerId,
+  override?: TrailerChassisOverride | null,
+  customTrailer?: CustomTrailerProfile | null,
+): TrailerAxleLayout {
+  const sp = customTrailer ? customTrailerToSpec(customTrailer, override) : applyTrailerSpecOverride(TRAILER_PRESETS[id], override);
   const s = sp.bogieSpread_m;
   const axles: TrailerAxleLayoutEntry[] = [];
   if (sp.kind === 'full_trailer') {
@@ -339,12 +348,18 @@ export function loadedTrailerSpec(
   items: CargoItem[],
   a: Analysis,
   override?: TrailerChassisOverride | null,
+  customTrailer?: CustomTrailerProfile | null,
 ): TrailerSpec {
-  const base = applyTrailerSpecOverride(TRAILER_PRESETS[id], override);
-  const lay = trailerAxleLayout(id, override);
-  const d = TRAILER_UNIT_DATA[id];
+  const base = customTrailer
+    ? customTrailerToSpec(customTrailer, override)
+    : applyTrailerSpecOverride(TRAILER_PRESETS[id], override);
+  const lay = trailerAxleLayout(id, override, customTrailer);
+  const tare_kg = customTrailer ? customTrailer.kerb_kg : TRAILER_UNIT_DATA[id].tare_kg;
+  const tareCogHeight_m = customTrailer
+    ? (customTrailer.template === 'center_axle_2' ? 1.0 : 1.05)
+    : TRAILER_UNIT_DATA[id].tareCogHeight_m;
   const loaded = items.filter((i) => i.loaded);
-  const mass = Math.max(d.tare_kg, a.gross.nominal);
+  const mass = Math.max(tare_kg, a.gross.nominal);
   const isFull = base.kind === 'full_trailer';
   const axleLoad = (aid: string) => a.axles.find((x) => x.id === aid)?.load ?? 0;
   let couplingLoad_kg = 0;
@@ -360,13 +375,13 @@ export function loadedTrailerSpec(
     couplingLoad_kg = Math.round(couplingLoadOf(a));
     hitchToCog_m = base.hitchToAxle_m * (1 - couplingLoad_kg / mass);
   }
-  // Tyngdpunktshöjd och tröghet: tomt släp (skalat ur typsläpet) + varje kolli
+  // Tyngdpunktshöjd och tröghet: tomt släp (skalat ur mallen) + varje kolli
   const x0 = base.drawbarLength_m + 0.05;
   const floor = base.floorHeight_m;
   const halfW = (base.boxWidth_m - 0.1) / 2;
-  let mz = d.tare_kg * d.tareCogHeight_m;
-  let izz = base.izz_kgm2 * (d.tare_kg / base.mass_kg);
-  let ixx = base.ixx_kgm2 * (d.tare_kg / base.mass_kg);
+  let mz = tare_kg * tareCogHeight_m;
+  let izz = base.izz_kgm2 * (tare_kg / base.mass_kg);
+  let ixx = base.ixx_kgm2 * (tare_kg / base.mass_kg);
   const xg = hitchToCog_m;
   for (const it of loaded) {
     const c = itemCog(it);
@@ -377,7 +392,7 @@ export function loadedTrailerSpec(
     izz += it.mass * ((xi - xg) ** 2 + yi * yi + (it.length * it.length + it.width * it.width) / 12);
     ixx += it.mass * ((zi - base.rollAxisHeight_m) ** 2 + yi * yi);
   }
-  const cogHeight_m = mz / Math.max(1, d.tare_kg + loaded.reduce((s, i) => s + i.mass, 0));
+  const cogHeight_m = mz / Math.max(1, tare_kg + loaded.reduce((s, i) => s + i.mass, 0));
   return {
     ...base,
     mass_kg: Math.round(mass),
@@ -387,7 +402,9 @@ export function loadedTrailerSpec(
     cogHeight_m: Math.max(base.rollAxisHeight_m + 0.25, cogHeight_m),
     izz_kgm2: Math.max(20_000, izz),
     ixx_kgm2: Math.max(8_000, ixx),
-    note: `Lastat ${base.short} (verklig kolliplacering, ${loaded.length} kollin) – antaget typsläp, ej registrerad profil.`,
+    note: customTrailer
+      ? `Lastat ${customTrailer.registration} (${customTrailer.make} ${customTrailer.model}, ${loaded.length} kollin) – egen släpprofil.`
+      : `Lastat ${base.short} (verklig kolliplacering, ${loaded.length} kollin) – antaget typsläp, ej registrerad profil.`,
   };
 }
 
@@ -401,9 +418,12 @@ export function ekipageCombinationInput(p: {
   trailerAnalysis: Analysis;
   couplingPos_m: number;
   trailerOverride?: TrailerChassisOverride | null;
+  customTrailer?: CustomTrailerProfile | null;
 }): CombinationInput {
-  const base = applyTrailerSpecOverride(TRAILER_PRESETS[p.trailerId], p.trailerOverride);
-  const lay = trailerAxleLayout(p.trailerId, p.trailerOverride);
+  const base = p.customTrailer
+    ? customTrailerToSpec(p.customTrailer, p.trailerOverride)
+    : applyTrailerSpecOverride(TRAILER_PRESETS[p.trailerId], p.trailerOverride);
+  const lay = trailerAxleLayout(p.trailerId, p.trailerOverride, p.customTrailer);
   const real = lay.axles.filter((a) => !a.coupling);
   const activeTruck = p.truck.axles.filter((a) => !p.lifted.includes(a.id)).sort((a, b) => a.position_mm - b.position_mm);
   const lastTruckX = (activeTruck[activeTruck.length - 1]?.position_mm ?? 0) / 1000;
@@ -419,6 +439,14 @@ export function ekipageCombinationInput(p: {
     verticalLoad_kg: base.kind === 'full_trailer' ? null : Math.max(0, S),
     bodyLength_m: base.boxLength_m,
     drawbarLength_m: base.kind === 'full_trailer' ? null : base.hitchToAxle_m,
+    ...(p.customTrailer
+      ? {
+          couplingD_kN: p.customTrailer.couplingD_kN,
+          couplingDc_kN: p.customTrailer.couplingDc_kN,
+          couplingV_kN: p.customTrailer.couplingV_kN,
+          maxVertical_kg: p.customTrailer.maxVertical_kg,
+        }
+      : {}),
   };
   return {
     vehicle: p.truck,
@@ -433,6 +461,10 @@ export function ekipageCombinationInput(p: {
 
 export interface EkipageAnalysis {
   trailerId: LoadableTrailerId;
+  /** Sant när släpet är en användarskapad egen släpprofil; falskt för de 4 antagna typsläpen */
+  isCustomTrailer: boolean;
+  /** Id för ev. egen släpprofil (null för inbyggt typsläp) */
+  customTrailerId?: string | null;
   trailerProfile: VehicleProfile;
   trailerAnalysis: Analysis;
   /** Vertikal stödlast S på dragkroken [kg] (negativ = lyftande stödlast på baktung centralaxelkärra!) */
@@ -476,13 +508,17 @@ export function analyzeEkipage(p: {
   otherExtraLoads?: PointLoad[];
   /** Valfri axel-/chassiändring på släpet (Axellabb) */
   trailerOverride?: TrailerChassisOverride | null;
+  /** Valfri användarskapad egen släpprofil (ersätter antaget typsläp) */
+  customTrailer?: CustomTrailerProfile | null;
   /** Valfria påbyggnadstillbehör (dubbla lastplan & 2-zons mellanvägg) */
   truckDoubleDeck?: DoubleDeckConfig | null;
   truckThermoWall?: ThermoWallConfig | null;
   trailerDoubleDeck?: DoubleDeckConfig | null;
   trailerThermoWall?: ThermoWallConfig | null;
 }): { truckAnalysis: Analysis; ekipage: EkipageAnalysis } {
-  const trProf = trailerProfile(p.trailerId, p.trailerOverride);
+  const trProf = p.customTrailer
+    ? customTrailerToProfile(p.customTrailer, p.trailerOverride)
+    : trailerProfile(p.trailerId, p.trailerOverride);
   const trAn = analyze(trProf, p.trailerItems, {
     roadClass: p.roadClass,
     lifted: [],
@@ -514,6 +550,7 @@ export function analyzeEkipage(p: {
     trailerAnalysis: trAn,
     couplingPos_m,
     trailerOverride: p.trailerOverride,
+    customTrailer: p.customTrailer,
   });
   const combination = evaluateCombination(combIn);
   const truckFee = truckAn.evaluation ? overloadFee(p.truck, truckAn.evaluation, p.lifted) : null;
@@ -538,12 +575,14 @@ export function analyzeEkipage(p: {
   const truckLdm = deckUtilization(p.truckItems, cargoSpaceOf(p.truck), p.truck.weights.payloadMax_kg);
   const trailerLdm = deckUtilization(p.trailerItems, cargoSpaceOf(trProf), trProf.weights.payloadMax_kg);
   const totalLdm = combineUtilization([truckLdm, trailerLdm]);
-  const loadedSpec = loadedTrailerSpec(p.trailerId, p.trailerItems, trAn, p.trailerOverride);
+  const loadedSpec = loadedTrailerSpec(p.trailerId, p.trailerItems, trAn, p.trailerOverride, p.customTrailer);
 
   return {
     truckAnalysis: truckAn,
     ekipage: {
       trailerId: p.trailerId,
+      isCustomTrailer: Boolean(p.customTrailer),
+      customTrailerId: p.customTrailer?.id ?? null,
       trailerProfile: trProf,
       trailerAnalysis: trAn,
       couplingLoad_kg: rawS,
@@ -1205,6 +1244,7 @@ export function weighEkipage(p: {
   couplingPos_m?: number | null;
   otherExtraLoads?: PointLoad[];
   trailerOverride?: TrailerChassisOverride | null;
+  customTrailer?: CustomTrailerProfile | null;
   truckDoubleDeck?: DoubleDeckConfig | null;
   truckThermoWall?: ThermoWallConfig | null;
   trailerDoubleDeck?: DoubleDeckConfig | null;
@@ -1231,8 +1271,10 @@ export function weighEkipage(p: {
   if (!wTruck) return null;
 
   // Bygg kombinationskontroll på de faktiskt vägda axellasterna (inkl. 4 § tågvikt!)
-  const baseSp = applyTrailerSpecOverride(TRAILER_PRESETS[p.trailerId], p.trailerOverride);
-  const lay = trailerAxleLayout(p.trailerId, p.trailerOverride);
+  const baseSp = p.customTrailer
+    ? customTrailerToSpec(p.customTrailer, p.trailerOverride)
+    : applyTrailerSpecOverride(TRAILER_PRESETS[p.trailerId], p.trailerOverride);
+  const lay = trailerAxleLayout(p.trailerId, p.trailerOverride, p.customTrailer);
   const real = lay.axles.filter((a) => !a.coupling);
   const activeTruck = p.truck.axles.filter((a) => !p.lifted.includes(a.id)).sort((a, b) => a.position_mm - b.position_mm);
   const lastTruckX = (activeTruck[activeTruck.length - 1]?.position_mm ?? 0) / 1000;
@@ -1253,6 +1295,14 @@ export function weighEkipage(p: {
       verticalLoad_kg: isFull ? null : Math.max(0, weighedS),
       bodyLength_m: baseSp.boxLength_m,
       drawbarLength_m: isFull ? null : baseSp.hitchToAxle_m,
+      ...(p.customTrailer
+        ? {
+            couplingD_kN: p.customTrailer.couplingD_kN,
+            couplingDc_kN: p.customTrailer.couplingDc_kN,
+            couplingV_kN: p.customTrailer.couplingV_kN,
+            maxVertical_kg: p.customTrailer.maxVertical_kg,
+          }
+        : {}),
     },
   });
 

@@ -652,9 +652,14 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
 
         {ekipage && (
           <section className="ps-block ps-ekipage">
-            <h2>5. Tillkopplat släp &amp; Fordonståg (ANTAGET TYPSLÄP – EJ REGISTRERAT FORDON)</h2>
+            <h2>
+              {ekipage.isCustomTrailer
+                ? `5. Tillkopplat släp – ${ekipage.trailerProfile.registration} (EGEN SLÄPPROFIL – SPARAD LOKALT)`
+                : '5. Tillkopplat släp & Fordonståg (ANTAGET TYPSLÄP – EJ REGISTRERAT FORDON)'}
+            </h2>
             <div className="ps-meta">
               <strong>
+                {ekipage.isCustomTrailer ? `${ekipage.trailerProfile.registration} · ` : ''}
                 {ekipage.trailerProfile.make} {ekipage.trailerProfile.model}
               </strong>{' '}
               ({ekipage.trailerProfile.axleConfiguration}) · Släpbrutto <strong>{t2(ekipage.trailerAnalysis.gross.nominal)}</strong> · Stödlast{' '}
@@ -668,7 +673,7 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
             {p.trailerDoubleDeck?.enabled ? (
               <>
                 <DeckPlanSvg
-                  title={`Lastplan släp Plan 1 (Golv, Kajport B) – ${ekipage.trailerProfile.model}`}
+                  title={`Lastplan släp Plan 1 (Golv, Kajport B) – ${ekipage.isCustomTrailer ? `${ekipage.trailerProfile.registration} ${ekipage.trailerProfile.model}` : ekipage.trailerProfile.model}`}
                   vehicle={ekipage.trailerProfile}
                   items={p.trailerItems ?? []}
                   analysis={ekipage.trailerAnalysis}
@@ -676,7 +681,7 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                   levelFilter="lower"
                 />
                 <DeckPlanSvg
-                  title={`Lastplan släp Plan 2 (Bomplan ${nf(p.trailerDoubleDeck.deckHeight_m, 2)} m) – ${ekipage.trailerProfile.model}`}
+                  title={`Lastplan släp Plan 2 (Bomplan ${nf(p.trailerDoubleDeck.deckHeight_m, 2)} m) – ${ekipage.isCustomTrailer ? `${ekipage.trailerProfile.registration} ${ekipage.trailerProfile.model}` : ekipage.trailerProfile.model}`}
                   vehicle={ekipage.trailerProfile}
                   items={p.trailerItems ?? []}
                   analysis={ekipage.trailerAnalysis}
@@ -686,7 +691,7 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
               </>
             ) : (
               <DeckPlanSvg
-                title={`Lastplan släp (Kajport B) – ${ekipage.trailerProfile.model}`}
+                title={`Lastplan släp (Kajport B) – ${ekipage.isCustomTrailer ? `${ekipage.trailerProfile.registration} ${ekipage.trailerProfile.model}` : ekipage.trailerProfile.model}`}
                 vehicle={ekipage.trailerProfile}
                 items={p.trailerItems ?? []}
                 analysis={ekipage.trailerAnalysis}

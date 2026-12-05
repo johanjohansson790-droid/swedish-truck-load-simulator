@@ -25,12 +25,15 @@ import {
 } from '../../physics/powertrain';
 import { parseTyreSize } from '../../physics/tyres';
 import { provenanceStatus } from '../../vehicles/provenance';
+import type { CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { ProvenanceStatus, VehicleProfile } from '../../vehicles/types';
 import { CalibrationPanel } from './CalibrationPanel';
 import { kgs, mms, provText } from './format';
+import { TrailerProfilesPanel } from './TrailerProfilesPanel';
 import { VehiclePanel } from './VehiclePanel';
 
-type TabId = 'card' | 'powertrain' | 'edit' | 'calibration';
+export type VehicleModalTab = 'card' | 'powertrain' | 'edit' | 'calibration' | 'trailers';
+type TabId = VehicleModalTab;
 
 const f1 = (v: number) => v.toLocaleString('sv-SE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const f2 = (v: number) => v.toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -613,6 +616,12 @@ export function AdvancedVehicleModal({
   onCreateVehicle,
   onDeleteVehicle,
   onResetVehicle,
+  initialTab = 'card',
+  customTrailers = [],
+  activeCustomTrailerId = null,
+  onCreateCustomTrailer,
+  onAttachCustomTrailer,
+  onDeleteCustomTrailer,
   onAddMeasurement,
   onImportMeasurements,
   onRemoveMeasurement,
@@ -639,12 +648,18 @@ export function AdvancedVehicleModal({
   onCreateVehicle?: (p: VehicleProfile) => void;
   onDeleteVehicle?: (vehicleId: string) => void;
   onResetVehicle: () => void;
+  initialTab?: VehicleModalTab;
+  customTrailers?: readonly CustomTrailerProfile[];
+  activeCustomTrailerId?: string | null;
+  onCreateCustomTrailer?: (ct: CustomTrailerProfile, attachNow: boolean) => void;
+  onAttachCustomTrailer?: (ct: CustomTrailerProfile) => void;
+  onDeleteCustomTrailer?: (id: string) => void;
   onAddMeasurement: (m: Measurement) => void;
   onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
   onStartTestDrive?: () => void;
 }) {
-  const [tab, setTab] = useState<TabId>('card');
+  const [tab, setTab] = useState<TabId>(initialTab);
   const otherVehicles = useMemo(() => vehicles.filter((v) => v.id !== vehicle.id), [vehicles, vehicle.id]);
   const [compareId, setCompareId] = useState<string>('');
   const compareVehicle = useMemo(
@@ -695,6 +710,7 @@ export function AdvancedVehicleModal({
               ['powertrain', `Drivlina & Diagram${labActive ? ' ●' : ''}`],
               ['edit', 'Axlar, Boggi & Redigering'],
               ['calibration', 'Kalibrering & Vågprotokoll'],
+              ['trailers', customTrailers.length > 0 ? `Släpprofiler (${customTrailers.length})` : 'Släpprofiler'],
             ] as [TabId, string][]
           ).map(([id, label]) => (
             <button
@@ -1324,6 +1340,25 @@ export function AdvancedVehicleModal({
           onImportMeasurements={onImportMeasurements}
           onRemoveMeasurement={onRemoveMeasurement}
           onApplyProfile={onUpdateVehicle}
+        />
+      )}
+
+      {/* ==================== FLIK 5: EGNA SLÄPPROFILER ==================== */}
+      {tab === 'trailers' && (
+        <TrailerProfilesPanel
+          customTrailers={customTrailers}
+          activeCustomTrailerId={activeCustomTrailerId}
+          canAttach={!lockedMission && vehicle.category !== 'tractor'}
+          attachDisabledReason={
+            lockedMission
+              ? 'Släpbyte är låst i pågående uppdrag.'
+              : vehicle.category === 'tractor'
+                ? 'Dragbil med vändskiva kan inte koppla dragstångssläp – byt till skåp-/flakbil eller välj HCT-semitrailer i toppraden.'
+                : undefined
+          }
+          onCreateTrailer={(ct, attachNow) => onCreateCustomTrailer?.(ct, attachNow)}
+          onAttachTrailer={(ct) => onAttachCustomTrailer?.(ct)}
+          onDeleteTrailer={(id) => onDeleteCustomTrailer?.(id)}
         />
       )}
     </div>

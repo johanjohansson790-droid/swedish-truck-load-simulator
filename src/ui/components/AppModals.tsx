@@ -24,11 +24,12 @@ import type { PointLoad } from '../../physics/types';
 import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
 import type { unloadingPlan } from '../../unloading';
 import type { TrailerChassisOverride } from '../../vehicles/chassisLab';
+import type { CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 import type { CameraSettings } from '../three/cameraConfig';
 import type { PerfSnapshot } from '../three/perfMonitor';
 import type { DepartPlan, Quality, TimeOfDay } from '../three/Scene3D';
-import { AdvancedVehicleModal } from './AdvancedVehicleModal';
+import { AdvancedVehicleModal, type VehicleModalTab } from './AdvancedVehicleModal';
 import { CareerModal, type CareerTab } from './CareerModal';
 import { ControlsHelp, MissionSelect, Overlay, ResultDialog, WeighingReport } from './GameMenus';
 import { GpuNotice } from './GpuNotice';
@@ -43,6 +44,7 @@ export interface AppModalsProps {
   version: string;
   menu: AppMenu;
   setMenu: (menu: AppMenu) => void;
+  vehTab?: VehicleModalTab;
   records: Record<string, MissionRecord>;
   mission: Mission | null;
   missionIndex: number;
@@ -66,6 +68,7 @@ export interface AppModalsProps {
   baseVehicle: VehicleProfile;
   vehicle: VehicleProfile;
   vehicles: VehicleProfile[];
+  customTrailers?: readonly CustomTrailerProfile[];
   scenario: Scenario;
   analysis: Analysis;
   resolvedPowertrain: ReturnType<typeof resolvePowertrain>;
@@ -85,6 +88,9 @@ export interface AppModalsProps {
   onCreateVehicle: (p: VehicleProfile) => void;
   onDeleteVehicle: (vehicleId: string) => void;
   onResetVehicle: () => void;
+  onCreateCustomTrailer?: (ct: CustomTrailerProfile, attachNow: boolean) => void;
+  onAttachCustomTrailer?: (ct: CustomTrailerProfile) => void;
+  onDeleteCustomTrailer?: (id: string) => void;
   onAddMeasurement: (m: Measurement) => void;
   onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
@@ -247,9 +253,16 @@ export function AppModals(p: AppModalsProps) {
       {menu === 'veh' && (
         <Overlay title={`Fordonsinfo & Drivlina – ${vehicle.registration}`} wide onClose={() => setMenu(null)}>
           <AdvancedVehicleModal
+            key={p.vehTab ?? 'card'}
+            initialTab={p.vehTab ?? 'card'}
             baseVehicle={baseVehicle}
             vehicle={vehicle}
             vehicles={vehicles}
+            customTrailers={p.customTrailers}
+            activeCustomTrailerId={scenario.customTrailerId ?? null}
+            onCreateCustomTrailer={p.onCreateCustomTrailer}
+            onAttachCustomTrailer={p.onAttachCustomTrailer}
+            onDeleteCustomTrailer={p.onDeleteCustomTrailer}
             resolvedPowertrain={resolvedPowertrain}
             powertrainLab={scenario.powertrainLab}
             onChangePowertrainLab={p.onChangePowertrainLab}

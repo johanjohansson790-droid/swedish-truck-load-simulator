@@ -28,7 +28,7 @@ export type Action =
   | { type: 'addItem'; item: CargoItem }
   | { type: 'removeItem'; id: string }
   | { type: 'setItems'; items: CargoItem[] }
-  | { type: 'setTrailer'; trailerId: Scenario['trailerId']; trailerItems?: CargoItem[] }
+  | { type: 'setTrailer'; trailerId: Scenario['trailerId']; customTrailerId?: string | null; trailerItems?: CargoItem[] }
   | { type: 'updateTrailerItem'; id: string; patch: Partial<CargoItem> }
   | { type: 'addTrailerItem'; item: CargoItem }
   | { type: 'removeTrailerItem'; id: string }
@@ -94,9 +94,13 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       return commit(h, { ...s, items: a.items });
     case 'setTrailer': {
       const nextId = a.trailerId ?? null;
+      const nextCustomId = nextId === null ? null : (a.customTrailerId ?? null);
       const nextTrailerItems =
         a.trailerItems !== undefined ? a.trailerItems : nextId === null ? [] : (s.trailerItems ?? []).map((i) => ({ ...i, loaded: false }));
-      return { ...commit(h, { ...s, trailerId: nextId, trailerItems: nextTrailerItems, hctPresetId: null }), selectedId: null };
+      return {
+        ...commit(h, { ...s, trailerId: nextId, customTrailerId: nextCustomId, trailerItems: nextTrailerItems, hctPresetId: null }),
+        selectedId: null,
+      };
     }
     case 'updateTrailerItem':
       return commit(h, { ...s, trailerItems: (s.trailerItems ?? []).map((i) => (i.id === a.id ? { ...i, ...a.patch } : i)) });
@@ -110,7 +114,12 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       const nextPreset = a.presetId ?? null;
       const nextUnits = a.unitItems !== undefined ? a.unitItems : nextPreset === null ? {} : (s.hctUnitItems ?? {});
       return {
-        ...commit(h, { ...s, hctPresetId: nextPreset, hctUnitItems: nextUnits, ...(nextPreset ? { trailerId: null } : {}) }),
+        ...commit(h, {
+          ...s,
+          hctPresetId: nextPreset,
+          hctUnitItems: nextUnits,
+          ...(nextPreset ? { trailerId: null, customTrailerId: null } : {}),
+        }),
         selectedId: null,
       };
     }
@@ -257,6 +266,7 @@ export const KEYS = {
   current: 'stls.current.v1',
   scenarios: 'stls.scenarios.v1',
   vehicles: 'stls.vehicles.v1',
+  customTrailers: 'stls.customTrailers.v1',
   measurements: 'stls.measurements.v1',
   defaultVehicle: 'stls.defaultVehicle.v1',
   missions: 'stls.missions.v1',

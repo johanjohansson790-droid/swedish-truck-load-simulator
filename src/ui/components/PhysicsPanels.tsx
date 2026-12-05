@@ -1773,7 +1773,11 @@ export function CombinationPanel({
       )}
       {ekipage && (
         <div className="notice info small" style={{ marginBottom: 8 }}>
-          <strong>Aktivt ekipage (Kajport B · antaget typsläp, ej registrerat fordon):</strong>{' '}
+          <strong>
+            {ekipage.isCustomTrailer
+              ? `Aktivt ekipage (Kajport B · egen släpprofil ${ekipage.trailerProfile.registration}):`
+              : 'Aktivt ekipage (Kajport B · antaget typsläp, ej registrerat fordon):'}
+          </strong>{' '}
           {ekipage.trailerProfile.make} {ekipage.trailerProfile.model} · Släpbrutto {kgs(ekipage.trailerAnalysis.gross.nominal)} · Stödlast S ={' '}
           {kgs(ekipage.couplingLoad_kg)} · Samlad tågvikt <strong>{kgs(ekipage.combination.trainGross_kg)}</strong> ·{' '}
           {nf(ekipage.totalLdm.floorLdm, 2)} / {nf(ekipage.totalLdm.deckLdm, 2)} LDM.

@@ -33,6 +33,7 @@ import {
   type TrailerChassisOverride,
   type TruckChassisOverride,
 } from '../../vehicles/chassisLab';
+import { customTrailerToSpec, type CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 import { statusColor } from './format';
 
@@ -47,6 +48,7 @@ export interface AxleLabPanelProps {
   truckOverride?: TruckChassisOverride;
   onChangeTruck: (override: TruckChassisOverride | undefined, replace?: boolean) => void;
   trailerId?: LoadableTrailerKey | null;
+  customTrailer?: CustomTrailerProfile | null;
   trailerOverride?: TrailerChassisOverride;
   onChangeTrailer?: (trailerId: LoadableTrailerKey, override: TrailerChassisOverride | undefined, replace?: boolean) => void;
   couplingLoad_kg?: number | null;
@@ -87,6 +89,7 @@ export function AxleLabPanel({
   truckOverride,
   onChangeTruck,
   trailerId,
+  customTrailer,
   trailerOverride,
   onChangeTrailer,
   couplingLoad_kg,
@@ -99,8 +102,12 @@ export function AxleLabPanel({
   const [unitTab, setUnitTab] = useState<'truck' | 'trailer'>(trailerId ? initialUnit : 'truck');
   const activeTab: 'truck' | 'trailer' = trailerId ? unitTab : 'truck';
 
+  const baseTrailerSpec = useMemo(
+    () => (trailerId ? (customTrailer ? customTrailerToSpec(customTrailer) : TRAILER_PRESETS[trailerId]) : null),
+    [trailerId, customTrailer],
+  );
   const truckModified = hasTruckChassisOverride(baseTruck, truckOverride);
-  const trailerModified = Boolean(trailerId && hasTrailerChassisOverride(trailerId, trailerOverride));
+  const trailerModified = Boolean(trailerId && hasTrailerChassisOverride(trailerId, trailerOverride, baseTrailerSpec));
   const anyModified = truckModified || trailerModified;
 
   const posMap = useMemo(() => truckAxlePositions(baseTruck, truckOverride), [baseTruck, truckOverride]);
@@ -168,10 +175,10 @@ export function AxleLabPanel({
 
   // Släpdata för släpfliken
   const trailerInfo = useMemo(() => {
-    if (!trailerId) return null;
-    const baseSp = TRAILER_PRESETS[trailerId];
+    if (!trailerId || !baseTrailerSpec) return null;
+    const baseSp = baseTrailerSpec;
     const effSp = applyTrailerSpecOverride(baseSp, trailerOverride);
-    const bounds = trailerChassisBounds(trailerId, effSp.bogieSpread_m);
+    const bounds = trailerChassisBounds(trailerId, effSp.bogieSpread_m, baseSp);
     const loads = computeTrailerAxleLoads(effSp, 'balanced');
     const isFull = effSp.kind === 'full_trailer';
     const ld = effSp.dollyHitchToAxle_m ?? 3.15;
@@ -183,7 +190,7 @@ export function AxleLabPanel({
       ? rearC + (rearAxles >= 3 ? spread : spread / 2) - (ld - spread / 2)
       : spread;
     return { baseSp, effSp, bounds, loads, isFull, ld, lw, rearC, spread, rearAxles, outerSpanM };
-  }, [trailerId, trailerOverride]);
+  }, [trailerId, baseTrailerSpec, trailerOverride]);
 
   // Reglagesession: under en pågående musdragning slås alla steg ihop till ETT ångra-steg.
   // Tangentbordssteg (piltangenter) blir egna ångra-steg. Efter släppt mus tappar reglaget fokus,
@@ -264,7 +271,7 @@ export function AxleLabPanel({
             className={`btn ghost small ${activeTab === 'trailer' ? 'sel' : ''}`}
             onClick={() => setUnitTab('trailer')}
           >
-            Släp ({TRAILER_PRESETS[trailerId].short}){trailerModified ? ' ●' : ''}
+            Släp ({customTrailer ? customTrailer.registration : TRAILER_PRESETS[trailerId].short}){trailerModified ? ' ●' : ''}
           </button>
         </div>
       )}
@@ -571,7 +578,7 @@ export function AxleLabPanel({
                     onChange={(e) =>
                       onChangeTrailer(
                         trailerId,
-                        pruneTrailerOverride(trailerId, { ...trailerOverride, dollyHitchToAxle_m: Number(e.target.value) }),
+                        pruneTrailerOverride(trailerId, { ...trailerOverride, dollyHitchToAxle_m: Number(e.target.value) }, baseTrailerSpec),
                         nextReplace(),
                       )
                     }
@@ -596,7 +603,7 @@ export function AxleLabPanel({
                     onChange={(e) =>
                       onChangeTrailer(
                         trailerId,
-                        pruneTrailerOverride(trailerId, { ...trailerOverride, rearAxleCenter_m: Number(e.target.value) }),
+                        pruneTrailerOverride(trailerId, { ...trailerOverride, rearAxleCenter_m: Number(e.target.value) }, baseTrailerSpec),
                         nextReplace(),
                       )
                     }
@@ -623,7 +630,7 @@ export function AxleLabPanel({
                   onChange={(e) =>
                     onChangeTrailer(
                       trailerId,
-                      pruneTrailerOverride(trailerId, { ...trailerOverride, hitchToAxle_m: Number(e.target.value) }),
+                      pruneTrailerOverride(trailerId, { ...trailerOverride, hitchToAxle_m: Number(e.target.value) }, baseTrailerSpec),
                       nextReplace(),
                     )
                   }
@@ -657,7 +664,7 @@ export function AxleLabPanel({
                 onChange={(e) =>
                   onChangeTrailer(
                     trailerId,
-                    pruneTrailerOverride(trailerId, { ...trailerOverride, bogieSpread_m: Number(e.target.value) }),
+                    pruneTrailerOverride(trailerId, { ...trailerOverride, bogieSpread_m: Number(e.target.value) }, baseTrailerSpec),
                     nextReplace(),
                   )
                 }

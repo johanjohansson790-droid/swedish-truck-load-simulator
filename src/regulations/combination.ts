@@ -42,6 +42,14 @@ export interface TrailerSpec {
   bodyLength_m?: number | null;
   /** Teoretisk dragstångslängd L [m] från dragögla till kärrans axelgruppsmitt (för UNECE R55 V-värde), valfri */
   drawbarLength_m?: number | null;
+  /** Släpets egen dragögla – märkvärde D [kN] (valfritt, egen släpprofil) */
+  couplingD_kN?: number | null;
+  /** Släpets egen dragögla – märkvärde Dc [kN] (valfritt, egen centralaxelkärra) */
+  couplingDc_kN?: number | null;
+  /** Släpets egen dragögla – märkvärde V [kN] (valfritt, egen centralaxelkärra) */
+  couplingV_kN?: number | null;
+  /** Släpets egen dragögla – max vertikal stödlast S [kg] (valfritt, egen centralaxelkärra) */
+  maxVertical_kg?: number | null;
 }
 
 export interface CombinationCheck {
@@ -472,6 +480,106 @@ export function evaluateCombination(inp: CombinationInput): CombinationResult {
       status: maxStatus(trailer.verticalLoad_kg, maxS),
       message: maxS === null ? 'Max vertikal stödlast S saknas i fordonsprofilen – kan inte fastställas.' : '',
       source: 'Fordonsprofil (coupling.maxVertical_kg)',
+    });
+  }
+
+  // 9. Släpets egen dragögla (UNECE R55) – prövas enbart när egen släpprofil anger typskyltsvärden
+  const trCouplingLim =
+    couplingMetric === 'Dc' ? (trailer.couplingDc_kN ?? null) : (trailer.couplingD_kN ?? null);
+  if (trCouplingLim != null) {
+    checks.push({
+      id: 'comb.tech.trailerCoupling',
+      category: 'technical',
+      label: `Släpets dragögla ${couplingMetric} (UNECE R55)`,
+      value: requiredCoupling_kN,
+      limit: trCouplingLim,
+      unit: 'kN',
+      status: maxStatus(requiredCoupling_kN, trCouplingLim),
+      message:
+        requiredCoupling_kN > trCouplingLim + 1e-6
+          ? `Släpets dragögla (${trCouplingLim.toLocaleString('sv-SE')} kN) klarar inte ${couplingMetric}-kravet vid aktuell tågvikt.`
+          : 'Obs: typgodkännande enligt UNECE R55 beräknas normalt på fordonens totalvikter.',
+      source: 'Släpprofilens dragögla · UNECE R55: g·T·R/(T + R)',
+    });
+  }
+
+  if (trailer.kind === 'center_axle_trailer' && trailer.couplingV_kN != null) {
+    const trVLim = trailer.couplingV_kN;
+    const xLen = trailer.bodyLength_m ?? null;
+    const lLen = trailer.drawbarLength_m ?? null;
+    const driveAxles = v.axles.filter((a) => a.driven && !lifted.includes(a.id));
+    const airStatus: boolean | null =
+      driveAxles.length === 0
+        ? false
+        : driveAxles.some((a) => a.airSuspension === false)
+          ? false
+          : driveAxles.every((a) => a.airSuspension === true)
+            ? true
+            : null;
+    if (xLen === null || lLen === null || !(xLen > 0) || !(lLen > 0)) {
+      checks.push({
+        id: 'comb.tech.trailerV',
+        category: 'technical',
+        label: 'Släpets dragögla V (UNECE R55)',
+        value: 0,
+        limit: trVLim,
+        unit: 'kN',
+        status: 'indeterminate',
+        message: 'Kärrans skåplängd X eller dragstångslängd L saknas – V-kravet kan inte fastställas.',
+        source: 'Släpprofilens dragögla · UNECE R55 bilaga 7 § 2.11.4',
+      });
+    } else if (airStatus !== null) {
+      const vReq = requiredVValue_kN(effTrailerAxleSum_kg, xLen, lLen, airStatus);
+      checks.push({
+        id: 'comb.tech.trailerV',
+        category: 'technical',
+        label: `Släpets dragögla V (UNECE R55, a = ${airStatus ? '1,8' : '2,4'} m/s²)`,
+        value: vReq,
+        limit: trVLim,
+        unit: 'kN',
+        status: maxStatus(vReq, trVLim),
+        message: '',
+        source: 'Släpprofilens dragögla · UNECE R55 bilaga 7 § 2.11.4',
+      });
+    } else {
+      const vAir = requiredVValue_kN(effTrailerAxleSum_kg, xLen, lLen, true);
+      const vMech = requiredVValue_kN(effTrailerAxleSum_kg, xLen, lLen, false);
+      let vVal = vMech;
+      let vStatus: CheckStatus = 'indeterminate';
+      let vMsg = 'Fjädringstyp på dragbilens bakaxel är okänd (a = 1,8 med luft, 2,4 utan) – kan inte fastställas.';
+      if (vMech <= trVLim + 1e-6) {
+        vStatus = maxStatus(vMech, trVLim);
+        vMsg = 'Klarar även a = 2,4 m/s² (oberoende av fjädringstyp).';
+      } else if (vAir > trVLim + 1e-6) {
+        vStatus = 'over';
+        vVal = vAir;
+        vMsg = 'Överskrider även a = 1,8 m/s² (med luftfjädring).';
+      }
+      checks.push({
+        id: 'comb.tech.trailerV',
+        category: 'technical',
+        label: 'Släpets dragögla V (UNECE R55)',
+        value: vVal,
+        limit: trVLim,
+        unit: 'kN',
+        status: vStatus,
+        message: vMsg,
+        source: 'Släpprofilens dragögla · UNECE R55 bilaga 7 § 2.11.4',
+      });
+    }
+  }
+
+  if (trailer.verticalLoad_kg != null && trailer.verticalLoad_kg > 0 && trailer.maxVertical_kg != null) {
+    checks.push({
+      id: 'comb.tech.trailerVertical',
+      category: 'technical',
+      label: 'Släpets dragögla – max stödlast S',
+      value: trailer.verticalLoad_kg,
+      limit: trailer.maxVertical_kg,
+      unit: 'kg',
+      status: maxStatus(trailer.verticalLoad_kg, trailer.maxVertical_kg),
+      message: '',
+      source: 'Släpprofilens dragögla (coupling.maxVertical_kg)',
     });
   }
 

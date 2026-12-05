@@ -244,8 +244,16 @@ export function formatLoadReport(inp: LoadReportInput): string {
     const ek = inp.ekipage;
     const trLoaded = (inp.trailerItems ?? []).filter((i) => i.loaded);
     lines.push('');
-    lines.push('5. EKIPAGE & TILLKOPPLAT TYPSLÄP (ANTAGET TYPSLÄP – EJ REGISTRERAT FORDON)');
-    lines.push(`  Typsläp:        ${ek.trailerProfile.make} ${ek.trailerProfile.model} (${ek.trailerProfile.axleConfiguration})`);
+    lines.push(
+      ek.isCustomTrailer
+        ? `5. EKIPAGE & TILLKOPPLAT SLÄP – ${ek.trailerProfile.registration} (EGEN SLÄPPROFIL – SPARAD LOKALT)`
+        : '5. EKIPAGE & TILLKOPPLAT TYPSLÄP (ANTAGET TYPSLÄP – EJ REGISTRERAT FORDON)',
+    );
+    lines.push(
+      ek.isCustomTrailer
+        ? `  Släpfordon:     ${ek.trailerProfile.registration} – ${ek.trailerProfile.make} ${ek.trailerProfile.model} (${ek.trailerProfile.axleConfiguration})`
+        : `  Typsläp:        ${ek.trailerProfile.make} ${ek.trailerProfile.model} (${ek.trailerProfile.axleConfiguration})`,
+    );
     lines.push(
       `  Släpvikt:       ${trLoaded.length} kollin, last ${kg(ek.trailerAnalysis.payload)} · Bruttovikt ${kg(ek.trailerAnalysis.gross.nominal)} · Stödlast S = ${kg(ek.couplingLoad_kg)}${ek.couplingPosIsPremise ? ` (antagen koppling ${ek.couplingPos_m.toLocaleString('sv-SE')} m)` : ''}`,
     );

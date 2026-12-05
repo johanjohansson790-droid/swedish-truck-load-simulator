@@ -21,8 +21,10 @@ export interface Scenario {
   items: CargoItem[];
   notes: string;
   updatedAt: string;
-  /** Tillkopplat lastbart typsläp (ekipagelastning). Saknas/null = solobil. */
+  /** Tillkopplat lastbart typsläp (ekipagelastning) eller bas-preset för egen släpprofil. Saknas/null = solobil. */
   trailerId?: 'box12' | 'box18' | 'full32' | 'full38' | null;
+  /** Id för tillkopplad egen släpprofil (sparad lokalt i stls.customTrailers.v1). Saknas/null = inbyggt typsläp. */
+  customTrailerId?: string | null;
   /** Kollin i släpets lastutrymme (u/v/w i släpets koordinater) samt släpets kollin på kajen */
   trailerItems?: CargoItem[];
   /** Tillkopplat vändskive-/HCT-ekipage (semi136, nordic27, bdouble32, adouble34). */
@@ -228,7 +230,7 @@ export interface SanitizeScenarioResult {
  */
 export function sanitizeScenario(
   raw: unknown,
-  opts?: { validVehicleIds?: readonly string[]; fallbackVehicleId?: string },
+  opts?: { validVehicleIds?: readonly string[]; validCustomTrailerIds?: readonly string[]; fallbackVehicleId?: string },
 ): SanitizeScenarioResult {
   const warnings: string[] = [];
   if (!raw || typeof raw !== 'object') {
@@ -277,6 +279,27 @@ export function sanitizeScenario(
     }
   }
 
+  let customTrailerId: string | null = null;
+  if (o.customTrailerId != null) {
+    if (typeof o.customTrailerId === 'string' && o.customTrailerId.trim()) {
+      const cid = o.customTrailerId.trim();
+      if (opts?.validCustomTrailerIds) {
+        if (opts.validCustomTrailerIds.includes(cid)) {
+          customTrailerId = cid;
+        } else {
+          warnings.push(`Okänd egen släpprofil "${cid}" kopplades bort.`);
+          trailerId = null;
+        }
+      } else {
+        customTrailerId = cid;
+      }
+    } else {
+      warnings.push(`Okänd egen släpprofil "${String(o.customTrailerId)}" kopplades bort.`);
+      trailerId = null;
+    }
+  }
+  if (!trailerId) customTrailerId = null;
+
   let hctPresetId: HctPresetId | null = null;
   if (o.hctPresetId != null) {
     if (typeof o.hctPresetId === 'string' && VALID_HCT_IDS.has(o.hctPresetId as HctPresetId)) {
@@ -308,6 +331,7 @@ export function sanitizeScenario(
     notes: typeof o.notes === 'string' ? o.notes : '',
     updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : new Date().toISOString(),
     trailerId,
+    customTrailerId,
     ...(trailerItems !== undefined ? { trailerItems } : {}),
     hctPresetId,
     ...(hctUnitItems !== undefined ? { hctUnitItems } : {}),

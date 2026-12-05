@@ -393,6 +393,7 @@ export function createDriveRouteManager(deps: DriveRouteDeps): DriveRouteManager
                 trailerItems: td.routeTrailerItems ?? [],
                 couplingPos_m: td.hctCouplingPos_m ?? null,
                 ...(td.routeTrailerOverride ? { trailerOverride: td.routeTrailerOverride } : {}),
+                ...(td.routeCustomTrailer ? { customTrailer: td.routeCustomTrailer } : {}),
               }
             : null,
       });
@@ -431,6 +432,7 @@ export function createDriveRouteManager(deps: DriveRouteDeps): DriveRouteManager
                 trailerItems: td.routeTrailerItems ?? [],
                 couplingPos_m: td.hctCouplingPos_m ?? null,
                 trailerOverride: td.routeTrailerOverride ?? null,
+                customTrailer: td.routeCustomTrailer ?? null,
               }
             : null,
       });

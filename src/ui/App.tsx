@@ -63,7 +63,9 @@ import {
   pruneTrailerOverride,
   type LoadableTrailerKey,
 } from '../vehicles/chassisLab';
+import { customTrailerToSpec, type CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
+import type { VehicleModalTab } from './components/AdvancedVehicleModal';
 import { AxleLabPanel } from './components/AxleLabPanel';
 import { BodyEquipPanel } from './components/BodyEquipPanel';
 import { bestPlacement } from '../placement';
@@ -124,7 +126,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.8.0';
+const VERSION = '2.9.0';
 
 type Menu = AppMenu;
 
@@ -188,6 +190,10 @@ export function App() {
     initialMessage,
     vehicles,
     validVehicleIds,
+    customTrailers,
+    validCustomTrailerIds,
+    addCustomTrailer,
+    deleteCustomTrailer,
     measurements,
     replaceVehicle,
     importVehicle,
@@ -205,10 +211,11 @@ export function App() {
     saveScenarioEntry,
     deleteSavedScenario,
     parseImportedScenario,
-  } = useScenarioPersistence({ validVehicleIds });
+  } = useScenarioPersistence({ validVehicleIds, validCustomTrailerIds });
   const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(loadFreeScenario(true)));
   const [game, setGame] = useState<Game>({ kind: 'free' });
   const [menu, setMenu] = useState<Menu>('start');
+  const [vehTab, setVehTab] = useState<VehicleModalTab>('card');
   const [records, setRecords] = useState<Record<string, MissionRecord>>(() => readJson(KEYS.missions, {}));
   const [depart, setDepart] = useState<DepartPlan | null>(null);
   const [freeWeighing, setFreeWeighing] = useState<Weighing | null>(null);
@@ -312,8 +319,16 @@ export function App() {
     () => (mission ? baseVehicle : applyTruckChassisOverride(baseVehicle, scenario.chassisLab?.truck)),
     [mission, baseVehicle, scenario.chassisLab?.truck],
   );
+  const activeCustomTrailer = useMemo(
+    () => (!mission && scenario.customTrailerId ? customTrailers.find((t) => t.id === scenario.customTrailerId) ?? null : null),
+    [mission, scenario.customTrailerId, customTrailers],
+  );
+  const baseTrailerSpec = useMemo(
+    () => (activeCustomTrailer ? customTrailerToSpec(activeCustomTrailer) : null),
+    [activeCustomTrailer],
+  );
   const activeTrailerOverride = !mission && scenario.trailerId ? scenario.chassisLab?.trailer?.[scenario.trailerId] : undefined;
-  const chassisLabModified = !mission && hasAnyChassisOverride(baseVehicle, scenario.chassisLab, scenario.trailerId ?? null);
+  const chassisLabModified = !mission && hasAnyChassisOverride(baseVehicle, scenario.chassisLab, scenario.trailerId ?? null, baseTrailerSpec);
   const resolvedPowertrain = useMemo(
     () => resolvePowertrain(vehicle, mission ? null : scenario.powertrainLab),
     [vehicle, mission, scenario.powertrainLab],
@@ -413,7 +428,7 @@ export function App() {
 
   const missionExtras = useMemo(() => (mission ? missionExtraLoads(mission, vehicle) : []), [mission, vehicle]);
 
-  // Ekipageanalys när ett lastbart typsläp är tillkopplat vid Kajport B (matar live stödlast S in i dragbilens analys!)
+  // Ekipageanalys när ett lastbart typsläp eller egen släpprofil är tillkopplad vid Kajport B (matar live stödlast S in i dragbilens analys!)
   const ekipagePack = useMemo(() => {
     if (!scenario.trailerId) return null;
     return analyzeEkipage({
@@ -427,6 +442,7 @@ export function App() {
       samples: preview ? 0 : 200,
       otherExtraLoads: missionExtras,
       trailerOverride: activeTrailerOverride,
+      customTrailer: activeCustomTrailer,
       truckDoubleDeck,
       truckThermoWall,
       trailerDoubleDeck,
@@ -444,6 +460,7 @@ export function App() {
     mission,
     missionExtras,
     activeTrailerOverride,
+    activeCustomTrailer,
     truckDoubleDeck,
     truckThermoWall,
     trailerDoubleDeck,
@@ -524,8 +541,11 @@ export function App() {
   );
   const companion = useMemo(() => {
     if (!ekipage) return null;
+    const trLbl = ekipage.isCustomTrailer
+      ? `${ekipage.trailerProfile.registration} (${ekipage.trailerProfile.make} ${ekipage.trailerProfile.model})`
+      : ekipage.trailerProfile.model;
     return effUnit === 'truck'
-      ? { vehicle: ekipage.trailerProfile, items: trailerItemsRaw, label: `Kajport B · ${ekipage.trailerProfile.model}`, targetUnit: 'trailer' as const }
+      ? { vehicle: ekipage.trailerProfile, items: trailerItemsRaw, label: `Kajport B · ${trLbl}`, targetUnit: 'trailer' as const }
       : { vehicle, items: scenario.items, label: `Kajport A · ${vehicle.registration}`, targetUnit: 'truck' as const };
   }, [ekipage, effUnit, trailerItemsRaw, vehicle, scenario.items]);
 
@@ -951,6 +971,7 @@ export function App() {
       mission,
       missionExtras,
       ekipage,
+      customTrailer: activeCustomTrailer,
       hctAnalysis,
       hctPremises: activeHctPremises,
       truckDoubleDeck,
@@ -1076,7 +1097,7 @@ export function App() {
     const vehLabel = scenario.hctPresetId
       ? `${vehicle.registration} + ${HCT_PRESETS[scenario.hctPresetId].short}`
       : scenario.trailerId
-        ? `${vehicle.registration} + ${TRAILER_PRESETS[scenario.trailerId].short}`
+        ? `${vehicle.registration} + ${activeCustomTrailer ? activeCustomTrailer.registration : TRAILER_PRESETS[scenario.trailerId].short}`
         : vehicle.registration;
     const maint = getVehicleMaintenance(careerRef.current.fleet, vehicle.registration);
     const curContract =
@@ -1250,6 +1271,7 @@ export function App() {
         couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
         otherExtraLoads: missionExtras,
         trailerOverride: activeTrailerOverride,
+        customTrailer: activeCustomTrailer,
         truckDoubleDeck,
         truckThermoWall,
         trailerDoubleDeck,
@@ -1392,6 +1414,7 @@ export function App() {
               roadClass: 'BK4',
               items: [],
               trailerId: null,
+              customTrailerId: null,
               hctPresetId: 'adouble34',
               hctUnitItems: { S1: makeStarterSemi('S1'), S2: makeStarterSemi('S2') },
             }
@@ -1435,6 +1458,40 @@ export function App() {
       setDynAdj((d) => (d.rpm === null ? d : { ...d, rpm: null }));
     }
     setNotice(`Tog bort egen fordonsprofil ${target?.registration ?? vehicleId}. Växlade tillbaka till CMO123.`, 'info');
+  };
+  const handleAttachCustomTrailer = (ct: CustomTrailerProfile) => {
+    if (game.kind !== 'free' || vehicle.category === 'tractor') {
+      setNotice(`Sparade ${ct.registration} (${ct.make} ${ct.model}). Koppla den i Fritt läge med skåp-/flakbil.`, 'info');
+      return;
+    }
+    dispatch({ type: 'setTrailer', trailerId: ct.basePreset, customTrailerId: ct.id });
+    setActiveUnit('truck');
+    setNotice(
+      `Egen släpprofil kopplad vid Kajport B: ${ct.registration} (${ct.make} ${ct.model}). Växla enhet med Dragbil / ${ct.registration} (Kaj B).`,
+      'ok',
+    );
+  };
+  const handleCreateCustomTrailer = (ct: CustomTrailerProfile, attachNow: boolean) => {
+    addCustomTrailer(ct);
+    if (attachNow && game.kind === 'free' && vehicle.category !== 'tractor') {
+      dispatch({ type: 'setTrailer', trailerId: ct.basePreset, customTrailerId: ct.id });
+      setActiveUnit('truck');
+      setNotice(
+        `Skapade och kopplade eget släp ${ct.registration} (${ct.make} ${ct.model}) vid Kajport B.`,
+        'ok',
+      );
+    } else {
+      setNotice(`Sparade egen släpprofil ${ct.registration} (${ct.make} ${ct.model}).`, 'ok');
+    }
+  };
+  const handleDeleteCustomTrailer = (id: string) => {
+    const target = customTrailers.find((t) => t.id === id);
+    if (!deleteCustomTrailer(id)) return;
+    if (scenario.customTrailerId === id) {
+      dispatch({ type: 'setTrailer', trailerId: null, customTrailerId: null });
+      setActiveUnit('truck');
+    }
+    setNotice(`Tog bort egen släpprofil ${target?.registration ?? id}.`, 'info');
   };
   const saveScenario = (raw: string) => {
     const entry = saveScenarioEntry(scenario, raw);
@@ -1556,31 +1613,31 @@ export function App() {
     if (effUnit === 'trailer' && scenario.trailerId) {
       const tid = scenario.trailerId;
       const curTrOv = scenario.chassisLab?.trailer?.[tid];
-      const baseLay = trailerAxleLayout(tid);
-      const curLay = trailerAxleLayout(tid, curTrOv);
+      const baseLay = trailerAxleLayout(tid, null, activeCustomTrailer);
+      const curLay = trailerAxleLayout(tid, curTrOv, activeCustomTrailer);
       const origin = baseLay.origin_m;
-      const isFull = TRAILER_PRESETS[tid].kind === 'full_trailer';
+      const isFull = (baseTrailerSpec ?? TRAILER_PRESETS[tid]).kind === 'full_trailer';
       if (ev.kind === 'group') {
         const xFromHitch = origin + ev.targetCenter_mm / 1000;
         if (!isFull) {
           dispatch({
             type: 'setTrailerChassis',
             trailerId: tid,
-            override: pruneTrailerOverride(tid, { ...curTrOv, hitchToAxle_m: xFromHitch }),
+            override: pruneTrailerOverride(tid, { ...curTrOv, hitchToAxle_m: xFromHitch }, baseTrailerSpec),
             replace,
           });
         } else if (ev.groupId === 'dolly') {
           dispatch({
             type: 'setTrailerChassis',
             trailerId: tid,
-            override: pruneTrailerOverride(tid, { ...curTrOv, dollyHitchToAxle_m: xFromHitch }),
+            override: pruneTrailerOverride(tid, { ...curTrOv, dollyHitchToAxle_m: xFromHitch }, baseTrailerSpec),
             replace,
           });
         } else {
           dispatch({
             type: 'setTrailerChassis',
             trailerId: tid,
-            override: pruneTrailerOverride(tid, { ...curTrOv, rearAxleCenter_m: xFromHitch }),
+            override: pruneTrailerOverride(tid, { ...curTrOv, rearAxleCenter_m: xFromHitch }, baseTrailerSpec),
             replace,
           });
         }
@@ -1599,14 +1656,14 @@ export function App() {
             : entry.group === 'front'
               ? { ...curTrOv, dollyHitchToAxle_m: newCenter, bogieSpread_m: newSpread }
               : { ...curTrOv, rearAxleCenter_m: newCenter, bogieSpread_m: newSpread };
-          dispatch({ type: 'setTrailerChassis', trailerId: tid, override: pruneTrailerOverride(tid, patch), replace });
+          dispatch({ type: 'setTrailerChassis', trailerId: tid, override: pruneTrailerOverride(tid, patch, baseTrailerSpec), replace });
         } else if (peers.length === 3) {
           const mid = peers[1]!;
           if (entry.id === mid.id) {
             dispatch({
               type: 'setTrailerChassis',
               trailerId: tid,
-              override: pruneTrailerOverride(tid, { ...curTrOv, rearAxleCenter_m: xNew }),
+              override: pruneTrailerOverride(tid, { ...curTrOv, rearAxleCenter_m: xNew }, baseTrailerSpec),
               replace,
             });
           } else {
@@ -1614,7 +1671,7 @@ export function App() {
             dispatch({
               type: 'setTrailerChassis',
               trailerId: tid,
-              override: pruneTrailerOverride(tid, { ...curTrOv, bogieSpread_m: newSpread }),
+              override: pruneTrailerOverride(tid, { ...curTrOv, bogieSpread_m: newSpread }, baseTrailerSpec),
               replace,
             });
           }
@@ -1685,6 +1742,7 @@ export function App() {
                       truckOverride={scenario.chassisLab?.truck}
                       onChangeTruck={(ov, rep) => dispatch({ type: 'setTruckChassis', override: ov, replace: rep })}
                       trailerId={effTrId}
+                      customTrailer={effTrId && activeCustomTrailer?.basePreset === effTrId ? activeCustomTrailer : null}
                       trailerOverride={effTrId ? scenario.chassisLab?.trailer?.[effTrId] : undefined}
                       onChangeTrailer={(tid, ov, rep) =>
                         dispatch({ type: 'setTrailerChassis', trailerId: tid, override: ov, replace: rep })
@@ -1774,6 +1832,7 @@ export function App() {
             forkliftMode={forkliftMode}
             vehicle={vehicle}
             vehicles={vehicles}
+            customTrailers={customTrailers}
             scenario={scenario}
             accessMode={accessMode}
             setAccessMode={setAccessMode}
@@ -1792,7 +1851,14 @@ export function App() {
             timeOfDay={timeOfDay}
             muted={muted}
             fileRef={fileRef}
-            onOpenMenu={(m) => setMenu(m)}
+            onOpenMenu={(m) => {
+              if (m === 'veh') setVehTab('card');
+              setMenu(m);
+            }}
+            onOpenTrailerProfiles={() => {
+              setVehTab('trailers');
+              setMenu('veh');
+            }}
             onOpenCareer={(tab) => {
               setCareerTab(tab);
               setMenu('career');
@@ -1800,7 +1866,7 @@ export function App() {
             onLoadScenario={(s) => dispatch({ type: 'load', scenario: s })}
             onSetRoadClass={(rc) => dispatch({ type: 'setRoadClass', roadClass: rc })}
             onSetHctPreset={(pid, unitItems) => dispatch({ type: 'setHctPreset', presetId: pid, unitItems })}
-            onSetTrailer={(val) => dispatch({ type: 'setTrailer', trailerId: val })}
+            onSetTrailer={(val, cid) => dispatch({ type: 'setTrailer', trailerId: val, customTrailerId: cid ?? null })}
             onSelectUnit={(u) => {
               setPreview(null);
               dispatch({ type: 'select', id: null });
@@ -1893,7 +1959,7 @@ export function App() {
               ekipageInfo={
                 ekipage
                   ? {
-                      unitLabel: effUnit === 'trailer' ? 'Släp' : 'Bil',
+                      unitLabel: effUnit === 'trailer' ? (ekipage.isCustomTrailer ? ekipage.trailerProfile.registration : 'Släp') : 'Bil',
                       trainGross_kg: ekipage.combination.trainGross_kg,
                       couplingLoad_kg: ekipage.couplingLoad_kg,
                       totalLdm: ekipage.totalLdm,
@@ -2015,7 +2081,14 @@ export function App() {
                       }}
                     />
                     <div className="panel">
-                      <h2>Nyckeltal{effUnit === 'trailer' ? ' (släp · antaget typsläp)' : ''}</h2>
+                      <h2>
+                        Nyckeltal
+                        {effUnit === 'trailer'
+                          ? ekipage?.isCustomTrailer
+                            ? ` (${ekipage.trailerProfile.registration} · egen släpprofil)`
+                            : ' (släp · antaget typsläp)'
+                          : ''}
+                      </h2>
                       <Kpis analysis={activeAnalysis} vehicle={activeVehicle} />
                     </div>
                     {!inMission && (
@@ -2070,6 +2143,7 @@ export function App() {
                       truckOverride={scenario.chassisLab?.truck}
                       onChangeTruck={(ov, rep) => dispatch({ type: 'setTruckChassis', override: ov, replace: rep })}
                       trailerId={scenario.trailerId ?? null}
+                      customTrailer={activeCustomTrailer}
                       trailerOverride={scenario.trailerId ? scenario.chassisLab?.trailer?.[scenario.trailerId] : undefined}
                       onChangeTrailer={(tid, ov, rep) =>
                         dispatch({ type: 'setTrailerChassis', trailerId: tid, override: ov, replace: rep })
@@ -2265,6 +2339,7 @@ export function App() {
         version={VERSION}
         menu={menu}
         setMenu={setMenu}
+        vehTab={vehTab}
         records={records}
         mission={mission}
         missionIndex={missionIndex}
@@ -2291,6 +2366,7 @@ export function App() {
         baseVehicle={baseVehicle}
         vehicle={vehicle}
         vehicles={vehicles}
+        customTrailers={customTrailers}
         scenario={scenario}
         analysis={analysis}
         resolvedPowertrain={resolvedPowertrain}
@@ -2315,6 +2391,9 @@ export function App() {
             setDynAdj((d) => (d.rpm === null ? d : { ...d, rpm: null }));
           }
         }}
+        onCreateCustomTrailer={handleCreateCustomTrailer}
+        onAttachCustomTrailer={handleAttachCustomTrailer}
+        onDeleteCustomTrailer={handleDeleteCustomTrailer}
         onAddMeasurement={addMeasurement}
         onImportMeasurements={importMeasurements}
         onRemoveMeasurement={removeMeasurement}

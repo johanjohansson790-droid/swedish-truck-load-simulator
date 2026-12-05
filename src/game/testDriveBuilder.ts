@@ -32,6 +32,7 @@ import type { WindPresetId } from '../physics/wind';
 import type { HctEvaluationResult } from '../regulations/hct';
 import type { EkipageAnalysis, HctCombinationAnalysis, HctEquipmentPremises, LoadableTrailerId } from '../trailerUnit';
 import type { TrailerChassisOverride } from '../vehicles/chassisLab';
+import type { CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 
 /** Inställningar och 4-DOF chassidata för provkörningen på gården och ruttläge. */
@@ -92,6 +93,8 @@ export interface TestDriveSpec {
   routeTrailerId?: LoadableTrailerId | null;
   routeTrailerItems?: CargoItem[];
   routeTrailerOverride?: TrailerChassisOverride | null;
+  /** Valfri aktiv egen släpprofil (för Polisens flygande vägning och brokontroll i ruttläget) */
+  routeCustomTrailer?: CustomTrailerProfile | null;
   /** Kopia av lastade kollin (inkl. stoppnummer) för live-delavlastning vid Stopp 1 i ruttläget */
   routeCargoItems?: CargoItem[];
   /** Spelarens (eller uppdragets) lastsäkringsinställningar för Polisens flygande kontroll */
@@ -117,6 +120,7 @@ export interface BuildTestDriveInput {
   mission: Mission | null;
   missionExtras: PointLoad[];
   ekipage: EkipageAnalysis | null;
+  customTrailer?: CustomTrailerProfile | null;
   hctAnalysis: HctCombinationAnalysis | null;
   hctPremises: HctEquipmentPremises | null;
   truckDoubleDeck?: DoubleDeckConfig | null;
@@ -144,6 +148,7 @@ export function buildTestDriveSpec(input: BuildTestDriveInput): { spec: TestDriv
     mission,
     missionExtras,
     ekipage,
+    customTrailer,
     hctAnalysis,
     hctPremises,
     truckDoubleDeck,
@@ -313,6 +318,7 @@ export function buildTestDriveSpec(input: BuildTestDriveInput): { spec: TestDriv
     routeTrailerItems: !scenario.hctPresetId && scenario.trailerId ? scenario.trailerItems : undefined,
     routeTrailerOverride:
       !scenario.hctPresetId && scenario.trailerId ? (scenario.chassisLab?.trailer?.[scenario.trailerId] ?? null) : null,
+    routeCustomTrailer: !scenario.hctPresetId && scenario.trailerId ? (customTrailer ?? null) : null,
     routeCargoItems: scenario.items,
     routeSecuring,
     hctPremises,

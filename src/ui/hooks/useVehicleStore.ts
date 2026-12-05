@@ -7,6 +7,7 @@ import { seedMeasurementsCMO123, type Measurement } from '../../calibration/cali
 import { makePallet } from '../../cargo/scenario';
 import { KEYS, readJson, writeJson } from '../../state/store';
 import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, isBuiltinVehicleId, resolveStoredVehicles } from '../../vehicles/registry';
+import { sanitizeStoredCustomTrailers, type CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 
 function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } {
@@ -18,12 +19,26 @@ function loadVehicles(): { vehicles: VehicleProfile[]; message: string | null } 
   return { vehicles: res.vehicles, message: res.messages.length ? res.messages.join(' ') : null };
 }
 
+function loadCustomTrailers(): CustomTrailerProfile[] {
+  const raw = readJson<unknown>(KEYS.customTrailers, []);
+  const valid = sanitizeStoredCustomTrailers(raw);
+  if (Array.isArray(raw) && raw.length !== valid.length) {
+    writeJson(KEYS.customTrailers, valid);
+  }
+  return valid;
+}
+
 export function useVehicleStore() {
   const [initial] = useState(loadVehicles);
   const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
+  const [customTrailers, setCustomTrailers] = useState<CustomTrailerProfile[]>(loadCustomTrailers);
   const validVehicleIds = useMemo(
     () => [...new Set(vehicles.flatMap((v) => [v.id, v.registration]))],
     [vehicles],
+  );
+  const validCustomTrailerIds = useMemo(
+    () => customTrailers.map((t) => t.id),
+    [customTrailers],
   );
   const [measurements, setMeasurements] = useState<Measurement[]>(() => {
     const stored = readJson<Measurement[]>(KEYS.measurements, []);
@@ -45,6 +60,22 @@ export function useVehicleStore() {
   const persistVehicles = (next: VehicleProfile[]) => {
     setVehicles(next);
     writeJson(KEYS.vehicles, filterStorableVehicles(next, BUILTIN_PROFILES));
+  };
+
+  const persistCustomTrailers = (next: CustomTrailerProfile[]) => {
+    setCustomTrailers(next);
+    writeJson(KEYS.customTrailers, next);
+  };
+
+  const addCustomTrailer = (ct: CustomTrailerProfile) => {
+    const exists = customTrailers.some((t) => t.id === ct.id);
+    persistCustomTrailers(exists ? customTrailers.map((t) => (t.id === ct.id ? ct : t)) : [...customTrailers, ct]);
+  };
+
+  const deleteCustomTrailer = (trailerId: string): boolean => {
+    if (!customTrailers.some((t) => t.id === trailerId)) return false;
+    persistCustomTrailers(customTrailers.filter((t) => t.id !== trailerId));
+    return true;
   };
 
   const replaceVehicle = (p: VehicleProfile) => {
@@ -89,6 +120,10 @@ export function useVehicleStore() {
     initialMessage: initial.message,
     vehicles,
     validVehicleIds,
+    customTrailers,
+    validCustomTrailerIds,
+    addCustomTrailer,
+    deleteCustomTrailer,
     measurements,
     replaceVehicle,
     importVehicle,

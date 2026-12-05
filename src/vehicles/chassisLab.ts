@@ -737,54 +737,66 @@ const TRAILER_FRONT_AXLE_MIN_M = 1.2;
  * Tillåtna gränser för släpets axelparametrar. Gränserna för gruppernas lägen beror på inbördes axelavstånd
  * (`spread_m`, standard = aktuellt/typvärde) så att ytteraxlarna alltid hamnar inom skåpet och dragstången.
  */
-export function trailerChassisBounds(id: LoadableTrailerKey, spread_m?: number): TrailerChassisBounds {
-  const sp = TRAILER_PRESETS[id];
+export function trailerChassisBounds(
+  id: LoadableTrailerKey,
+  spread_m?: number,
+  baseSpec?: TrailerSpec | null,
+): TrailerChassisBounds {
+  const sp = baseSpec ?? TRAILER_PRESETS[id];
   const isFull = sp.kind === 'full_trailer';
   const boxFront_m = sp.drawbarLength_m;
   const boxRear_m = sp.drawbarLength_m + sp.boxLength_m;
   const rearCount = sp.rearBogieAxles ?? 2;
   const spreadMax = isFull && rearCount >= 3 ? 1.75 : 2.25;
-  const s = Math.min(spreadMax, Math.max(1.02, spread_m ?? sp.bogieSpread_m));
+  const spreadLo = Math.min(1.02, sp.bogieSpread_m);
+  const spreadHi = Math.max(spreadMax, sp.bogieSpread_m);
+  const s = Math.min(spreadHi, Math.max(spreadLo, spread_m ?? sp.bogieSpread_m));
   const rearHalf = rearCount >= 3 ? s : s / 2;
 
   if (isFull) {
     const baseLd = sp.dollyHitchToAxle_m ?? 3.15;
     const baseLw = sp.turntableToRearAxle_m ?? 7.45;
-    const baseRear = baseLd + baseLw;
+    const baseRear = r2(baseLd + baseLw);
+    const rawLdMin = ceil2(Math.max(2.3, TRAILER_FRONT_AXLE_MIN_M + s / 2));
+    const rawLdMax = floor2(Math.min(5.2, baseRear - 3.6));
+    const rawRearMin = ceil2(Math.max(7.2, baseLd + 3.8));
+    const rawRearMax = floor2(boxRear_m - TRAILER_REAR_AXLE_MARGIN_M - rearHalf);
     return {
       isFull: true,
       boxFront_m,
       boxRear_m,
       dollyHitchToAxle: {
-        min: ceil2(Math.max(2.3, TRAILER_FRONT_AXLE_MIN_M + s / 2)),
-        max: floor2(Math.min(5.2, baseRear - 3.6)),
+        min: Math.min(baseLd, rawLdMin),
+        max: Math.max(baseLd, rawLdMax),
         base: baseLd,
       },
       rearAxleCenter: {
-        min: ceil2(Math.max(7.2, baseLd + 3.8)),
-        max: floor2(boxRear_m - TRAILER_REAR_AXLE_MARGIN_M - rearHalf),
-        base: r2(baseRear),
+        min: Math.min(baseRear, rawRearMin),
+        max: Math.max(baseRear, rawRearMax),
+        base: baseRear,
       },
       bogieSpread: {
-        min: 1.02,
-        max: spreadMax,
+        min: spreadLo,
+        max: spreadHi,
         base: sp.bogieSpread_m,
       },
     };
   }
 
+  const rawHtaMin = ceil2(Math.max(3.4, boxFront_m + 1.5, TRAILER_FRONT_AXLE_MIN_M + s / 2));
+  const rawHtaMax = floor2(boxRear_m - TRAILER_REAR_AXLE_MARGIN_M - s / 2);
   return {
     isFull: false,
     boxFront_m,
     boxRear_m,
     hitchToAxle: {
-      min: ceil2(Math.max(3.4, boxFront_m + 1.5, TRAILER_FRONT_AXLE_MIN_M + s / 2)),
-      max: floor2(boxRear_m - TRAILER_REAR_AXLE_MARGIN_M - s / 2),
+      min: Math.min(sp.hitchToAxle_m, rawHtaMin),
+      max: Math.max(sp.hitchToAxle_m, rawHtaMax),
       base: sp.hitchToAxle_m,
     },
     bogieSpread: {
-      min: 1.02,
-      max: spreadMax,
+      min: spreadLo,
+      max: spreadHi,
       base: sp.bogieSpread_m,
     },
   };
@@ -799,15 +811,16 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 export function pruneTrailerOverride(
   id: LoadableTrailerKey,
   ov?: TrailerChassisOverride | null,
+  baseSpec?: TrailerSpec | null,
 ): TrailerChassisOverride | undefined {
   if (!ov) return undefined;
-  const b0 = trailerChassisBounds(id);
+  const b0 = trailerChassisBounds(id, undefined, baseSpec);
   let spread = b0.bogieSpread.base;
   if (typeof ov.bogieSpread_m === 'number' && Number.isFinite(ov.bogieSpread_m)) {
     spread = r2(clamp(ov.bogieSpread_m, b0.bogieSpread.min, b0.bogieSpread.max));
   }
   // Gränser för gruppernas lägen vid den valda spridningen
-  const b = trailerChassisBounds(id, spread);
+  const b = trailerChassisBounds(id, spread, baseSpec);
   const out: TrailerChassisOverride = {};
   if (b.isFull) {
     let ld = b.dollyHitchToAxle!.base;
@@ -834,18 +847,23 @@ export function pruneTrailerOverride(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-export function hasTrailerChassisOverride(id: LoadableTrailerKey, ov?: TrailerChassisOverride | null): boolean {
-  return pruneTrailerOverride(id, ov) !== undefined;
+export function hasTrailerChassisOverride(
+  id: LoadableTrailerKey,
+  ov?: TrailerChassisOverride | null,
+  baseSpec?: TrailerSpec | null,
+): boolean {
+  return pruneTrailerOverride(id, ov, baseSpec) !== undefined;
 }
 
 export function hasAnyChassisOverride(
   base: VehicleProfile,
   lab?: ChassisLabState | null,
   trailerId?: LoadableTrailerKey | null,
+  baseTrailerSpec?: TrailerSpec | null,
 ): boolean {
   if (!lab) return false;
   if (hasTruckChassisOverride(base, lab.truck)) return true;
-  if (trailerId && hasTrailerChassisOverride(trailerId, lab.trailer?.[trailerId])) return true;
+  if (trailerId && hasTrailerChassisOverride(trailerId, lab.trailer?.[trailerId], baseTrailerSpec)) return true;
   return false;
 }
 
@@ -855,7 +873,7 @@ export function hasAnyChassisOverride(
  * uppdateras automatiskt efter den nya axelgeometrin.
  */
 export function applyTrailerSpecOverride(base: TrailerSpec, ov?: TrailerChassisOverride | null): TrailerSpec {
-  const clean = pruneTrailerOverride(base.id, ov);
+  const clean = pruneTrailerOverride(base.id, ov, base);
   if (!clean) return base;
 
   const isFull = base.kind === 'full_trailer';

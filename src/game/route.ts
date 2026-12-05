@@ -38,6 +38,7 @@ import {
   type LoadableTrailerId,
 } from '../trailerUnit';
 import type { TrailerChassisOverride } from '../vehicles/chassisLab';
+import type { CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 import { openSides, unloadSequence } from './access';
 import { fullTrainOverloadFee, overloadFee, type OverloadUnit } from './weighing';
@@ -1730,6 +1731,7 @@ export interface RouteInspectionInput {
     trailerItems: CargoItem[];
     couplingPos_m?: number | null;
     trailerOverride?: TrailerChassisOverride | null;
+    customTrailer?: CustomTrailerProfile | null;
   } | null;
   frictionId?: string;
   bodyStrength?: BodyStrength;
@@ -1858,6 +1860,7 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       lifted: inp.lifted,
       couplingPos_m: inp.ekipage.couplingPos_m,
       trailerOverride: inp.ekipage.trailerOverride,
+      customTrailer: inp.ekipage.customTrailer,
       truckDoubleDeck: inp.securing?.doubleDeck ?? null,
       truckThermoWall: inp.securing?.thermoWall ?? null,
       samples: 0,
@@ -2045,6 +2048,7 @@ export interface BridgeCrossingInput {
     trailerItems: CargoItem[];
     couplingPos_m?: number | null;
     trailerOverride?: TrailerChassisOverride;
+    customTrailer?: CustomTrailerProfile | null;
   } | null;
 }
 
@@ -2099,6 +2103,7 @@ export function evaluateBridgeCrossing(inp: BridgeCrossingInput): BridgeCrossing
       couplingPos_m: inp.ekipage.couplingPos_m ?? null,
       samples: 0,
       ...(inp.ekipage.trailerOverride ? { trailerOverride: inp.ekipage.trailerOverride } : {}),
+      ...(inp.ekipage.customTrailer ? { customTrailer: inp.ekipage.customTrailer } : {}),
     });
     const lastTrkAx_m = Math.max(...inp.vehicle.axles.map((a) => a.position_mm)) / 1000;
     const frontOverhang_m = Math.max(

@@ -17,6 +17,7 @@ import type { RoadSurface } from '../../physics/road';
 import { TRAILER_PRESETS } from '../../physics/trailer';
 import { downloadJson } from '../../state/store';
 import { LOADABLE_TRAILERS, type EkipageAnalysis, type HctCombinationAnalysis, type LoadableTrailerId } from '../../trailerUnit';
+import type { CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 import type { CareerTab } from './CareerModal';
 import { Icon } from './Icon';
@@ -37,6 +38,7 @@ export interface TopBarProps {
   forkliftMode: 'off' | ForkliftKind;
   vehicle: VehicleProfile;
   vehicles: VehicleProfile[];
+  customTrailers?: readonly CustomTrailerProfile[];
   scenario: Scenario;
   accessMode: AccessMode;
   setAccessMode: (mode: AccessMode) => void;
@@ -56,11 +58,12 @@ export interface TopBarProps {
   muted: boolean;
   fileRef: RefObject<HTMLInputElement>;
   onOpenMenu: (menu: 'start' | 'opt' | 'veh' | 'info' | 'career') => void;
+  onOpenTrailerProfiles?: () => void;
   onOpenCareer: (tab: CareerTab) => void;
   onLoadScenario: (scenario: Scenario) => void;
   onSetRoadClass: (roadClass: RoadClass) => void;
   onSetHctPreset: (presetId: HctPresetId, unitItems: Record<string, CargoItem[]>) => void;
-  onSetTrailer: (trailerId: LoadableTrailerId | null) => void;
+  onSetTrailer: (trailerId: LoadableTrailerId | null, customTrailerId?: string | null) => void;
   onSelectUnit: (unit: string) => void;
   onToggleLift: (axleId: string) => void;
   onUndo: () => void;
@@ -174,6 +177,7 @@ export function TopBar(p: TopBarProps) {
                             roadClass: 'BK4',
                             items: [],
                             trailerId: null,
+                            customTrailerId: null,
                             hctPresetId: 'adouble34',
                             hctUnitItems: { S1: makeStarterSemi('S1'), S2: makeStarterSemi('S2') },
                           }
@@ -203,7 +207,7 @@ export function TopBar(p: TopBarProps) {
                   type="button"
                   className={`btn ${powertrainLabModified || chassisLabModified ? 'on' : ''}`}
                   onClick={() => p.onOpenMenu('veh')}
-                  title="Avancerad fordonsinfo, motor-/sågtands-/dragkraftsdiagram, Drivlinelabb, redigering & vågkalibrering"
+                  title="Avancerad fordonsinfo, motor-/sågtands-/dragkraftsdiagram, Drivlinelabb, redigering, vågkalibrering & egna släpprofiler"
                 >
                   Fordonsinfo{powertrainLabModified || chassisLabModified ? ' ●' : ''}
                 </button>
@@ -228,12 +232,31 @@ export function TopBar(p: TopBarProps) {
                   <option value="free">Fri placering</option>
                 </select>
                 <select
-                  value={scenario.hctPresetId ? `hct:${scenario.hctPresetId}` : (scenario.trailerId ?? '')}
+                  value={
+                    scenario.hctPresetId
+                      ? `hct:${scenario.hctPresetId}`
+                      : scenario.customTrailerId
+                        ? `custom:${scenario.customTrailerId}`
+                        : (scenario.trailerId ?? '')
+                  }
                   aria-label="Tillkopplat släp eller HCT-ekipage"
-                  title="Koppla ett lastbart typsläp (Kajport B) eller 16,5–34,5 m vändskive-/HCT-ekipage"
+                  title="Koppla eget släp, lastbart typsläp (Kajport B) eller 16,5–34,5 m vändskive-/HCT-ekipage"
                   onChange={(e) => {
                     const raw = e.target.value;
-                    if (raw.startsWith('hct:')) {
+                    if (raw === '__manage_trailers__') {
+                      p.onOpenTrailerProfiles?.();
+                      return;
+                    }
+                    if (raw.startsWith('custom:')) {
+                      const cid = raw.slice(7);
+                      const ct = (p.customTrailers ?? []).find((t) => t.id === cid);
+                      if (!ct) return;
+                      p.onSetTrailer(ct.basePreset, ct.id);
+                      p.onSelectUnit('truck');
+                      p.setNotice(
+                        `Egen släpprofil kopplad vid Kajport B (${ct.registration} · ${ct.make} ${ct.model}). Byt enhet med Dragbil / Släp.`,
+                      );
+                    } else if (raw.startsWith('hct:')) {
                       const pid = raw.slice(4) as HctPresetId;
                       const preset = HCT_PRESETS[pid];
                       const defaultUnitItems: Record<string, CargoItem[]> = {};
@@ -254,13 +277,23 @@ export function TopBar(p: TopBarProps) {
                       p.setNotice(`HCT-/vändskiveekipage kopplat: ${preset.label}. Växla enhet i toppraden eller klicka Kör rutt!`);
                     } else {
                       const val = (raw || null) as LoadableTrailerId | null;
-                      p.onSetTrailer(val);
+                      p.onSetTrailer(val, null);
                       p.onSelectUnit('truck');
                       if (val) p.setNotice(`Typsläp kopplat vid Kajport B (${TRAILER_PRESETS[val].label}). Byt enhet med Dragbil / Släp.`);
                     }
                   }}
                 >
                   <option value="">Solo (inget släp)</option>
+                  {vehicle.category !== 'tractor' && (
+                    <optgroup label="Egna släpprofiler">
+                      {(p.customTrailers ?? []).map((ct) => (
+                        <option key={ct.id} value={`custom:${ct.id}`}>
+                          + {ct.registration} · {ct.make} {ct.model}
+                        </option>
+                      ))}
+                      <option value="__manage_trailers__">+ Skapa / hantera eget släp…</option>
+                    </optgroup>
+                  )}
                   {vehicle.category !== 'tractor' && (
                     <optgroup label="Typsläp (Kajport B · ≤ 25,25 m)">
                       {LOADABLE_TRAILERS.map((tid) => (
@@ -325,9 +358,13 @@ export function TopBar(p: TopBarProps) {
                   type="button"
                   className={`btn ${effUnit === 'trailer' ? 'sel' : ''}`}
                   onClick={() => p.onSelectUnit('trailer')}
-                  title="Lasta tillkopplat släp vid Kajport B (antaget typsläp)"
+                  title={
+                    ekipage.isCustomTrailer
+                      ? `Lasta eget släp ${ekipage.trailerProfile.registration} vid Kajport B`
+                      : 'Lasta tillkopplat släp vid Kajport B (antaget typsläp)'
+                  }
                 >
-                  Släp (Kaj B)
+                  {ekipage.isCustomTrailer ? `${ekipage.trailerProfile.registration} (Kaj B)` : 'Släp (Kaj B)'}
                 </button>
               </div>
             )}

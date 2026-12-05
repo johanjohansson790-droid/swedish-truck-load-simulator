@@ -2854,4 +2854,37 @@ td > kbd { margin-left: 0; }
   border-top: 1px solid var(--line);
 }
 
-
+/* Släpprofiler (v2.9.0) */
+.tp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+}
+.tp-card.active {
+  border-color: rgba(63, 185, 80, 0.65);
+  background: rgba(63, 185, 80, 0.08);
+}
+.tp-card.builtin {
+  background: rgba(255, 255, 255, 0.015);
+}
+.tp-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}

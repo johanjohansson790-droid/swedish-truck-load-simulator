@@ -470,7 +470,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
   };
   // Endast geometrin styr 3D-modellen (lastfördelningsval byter inte släpmodell → ingen onödig ombyggnad)
   const trailerSpecSig = (sp: TrailerSpec) =>
-    `${sp.id}|${sp.hitchToAxle_m.toFixed(3)}|${(sp.dollyHitchToAxle_m ?? 0).toFixed(3)}|${(sp.turntableToRearAxle_m ?? 0).toFixed(3)}|${sp.bogieSpread_m.toFixed(3)}`;
+    `${sp.id}|${sp.hitchToAxle_m.toFixed(3)}|${(sp.dollyHitchToAxle_m ?? 0).toFixed(3)}|${(sp.turntableToRearAxle_m ?? 0).toFixed(3)}|${sp.bogieSpread_m.toFixed(3)}|${sp.boxLength_m.toFixed(2)}|${sp.boxWidth_m.toFixed(2)}|${sp.boxHeight_m.toFixed(2)}|${sp.drawbarLength_m.toFixed(2)}`;
   const rebuildTrailerVisualInPlace = (spec: TrailerSpec) => {
     if (!trailerModel || !trailerState) return;
     t.scene.remove(trailerModel.rig);
