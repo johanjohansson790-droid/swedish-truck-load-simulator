@@ -473,8 +473,13 @@ export interface HctUnitsModel {
  * Bygger samtliga 1–3 kopplade 3D-enheter (påhängsvagn 13,6 m, 2-axlig dolly, link-trailer med bakre vändskiva)
  * för vändskive- och HCT-ekipage i provkörning och ruttläge.
  */
-export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: MaterialLibrary): HctUnitsModel {
-  const preset = HCT_PRESETS[presetId];
+export function buildHctUnits(
+  cache: Cache,
+  presetId: HctPresetId,
+  matLib?: MaterialLibrary,
+  customUnits?: readonly ArticulatedUnitSpec[],
+): HctUnitsModel {
+  const unitSpecs = customUnits && customUnits.length > 0 ? customUnits : HCT_PRESETS[presetId].units;
   const group = new THREE.Group();
   const ownedGeos: THREE.BufferGeometry[] = [];
   const ownedMats: THREE.Material[] = [];
@@ -526,7 +531,7 @@ export function buildHctUnits(cache: Cache, presetId: HctPresetId, matLib?: Mate
 
   const units: HctUnitRig[] = [];
 
-  for (const spec of preset.units) {
+  for (const spec of unitSpecs) {
     const root = new THREE.Group();
     const body = new THREE.Group();
     root.add(body);

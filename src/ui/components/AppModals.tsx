@@ -29,6 +29,7 @@ import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit'
 import type { unloadingPlan } from '../../unloading';
 import type { TrailerChassisOverride } from '../../vehicles/chassisLab';
 import { isBuiltinVehicleId } from '../../vehicles/registry';
+import type { CustomSemiProfile } from '../../vehicles/semiBuilder';
 import type { CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 import type { CameraSettings } from '../three/cameraConfig';
@@ -74,6 +75,8 @@ export interface AppModalsProps {
   vehicle: VehicleProfile;
   vehicles: VehicleProfile[];
   customTrailers?: readonly CustomTrailerProfile[];
+  customSemis?: readonly CustomSemiProfile[];
+  vehTrailerSection?: 'drawbar' | 'semi';
   scenario: Scenario;
   analysis: Analysis;
   resolvedPowertrain: ReturnType<typeof resolvePowertrain>;
@@ -97,6 +100,11 @@ export interface AppModalsProps {
   onUpdateCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onAttachCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onDeleteCustomTrailer?: (id: string) => void;
+  onCreateCustomSemi?: (cs: CustomSemiProfile, attachNow: boolean) => void;
+  onUpdateCustomSemi?: (cs: CustomSemiProfile) => void;
+  onAttachCustomSemi?: (cs: CustomSemiProfile) => void;
+  onAttachCustomSemiToSlot?: (slotId: string, cs: CustomSemiProfile) => void;
+  onDeleteCustomSemi?: (id: string) => void;
   onAddMeasurement: (m: Measurement) => void;
   onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
@@ -264,6 +272,7 @@ export function AppModals(p: AppModalsProps) {
 
   const customVehicleCount = vehicles.filter((v) => !isBuiltinVehicleId(v.id)).length;
   const customTrailerCount = (p.customTrailers ?? []).length;
+  const customSemiCount = (p.customSemis ?? []).length;
 
   return (
     <>
@@ -326,8 +335,9 @@ export function AppModals(p: AppModalsProps) {
       {menu === 'veh' && (
         <Overlay title={`Fordonsinfo & Drivlina – ${vehicle.registration}`} wide onClose={() => setMenu(null)}>
           <AdvancedVehicleModal
-            key={p.vehTab ?? 'card'}
+            key={`${p.vehTab ?? 'card'}:${p.vehTrailerSection ?? 'drawbar'}`}
             initialTab={p.vehTab ?? 'card'}
+            initialTrailerSection={p.vehTrailerSection ?? 'drawbar'}
             baseVehicle={baseVehicle}
             vehicle={vehicle}
             vehicles={vehicles}
@@ -337,6 +347,14 @@ export function AppModals(p: AppModalsProps) {
             onUpdateCustomTrailer={p.onUpdateCustomTrailer}
             onAttachCustomTrailer={p.onAttachCustomTrailer}
             onDeleteCustomTrailer={p.onDeleteCustomTrailer}
+            customSemis={p.customSemis}
+            activeHctPresetId={scenario.hctPresetId ?? null}
+            activeCustomSemiIds={scenario.customSemiIds ?? null}
+            onCreateCustomSemi={p.onCreateCustomSemi}
+            onUpdateCustomSemi={p.onUpdateCustomSemi}
+            onAttachCustomSemi={p.onAttachCustomSemi}
+            onAttachCustomSemiToSlot={p.onAttachCustomSemiToSlot}
+            onDeleteCustomSemi={p.onDeleteCustomSemi}
             resolvedPowertrain={resolvedPowertrain}
             powertrainLab={scenario.powertrainLab}
             onChangePowertrainLab={p.onChangePowertrainLab}
@@ -564,7 +582,8 @@ export function AppModals(p: AppModalsProps) {
                 </p>
                 <div className="small muted num" style={{ marginBottom: 8 }}>
                   Lagrat på denna enhet: <strong>{customVehicleCount}</strong> egna fordon ·{' '}
-                  <strong>{customTrailerCount}</strong> egna släp · <strong>{measurements.length}</strong> vågmätningar ·{' '}
+                  <strong>{customTrailerCount}</strong> egna släp · <strong>{customSemiCount}</strong> egna påhängsvagnar ·{' '}
+                  <strong>{measurements.length}</strong> vågmätningar ·{' '}
                   <strong>{p.savedScenarioCount ?? 0}</strong> sparade scenarier
                 </div>
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -610,11 +629,16 @@ export function AppModals(p: AppModalsProps) {
                               const parts = [
                                 `+${s.addedVehicles} fordon`,
                                 `+${s.addedTrailers} släp`,
+                                `+${s.addedSemis} påhängsvagnar`,
                                 `+${s.addedMeasurements} vågmätningar`,
                                 `+${s.addedScenarios} scenarier`,
                               ];
                               const skipped =
-                                s.skippedVehicles + s.skippedTrailers + s.skippedMeasurements + s.skippedScenarios;
+                                s.skippedVehicles +
+                                s.skippedTrailers +
+                                s.skippedSemis +
+                                s.skippedMeasurements +
+                                s.skippedScenarios;
                               setBackupFeedback({
                                 kind: 'ok',
                                 text: `Importerade: ${parts.join(', ')}${skipped > 0 ? ` (${skipped} redan befintliga hoppades över)` : ''}.`,

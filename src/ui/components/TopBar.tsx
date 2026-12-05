@@ -17,6 +17,7 @@ import type { RoadSurface } from '../../physics/road';
 import { TRAILER_PRESETS } from '../../physics/trailer';
 import { downloadJson } from '../../state/store';
 import { LOADABLE_TRAILERS, type EkipageAnalysis, type HctCombinationAnalysis, type LoadableTrailerId } from '../../trailerUnit';
+import type { CustomSemiProfile } from '../../vehicles/semiBuilder';
 import type { CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 import type { CareerTab } from './CareerModal';
@@ -39,6 +40,7 @@ export interface TopBarProps {
   vehicle: VehicleProfile;
   vehicles: VehicleProfile[];
   customTrailers?: readonly CustomTrailerProfile[];
+  customSemis?: readonly CustomSemiProfile[];
   scenario: Scenario;
   accessMode: AccessMode;
   setAccessMode: (mode: AccessMode) => void;
@@ -59,10 +61,15 @@ export interface TopBarProps {
   fileRef: RefObject<HTMLInputElement>;
   onOpenMenu: (menu: 'start' | 'opt' | 'veh' | 'info' | 'career') => void;
   onOpenTrailerProfiles?: () => void;
+  onOpenSemiProfiles?: () => void;
   onOpenCareer: (tab: CareerTab) => void;
   onLoadScenario: (scenario: Scenario) => void;
   onSetRoadClass: (roadClass: RoadClass) => void;
-  onSetHctPreset: (presetId: HctPresetId, unitItems: Record<string, CargoItem[]>) => void;
+  onSetHctPreset: (
+    presetId: HctPresetId,
+    unitItems: Record<string, CargoItem[]>,
+    customSemiIds?: Record<string, string> | null,
+  ) => void;
   onSetTrailer: (trailerId: LoadableTrailerId | null, customTrailerId?: string | null) => void;
   onSelectUnit: (unit: string) => void;
   onToggleLift: (axleId: string) => void;
@@ -234,20 +241,57 @@ export function TopBar(p: TopBarProps) {
                 <select
                   value={
                     scenario.hctPresetId
-                      ? `hct:${scenario.hctPresetId}`
+                      ? scenario.hctPresetId === 'semi136' && scenario.customSemiIds?.S1
+                        ? `semi:${scenario.customSemiIds.S1}`
+                        : scenario.hctPresetId === 'nordic27' && scenario.customSemiIds?.S1
+                          ? `semi:${scenario.customSemiIds.S1}`
+                          : `hct:${scenario.hctPresetId}`
                       : scenario.customTrailerId
                         ? `custom:${scenario.customTrailerId}`
                         : (scenario.trailerId ?? '')
                   }
                   aria-label="Tillkopplat släp eller HCT-ekipage"
-                  title="Koppla eget släp, lastbart typsläp (Kajport B) eller 16,5–34,5 m vändskive-/HCT-ekipage"
+                  title="Koppla eget släp, egen påhängsvagn, lastbart typsläp (Kajport B) eller 16,5–34,5 m vändskive-/HCT-ekipage"
                   onChange={(e) => {
                     const raw = e.target.value;
                     if (raw === '__manage_trailers__') {
                       p.onOpenTrailerProfiles?.();
                       return;
                     }
-                    if (raw.startsWith('custom:')) {
+                    if (raw === '__manage_semis__') {
+                      (p.onOpenSemiProfiles ?? p.onOpenTrailerProfiles)?.();
+                      return;
+                    }
+                    if (raw.startsWith('semi:')) {
+                      const sid = raw.slice(5);
+                      const cs = (p.customSemis ?? []).find((s) => s.id === sid);
+                      if (!cs) return;
+                      const pid: HctPresetId =
+                        cs.template === 'link_3ax'
+                          ? 'bdouble32'
+                          : vehicle.category === 'tractor'
+                            ? 'semi136'
+                            : 'nordic27';
+                      const slotId = cs.template === 'link_3ax' ? 'L1' : 'S1';
+                      const preset = HCT_PRESETS[pid];
+                      const defaultUnitItems: Record<string, CargoItem[]> = {};
+                      for (const u of preset.units) {
+                        if (u.boxLength_m <= 0) continue;
+                        const existing = scenario.hctUnitItems?.[u.id];
+                        if (existing && existing.length > 0) {
+                          defaultUnitItems[u.id] = existing;
+                        } else {
+                          const lenM = u.id === slotId ? cs.boxLength_mm / 1000 : u.boxLength_m;
+                          const count = lenM >= 12 ? 18 : 12;
+                          defaultUnitItems[u.id] = Array.from({ length: count }, (_, k) =>
+                            makePallet('EUR', 1000, 1.5 + Math.floor(k / 3) * 1.2, 0.05 + (k % 3) * 0.8, `${u.id} Pall ${k + 1}`),
+                          );
+                        }
+                      }
+                      p.onSetHctPreset(pid, defaultUnitItems, { [slotId]: cs.id });
+                      p.onSelectUnit(slotId);
+                      p.setNotice(`Egen påhängsvagn kopplad: ${cs.registration} (${cs.make} ${cs.model}) i ${preset.short}.`);
+                    } else if (raw.startsWith('custom:')) {
                       const cid = raw.slice(7);
                       const ct = (p.customTrailers ?? []).find((t) => t.id === cid);
                       if (!ct) return;
@@ -272,7 +316,7 @@ export function TopBar(p: TopBarProps) {
                           );
                         }
                       }
-                      p.onSetHctPreset(pid, defaultUnitItems);
+                      p.onSetHctPreset(pid, defaultUnitItems, null);
                       p.onSelectUnit('truck');
                       p.setNotice(`HCT-/vändskiveekipage kopplat: ${preset.label}. Växla enhet i toppraden eller klicka Kör rutt!`);
                     } else {
@@ -294,6 +338,16 @@ export function TopBar(p: TopBarProps) {
                       <option value="__manage_trailers__">+ Skapa / hantera eget släp…</option>
                     </optgroup>
                   )}
+                  <optgroup label="Egna påhängsvagnar (Semi / HCT)">
+                    {(p.customSemis ?? [])
+                      .filter((cs) => vehicle.category === 'tractor' || cs.template !== 'link_3ax')
+                      .map((cs) => (
+                        <option key={cs.id} value={`semi:${cs.id}`}>
+                          + {cs.registration} · {cs.make} {cs.model}
+                        </option>
+                      ))}
+                    <option value="__manage_semis__">+ Skapa / hantera påhängsvagn…</option>
+                  </optgroup>
                   {vehicle.category !== 'tractor' && (
                     <optgroup label="Typsläp (Kajport B · ≤ 25,25 m)">
                       {LOADABLE_TRAILERS.map((tid) => (
@@ -339,7 +393,9 @@ export function TopBar(p: TopBarProps) {
                       onClick={() => p.onSelectUnit(u.spec.id)}
                       title={`Lasta ${u.spec.label}`}
                     >
-                      {u.spec.id} ({u.spec.boxLength_m.toFixed(1).replace('.', ',')} m)
+                      {u.isCustom && u.registration
+                        ? `${u.spec.id} · ${u.registration}`
+                        : `${u.spec.id} (${u.spec.boxLength_m.toFixed(1).replace('.', ',')} m)`}
                     </button>
                   ))}
               </div>

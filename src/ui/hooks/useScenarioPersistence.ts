@@ -9,9 +9,14 @@ import { KEYS, readJson, writeJson } from '../../state/store';
 export interface UseScenarioPersistenceOpts {
   validVehicleIds: string[];
   validCustomTrailerIds?: string[];
+  validCustomSemiIds?: string[];
 }
 
-export function useScenarioPersistence({ validVehicleIds, validCustomTrailerIds }: UseScenarioPersistenceOpts) {
+export function useScenarioPersistence({
+  validVehicleIds,
+  validCustomTrailerIds,
+  validCustomSemiIds,
+}: UseScenarioPersistenceOpts) {
   // Engångsbyte av standardfordon till CMO123 (v0.5). Meddelas bara om det fanns ett tidigare scenario.
   const [switchedToCmo] = useState(() => {
     const done = readJson<string | null>(KEYS.defaultVehicle, null) === 'CMO123';
@@ -25,17 +30,30 @@ export function useScenarioPersistence({ validVehicleIds, validCustomTrailerIds 
       if (consumeMigration && switchedToCmo) return defaultScenarioCMO123();
       const raw = readJson<unknown>(KEYS.current, null);
       if (!raw) return defaultScenarioCMO123();
-      const res = sanitizeScenario(raw, { validVehicleIds, validCustomTrailerIds, fallbackVehicleId: 'CMO123' });
+      const res = sanitizeScenario(raw, {
+        validVehicleIds,
+        validCustomTrailerIds,
+        validCustomSemiIds,
+        fallbackVehicleId: 'CMO123',
+      });
       return res.scenario ?? defaultScenarioCMO123();
     },
-    [switchedToCmo, validVehicleIds, validCustomTrailerIds],
+    [switchedToCmo, validVehicleIds, validCustomTrailerIds, validCustomSemiIds],
   );
 
   const [saved, setSaved] = useState<Scenario[]>(() => {
     const raw = readJson<unknown>(KEYS.scenarios, []);
     if (!Array.isArray(raw)) return [];
     return raw
-      .map((s) => sanitizeScenario(s, { validVehicleIds, validCustomTrailerIds, fallbackVehicleId: 'CMO123' }).scenario)
+      .map(
+        (s) =>
+          sanitizeScenario(s, {
+            validVehicleIds,
+            validCustomTrailerIds,
+            validCustomSemiIds,
+            fallbackVehicleId: 'CMO123',
+          }).scenario,
+      )
       .filter((s): s is Scenario => s !== null);
   });
 
@@ -67,9 +85,14 @@ export function useScenarioPersistence({ validVehicleIds, validCustomTrailerIds 
   const parseImportedScenario = useCallback(
     (jsonText: string) => {
       const parsed: unknown = JSON.parse(jsonText);
-      return sanitizeScenario(parsed, { validVehicleIds, validCustomTrailerIds, fallbackVehicleId: 'CMO123' });
+      return sanitizeScenario(parsed, {
+        validVehicleIds,
+        validCustomTrailerIds,
+        validCustomSemiIds,
+        fallbackVehicleId: 'CMO123',
+      });
     },
-    [validVehicleIds, validCustomTrailerIds],
+    [validVehicleIds, validCustomTrailerIds, validCustomSemiIds],
   );
 
   return {

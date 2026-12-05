@@ -61,9 +61,9 @@ export interface ArticulatedUnitSpec {
   /** Om påbyggnaden är temperaturkontrollerad (2,60 m-undantag i TrF 4 kap. 17 § 9 / 17 f § 7; false = standard ≤ 2,55 m) */
   isTemperatureControlled?: boolean | null;
   /** Är första axeln i axelgruppen lyftbar från förarplatsen under färd (TSFS 2025:17 16 § / 34 §)? */
-  liftableFirstAxle?: boolean;
+  liftableFirstAxle?: boolean | null;
   /** Är sista axeln medspårande eller aktivt styrd upp till 30 km/h (TSFS 2025:17 13 § / 25 § / 33 §)? */
-  steeredLastAxleUpTo30kmh?: boolean;
+  steeredLastAxleUpTo30kmh?: boolean | null;
 }
 
 export interface HctPresetSpec {
@@ -563,20 +563,28 @@ const wrapAngle = (a: number) => {
   return x;
 };
 
+const physicalRearCoupling = (u: ArticulatedUnitSpec, hasChild: boolean): number | null => {
+  if (u.hitchToRearCoupling_m !== null) return u.hitchToRearCoupling_m;
+  if (!hasChild) return null;
+  return Math.max(u.hitchToAxle_m, u.boxLength_m - u.frontOverhangFromHitch_m - 0.8);
+};
+
 /** Skapa rakt uppställt starttillstånd för ett 1–3-ledat HCT-/semitrailer-ekipage bakom dragfordonet. */
 export function initMultiArticulationState(
   presetId: HctPresetId,
   tractorHitchX: number,
   tractorHitchZ: number,
   tractorHeading: number,
+  customUnits?: readonly ArticulatedUnitSpec[],
 ): MultiArticulationState {
-  const preset = HCT_PRESETS[presetId];
+  const unitSpecs = customUnits && customUnits.length > 0 ? customUnits : HCT_PRESETS[presetId].units;
   const fx = -Math.cos(tractorHeading);
   const fz = Math.sin(tractorHeading);
   const poses: ArticulatedUnitPose[] = [];
   let hx = tractorHitchX;
   let hz = tractorHitchZ;
-  for (const u of preset.units) {
+  for (let i = 0; i < unitSpecs.length; i++) {
+    const u = unitSpecs[i]!;
     poses.push({
       id: u.id,
       hitchX: hx,
@@ -595,9 +603,10 @@ export function initMultiArticulationState(
       brakeFade: 1,
       steeredAxleAngle_rad: 0,
     });
-    if (u.hitchToRearCoupling_m !== null) {
-      hx -= fx * u.hitchToRearCoupling_m;
-      hz -= fz * u.hitchToRearCoupling_m;
+    const rearC = physicalRearCoupling(u, i < unitSpecs.length - 1);
+    if (rearC !== null) {
+      hx -= fx * rearC;
+      hz -= fz * rearC;
     }
   }
   return {
@@ -627,9 +636,11 @@ export function stepMultiArticulation(
   inp: MultiArticulationStepInput,
   unitMasses_kg: readonly number[],
   dt: number,
+  customUnits?: readonly ArticulatedUnitSpec[],
 ): MultiArticulationStepOutput {
-  const preset = HCT_PRESETS[prev.presetId];
-  const nUnits = preset.units.length;
+  const unitSpecs =
+    customUnits && customUnits.length === prev.units.length ? customUnits : HCT_PRESETS[prev.presetId].units;
+  const nUnits = unitSpecs.length;
   const totalDt = clamp(dt, 0, 0.05);
   const subSteps = Math.max(1, Math.ceil(totalDt / (1 / 180)));
   const h = totalDt / subSteps;
@@ -656,7 +667,7 @@ export function stepMultiArticulation(
   let trailedMass_kg = 0;
 
   for (let i = 0; i < nUnits; i++) {
-    const spec = preset.units[i]!;
+    const spec = unitSpecs[i]!;
     const m = Math.max(1200, unitMasses_kg[i] ?? spec.tare_kg);
     const L = Math.max(1.5, spec.hitchToAxle_m);
     const xG = clamp(inp.unitCogFromHitch_m?.[i] ?? spec.tareCogFromHitch_m, 0.2, L * 1.15);
@@ -675,11 +686,11 @@ export function stepMultiArticulation(
   const staticRearVert: number[] = new Array(nUnits);
   let incomingVert = 0;
   for (let i = nUnits - 1; i >= 0; i--) {
-    const spec = preset.units[i]!;
+    const spec = unitSpecs[i]!;
     const m = masses[i]!;
     const L = Ls[i]!;
     const xG = xGs[i]!;
-    const c = spec.hitchToRearCoupling_m ?? L;
+    const c = physicalRearCoupling(spec, i < nUnits - 1) ?? L;
     staticRearVert[i] = incomingVert;
     const fwd = spec.transfersVerticalForward ? (m * (L - xG) + incomingVert * (L - c)) / L : 0;
     staticAxleLoads[i] = Math.max(m * 0.25, m + incomingVert - fwd);
@@ -730,7 +741,7 @@ export function stepMultiArticulation(
   const unitHydroCrit_kmh: (number | null)[] = new Array(nUnits).fill(null);
   if (waterDepth_mm >= 1.5) {
     for (let i = 0; i < nUnits; i++) {
-      const spec = preset.units[i]!;
+      const spec = unitSpecs[i]!;
       const sideLoad_kg = staticAxleLoads[i]! / (spec.axleCount * 2);
       const defl = computeTyreDeflection(sideLoad_kg, 0.5, false);
       const hp = computeHydroplaningSpeed(defl.meanPressure_kPa, treadDepth_mm, waterDepth_mm);
@@ -757,12 +768,12 @@ export function stepMultiArticulation(
     let parentHeadingPre = trkHeadingStep;
 
     for (let i = 0; i < nUnits; i++) {
-      const spec = preset.units[i]!;
+      const spec = unitSpecs[i]!;
       const st = units[i]!;
       const m = masses[i]!;
       const L = Ls[i]!;
       const xG = xGs[i]!;
-      const cRear = spec.hitchToRearCoupling_m;
+      const cRear = physicalRearCoupling(spec, i < nUnits - 1);
       const axleLoad = staticAxleLoads[i]!;
 
       const fxi = -Math.cos(st.heading);
@@ -912,11 +923,11 @@ export function stepMultiArticulation(
     let nonInertialLongChild = 0;
 
     for (let i = nUnits - 1; i >= 0; i--) {
-      const spec = preset.units[i]!;
+      const spec = unitSpecs[i]!;
       const st = units[i]!;
       const m = masses[i]!;
       const xG = xGs[i]!;
-      const cRear = spec.hitchToRearCoupling_m ?? 0;
+      const cRear = physicalRearCoupling(spec, i < nUnits - 1) ?? 0;
       const rCur = st.yawRate;
       const vLong = vLongArr[i]!;
       const dirSign = vLong >= 0 ? 1 : -1;
@@ -976,11 +987,11 @@ export function stepMultiArticulation(
     let parentYawAcc = yawAcc0;
 
     for (let i = 0; i < nUnits; i++) {
-      const spec = preset.units[i]!;
+      const spec = unitSpecs[i]!;
       const st = units[i]!;
       const m = masses[i]!;
       const xG = xGs[i]!;
-      const cRear = spec.hitchToRearCoupling_m;
+      const cRear = physicalRearCoupling(spec, i < nUnits - 1);
       const vLong = vLongArr[i]!;
       const absVLong = Math.abs(vLong);
       const wDyn = wDynArr[i]!;

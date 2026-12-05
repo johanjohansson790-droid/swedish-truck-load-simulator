@@ -29,6 +29,8 @@ export interface Scenario {
   trailerItems?: CargoItem[];
   /** Tillkopplat vändskive-/HCT-ekipage (semi136, nordic27, bdouble32, adouble34). */
   hctPresetId?: HctPresetId | null;
+  /** Egna påhängsvagnar per lastbar HCT-enhetsplats (t.ex. { S1: 'SMX34A', S2: 'SMX99B' }). */
+  customSemiIds?: Record<string, string> | null;
   /** Kollin per lastbar enhet i HCT-ekipaget (t.ex. { S1: [...], S2: [...] }) */
   hctUnitItems?: Record<string, CargoItem[]>;
   /** Dragkrokens läge bakom A1 [m] (spelpremiss när fordonsprofilen saknar uppmätt läge) */
@@ -230,7 +232,12 @@ export interface SanitizeScenarioResult {
  */
 export function sanitizeScenario(
   raw: unknown,
-  opts?: { validVehicleIds?: readonly string[]; validCustomTrailerIds?: readonly string[]; fallbackVehicleId?: string },
+  opts?: {
+    validVehicleIds?: readonly string[];
+    validCustomTrailerIds?: readonly string[];
+    validCustomSemiIds?: readonly string[];
+    fallbackVehicleId?: string;
+  },
 ): SanitizeScenarioResult {
   const warnings: string[] = [];
   if (!raw || typeof raw !== 'object') {
@@ -309,6 +316,25 @@ export function sanitizeScenario(
     }
   }
 
+  let customSemiIds: Record<string, string> | null = null;
+  if (hctPresetId && o.customSemiIds && typeof o.customSemiIds === 'object' && !Array.isArray(o.customSemiIds)) {
+    const cleaned: Record<string, string> = {};
+    for (const [slot, val] of Object.entries(o.customSemiIds as Record<string, unknown>)) {
+      if (typeof val !== 'string' || !val.trim()) continue;
+      const sid = val.trim();
+      if (opts?.validCustomSemiIds) {
+        if (opts.validCustomSemiIds.includes(sid)) {
+          cleaned[slot] = sid;
+        } else {
+          warnings.push(`Okänd egen påhängsvagn "${sid}" kopplades bort från ${slot}.`);
+        }
+      } else {
+        cleaned[slot] = sid;
+      }
+    }
+    if (Object.keys(cleaned).length > 0) customSemiIds = cleaned;
+  }
+
   const liftedAxles = Array.isArray(o.liftedAxles) ? o.liftedAxles.filter((x): x is string => typeof x === 'string') : [];
   const trailerItems = Array.isArray(o.trailerItems) ? cleanList(o.trailerItems) : undefined;
   let hctUnitItems: Record<string, CargoItem[]> | undefined;
@@ -334,6 +360,7 @@ export function sanitizeScenario(
     customTrailerId,
     ...(trailerItems !== undefined ? { trailerItems } : {}),
     hctPresetId,
+    customSemiIds,
     ...(hctUnitItems !== undefined ? { hctUnitItems } : {}),
     couplingPos_m: isFiniteNum(o.couplingPos_m) ? o.couplingPos_m : null,
     ...(isFiniteNum(o.ecasOffset_mm) ? { ecasOffset_mm: o.ecasOffset_mm } : {}),

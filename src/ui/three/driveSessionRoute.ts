@@ -384,6 +384,7 @@ export function createDriveRouteManager(deps: DriveRouteDeps): DriveRouteManager
               presetId: activeHctPresetId,
               unitItems: td.hctUnitItems ?? {},
               couplingPos_m: td.hctCouplingPos_m ?? null,
+              customSemis: td.routeCustomSemis ?? null,
             }
           : null,
         ekipage:
@@ -423,6 +424,7 @@ export function createDriveRouteManager(deps: DriveRouteDeps): DriveRouteManager
               couplingPos_m: td.hctCouplingPos_m ?? null,
               routeAllowance: proj.effectiveAllowance,
               equipmentPremises: td.hctPremises ?? null,
+              customSemis: td.routeCustomSemis ?? null,
             }
           : null,
         ekipage:
@@ -551,7 +553,7 @@ export function createDriveRouteManager(deps: DriveRouteDeps): DriveRouteManager
       { x: st.x, z: st.z, halfLen: Math.max(3.2, g.rearEnd * 0.5), halfWid: g.extWidth * 0.48, heading: st.heading },
     ];
     if (hctState && activeHctPresetId) {
-      const specs = HCT_PRESETS[activeHctPresetId].units;
+      const specs = td.hctUnitSpecs && td.hctUnitSpecs.length > 0 ? td.hctUnitSpecs : HCT_PRESETS[activeHctPresetId].units;
       for (let ui = 0; ui < hctState.units.length; ui++) {
         const up = hctState.units[ui]!;
         const us = specs[ui]!;

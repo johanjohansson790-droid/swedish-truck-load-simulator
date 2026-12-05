@@ -14,6 +14,7 @@ import { sanitizeScenario, type Scenario } from '../cargo/scenario';
 import { validateProfile } from '../vehicles/adapter';
 import { normalizeRegistration } from '../vehicles/builder';
 import { BUILTIN_PROFILES, filterStorableVehicles, isBuiltinVehicleId } from '../vehicles/registry';
+import { sanitizeStoredCustomSemis, type CustomSemiProfile } from '../vehicles/semiBuilder';
 import { sanitizeStoredCustomTrailers, type CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 
@@ -26,6 +27,8 @@ export interface FleetBackupFile {
   exportedAt: string;
   customVehicles: VehicleProfile[];
   customTrailers: CustomTrailerProfile[];
+  /** Egna påhängsvagnar / semitrailers (valfritt i v2.10.0-backupfiler → bakåtkompatibelt) */
+  customSemis?: CustomSemiProfile[];
   measurements: Measurement[];
   savedScenarios: Scenario[];
 }
@@ -34,6 +37,7 @@ export interface ParsedFleetBackup {
   backup: {
     customVehicles: VehicleProfile[];
     customTrailers: CustomTrailerProfile[];
+    customSemis: CustomSemiProfile[];
     measurements: Measurement[];
     savedScenarios: Scenario[];
   } | null;
@@ -46,6 +50,8 @@ export interface FleetBackupImportSummary {
   skippedVehicles: number;
   addedTrailers: number;
   skippedTrailers: number;
+  addedSemis: number;
+  skippedSemis: number;
   addedMeasurements: number;
   skippedMeasurements: number;
   addedScenarios: number;
@@ -56,16 +62,18 @@ export interface FleetBackupImportSummary {
 export interface MergedFleetBackupResult {
   nextVehicles: VehicleProfile[];
   nextCustomTrailers: CustomTrailerProfile[];
+  nextCustomSemis: CustomSemiProfile[];
   nextMeasurements: Measurement[];
   nextSavedScenarios: Scenario[];
   summary: FleetBackupImportSummary;
 }
 
-/** Exportera ett komplett åkeripaket (egna fordon, egna släp, vågmätningar & sparade scenarier) som JSON. */
+/** Exportera ett komplett åkeripaket (egna fordon, egna släp, egna påhängsvagnar, vågmätningar & sparade scenarier) som JSON. */
 export function exportFleetBackupJson(input: {
   appVersion: string;
   vehicles: readonly VehicleProfile[];
   customTrailers: readonly CustomTrailerProfile[];
+  customSemis?: readonly CustomSemiProfile[];
   measurements: readonly Measurement[];
   savedScenarios: readonly Scenario[];
 }): string {
@@ -80,6 +88,7 @@ export function exportFleetBackupJson(input: {
     exportedAt: new Date().toISOString(),
     customVehicles,
     customTrailers: [...input.customTrailers],
+    customSemis: [...(input.customSemis ?? [])],
     measurements: [...input.measurements],
     savedScenarios: [...input.savedScenarios],
   };
@@ -95,6 +104,7 @@ export function parseFleetBackupJson(
   ctx: {
     existingVehicles: readonly VehicleProfile[];
     existingTrailers: readonly CustomTrailerProfile[];
+    existingSemis?: readonly CustomSemiProfile[];
   },
 ): ParsedFleetBackup {
   let raw: unknown;
@@ -157,7 +167,14 @@ export function parseFleetBackupJson(
     warnings.push(`${rawTrailers.length - customTrailers.length} ogiltiga släpprofiler i backupen hoppades över.`);
   }
 
-  // Sammanlagd fordons- och släplista för att validera mätningar & scenarier som refererar till nyimporterade profiler
+  // 2b. Validera egna påhängsvagnar (valfritt för bakåtkompatibilitet med v2.10.0)
+  const rawSemis = Array.isArray(obj.customSemis) ? obj.customSemis : [];
+  const customSemis = sanitizeStoredCustomSemis(rawSemis);
+  if (rawSemis.length > customSemis.length) {
+    warnings.push(`${rawSemis.length - customSemis.length} ogiltiga påhängsvagnsprofiler i backupen hoppades över.`);
+  }
+
+  // Sammanlagd fordons-, släp- och påhängsvagnslista för att validera mätningar & scenarier
   const allVehicles: VehicleProfile[] = [...ctx.existingVehicles];
   for (const v of customVehicles) {
     if (!allVehicles.some((x) => x.id === v.id)) allVehicles.push(v);
@@ -165,6 +182,9 @@ export function parseFleetBackupJson(
   const allVehicleIds = [...new Set(allVehicles.flatMap((v) => [v.id, v.registration]))];
   const allTrailerIds = [
     ...new Set([...ctx.existingTrailers.map((t) => t.id), ...customTrailers.map((t) => t.id)]),
+  ];
+  const allSemiIds = [
+    ...new Set([...(ctx.existingSemis ?? []).map((s) => s.id), ...customSemis.map((s) => s.id)]),
   ];
 
   // 3. Validera vågmätningar per fordon via parseMeasurementsJson
@@ -197,13 +217,14 @@ export function parseFleetBackupJson(
     }
   }
 
-  // 4. Validera sparade scenarier mot sammanslagna fordon + släp
+  // 4. Validera sparade scenarier mot sammanslagna fordon + släp + påhängsvagnar
   const savedScenarios: Scenario[] = [];
   const rawScen = Array.isArray(obj.savedScenarios) ? obj.savedScenarios : [];
   for (let i = 0; i < rawScen.length; i++) {
     const res = sanitizeScenario(rawScen[i], {
       validVehicleIds: allVehicleIds,
       validCustomTrailerIds: allTrailerIds,
+      validCustomSemiIds: allSemiIds,
       fallbackVehicleId: 'CMO123',
     });
     if (res.scenario) {
@@ -217,7 +238,7 @@ export function parseFleetBackupJson(
   }
 
   return {
-    backup: { customVehicles, customTrailers, measurements, savedScenarios },
+    backup: { customVehicles, customTrailers, customSemis, measurements, savedScenarios },
     errors: [],
     warnings,
   };
@@ -225,12 +246,13 @@ export function parseFleetBackupJson(
 
 /**
  * Icke-destruktiv sammanslagning av en validerad Åkeribackup med lokalt tillstånd.
- * Befintliga egna fordon, släp, vågmätningar och scenarier bevaras och dubbletter hoppas över.
+ * Befintliga egna fordon, släp, påhängsvagnar, vågmätningar och scenarier bevaras och dubbletter hoppas över.
  */
 export function mergeFleetBackup(
   current: {
     vehicles: readonly VehicleProfile[];
     customTrailers: readonly CustomTrailerProfile[];
+    customSemis?: readonly CustomSemiProfile[];
     measurements: readonly Measurement[];
     savedScenarios: readonly Scenario[];
   },
@@ -274,6 +296,23 @@ export function mergeFleetBackup(
     addedTrailers++;
   }
 
+  const curSemis = current.customSemis ?? [];
+  const nextCustomSemis = [...curSemis];
+  const existingSemiIds = new Set(curSemis.map((s) => s.id.toUpperCase()));
+  const existingSemiRegs = new Set(curSemis.map((s) => normalizeRegistration(s.registration)));
+  let addedSemis = 0;
+  let skippedSemis = 0;
+  for (const s of incoming.customSemis) {
+    if (existingSemiIds.has(s.id.toUpperCase()) || existingSemiRegs.has(normalizeRegistration(s.registration))) {
+      skippedSemis++;
+      continue;
+    }
+    nextCustomSemis.push(s);
+    existingSemiIds.add(s.id.toUpperCase());
+    existingSemiRegs.add(normalizeRegistration(s.registration));
+    addedSemis++;
+  }
+
   const nextMeasurements = [...current.measurements];
   const existingMeasIds = new Set(current.measurements.map((m) => m.id));
   let addedMeasurements = 0;
@@ -307,6 +346,7 @@ export function mergeFleetBackup(
   return {
     nextVehicles,
     nextCustomTrailers,
+    nextCustomSemis,
     nextMeasurements,
     nextSavedScenarios,
     summary: {
@@ -314,6 +354,8 @@ export function mergeFleetBackup(
       skippedVehicles,
       addedTrailers,
       skippedTrailers,
+      addedSemis,
+      skippedSemis,
       addedMeasurements,
       skippedMeasurements,
       addedScenarios,

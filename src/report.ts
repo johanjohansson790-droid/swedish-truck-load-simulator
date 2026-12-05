@@ -284,8 +284,14 @@ export function formatLoadReport(inp: LoadReportInput): string {
   if (hct) {
     const preset = HCT_PRESETS[hct.presetId];
     const combinedLegal = worst(hct.multiCombination.legal, hct.hct.status);
+    const customRegList = Object.values(hct.customSemiRegs).filter((x): x is string => Boolean(x));
+    const hctProvenanceTag = !hct.hasCustomSemis
+      ? 'ANTAGNA TYPSLÄP – EJ REGISTRERADE FORDON'
+      : hct.allUnitsCustom
+        ? `${customRegList.join(' + ')} (EGEN PÅHÄNGSVAGN – SPARAD LOKALT)`
+        : 'EGEN PÅHÄNGSVAGN + ANTAGNA TYPENHETER';
     lines.push('');
-    lines.push('5. HCT- & VÄNDSKIVEEKIPAGE (ANTAGNA TYPSLÄP – EJ REGISTRERADE FORDON)');
+    lines.push(`5. HCT- & VÄNDSKIVEEKIPAGE (${hctProvenanceTag})`);
     lines.push(`  Ekipage:        ${preset.label}`);
     lines.push(
       `  Mått & LDM:     Totallängd ${fmt2(hct.totalLength_m)} m · Lastlängd ${fmt2(hct.cargoLength_m)} m · ${fmt2(hct.totalLdm.floorLdm)} / ${fmt2(hct.totalLdm.deckLdm)} LDM (${fmt1(hct.totalLdm.eurEquivalents)} / ${hct.totalLdm.eurSlots} EUR)`,
@@ -311,8 +317,9 @@ export function formatLoadReport(inp: LoadReportInput): string {
         u.spec.boxLength_m > 0
           ? `${uLoaded.length} kollin (${kg(uLoaded.reduce((s, i) => s + i.mass, 0))})`
           : 'kopplingsenhet (dolly)';
+      const provTag = u.isCustom ? `[EGEN · ${u.registration}]` : '[antaget typfordon]';
       lines.push(
-        `  - ${u.spec.id} ${u.spec.label}: ${payloadNote} · axelgrupp ${cas ? kg(cas.axleGroupLoad_kg) : '–'} (${axTxt})${
+        `  - ${u.spec.id} ${u.spec.label} ${provTag}: ${payloadNote} · axelgrupp ${cas ? kg(cas.axleGroupLoad_kg) : '–'} (${axTxt})${
           cas && Math.abs(cas.receivedFromRear_kg) >= 1 ? ` · mottar U_bak ${kg(cas.receivedFromRear_kg)}` : ''
         } · överför U_fram ${cas ? kg(cas.transferredForward_kg) : '–'}`,
       );

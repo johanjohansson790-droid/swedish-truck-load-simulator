@@ -33,7 +33,13 @@ export type Action =
   | { type: 'addTrailerItem'; item: CargoItem }
   | { type: 'removeTrailerItem'; id: string }
   | { type: 'setTrailerItems'; items: CargoItem[] }
-  | { type: 'setHctPreset'; presetId: HctPresetId | null; unitItems?: Record<string, CargoItem[]> }
+  | {
+      type: 'setHctPreset';
+      presetId: HctPresetId | null;
+      customSemiIds?: Record<string, string> | null;
+      unitItems?: Record<string, CargoItem[]>;
+    }
+  | { type: 'setHctSlotSemi'; slotId: string; semiId: string | null }
   | { type: 'updateHctUnitItem'; unitId: string; id: string; patch: Partial<CargoItem> }
   | { type: 'addHctUnitItem'; unitId: string; item: CargoItem }
   | { type: 'removeHctUnitItem'; unitId: string; id: string }
@@ -98,7 +104,14 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       const nextTrailerItems =
         a.trailerItems !== undefined ? a.trailerItems : nextId === null ? [] : (s.trailerItems ?? []).map((i) => ({ ...i, loaded: false }));
       return {
-        ...commit(h, { ...s, trailerId: nextId, customTrailerId: nextCustomId, trailerItems: nextTrailerItems, hctPresetId: null }),
+        ...commit(h, {
+          ...s,
+          trailerId: nextId,
+          customTrailerId: nextCustomId,
+          trailerItems: nextTrailerItems,
+          hctPresetId: null,
+          customSemiIds: null,
+        }),
         selectedId: null,
       };
     }
@@ -113,15 +126,32 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
     case 'setHctPreset': {
       const nextPreset = a.presetId ?? null;
       const nextUnits = a.unitItems !== undefined ? a.unitItems : nextPreset === null ? {} : (s.hctUnitItems ?? {});
+      const nextCustomSemis =
+        nextPreset === null
+          ? null
+          : a.customSemiIds !== undefined
+            ? a.customSemiIds
+            : nextPreset === s.hctPresetId
+              ? (s.customSemiIds ?? null)
+              : null;
       return {
         ...commit(h, {
           ...s,
           hctPresetId: nextPreset,
+          customSemiIds: nextCustomSemis,
           hctUnitItems: nextUnits,
           ...(nextPreset ? { trailerId: null, customTrailerId: null } : {}),
         }),
         selectedId: null,
       };
+    }
+    case 'setHctSlotSemi': {
+      if (!s.hctPresetId) return h;
+      const nextMap = { ...(s.customSemiIds ?? {}) };
+      if (a.semiId) nextMap[a.slotId] = a.semiId;
+      else delete nextMap[a.slotId];
+      const cleaned = Object.keys(nextMap).length > 0 ? nextMap : null;
+      return commit(h, { ...s, customSemiIds: cleaned });
     }
     case 'updateHctUnitItem': {
       const prevMap = s.hctUnitItems ?? {};
@@ -267,6 +297,7 @@ export const KEYS = {
   scenarios: 'stls.scenarios.v1',
   vehicles: 'stls.vehicles.v1',
   customTrailers: 'stls.customTrailers.v1',
+  customSemis: 'stls.customSemis.v1',
   measurements: 'stls.measurements.v1',
   defaultVehicle: 'stls.defaultVehicle.v1',
   missions: 'stls.missions.v1',

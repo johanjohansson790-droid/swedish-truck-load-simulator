@@ -807,9 +807,15 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
   let hctModel: HctUnitsModel | null = null;
   let hctState: MultiArticulationState | null = null;
   let hctOut: MultiArticulationStepOutput | null = null;
+  const activeHctUnitSpecs =
+    activeHctPresetId
+      ? td.hctUnitSpecs && td.hctUnitSpecs.length > 0
+        ? td.hctUnitSpecs
+        : HCT_PRESETS[activeHctPresetId].units
+      : undefined;
   const hctUnitMasses: number[] =
     activeHctPresetId
-      ? td.hctUnitMasses_kg ?? HCT_PRESETS[activeHctPresetId].units.map((u) => u.tare_kg)
+      ? td.hctUnitMasses_kg ?? (activeHctUnitSpecs ?? HCT_PRESETS[activeHctPresetId].units).map((u) => u.tare_kg)
       : [];
 
   const hctHitchArmFromA1 = () => {
@@ -828,7 +834,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
   };
 
   if (activeHctPresetId) {
-    hctModel = buildHctUnits(t.cache, activeHctPresetId, t.matLib);
+    hctModel = buildHctUnits(t.cache, activeHctPresetId, t.matLib, activeHctUnitSpecs);
     t.scene.add(hctModel.group);
   }
 
@@ -987,7 +993,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
     camRig.resetCabSuspension();
     if (activeHctPresetId) {
       const [hx, hz] = hctHitchWorldNow(st);
-      hctState = initMultiArticulationState(activeHctPresetId, hx, hz, st.heading);
+      hctState = initMultiArticulationState(activeHctPresetId, hx, hz, st.heading, activeHctUnitSpecs);
       hctOut = null;
       hctModel?.sync(hctState, routeMgr.routeElevAt, 0, false);
     }
@@ -1013,7 +1019,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
       st = makeStart({ id: 'dock', label: '', short: '', frontX: safeFrontX, frontZ: 0, heading: 0, startV: 0, hint: '' });
     }
     const [hx, hz] = hctHitchWorldNow(st);
-    hctState = initMultiArticulationState(activeHctPresetId, hx, hz, st.heading);
+    hctState = initMultiArticulationState(activeHctPresetId, hx, hz, st.heading, activeHctUnitSpecs);
     hctModel?.sync(hctState, undefined, 0, false);
   } else if (td.defaultTrack && td.defaultTrack !== 'dock') {
     setActiveTrack(td.defaultTrack);
@@ -1592,7 +1598,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
       if (activeHctPresetId && hctState) {
         const [hx, hz] = hctHitchWorldNow(st);
         const hitchArmBehindRef = hctHitchArmFromA1() - refOffset();
-        const hctSpecs = HCT_PRESETS[activeHctPresetId].units;
+        const hctSpecs = activeHctUnitSpecs ?? HCT_PRESETS[activeHctPresetId].units;
         const unitGradesPct = hctState.units.map((up, ui) => {
           if (!isRouteMode) return gradePctRef.current;
           const us = hctSpecs[ui]!;
@@ -1634,6 +1640,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
           },
           hctUnitMasses,
           subDt,
+          activeHctUnitSpecs,
         );
         hctState = hStep.state;
         hctOut = hStep;
@@ -1845,6 +1852,7 @@ export function startDriveSession(ctx: DriveSessionContext): () => void {
       trafficRig: routeMgr.trafficRig,
       trafficState: routeMgr.trafficState,
       activeHctPresetId,
+      hctUnitSpecs: activeHctUnitSpecs,
       hctModel,
       hctState,
       activeTrailerId,

@@ -23,8 +23,10 @@ import {
   type PowertrainOverride,
   type ResolvedPowertrainSpec,
 } from '../../physics/powertrain';
+import type { HctPresetId } from '../../physics/multiArticulation';
 import { parseTyreSize } from '../../physics/tyres';
 import { provenanceStatus } from '../../vehicles/provenance';
+import type { CustomSemiProfile } from '../../vehicles/semiBuilder';
 import type { CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { ProvenanceStatus, VehicleProfile } from '../../vehicles/types';
 import { CalibrationPanel } from './CalibrationPanel';
@@ -617,12 +619,21 @@ export function AdvancedVehicleModal({
   onDeleteVehicle,
   onResetVehicle,
   initialTab = 'card',
+  initialTrailerSection = 'drawbar',
   customTrailers = [],
   activeCustomTrailerId = null,
   onCreateCustomTrailer,
   onUpdateCustomTrailer,
   onAttachCustomTrailer,
   onDeleteCustomTrailer,
+  customSemis = [],
+  activeHctPresetId = null,
+  activeCustomSemiIds = null,
+  onCreateCustomSemi,
+  onUpdateCustomSemi,
+  onAttachCustomSemi,
+  onAttachCustomSemiToSlot,
+  onDeleteCustomSemi,
   onAddMeasurement,
   onImportMeasurements,
   onRemoveMeasurement,
@@ -650,12 +661,21 @@ export function AdvancedVehicleModal({
   onDeleteVehicle?: (vehicleId: string) => void;
   onResetVehicle: () => void;
   initialTab?: VehicleModalTab;
+  initialTrailerSection?: 'drawbar' | 'semi';
   customTrailers?: readonly CustomTrailerProfile[];
   activeCustomTrailerId?: string | null;
   onCreateCustomTrailer?: (ct: CustomTrailerProfile, attachNow: boolean) => void;
   onUpdateCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onAttachCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onDeleteCustomTrailer?: (id: string) => void;
+  customSemis?: readonly CustomSemiProfile[];
+  activeHctPresetId?: HctPresetId | null;
+  activeCustomSemiIds?: Record<string, string> | null;
+  onCreateCustomSemi?: (cs: CustomSemiProfile, attachNow: boolean) => void;
+  onUpdateCustomSemi?: (cs: CustomSemiProfile) => void;
+  onAttachCustomSemi?: (cs: CustomSemiProfile) => void;
+  onAttachCustomSemiToSlot?: (slotId: string, cs: CustomSemiProfile) => void;
+  onDeleteCustomSemi?: (id: string) => void;
   onAddMeasurement: (m: Measurement) => void;
   onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
@@ -712,7 +732,12 @@ export function AdvancedVehicleModal({
               ['powertrain', `Drivlina & Diagram${labActive ? ' ●' : ''}`],
               ['edit', 'Axlar, Boggi & Redigering'],
               ['calibration', 'Kalibrering & Vågprotokoll'],
-              ['trailers', customTrailers.length > 0 ? `Släpprofiler (${customTrailers.length})` : 'Släpprofiler'],
+              [
+                'trailers',
+                customTrailers.length + customSemis.length > 0
+                  ? `Släpprofiler (${customTrailers.length + customSemis.length})`
+                  : 'Släpprofiler',
+              ],
             ] as [TabId, string][]
           ).map(([id, label]) => (
             <button
@@ -1355,13 +1380,23 @@ export function AdvancedVehicleModal({
             lockedMission
               ? 'Släpbyte är låst i pågående uppdrag.'
               : vehicle.category === 'tractor'
-                ? 'Dragbil med vändskiva kan inte koppla dragstångssläp – byt till skåp-/flakbil eller välj HCT-semitrailer i toppraden.'
+                ? 'Dragbil med vändskiva kan inte koppla dragstångssläp – byt till skåp-/flakbil eller välj Påhängsvagnar / Semi ovan.'
                 : undefined
           }
           onCreateTrailer={(ct, attachNow) => onCreateCustomTrailer?.(ct, attachNow)}
           onUpdateTrailer={(ct) => onUpdateCustomTrailer?.(ct)}
           onAttachTrailer={(ct) => onAttachCustomTrailer?.(ct)}
           onDeleteTrailer={(id) => onDeleteCustomTrailer?.(id)}
+          customSemis={customSemis}
+          activeHctPresetId={activeHctPresetId}
+          activeCustomSemiIds={activeCustomSemiIds}
+          isTractor={vehicle.category === 'tractor'}
+          initialSection={initialTrailerSection}
+          onCreateSemi={(cs, attachNow) => onCreateCustomSemi?.(cs, attachNow)}
+          onUpdateSemi={(cs) => onUpdateCustomSemi?.(cs)}
+          onAttachSemi={!lockedMission ? (cs) => onAttachCustomSemi?.(cs) : undefined}
+          onAttachSemiToSlot={!lockedMission ? (slotId, cs) => onAttachCustomSemiToSlot?.(slotId, cs) : undefined}
+          onDeleteSemi={(id) => onDeleteCustomSemi?.(id)}
         />
       )}
     </div>

@@ -19,6 +19,7 @@ import {
 } from '../../physics/drive';
 import {
   HCT_PRESETS,
+  type ArticulatedUnitSpec,
   type HctPresetId,
   type MultiArticulationState,
 } from '../../physics/multiArticulation';
@@ -117,6 +118,7 @@ export interface DriveSyncFrameArgs {
   trafficRig: TrafficMeshRig | null;
   trafficState: TrafficState;
   activeHctPresetId: HctPresetId | null;
+  hctUnitSpecs?: readonly ArticulatedUnitSpec[];
   hctModel: HctUnitsModel | null;
   hctState: MultiArticulationState | null;
   activeTrailerId: TrailerPresetId;
@@ -186,6 +188,7 @@ export function syncDriveVisualFrame(syncState: DriveSyncState, args: DriveSyncF
     trafficRig,
     trafficState,
     activeHctPresetId,
+    hctUnitSpecs,
     hctModel,
     hctState,
     activeTrailerId,
@@ -675,7 +678,7 @@ export function syncDriveVisualFrame(syncState: DriveSyncState, args: DriveSyncF
       }
       // Varm bromsrök från överhettade HCT-axelgrupper (> 340 °C)
       if (hctState && activeHctPresetId) {
-        const hctSpecsSmoke = HCT_PRESETS[activeHctPresetId].units;
+        const hctSpecsSmoke = hctUnitSpecs && hctUnitSpecs.length > 0 ? hctUnitSpecs : HCT_PRESETS[activeHctPresetId].units;
         for (let ui = 0; ui < hctState.units.length; ui++) {
           const up = hctState.units[ui]!;
           const us = hctSpecsSmoke[ui];

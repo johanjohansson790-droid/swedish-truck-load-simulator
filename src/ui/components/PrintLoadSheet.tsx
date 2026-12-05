@@ -723,9 +723,16 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
           </section>
         )}
 
-        {hct && (
+        {hct && (() => {
+          const customRegs = Object.values(hct.customSemiRegs).filter((x): x is string => Boolean(x));
+          const hctProvenanceTag = !hct.hasCustomSemis
+            ? 'ANTAGNA TYPSLÄP – EJ REGISTRERADE FORDON'
+            : hct.allUnitsCustom
+              ? `${customRegs.join(' + ')} (EGEN PÅHÄNGSVAGN – SPARAD LOKALT)`
+              : 'EGEN PÅHÄNGSVAGN + ANTAGNA TYPENHETER';
+          return (
           <section className="ps-block ps-ekipage">
-            <h2>5. HCT- &amp; Vändskiveekipage (ANTAGNA TYPSLÄP – EJ REGISTRERADE FORDON)</h2>
+            <h2>5. HCT- &amp; Vändskiveekipage ({hctProvenanceTag})</h2>
             <div className="ps-meta">
               <strong>{HCT_PRESETS[hct.presetId].label}</strong> · Totallängd <strong>{nf(hct.totalLength_m, 2)} m</strong> · Samlad
               tågvikt <strong>{t2(hct.multiCombination.trainGross_kg)}</strong> · Vändskivelast{' '}
@@ -742,10 +749,11 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
             {hct.units.map((u) => {
               if (u.spec.boxLength_m <= 0 || !u.profile || !u.analysis) return null;
               const uItems = p.hctUnitItems?.[u.spec.id] ?? [];
+              const unitTag = u.isCustom ? `EGEN · ${u.registration}` : 'antaget typfordon';
               return (
                 <DeckPlanSvg
                   key={u.spec.id}
-                  title={`Lastplan ${u.spec.id} – ${u.spec.label}`}
+                  title={`Lastplan ${u.spec.id} – ${u.spec.label} (${unitTag})`}
                   vehicle={u.profile}
                   items={uItems}
                   analysis={u.analysis}
@@ -764,19 +772,25 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                 </tr>
               </thead>
               <tbody>
-                {hct.cascade.units.map((cu) => (
-                  <tr key={cu.unitId} className={cu.transferredForward_kg < 0 ? 'ps-over' : ''}>
-                    <td>
-                      <strong>{cu.unitId}</strong> · {cu.label}
-                    </td>
-                    <td className="r num">{t2(cu.ownGross_kg)}</td>
-                    <td className="r num">{Math.abs(cu.receivedFromRear_kg) >= 1 ? kg(cu.receivedFromRear_kg) : '–'}</td>
-                    <td className="r num">
-                      {t2(cu.axleGroupLoad_kg)} ({cu.perAxleLoads_kg.map((x) => t2(x)).join(' / ')})
-                    </td>
-                    <td className="r num">{kg(cu.transferredForward_kg)}</td>
-                  </tr>
-                ))}
+                {hct.cascade.units.map((cu) => {
+                  const uEntry = hct.units.find((x) => x.spec.id === cu.unitId);
+                  return (
+                    <tr key={cu.unitId} className={cu.transferredForward_kg < 0 ? 'ps-over' : ''}>
+                      <td>
+                        <strong>{cu.unitId}</strong> · {cu.label}{' '}
+                        <span style={{ fontSize: 10, opacity: 0.78 }}>
+                          ({uEntry?.isCustom ? `EGEN · ${uEntry.registration}` : 'antaget typfordon'})
+                        </span>
+                      </td>
+                      <td className="r num">{t2(cu.ownGross_kg)}</td>
+                      <td className="r num">{Math.abs(cu.receivedFromRear_kg) >= 1 ? kg(cu.receivedFromRear_kg) : '–'}</td>
+                      <td className="r num">
+                        {t2(cu.axleGroupLoad_kg)} ({cu.perAxleLoads_kg.map((x) => t2(x)).join(' / ')})
+                      </td>
+                      <td className="r num">{kg(cu.transferredForward_kg)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
 
@@ -824,7 +838,8 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                 : ''}
             </div>
           </section>
-        )}
+          );
+        })()}
 
         <footer className="ps-footer">
           <div>

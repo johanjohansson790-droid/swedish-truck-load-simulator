@@ -1686,7 +1686,15 @@ export function CombinationPanel({
       <h3>Fordonståg, vändskiva &amp; HCT (4 kap. 13, 17–17 f §§ · TSFS 2025:17)</h3>
       {hctAnalysis && (
         <div className="notice info small" style={{ marginBottom: 8 }}>
-          <strong>Aktivt vändskive-/HCT-ekipage ({HCT_PRESETS[hctAnalysis.presetId].label} · antagna typfordon):</strong>{' '}
+          <strong>
+            Aktivt vändskive-/HCT-ekipage ({HCT_PRESETS[hctAnalysis.presetId].label} ·{' '}
+            {!hctAnalysis.hasCustomSemis
+              ? 'antagna typfordon'
+              : hctAnalysis.allUnitsCustom
+                ? `egen påhängsvagn: ${Object.values(hctAnalysis.customSemiRegs).filter(Boolean).join(' + ')}`
+                : 'egen påhängsvagn + antagna typenheter'}
+            ):
+          </strong>{' '}
           Totallängd <strong>{nf(hctAnalysis.totalLength_m, 2)} m</strong> · Lastlängd {nf(hctAnalysis.cargoLength_m, 2)} m · Samlad tågvikt{' '}
           <strong>{kgs(hctAnalysis.multiCombination.trainGross_kg)}</strong> · Vändskivelast U ={' '}
           <strong>{kgs(hctAnalysis.cascade.tractorCouplingLoad_kg)}</strong>

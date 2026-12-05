@@ -18,7 +18,7 @@ import type { Mission } from './missions';
 import type { RouteId, RouteSecuringConfig } from './route';
 import type { DriveCarParams } from '../physics/drive';
 import { computeHandlingMetrics, type HandlingMetrics } from '../physics/inertia';
-import type { HctPresetId } from '../physics/multiArticulation';
+import type { ArticulatedUnitSpec, HctPresetId } from '../physics/multiArticulation';
 import type { resolvePowertrain } from '../physics/powertrain';
 import { cargoDirectionLimit, cargoForwardLimit, cargoLateralLimit } from '../physics/road';
 import type { SecuringResult } from '../physics/securing';
@@ -32,6 +32,7 @@ import type { WindPresetId } from '../physics/wind';
 import type { HctEvaluationResult } from '../regulations/hct';
 import type { EkipageAnalysis, HctCombinationAnalysis, HctEquipmentPremises, LoadableTrailerId } from '../trailerUnit';
 import type { TrailerChassisOverride } from '../vehicles/chassisLab';
+import type { CustomSemiProfile } from '../vehicles/semiBuilder';
 import type { CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 
@@ -75,6 +76,8 @@ export interface TestDriveSpec {
   trafficDensity?: TrafficDensity;
   /** Aktivt 1–3-ledat vändskive-/HCT-ekipage (semi136, nordic27, bdouble32, adouble34) */
   hctPresetId?: HctPresetId | null;
+  /** Upplösta enhetsspecifikationer för 3D-fysik & modeller (inkl. ev. egna påhängsvagnar) */
+  hctUnitSpecs?: readonly ArticulatedUnitSpec[];
   /** Enhetsmassor [kg] i ordning framifrån → bakåt för HCT-ekipaget */
   hctUnitMasses_kg?: number[];
   /** Sammanvägd tyngdpunktshöjd över mark per HCT-enhet [m] (tara + last, för F15) */
@@ -83,6 +86,8 @@ export interface TestDriveSpec {
   hctUnitCogFromHitch_m?: number[];
   /** Lastade kollin per HCT-enhet (för live-vägning vid Polisens kontrollplats & nyttolast i rapport) */
   hctUnitItems?: Record<string, CargoItem[]>;
+  /** Valfria egna registrerade påhängsvagnar per slot (för Polisens flygande vägning och brokontroll i ruttläget) */
+  routeCustomSemis?: Partial<Record<string, CustomSemiProfile>> | null;
   /** Vändskive-/kopplingsläge [m] för live-analys */
   hctCouplingPos_m?: number | null;
   /** Totallängd för fordon/ekipage [m] (för BK2-bro och 24 m / 34,5 m längdkontroll) */
@@ -121,6 +126,7 @@ export interface BuildTestDriveInput {
   missionExtras: PointLoad[];
   ekipage: EkipageAnalysis | null;
   customTrailer?: CustomTrailerProfile | null;
+  customSemis?: Partial<Record<string, CustomSemiProfile>> | null;
   hctAnalysis: HctCombinationAnalysis | null;
   hctPremises: HctEquipmentPremises | null;
   truckDoubleDeck?: DoubleDeckConfig | null;
@@ -149,6 +155,7 @@ export function buildTestDriveSpec(input: BuildTestDriveInput): { spec: TestDriv
     missionExtras,
     ekipage,
     customTrailer,
+    customSemis,
     hctAnalysis,
     hctPremises,
     truckDoubleDeck,
@@ -307,10 +314,12 @@ export function buildTestDriveSpec(input: BuildTestDriveInput): { spec: TestDriv
     routeEventsEnabled,
     trafficDensity: mission?.trafficDensity ?? 'normal',
     hctPresetId: scenario.hctPresetId ?? null,
+    hctUnitSpecs: hctAnalysis?.resolvedUnits,
     hctUnitMasses_kg: hctAnalysis?.unitMasses_kg,
     hctUnitCogHeights_m: hctAnalysis?.unitCogHeights_m,
     hctUnitCogFromHitch_m: hctAnalysis?.unitCogFromHitch_m,
     hctUnitItems: scenario.hctPresetId ? scenario.hctUnitItems : undefined,
+    routeCustomSemis: scenario.hctPresetId ? (customSemis ?? null) : null,
     hctCouplingPos_m: scenario.couplingPos_m ?? null,
     hctTotalLength_m: hctAnalysis?.totalLength_m,
     hctEvalResult: hctAnalysis?.hct ?? null,

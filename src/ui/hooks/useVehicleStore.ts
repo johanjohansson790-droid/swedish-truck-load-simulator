@@ -7,6 +7,7 @@ import { seedMeasurementsCMO123, type Measurement } from '../../calibration/cali
 import { makePallet } from '../../cargo/scenario';
 import { KEYS, readJson, writeJson } from '../../state/store';
 import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, isBuiltinVehicleId, resolveStoredVehicles } from '../../vehicles/registry';
+import { sanitizeStoredCustomSemis, type CustomSemiProfile } from '../../vehicles/semiBuilder';
 import { sanitizeStoredCustomTrailers, type CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 
@@ -28,10 +29,20 @@ function loadCustomTrailers(): CustomTrailerProfile[] {
   return valid;
 }
 
+function loadCustomSemis(): CustomSemiProfile[] {
+  const raw = readJson<unknown>(KEYS.customSemis, []);
+  const valid = sanitizeStoredCustomSemis(raw);
+  if (Array.isArray(raw) && raw.length !== valid.length) {
+    writeJson(KEYS.customSemis, valid);
+  }
+  return valid;
+}
+
 export function useVehicleStore() {
   const [initial] = useState(loadVehicles);
   const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
   const [customTrailers, setCustomTrailers] = useState<CustomTrailerProfile[]>(loadCustomTrailers);
+  const [customSemis, setCustomSemis] = useState<CustomSemiProfile[]>(loadCustomSemis);
   const validVehicleIds = useMemo(
     () => [...new Set(vehicles.flatMap((v) => [v.id, v.registration]))],
     [vehicles],
@@ -39,6 +50,10 @@ export function useVehicleStore() {
   const validCustomTrailerIds = useMemo(
     () => customTrailers.map((t) => t.id),
     [customTrailers],
+  );
+  const validCustomSemiIds = useMemo(
+    () => customSemis.map((s) => s.id),
+    [customSemis],
   );
   const [measurements, setMeasurements] = useState<Measurement[]>(() => {
     const stored = readJson<Measurement[]>(KEYS.measurements, []);
@@ -67,6 +82,11 @@ export function useVehicleStore() {
     writeJson(KEYS.customTrailers, next);
   };
 
+  const persistCustomSemis = (next: CustomSemiProfile[]) => {
+    setCustomSemis(next);
+    writeJson(KEYS.customSemis, next);
+  };
+
   const addCustomTrailer = (ct: CustomTrailerProfile) => {
     const exists = customTrailers.some((t) => t.id === ct.id);
     persistCustomTrailers(exists ? customTrailers.map((t) => (t.id === ct.id ? ct : t)) : [...customTrailers, ct]);
@@ -81,6 +101,23 @@ export function useVehicleStore() {
   const deleteCustomTrailer = (trailerId: string): boolean => {
     if (!customTrailers.some((t) => t.id === trailerId)) return false;
     persistCustomTrailers(customTrailers.filter((t) => t.id !== trailerId));
+    return true;
+  };
+
+  const addCustomSemi = (cs: CustomSemiProfile) => {
+    const exists = customSemis.some((s) => s.id === cs.id);
+    persistCustomSemis(exists ? customSemis.map((s) => (s.id === cs.id ? cs : s)) : [...customSemis, cs]);
+  };
+
+  const updateCustomSemi = (cs: CustomSemiProfile): boolean => {
+    if (!customSemis.some((s) => s.id === cs.id)) return false;
+    persistCustomSemis(customSemis.map((s) => (s.id === cs.id ? cs : s)));
+    return true;
+  };
+
+  const deleteCustomSemi = (semiId: string): boolean => {
+    if (!customSemis.some((s) => s.id === semiId)) return false;
+    persistCustomSemis(customSemis.filter((s) => s.id !== semiId));
     return true;
   };
 
@@ -125,10 +162,12 @@ export function useVehicleStore() {
   const applyBackupSlice = (slice: {
     nextVehicles: VehicleProfile[];
     nextCustomTrailers: CustomTrailerProfile[];
+    nextCustomSemis?: CustomSemiProfile[];
     nextMeasurements: Measurement[];
   }) => {
     persistVehicles(slice.nextVehicles);
     persistCustomTrailers(slice.nextCustomTrailers);
+    if (slice.nextCustomSemis) persistCustomSemis(slice.nextCustomSemis);
     setMeasurements(slice.nextMeasurements);
   };
 
@@ -141,6 +180,11 @@ export function useVehicleStore() {
     addCustomTrailer,
     updateCustomTrailer,
     deleteCustomTrailer,
+    customSemis,
+    validCustomSemiIds,
+    addCustomSemi,
+    updateCustomSemi,
+    deleteCustomSemi,
     measurements,
     replaceVehicle,
     importVehicle,

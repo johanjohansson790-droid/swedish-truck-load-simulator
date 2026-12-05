@@ -38,6 +38,7 @@ import {
   type LoadableTrailerId,
 } from '../trailerUnit';
 import type { TrailerChassisOverride } from '../vehicles/chassisLab';
+import type { CustomSemiProfile } from '../vehicles/semiBuilder';
 import type { CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 import { openSides, unloadSequence } from './access';
@@ -1725,6 +1726,7 @@ export interface RouteInspectionInput {
     couplingPos_m?: number | null;
     routeAllowance?: HctRouteAllowance;
     equipmentPremises?: HctEquipmentPremises | null;
+    customSemis?: Partial<Record<string, CustomSemiProfile>> | null;
   } | null;
   ekipage?: {
     trailerId: LoadableTrailerId;
@@ -1771,6 +1773,7 @@ export function evaluateRouteInspection(inp: RouteInspectionInput): FlyingInspec
       lifted: inp.lifted,
       couplingPos_m: inp.hct.couplingPos_m,
       equipmentPremises: inp.hct.equipmentPremises,
+      customSemis: inp.hct.customSemis ?? null,
       samples: 0,
     });
 
@@ -2042,6 +2045,7 @@ export interface BridgeCrossingInput {
     presetId: HctPresetId;
     unitItems: Record<string, CargoItem[]>;
     couplingPos_m?: number | null;
+    customSemis?: Partial<Record<string, CustomSemiProfile>> | null;
   } | null;
   ekipage?: {
     trailerId: LoadableTrailerId;
@@ -2081,6 +2085,7 @@ export function evaluateBridgeCrossing(inp: BridgeCrossingInput): BridgeCrossing
       routeAllowance: 'hct_345m',
       lifted: inp.lifted,
       couplingPos_m: inp.hct.couplingPos_m ?? null,
+      customSemis: inp.hct.customSemis ?? null,
       samples: 0,
     });
     trainLength_m = hctAn.totalLength_m;

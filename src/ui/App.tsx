@@ -10,7 +10,7 @@ import {
   weighEkipage,
   weighHctCombination,
 } from '../trailerUnit';
-import { HCT_PRESETS } from '../physics/multiArticulation';
+import { HCT_PRESETS, type HctPresetId } from '../physics/multiArticulation';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
@@ -64,6 +64,7 @@ import {
   pruneTrailerOverride,
   type LoadableTrailerKey,
 } from '../vehicles/chassisLab';
+import type { CustomSemiProfile } from '../vehicles/semiBuilder';
 import { customTrailerToSpec, type CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 import type { VehicleModalTab } from './components/AdvancedVehicleModal';
@@ -127,7 +128,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.10.0';
+const VERSION = '2.11.0';
 
 type Menu = AppMenu;
 
@@ -196,6 +197,11 @@ export function App() {
     addCustomTrailer,
     updateCustomTrailer,
     deleteCustomTrailer,
+    customSemis,
+    validCustomSemiIds,
+    addCustomSemi,
+    updateCustomSemi,
+    deleteCustomSemi,
     measurements,
     replaceVehicle,
     importVehicle,
@@ -215,11 +221,12 @@ export function App() {
     deleteSavedScenario,
     replaceSavedScenarios,
     parseImportedScenario,
-  } = useScenarioPersistence({ validVehicleIds, validCustomTrailerIds });
+  } = useScenarioPersistence({ validVehicleIds, validCustomTrailerIds, validCustomSemiIds });
   const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(loadFreeScenario(true)));
   const [game, setGame] = useState<Game>({ kind: 'free' });
   const [menu, setMenu] = useState<Menu>('start');
   const [vehTab, setVehTab] = useState<VehicleModalTab>('card');
+  const [vehTrailerSection, setVehTrailerSection] = useState<'drawbar' | 'semi'>('drawbar');
   const [records, setRecords] = useState<Record<string, MissionRecord>>(() => readJson(KEYS.missions, {}));
   const [depart, setDepart] = useState<DepartPlan | null>(null);
   const [freeWeighing, setFreeWeighing] = useState<Weighing | null>(null);
@@ -484,6 +491,20 @@ export function App() {
     };
   }, [hctUnitItemsRaw, preview, isHctUnit, effUnit]);
 
+  const activeCustomSemis = useMemo<Partial<Record<string, CustomSemiProfile>> | null>(() => {
+    if (mission || !scenario.hctPresetId || !scenario.customSemiIds) return null;
+    const map: Partial<Record<string, CustomSemiProfile>> = {};
+    let count = 0;
+    for (const [slot, id] of Object.entries(scenario.customSemiIds)) {
+      const found = customSemis.find((s) => s.id === id);
+      if (found) {
+        map[slot] = found;
+        count++;
+      }
+    }
+    return count > 0 ? map : null;
+  }, [mission, scenario.hctPresetId, scenario.customSemiIds, customSemis]);
+
   const activeHctPremises = mission?.hctPremises ?? (!mission ? activeContract?.hctPremises : undefined) ?? null;
   const hctAnalysis = useMemo(() => {
     if (!scenario.hctPresetId) return null;
@@ -499,9 +520,10 @@ export function App() {
       lifted: scenario.liftedAxles,
       couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
       equipmentPremises: activeHctPremises,
+      customSemis: activeCustomSemis,
       samples: preview ? 0 : 120,
     });
-  }, [scenario.hctPresetId, vehicle, items, hctUnitItemsWithPreview, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, mission, activeHctPremises, preview]);
+  }, [scenario.hctPresetId, vehicle, items, hctUnitItemsWithPreview, scenario.roadClass, scenario.liftedAxles, scenario.couplingPos_m, mission, activeHctPremises, activeCustomSemis, preview]);
 
   // Under dragning: snabb analys utan Monte Carlo. Annars full analys med osäkerhetsband.
   const analysis = useMemo(
@@ -976,6 +998,7 @@ export function App() {
       missionExtras,
       ekipage,
       customTrailer: activeCustomTrailer,
+      customSemis: activeCustomSemis,
       hctAnalysis,
       hctPremises: activeHctPremises,
       truckDoubleDeck,
@@ -1261,6 +1284,7 @@ export function App() {
         lifted: scenario.liftedAxles,
         couplingPos_m: scenario.couplingPos_m ?? mission?.couplingPos_m ?? null,
         equipmentPremises: activeHctPremises,
+        customSemis: activeCustomSemis,
         seed,
       });
     }
@@ -1504,11 +1528,89 @@ export function App() {
     }
     setNotice(`Tog bort egen släpprofil ${target?.registration ?? id}.`, 'info');
   };
+  const buildDefaultHctUnitItemsForSemi = (pid: HctPresetId, slotId: string, cs: CustomSemiProfile) => {
+    const preset = HCT_PRESETS[pid];
+    const defaultUnitItems: Record<string, CargoItem[]> = {};
+    for (const u of preset.units) {
+      if (u.boxLength_m <= 0) continue;
+      const existing = scenario.hctUnitItems?.[u.id];
+      if (existing && existing.length > 0) {
+        defaultUnitItems[u.id] = existing;
+      } else {
+        const lenM = u.id === slotId ? cs.boxLength_mm / 1000 : u.boxLength_m;
+        const count = lenM >= 12 ? 18 : 12;
+        defaultUnitItems[u.id] = Array.from({ length: count }, (_, k) =>
+          makePallet('EUR', 1000, 1.5 + Math.floor(k / 3) * 1.2, 0.05 + (k % 3) * 0.8, `${u.id} Pall ${k + 1}`),
+        );
+      }
+    }
+    return defaultUnitItems;
+  };
+  const handleAttachCustomSemi = (cs: CustomSemiProfile) => {
+    if (game.kind !== 'free') {
+      setNotice(`Sparade ${cs.registration} (${cs.make} ${cs.model}). Koppla den i Fritt läge.`, 'info');
+      return;
+    }
+    if (cs.template === 'link_3ax' && vehicle.category !== 'tractor') {
+      setNotice('B-dubbel link-påhängsvagn kräver en dragbil med vändskiva (t.ex. TYP6X4).', 'info');
+      return;
+    }
+    const pid: HctPresetId =
+      cs.template === 'link_3ax' ? 'bdouble32' : vehicle.category === 'tractor' ? 'semi136' : 'nordic27';
+    const slotId = cs.template === 'link_3ax' ? 'L1' : 'S1';
+    const unitItems = buildDefaultHctUnitItemsForSemi(pid, slotId, cs);
+    dispatch({ type: 'setHctPreset', presetId: pid, customSemiIds: { [slotId]: cs.id }, unitItems });
+    setActiveUnit(slotId);
+    setNotice(
+      `Egen påhängsvagn kopplad: ${cs.registration} (${cs.make} ${cs.model}) i ${HCT_PRESETS[pid].short}.`,
+      'ok',
+    );
+  };
+  const handleAttachCustomSemiToSlot = (slotId: string, cs: CustomSemiProfile) => {
+    if (game.kind !== 'free' || !scenario.hctPresetId) return;
+    dispatch({ type: 'setHctSlotSemi', slotId, semiId: cs.id });
+    setActiveUnit(slotId);
+    setNotice(`Satta ${cs.registration} (${cs.make} ${cs.model}) på enhetsplats ${slotId}.`, 'ok');
+  };
+  const handleCreateCustomSemi = (cs: CustomSemiProfile, attachNow: boolean) => {
+    addCustomSemi(cs);
+    if (attachNow && game.kind === 'free' && (cs.template !== 'link_3ax' || vehicle.category === 'tractor')) {
+      const pid: HctPresetId =
+        cs.template === 'link_3ax' ? 'bdouble32' : vehicle.category === 'tractor' ? 'semi136' : 'nordic27';
+      const slotId = cs.template === 'link_3ax' ? 'L1' : 'S1';
+      const unitItems = buildDefaultHctUnitItemsForSemi(pid, slotId, cs);
+      dispatch({ type: 'setHctPreset', presetId: pid, customSemiIds: { [slotId]: cs.id }, unitItems });
+      setActiveUnit(slotId);
+      setNotice(
+        `Skapade och kopplade egen påhängsvagn ${cs.registration} (${cs.make} ${cs.model}) i ${HCT_PRESETS[pid].short}.`,
+        'ok',
+      );
+    } else {
+      setNotice(`Sparade egen påhängsvagn ${cs.registration} (${cs.make} ${cs.model}).`, 'ok');
+    }
+  };
+  const handleUpdateCustomSemi = (cs: CustomSemiProfile) => {
+    if (!updateCustomSemi(cs)) return;
+    setNotice(`Uppdaterade egen påhängsvagn ${cs.registration} (${cs.make} ${cs.model}).`, 'ok');
+  };
+  const handleDeleteCustomSemi = (id: string) => {
+    const target = customSemis.find((s) => s.id === id);
+    if (!deleteCustomSemi(id)) return;
+    if (scenario.customSemiIds) {
+      for (const [slot, sid] of Object.entries(scenario.customSemiIds)) {
+        if (sid === id) {
+          dispatch({ type: 'setHctSlotSemi', slotId: slot, semiId: null });
+        }
+      }
+    }
+    setNotice(`Tog bort egen påhängsvagn ${target?.registration ?? id}.`, 'info');
+  };
   const handleExportFleetBackup = () => {
     const json = exportFleetBackupJson({
       appVersion: VERSION,
       vehicles,
       customTrailers,
+      customSemis,
       measurements,
       savedScenarios: saved,
     });
@@ -1520,15 +1622,19 @@ export function App() {
     a.download = `lastsimulator-akeribackup-${stamp}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice('Exporterade Åkeribackup (egna fordon, släp, vågprotokoll & scenarier).', 'ok');
+    setNotice('Exporterade Åkeribackup (egna fordon, släp, påhängsvagnar, vågprotokoll & scenarier).', 'ok');
   };
   const handleImportFleetBackup = (jsonText: string) => {
-    const parsed = parseFleetBackupJson(jsonText, { existingVehicles: vehicles, existingTrailers: customTrailers });
+    const parsed = parseFleetBackupJson(jsonText, {
+      existingVehicles: vehicles,
+      existingTrailers: customTrailers,
+      existingSemis: customSemis,
+    });
     if (!parsed.backup || parsed.errors.length > 0) {
       return { errors: parsed.errors };
     }
     const merged = mergeFleetBackup(
-      { vehicles, customTrailers, measurements, savedScenarios: saved },
+      { vehicles, customTrailers, customSemis, measurements, savedScenarios: saved },
       parsed.backup,
       parsed.warnings,
     );
@@ -1536,7 +1642,7 @@ export function App() {
     replaceSavedScenarios(merged.nextSavedScenarios);
     const s = merged.summary;
     setNotice(
-      `Åkeribackup importerad: +${s.addedVehicles} fordon, +${s.addedTrailers} släp, +${s.addedMeasurements} vågmätningar, +${s.addedScenarios} scenarier.`,
+      `Åkeribackup importerad: +${s.addedVehicles} fordon, +${s.addedTrailers} släp, +${s.addedSemis} påhängsvagnar, +${s.addedMeasurements} vågmätningar, +${s.addedScenarios} scenarier.`,
       'ok',
     );
     return { summary: s, errors: [] };
@@ -1881,6 +1987,7 @@ export function App() {
             vehicle={vehicle}
             vehicles={vehicles}
             customTrailers={customTrailers}
+            customSemis={customSemis}
             scenario={scenario}
             accessMode={accessMode}
             setAccessMode={setAccessMode}
@@ -1904,6 +2011,12 @@ export function App() {
               setMenu(m);
             }}
             onOpenTrailerProfiles={() => {
+              setVehTrailerSection('drawbar');
+              setVehTab('trailers');
+              setMenu('veh');
+            }}
+            onOpenSemiProfiles={() => {
+              setVehTrailerSection('semi');
               setVehTab('trailers');
               setMenu('veh');
             }}
@@ -1913,7 +2026,9 @@ export function App() {
             }}
             onLoadScenario={(s) => dispatch({ type: 'load', scenario: s })}
             onSetRoadClass={(rc) => dispatch({ type: 'setRoadClass', roadClass: rc })}
-            onSetHctPreset={(pid, unitItems) => dispatch({ type: 'setHctPreset', presetId: pid, unitItems })}
+            onSetHctPreset={(pid, unitItems, customSemiIds) =>
+              dispatch({ type: 'setHctPreset', presetId: pid, unitItems, customSemiIds })
+            }
             onSetTrailer={(val, cid) => dispatch({ type: 'setTrailer', trailerId: val, customTrailerId: cid ?? null })}
             onSelectUnit={(u) => {
               setPreview(null);
@@ -2415,6 +2530,8 @@ export function App() {
         vehicle={vehicle}
         vehicles={vehicles}
         customTrailers={customTrailers}
+        customSemis={customSemis}
+        vehTrailerSection={vehTrailerSection}
         scenario={scenario}
         analysis={analysis}
         resolvedPowertrain={resolvedPowertrain}
@@ -2443,6 +2560,11 @@ export function App() {
         onUpdateCustomTrailer={handleUpdateCustomTrailer}
         onAttachCustomTrailer={handleAttachCustomTrailer}
         onDeleteCustomTrailer={handleDeleteCustomTrailer}
+        onCreateCustomSemi={handleCreateCustomSemi}
+        onUpdateCustomSemi={handleUpdateCustomSemi}
+        onAttachCustomSemi={handleAttachCustomSemi}
+        onAttachCustomSemiToSlot={handleAttachCustomSemiToSlot}
+        onDeleteCustomSemi={handleDeleteCustomSemi}
         onAddMeasurement={addMeasurement}
         onImportMeasurements={importMeasurements}
         onRemoveMeasurement={removeMeasurement}
