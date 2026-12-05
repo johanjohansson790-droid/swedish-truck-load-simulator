@@ -5,9 +5,11 @@
  * den anropar samma analys som gränssnittet.
  */
 import { analyze, type Analysis } from '../analysis';
-import { boxesOverlap } from '../cargo/collision';
+import { boxesOverlap, checkPlacement } from '../cargo/collision';
+import { activeDeckSpans, DOUBLE_DECK_MODEL, type DoubleDeckConfig } from '../cargo/doubleDeck';
 import { cargoSpaceOf } from '../cargo/scenario';
 import type { RoadClass } from '../cargo/scenario';
+import { clampThermoWallU, thermoWallSpan, type ThermoWallConfig } from '../cargo/thermoWall';
 import type { CargoItem } from '../cargo/types';
 import { BLOCKING_MAX_FREE } from '../physics/securing';
 import type { PointLoad } from '../physics/types';
@@ -82,6 +84,9 @@ export interface OptimizeInput {
   minDriveShare?: number;
   /** Valfria kopplingsgränser för centralaxelkärra (stödlast S) eller påhängsvagn (kingpinlast U) */
   couplingBounds?: CouplingBounds;
+  /** Valfria påbyggnadstillbehör (bomplan Plan 2 & 2-zons mellanvägg) */
+  doubleDeck?: DoubleDeckConfig | null;
+  thermoWall?: ThermoWallConfig | null;
 }
 
 function sortItems(items: CargoItem[], s: SortStrategy): CargoItem[] {
@@ -310,6 +315,51 @@ export function generateCandidates(inp: OptimizeInput): Plan[] {
   const step = inp.offsetStep ?? 0.1;
   const plans: Plan[] = [];
   const hasStops = movable.some((i) => i.stop !== null);
+  const hasThermo = Boolean(inp.thermoWall?.enabled);
+  const hasDeck = Boolean(inp.doubleDeck?.enabled);
+  const placeOpts = hasThermo || hasDeck ? { doubleDeck: inp.doubleDeck, thermoWall: inp.thermoWall } : undefined;
+
+  const tryPush = (
+    id: string,
+    placed: CargoItem[],
+    params: { orientation: Orientation; sort: SortStrategy; offset: number; partialRowFirst: boolean },
+  ) => {
+    if (placed.some((p) => fixed.some((f) => boxesOverlap(p, f)))) return;
+    const items = [...fixed, ...placed, ...unloaded];
+    if (placeOpts) {
+      const probs = checkPlacement(items, space, placeOpts).filter((p) => p.kind !== 'invalid_dimensions');
+      if (probs.length > 0) return;
+    }
+    const a = analyze(v, items, {
+      roadClass: inp.roadClass,
+      lifted: inp.lifted,
+      samples: 0,
+      shareBands: false,
+      ...(inp.extraLoads?.length ? { extraLoads: inp.extraLoads } : {}),
+      doubleDeck: inp.doubleDeck,
+      thermoWall: inp.thermoWall,
+    });
+    if (!a.ok) return;
+    const m = planMetrics(v, a, items, space.length, {
+      roadClass: inp.roadClass,
+      lifted: inp.lifted,
+      spaceWidth: space.width,
+      extraLoads: inp.extraLoads,
+    });
+    plans.push({
+      id,
+      title: '',
+      description: '',
+      items,
+      analysis: a,
+      metrics: m,
+      pros: [],
+      cons: [],
+      params,
+    });
+  };
+
+  // 1. Standard 1-plans radpackning (filtreras automatiskt mot ev. termovägg & bomplan)
   for (const orientation of ['length', 'cross'] as Orientation[])
     for (const sort of ['asis', 'heavyFront', 'heavyRear', 'heavyMiddle'] as SortStrategy[])
       for (const partialRowFirst of hasStops ? [false] : [false, true]) {
@@ -325,35 +375,176 @@ export function generateCandidates(inp: OptimizeInput): Plan[] {
         offsets.add(round(free));
         for (const offset of offsets) {
           const placed = layoutRows(rows, offset, space.width);
-          if (placed.some((p) => fixed.some((f) => boxesOverlap(p, f)))) continue;
-          const items = [...fixed, ...placed, ...unloaded];
-          const a = analyze(v, items, {
-            roadClass: inp.roadClass,
-            lifted: inp.lifted,
-            samples: 0,
-            shareBands: false,
-            ...(inp.extraLoads?.length ? { extraLoads: inp.extraLoads } : {}),
-          });
-          if (!a.ok) continue;
-          const m = planMetrics(v, a, items, space.length, {
-            roadClass: inp.roadClass,
-            lifted: inp.lifted,
-            spaceWidth: space.width,
-            extraLoads: inp.extraLoads,
-          });
-          plans.push({
-            id: `${orientation}-${sort}-${partialRowFirst ? 'pf' : 'pl'}-${offset}`,
-            title: '',
-            description: '',
-            items,
-            analysis: a,
-            metrics: m,
-            pros: [],
-            cons: [],
-            params: { orientation, sort, offset, partialRowFirst },
+          tryPush(`${orientation}-${sort}-${partialRowFirst ? 'pf' : 'pl'}-${offset}`, placed, {
+            orientation,
+            sort,
+            offset,
+            partialRowFirst,
           });
         }
       }
+
+  // 2. 2-zons termovägg: partitionera kollin i främre fack [0, span.u0] och bakre fack [span.u1, space.length]
+  if (hasThermo && inp.thermoWall) {
+    const clampedWall = { ...inp.thermoWall, u_m: clampThermoWallU(inp.thermoWall.u_m, space.length) };
+    const span = thermoWallSpan(clampedWall);
+    const frontLen = Math.max(0, span.u0);
+    const rearStart = span.u1;
+    const rearLen = Math.max(0, space.length - rearStart);
+    const frontZone = clampedWall.frontZone;
+    const rearZone = clampedWall.rearZone;
+
+    const reqFront: CargoItem[] = [];
+    const reqRear: CargoItem[] = [];
+    const neutral: CargoItem[] = [];
+    let impossibleZone = false;
+    for (const it of movable) {
+      if (!it.tempZone || it.tempZone === 'ambient') {
+        neutral.push(it);
+      } else if (it.tempZone === frontZone && it.tempZone !== rearZone) {
+        reqFront.push(it);
+      } else if (it.tempZone === rearZone && it.tempZone !== frontZone) {
+        reqRear.push(it);
+      } else if (it.tempZone === frontZone) {
+        neutral.push(it);
+      } else {
+        impossibleZone = true;
+      }
+    }
+
+    if (!impossibleZone) {
+      // Prova ett par olika fördelningar av neutrala kollin (alla fram, balanserad, alla bak)
+      const neutralSplits: Array<{ tag: string; f: CargoItem[]; r: CargoItem[] }> = [
+        { tag: 'nf', f: [...neutral], r: [] },
+        { tag: 'nr', f: [], r: [...neutral] },
+      ];
+      if (neutral.length >= 2) {
+        const sortedN = [...neutral].sort((a, b) => b.mass - a.mass);
+        const fHalf: CargoItem[] = [];
+        const rHalf: CargoItem[] = [];
+        const fRatio = frontLen / Math.max(0.1, frontLen + rearLen);
+        let fCount = Math.round(sortedN.length * fRatio);
+        sortedN.forEach((it, idx) => (idx < fCount ? fHalf.push(it) : rHalf.push(it)));
+        neutralSplits.push({ tag: 'nb', f: fHalf, r: rHalf });
+      }
+      const seenThermo = new Set<string>();
+      for (const ns of neutralSplits) {
+        const fItems = [...reqFront, ...ns.f];
+        const rItems = [...reqRear, ...ns.r];
+        const sig = `${fItems.map((i) => i.id).sort().join(',')}|${rItems.map((i) => i.id).sort().join(',')}`;
+        if (seenThermo.has(sig)) continue;
+        seenThermo.add(sig);
+
+        for (const orientation of ['length', 'cross'] as Orientation[]) {
+          for (const sort of ['heavyFront', 'heavyRear', 'asis'] as SortStrategy[]) {
+            const fRows = fItems.length ? packRows(sortItems(fItems, sort), orientation, space.width) : [];
+            const rRows = rItems.length ? packRows(sortItems(rItems, sort), orientation, space.width) : [];
+            if (fRows === null || rRows === null) continue;
+            const fBlock = fRows.reduce((s, r) => s + r.depth, 0);
+            const rBlock = rRows.reduce((s, r) => s + r.depth, 0);
+            if (fBlock > frontLen + 1e-6 || rBlock > rearLen + 1e-6) continue;
+
+            const fFree = Math.max(0, frontLen - fBlock);
+            const rFree = Math.max(0, rearLen - rBlock);
+            const fOffsets = [...new Set([0, round(fFree / 2), round(fFree)])];
+            const rOffsets = [...new Set([round(rearStart), round(rearStart + rFree / 2), round(rearStart + rFree)])];
+
+            for (const fo of fOffsets) {
+              const placedF = layoutRows(fRows, fo, space.width);
+              for (const ro of rOffsets) {
+                const placedR = layoutRows(rRows, ro, space.width);
+                tryPush(`thermo-${ns.tag}-${orientation}-${sort}-${fo}-${ro}`, [...placedF, ...placedR], {
+                  orientation,
+                  sort,
+                  offset: fo,
+                  partialRowFirst: false,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Bomplan / Plan 2: packa lätta, låga kollin på aktiva bomsektioner (w = deckHeight_m) och resten på golvet
+  if (hasDeck && inp.doubleDeck && !hasThermo) {
+    const deck = inp.doubleDeck;
+    const spans = activeDeckSpans(deck, space.length);
+    if (spans.length > 0) {
+      const roofH = space.height ?? DOUBLE_DECK_MODEL.fallbackInteriorHeight_m;
+      const upperMaxH = roofH - deck.deckHeight_m + 1e-6;
+      const lowerMaxH = deck.deckHeight_m - DOUBLE_DECK_MODEL.beamThickness_m + 1e-6;
+      const maxSecKg = deck.maxSectionLoad_kg ?? DOUBLE_DECK_MODEL.defaultMaxSectionLoad_kg;
+
+      const uMin = spans[0]!.u0;
+      const uMax = spans[spans.length - 1]!.u1;
+      const deckSpanLen = Math.max(0, uMax - uMin);
+
+      // Kollin som klarar takhöjden på Plan 2, sorterade lättast först för låg tyngdpunkt
+      const upperEligible = movable
+        .filter((it) => it.height <= upperMaxH)
+        .sort((a, b) => a.mass - b.mass);
+
+      if (upperEligible.length > 0 && deckSpanLen > 0.4) {
+        const upperLimitKg = spans.length * maxSecKg * 0.98;
+        for (const orientation of ['length', 'cross'] as Orientation[]) {
+          // Prova 2 nivåer av Plan 2-utnyttjande: halva kapaciteten & max möjlig Plan 2-fyllnad
+          for (const targetFrac of [0.5, 1.0]) {
+            const chosenUpper: CargoItem[] = [];
+            let chosenMass = 0;
+            for (const cand of upperEligible) {
+              if (chosenMass + cand.mass > upperLimitKg * targetFrac) continue;
+              const testRows = packRows([...chosenUpper, cand], orientation, space.width);
+              if (!testRows) continue;
+              const testLen = testRows.reduce((s, r) => s + r.depth, 0);
+              if (testLen <= deckSpanLen + 1e-6) {
+                chosenUpper.push(cand);
+                chosenMass += cand.mass;
+              }
+            }
+            if (chosenUpper.length === 0) continue;
+            const upperIds = new Set(chosenUpper.map((i) => i.id));
+            const lowerItems = movable.filter((i) => !upperIds.has(i.id));
+            // Kontrollera att golvkollin under bomsektionerna inte överskrider bomfrigången om allt måste under
+            const upperRows = packRows(sortItems(chosenUpper, 'heavyFront'), orientation, space.width);
+            if (!upperRows) continue;
+            const upperBlockLen = upperRows.reduce((s, r) => s + r.depth, 0);
+            const upperOffsets = [round(uMin), round(uMin + Math.max(0, deckSpanLen - upperBlockLen))];
+
+            for (const sort of ['heavyFront', 'heavyRear', 'asis'] as SortStrategy[]) {
+              const lowerRows = lowerItems.length ? packRows(sortItems(lowerItems, sort), orientation, space.width) : [];
+              if (lowerRows === null) continue;
+              const lowerBlockLen = lowerRows.reduce((s, r) => s + r.depth, 0);
+              if (lowerBlockLen > space.length + 1e-6) continue;
+              // Snabb för-kontroll: om något golvkolli är högre än bomfrigången och alla sektioner täcker flaket
+              if (spans.length >= Math.floor(space.length / DOUBLE_DECK_MODEL.sectionLength_m) && lowerItems.some((i) => i.height > lowerMaxH)) {
+                continue;
+              }
+              const lFree = Math.max(0, space.length - lowerBlockLen);
+              const lowerOffsets = [...new Set([0, round(lFree / 2), round(lFree)])];
+
+              for (const lo of lowerOffsets) {
+                const placedLower = layoutRows(lowerRows, lo, space.width);
+                for (const uo of [...new Set(upperOffsets)]) {
+                  const placedUpper = layoutRows(upperRows, uo, space.width).map((it) => ({
+                    ...it,
+                    w: deck.deckHeight_m,
+                  }));
+                  tryPush(
+                    `deck2-${Math.round(targetFrac * 100)}-${orientation}-${sort}-${lo}-${uo}`,
+                    [...placedLower, ...placedUpper],
+                    { orientation, sort, offset: lo, partialRowFirst: false },
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   return plans;
 }
 
@@ -368,6 +559,10 @@ function describe(p: Plan, minSteer: number, minDrive: number, couplingBounds?: 
   if (m.hasIndeterminateLegal) cons.push('Lagligheten kan inte fastställas för minst en juridisk gräns.');
   if (m.frontGapMm < 1) pros.push('Lasten står mot framstammen – blockering framåt ger enklare lastsäkring.');
   else cons.push(`Lucka mot framstammen ${Math.round(m.frontGapMm)} mm – kräver kompletterande lastsäkring framåt (t.ex. blockering/spärrbalk).`);
+
+  const p2Count = p.items.filter((i) => i.loaded && i.w > 0.05).length;
+  if (p2Count > 0) pros.push(`Utnyttjar bomplan (Plan 2) för ${p2Count} kolli${p2Count > 1 ? 'n' : ''} inom frihöjd och sektionsgräns.`);
+  if (p.id.startsWith('thermo-')) pros.push('Respekterar 2-zons mellanvägg och samtliga temperaturzoner.');
 
   if (m.isTrailer) {
     const minC = couplingBounds?.minKg ?? defaultMinCouplingKg(m.couplingKind);
@@ -403,7 +598,9 @@ function describe(p: Plan, minSteer: number, minDrive: number, couplingBounds?: 
   else if (p.items.some((i) => i.loaded && i.stop !== null)) pros.push('Laglig genom hela lossningsrundan (efter varje stopp).');
   if (m.sideBlockedShare >= 0.99) pros.push('Full bredd (≤ 15 cm fritt) – förstängd i sidled enligt TSFS 16 §.');
   const orient = p.params.orientation === 'length' ? 'längsgående pallar' : 'tvärgående pallar';
-  return { ...p, pros, cons, description: `${orient}, förskjutning ${Math.round(p.params.offset * 1000)} mm från framstammen` };
+  const deckSuffix = p2Count > 0 ? `, Plan 1 + Plan 2 (${p2Count} st)` : '';
+  const thermoSuffix = p.id.startsWith('thermo-') ? ', 2-zons termovägg' : '';
+  return { ...p, pros, cons, description: `${orient}${deckSuffix}${thermoSuffix}, förskjutning ${Math.round(p.params.offset * 1000)} mm från framstammen` };
 }
 
 /**

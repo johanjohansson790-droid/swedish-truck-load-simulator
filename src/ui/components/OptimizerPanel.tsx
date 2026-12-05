@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import type { DoubleDeckConfig } from '../../cargo/doubleDeck';
 import type { RoadClass } from '../../cargo/scenario';
+import type { ThermoWallConfig } from '../../cargo/thermoWall';
 import type { CargoItem } from '../../cargo/types';
 import { optimize, type CouplingBounds, type Plan } from '../../optimizer/optimize';
 import type { TrainOptimizeInput, TrainSplitPlan } from '../../optimizer/trainOptimizer';
@@ -15,6 +17,8 @@ export function OptimizerPanel({
   lifted,
   extraLoads,
   couplingBounds,
+  doubleDeck,
+  thermoWall,
   unitLabel,
   onApply,
   trainInput,
@@ -27,6 +31,8 @@ export function OptimizerPanel({
   lifted: string[];
   extraLoads?: PointLoad[];
   couplingBounds?: CouplingBounds;
+  doubleDeck?: DoubleDeckConfig | null;
+  thermoWall?: ThermoWallConfig | null;
   unitLabel?: string;
   onApply: (items: CargoItem[]) => void;
   /** Om ≥ 2 lastbara enheter är kopplade (Bil+Släp eller flerledat HCT): aktiverar fliken "Hela ekipaget (Auto-split)" */
@@ -41,7 +47,7 @@ export function OptimizerPanel({
   const run = () => {
     setBusy(true);
     setTimeout(() => {
-      setRes(optimize({ vehicle, items, roadClass, lifted, extraLoads, couplingBounds }));
+      setRes(optimize({ vehicle, items, roadClass, lifted, extraLoads, couplingBounds, doubleDeck, thermoWall }));
       setBusy(false);
     }, 10);
   };
@@ -79,6 +85,8 @@ export function OptimizerPanel({
               Optimeraren packar lastade, olåsta kollin i rader tvärs lastutrymmet (längs- eller tvärgående), provar olika
               sorteringar och förskjutningar, och räknar varje kandidat med samma fysikmotor och regelverk som huvudvyn.
               Lossningsstopp respekteras (stopp 1 närmast bakdörren). Låsta kollin flyttas inte.
+              {thermoWall?.enabled ? ' Aktiv termovägg respekteras (zoner hålls åtskilda).' : ''}
+              {doubleDeck?.enabled ? ' Dubbeldäck (Plan 2) provas automatiskt vid behov.' : ''}
             </p>
             <button className="btn primary" onClick={run} disabled={busy}>
               {busy ? 'Beräknar…' : 'Beräkna lastplaner'}
@@ -103,7 +111,7 @@ export function OptimizerPanel({
                     </div>
                   </div>
                   <div className="small muted">{p.description}</div>
-                  <MiniTop vehicle={vehicle} items={p.items} cargoCog={p.analysis.cargoCog} />
+                  <MiniTop vehicle={vehicle} items={p.items} cargoCog={p.analysis.cargoCog} thermoWall={thermoWall} />
                   <div className="small num">
                     {p.analysis.axles
                       .filter((a) => !a.lifted)
@@ -162,34 +170,69 @@ export function MiniTop({
   vehicle,
   items,
   cargoCog,
+  thermoWall,
 }: {
   vehicle: VehicleProfile;
   items: CargoItem[];
   cargoCog: { x: number; y: number } | null;
+  thermoWall?: ThermoWallConfig | null;
 }) {
   const cs = vehicle.cargoSpace;
+  const loaded = items.filter((i) => i.loaded);
+  // Rita golvplan (w ≤ 0.05) först och Plan 2 ovanpå så båda syns tydligt
+  const ordered = [...loaded].sort((a, b) => a.w - b.w);
   return (
     <svg viewBox={`-50 -50 ${cs.length_mm + 100} ${cs.width_mm + 100}`} width="100%" style={{ margin: '6px 0' }} aria-hidden>
       <rect x={0} y={0} width={cs.length_mm} height={cs.width_mm} fill="#141c25" stroke="#58a6ff" strokeWidth={20} />
-      {items
-        .filter((i) => i.loaded)
-        .map((i) => {
-          const lu = (i.rotated ? i.width : i.length) * 1000;
-          const lv = (i.rotated ? i.length : i.width) * 1000;
-          const fill = i.stop !== null ? PLAN_STOP_COLORS[(i.stop - 1) % PLAN_STOP_COLORS.length]! : '#c08a4a';
-          return (
+      {ordered.map((i) => {
+        const lu = (i.rotated ? i.width : i.length) * 1000;
+        const lv = (i.rotated ? i.length : i.width) * 1000;
+        const isPlan2 = i.w > 0.05;
+        const fill = i.stop !== null ? PLAN_STOP_COLORS[(i.stop - 1) % PLAN_STOP_COLORS.length]! : '#c08a4a';
+        const x = i.u * 1000 + (isPlan2 ? 42 : 12);
+        const y = cs.width_mm - i.v * 1000 - lv + (isPlan2 ? 42 : 12);
+        const w = Math.max(40, lu - (isPlan2 ? 84 : 24));
+        const h = Math.max(40, lv - (isPlan2 ? 84 : 24));
+        return (
+          <g key={i.id}>
             <rect
-              key={i.id}
-              x={i.u * 1000 + 12}
-              y={cs.width_mm - i.v * 1000 - lv + 12}
-              width={lu - 24}
-              height={lv - 24}
+              x={x}
+              y={y}
+              width={w}
+              height={h}
               rx={30}
               fill={fill}
-              opacity={0.9}
+              opacity={isPlan2 ? 0.92 : 0.85}
+              stroke={isPlan2 ? '#38bdf8' : 'none'}
+              strokeWidth={isPlan2 ? 36 : 0}
+              strokeDasharray={isPlan2 ? '80 45' : undefined}
             />
-          );
-        })}
+            {isPlan2 && w >= 400 && h >= 350 && (
+              <text
+                x={x + w / 2}
+                y={y + h / 2 + 70}
+                textAnchor="middle"
+                fill="#0d1117"
+                fontSize={210}
+                fontWeight="bold"
+              >
+                P2
+              </text>
+            )}
+          </g>
+        );
+      })}
+      {thermoWall?.enabled && (
+        <line
+          x1={thermoWall.u_m * 1000}
+          y1={0}
+          x2={thermoWall.u_m * 1000}
+          y2={cs.width_mm}
+          stroke="#38bdf8"
+          strokeWidth={45}
+          strokeDasharray="120 70"
+        />
+      )}
       {cargoCog && (
         <circle cx={cargoCog.x - cs.front_mm} cy={cs.width_mm / 2 - cargoCog.y} r={95} fill="#ff8a3d" stroke="#0d1117" strokeWidth={24} />
       )}

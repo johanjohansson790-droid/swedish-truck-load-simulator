@@ -18,7 +18,14 @@ export function LiveStrip({
   analysis: Analysis;
   risk?: number | null;
   utilization?: DeckUtilization | null;
-  ekipageInfo?: { unitLabel: string; trainGross_kg: number; couplingLoad_kg: number; totalLdm: DeckUtilization; status: CheckStatus } | null;
+  ekipageInfo?: {
+    unitLabel: string;
+    trainGross_kg: number;
+    couplingLoad_kg: number;
+    couplingSymbol?: 'S' | 'U';
+    totalLdm: DeckUtilization;
+    status: CheckStatus;
+  } | null;
 }) {
   const cells = useMemo(() => hudItems(analysis), [analysis]);
   const { status: overall, techOver } = overallStatus(analysis.evaluation);
@@ -93,22 +100,26 @@ export function LiveStrip({
           </div>
         </div>
       )}
-      {ekipageInfo && (
-        <div
-          className="cell ekipage-cell"
-          style={{ borderColor: statusColor(ekipageInfo.status) }}
-          title={`Hela fordonståget: ${ekipageInfo.totalLdm.floorLdm.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} / ${ekipageInfo.totalLdm.deckLdm.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} LDM · Stödlast S = ${Math.round(ekipageInfo.couplingLoad_kg)} kg`}
-        >
-          <div className="cl">Tågvikt ({ekipageInfo.unitLabel})</div>
-          <div className="cv num" style={{ color: statusColor(ekipageInfo.status) }}>
-            {t2(ekipageInfo.trainGross_kg)} t
+      {ekipageInfo && (() => {
+        const sym = ekipageInfo.couplingSymbol ?? 'S';
+        const symLabel = sym === 'U' ? 'Vändskivelast U' : 'Stödlast S';
+        return (
+          <div
+            className="cell ekipage-cell"
+            style={{ borderColor: statusColor(ekipageInfo.status) }}
+            title={`Hela fordonståget: ${ekipageInfo.totalLdm.floorLdm.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} / ${ekipageInfo.totalLdm.deckLdm.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} LDM · ${symLabel} = ${Math.round(ekipageInfo.couplingLoad_kg)} kg`}
+          >
+            <div className="cl">Tågvikt ({ekipageInfo.unitLabel})</div>
+            <div className="cv num" style={{ color: statusColor(ekipageInfo.status) }}>
+              {t2(ekipageInfo.trainGross_kg)} t
+            </div>
+            <div className="cs num">
+              {sym} {Math.round(ekipageInfo.couplingLoad_kg).toLocaleString('sv-SE')} kg ·{' '}
+              {ekipageInfo.totalLdm.floorLdm.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} LDM
+            </div>
           </div>
-          <div className="cs num">
-            S {Math.round(ekipageInfo.couplingLoad_kg).toLocaleString('sv-SE')} kg ·{' '}
-            {ekipageInfo.totalLdm.floorLdm.toLocaleString('sv-SE', { maximumFractionDigits: 1 })} LDM
-          </div>
-        </div>
-      )}
+        );
+      })()}
       <div className={`cell overall st-${overall}`}>
         <div className="cl">{techOver ? 'Status' : 'Juridiskt'}</div>
         <div className="cv">{techOver ? 'Teknisk överlast' : SHORT[overall]}</div>

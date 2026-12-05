@@ -9,6 +9,7 @@ import {
   createCustomCargoPreset,
   formatCargoPresetSummary,
   presetToCargoItem,
+  updateCustomCargoPreset,
   validateCargoPresetDraft,
   type CustomCargoPreset,
   type CustomCargoPresetDraft,
@@ -19,6 +20,7 @@ export interface CargoPresetsBarProps {
   presets: readonly CustomCargoPreset[];
   selectedItem: CargoItem | null;
   onSavePreset: (preset: CustomCargoPreset) => void;
+  onUpdatePreset?: (preset: CustomCargoPreset) => void;
   onDeletePreset: (id: string) => void;
   onSpawnFromPreset: (items: CargoItem[], presetName: string) => void;
 }
@@ -39,23 +41,49 @@ export function CargoPresetsBar({
   presets,
   selectedItem,
   onSavePreset,
+  onUpdatePreset,
   onDeletePreset,
   onSpawnFromPreset,
 }: CargoPresetsBarProps) {
   const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<CustomCargoPreset | null>(null);
   const [draft, setDraft] = useState<CustomCargoPresetDraft>(EMPTY_DRAFT);
   const [spawnCount, setSpawnCount] = useState(1);
   const [err, setErr] = useState<string | null>(null);
 
   const openFromSelected = () => {
     if (!selectedItem) return;
+    setEditing(null);
     setDraft(cargoItemToPresetDraft(selectedItem));
     setErr(null);
     setFormOpen(true);
   };
 
   const openBlank = () => {
+    setEditing(null);
     setDraft({ ...EMPTY_DRAFT });
+    setErr(null);
+    setFormOpen(true);
+  };
+
+  const openEdit = (p: CustomCargoPreset) => {
+    setEditing(p);
+    setDraft({
+      name: p.name,
+      kind: p.kind,
+      length_mm: p.length_mm,
+      width_mm: p.width_mm,
+      height_mm: p.height_mm,
+      mass_kg: p.mass_kg,
+      cogHeight_mm: p.cogHeight_mm,
+      stackable: p.stackable,
+      tempZone: p.tempZone ?? 'ambient',
+      liquidFill: p.liquidFill,
+      rollAxis: p.rollAxis,
+      cylinderRadius_mm: p.cylinderRadius_mm,
+      wedgeHeight_mm: p.wedgeHeight_mm,
+      cradleAngle_deg: p.cradleAngle_deg,
+    });
     setErr(null);
     setFormOpen(true);
   };
@@ -68,8 +96,14 @@ export function CargoPresetsBar({
       return;
     }
     try {
-      const created = createCustomCargoPreset(draft);
-      onSavePreset(created);
+      if (editing && onUpdatePreset) {
+        const updated = updateCustomCargoPreset(editing, draft);
+        onUpdatePreset(updated);
+      } else {
+        const created = createCustomCargoPreset(draft);
+        onSavePreset(created);
+      }
+      setEditing(null);
       setFormOpen(false);
       setErr(null);
     } catch (ex) {
@@ -123,8 +157,15 @@ export function CargoPresetsBar({
         {formOpen && (
           <form className="panel" style={{ background: 'var(--panel-2)', padding: 10 }} onSubmit={handleSave}>
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-              <strong className="small">Spara egen godsmall</strong>
-              <button type="button" className="btn ghost small" onClick={() => setFormOpen(false)}>
+              <strong className="small">{editing ? `Redigera mall – ${editing.name}` : 'Spara egen godsmall'}</strong>
+              <button
+                type="button"
+                className="btn ghost small"
+                onClick={() => {
+                  setEditing(null);
+                  setFormOpen(false);
+                }}
+              >
                 Avbryt
               </button>
             </div>
@@ -246,7 +287,7 @@ export function CargoPresetsBar({
                 Stapelbar
               </label>
               <button type="submit" className="btn primary small" style={{ marginLeft: 'auto', marginTop: 14 }}>
-                Spara mall
+                {editing ? 'Uppdatera mall' : 'Spara mall'}
               </button>
             </div>
             {err && (
@@ -278,12 +319,29 @@ export function CargoPresetsBar({
                 >
                   + {spawnCount > 1 ? `${spawnCount}× ` : ''}Kaj
                 </button>
+                {onUpdatePreset && (
+                  <button
+                    type="button"
+                    className="btn ghost small"
+                    aria-label={`Redigera mall ${p.name}`}
+                    title="Redigera mall"
+                    onClick={() => openEdit(p)}
+                  >
+                    ✎
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn ghost small"
                   aria-label={`Ta bort mall ${p.name}`}
                   title="Ta bort mall"
-                  onClick={() => onDeletePreset(p.id)}
+                  onClick={() => {
+                    if (editing?.id === p.id) {
+                      setEditing(null);
+                      setFormOpen(false);
+                    }
+                    onDeletePreset(p.id);
+                  }}
                 >
                   ✕
                 </button>

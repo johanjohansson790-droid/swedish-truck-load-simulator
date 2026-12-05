@@ -26,6 +26,7 @@ import type { PowertrainOverride, resolvePowertrain } from '../../physics/powert
 import { frictionOption, type SecuringResult } from '../../physics/securing';
 import type { PointLoad } from '../../physics/types';
 import { kgToN } from '../../physics/units';
+import type { UnitSecuringSummary } from '../../report';
 import type { FleetBackupImportSummary } from '../../state/fleetBackup';
 import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
 import type { unloadingPlan } from '../../unloading';
@@ -72,13 +73,17 @@ export interface AppModalsProps {
   activeVehicle: VehicleProfile;
   activeItemsRaw: CargoItem[];
   activeLifted: string[];
+  activeDoubleDeck?: DoubleDeckConfig;
+  activeThermoWall?: ThermoWallConfig;
   truckExtraLoads: PointLoad[];
   onApplyOptimizedItems: (items: CargoItem[], message: string) => void;
   trainOptimizeInput?: TrainOptimizeInput | null;
   onApplyTrainSplit?: (plan: TrainSplitPlan) => void;
   orderExportEntries?: Array<{ item: CargoItem; unitTag?: string }>;
+  availableOrderUnits?: Array<{ id: string; label: string }>;
   onOrderImportToDock?: (items: CargoItem[], replace: boolean) => void;
   onOrderImportAndLoad?: (items: CargoItem[], replace: boolean) => void;
+  onOrderImportByUnitHints?: (byUnit: Record<string, CargoItem[]>, replace: boolean) => void;
   baseVehicle: VehicleProfile;
   vehicle: VehicleProfile;
   vehicles: VehicleProfile[];
@@ -154,6 +159,8 @@ export interface AppModalsProps {
   lashing: LashingPlan;
   effSec: SecuringSettings;
   unload: ReturnType<typeof unloadingPlan>;
+  trailerSecuring?: UnitSecuringSummary | null;
+  hctUnitSecurings?: UnitSecuringSummary[] | null;
   trailerItemsRaw: CargoItem[];
   truckDoubleDeck?: DoubleDeckConfig;
   truckThermoWall?: ThermoWallConfig;
@@ -334,6 +341,8 @@ export function AppModals(p: AppModalsProps) {
             lifted={activeLifted}
             extraLoads={optContext.extraLoads}
             couplingBounds={optContext.couplingBounds}
+            doubleDeck={p.activeDoubleDeck}
+            thermoWall={p.activeThermoWall}
             unitLabel={optContext.unitLabel}
             trainInput={!mission ? p.trainOptimizeInput : null}
             onApplyTrainPlan={
@@ -356,9 +365,11 @@ export function AppModals(p: AppModalsProps) {
           <OrderImportModal
             activeUnitLabel={optContext.unitLabel}
             exportEntries={p.orderExportEntries ?? []}
+            availableUnits={p.availableOrderUnits}
             trainInput={p.trainOptimizeInput}
             onImportToDock={p.onOrderImportToDock}
             onImportAndLoadActive={p.onOrderImportAndLoad}
+            onImportByUnitHints={p.onOrderImportByUnitHints}
             onApplyTrainSplit={p.onApplyTrainSplit}
             onClose={() => setMenu(null)}
           />
@@ -775,6 +786,8 @@ export function AppModals(p: AppModalsProps) {
           directLc_daN={effSec.direct ? (effSec.directLc ?? 2000) : null}
           needsFrictionCertificate={frictionOption(effSec.frictionId).needsCertificate}
           unload={unload}
+          trailerSecuring={p.trailerSecuring}
+          hctUnitSecurings={p.hctUnitSecurings ?? undefined}
           ekipage={ekipage}
           trailerItems={trailerItemsRaw}
           hctAnalysis={hctAnalysis}

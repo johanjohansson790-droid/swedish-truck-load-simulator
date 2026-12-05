@@ -49,6 +49,15 @@ function formatCargoItemLine(it: CargoItem): string {
   }`;
 }
 
+export interface UnitSecuringSummary {
+  unitId: string;
+  label: string;
+  securing: SecuringResult;
+  lashing: LashingPlan;
+  unload?: UnloadPlan | null;
+  items: CargoItem[];
+}
+
 export interface LoadReportInput {
   version: string;
   scenarioName: string;
@@ -67,9 +76,13 @@ export interface LoadReportInput {
   /** Eventuell ekipagelastning (dragbil + lastbart typsläp vid Kajport B) */
   ekipage?: EkipageAnalysis | null;
   trailerItems?: CargoItem[];
+  /** Lastsäkring & lossningsförlopp för tillkopplat släp (Kajport B) */
+  trailerSecuring?: UnitSecuringSummary | null;
   /** Eventuellt vändskive-/HCT-ekipage (semitrailer, nordisk, B-dubbel, 34,5 m A-dubbel) */
   hctAnalysis?: HctCombinationAnalysis | null;
   hctUnitItems?: Record<string, CargoItem[]>;
+  /** Lastsäkring & lossningsförlopp per lastbar HCT-enhet (S1, L1, S2) */
+  hctUnitSecurings?: readonly UnitSecuringSummary[];
 }
 
 export function formatLoadReport(inp: LoadReportInput): string {
@@ -150,74 +163,129 @@ export function formatLoadReport(inp: LoadReportInput): string {
     lines.push('');
   }
 
+  const appendUnitSecuring = (u: UnitSecuringSummary, indent = '  ') => {
+    const s = u.securing;
+    const pl = u.lashing;
+    const isDirect = pl.rows.some((r) => r.directSets > 0);
+    const modeNote = isDirect
+      ? `diagonalsurrning EN 12195-1${inp.directLc_daN ? `, LC ${inp.directLc_daN} daN` : ''}`
+      : `STF ${inp.stf_daN} daN`;
+    const bandTxt = !pl.feasible
+      ? 'Ej genomförbar med överfallssurrning (μ = 0)'
+      : pl.total === 0
+        ? '0 spännband (förstängt/klossat/friktion)'
+        : `${Number.isFinite(pl.total) ? pl.total : '∞'} spännband (${modeNote})`;
+    lines.push(`${indent}Lastsäkring – ${u.label}: ${bandTxt}`);
+    for (const d of DIRS) {
+      const w = s.walls[d];
+      if (s.needs[d] <= 0 && w.load_N <= 0) continue;
+      const capTxt =
+        w.load_N <= 0
+          ? '0 daN'
+          : w.capacity_N === null
+            ? `${daN(w.load_N)} (okänd kap.)`
+            : `${daN(w.load_N)} av ${daN(w.capacity_N)} (${w.ok ? 'klarar' : 'ÖVERSKRIDS'})`;
+      lines.push(`${indent}  - ${DIR_SV[d]}: ${s.needs[d]} kollin · vägglast ${capTxt}`);
+    }
+    const urChecks = rollingChecks(u.items);
+    for (const rc of urChecks) {
+      const stTxt = rc.ok === null ? 'KAN INTE FASTSTÄLLAS' : rc.ok ? 'OK' : `OTILLRÄCKLIGT (krav ≥ ${rc.minWedge_mm} mm)`;
+      lines.push(`${indent}  - Rullande 8 § ${rc.name}: ${stTxt}`);
+    }
+    if (u.unload && u.unload.steps.length > 0) {
+      lines.push(`${indent}Lossningsförlopp – ${u.label}:`);
+      for (const st of u.unload.steps) {
+        const leg = st.analysis.evaluation?.legal ?? 'indeterminate';
+        lines.push(`${indent}  - ${st.label} (${st.remaining} kollin kvar): Brutto ${kg(st.analysis.gross.nominal)} [${STATUS_SV[leg]}]`);
+      }
+    }
+  };
+
   lines.push('3. LASTSÄKRING (TSFS 2017:25 / EN 12195-1 / EN 12642)');
   lines.push(
     `  Friktion μ = ${sec.mu.toLocaleString('sv-SE')}${inp.needsFrictionCertificate ? ' (KRÄVER INTYG enligt bilaga 1)' : ' (utan intyg)'} · Karossklass: ${
       sec.body === 'unknown' ? 'okänd (kan inte fastställas)' : `EN 12642 kod ${sec.body}`
     }`,
   );
-  for (const d of DIRS) {
-    const w = sec.walls[d];
-    const barNote = d === 'backward' && sec.bar ? ' (spärrbalk)' : '';
-    const capTxt =
-      w.load_N <= 0
-        ? '0 daN'
-        : w.capacity_N === null
-          ? `${daN(w.load_N)} mot okänd hållfasthet (kan inte fastställas)`
-          : `${daN(w.load_N)} av ${daN(w.capacity_N)} (${w.ok ? 'klarar' : 'ÖVERSKRIDS'})`;
-    lines.push(`  - ${DIR_SV[d]}${barNote}: kräver säkring på ${sec.needs[d]} kollin · vägglast ${capTxt}`);
-  }
-  for (const b of sec.barriers) {
-    const capTxt =
-      b.load_N <= 0
-        ? '0 daN'
-        : b.capacity_N === null
-          ? `${daN(b.load_N)} (kan inte fastställas)`
-          : `${daN(b.load_N)} av ${daN(b.capacity_N)}${b.capacityEstimated ? ' uppskattat typvärde' : ''} (${
-              b.ok === true ? 'klarar' : b.ok === false ? 'ÖVERSKRIDS' : 'kan inte fastställas'
-            })`;
-    lines.push(`  - Mot ${barrierLabel(b)}: ${capTxt}`);
-  }
-  if (!plan.feasible) {
-    lines.push('  Surrningsplan: Ej genomförbar med överfallssurrning (μ = 0).');
-  } else if (plan.total === 0) {
-    lines.push('  Surrningsplan: 0 spännband behövs (allt förstängt eller hålls av friktionen).');
-  } else {
-    const isDirect = plan.rows.some((r) => r.directSets > 0);
-    const modeNote = isDirect
-      ? `diagonalsurrning EN 12195-1${inp.directLc_daN ? `, LC ${inp.directLc_daN} daN` : ''}`
-      : `STF ${inp.stf_daN} daN`;
-    lines.push(`  Surrningsplan: Totalt ${Number.isFinite(plan.total) ? plan.total : '∞'} spännband (${modeNote}):`);
-    for (const r of plan.rows.filter((x) => x.total > 0)) {
-      if (r.directSets > 0) {
-        const aDeg = Math.round(((r.directAlpha ?? r.alpha) * 180) / Math.PI);
-        const bDeg = Math.round(((r.directBeta ?? 0) * 180) / Math.PI);
-        lines.push(`    Rad ${r.index} (${kg(r.mass)}, α ${aDeg}°, β ${bDeg}°): ${r.directSets} diagonalsurrningskryss (${r.total} band)`);
-      } else {
-        lines.push(
-          `    Rad ${r.index} (${kg(r.mass)}, α ${Math.round((r.alpha * 180) / Math.PI)}°): ${r.total - r.loops} överfall + ${r.loops} grimma`,
-        );
-      }
-    }
-    const ac = plan.anchorCheck;
-    const capReason = ac.loopCappedByAnchor
-      ? ', grimma begränsad av fästpunkt'
-      : ac.directCappedByAnchor
-        ? ', diagonalsurrning begränsad av fästpunkt'
-        : '';
-    lines.push(
-      `  Surrningspunkter (15 §): kraft per punkt ${daN(ac.demand_N)} · märkt kapacitet ${
-        ac.capacity_N === null ? 'okänd – kan inte fastställas' : `${daN(ac.capacity_N)} (${ac.ok ? 'klarar' : 'ÖVERSKRIDS'}${capReason})`
-      }`,
+  if (isTractorWithHct && inp.hctUnitSecurings && inp.hctUnitSecurings.length > 0) {
+    const sumBands = inp.hctUnitSecurings.reduce(
+      (acc, u) => acc + (u.lashing.feasible && Number.isFinite(u.lashing.total) ? u.lashing.total : 0),
+      0,
     );
-  }
-  const rChecks = rollingChecks(inp.items);
-  if (rChecks.length > 0) {
-    lines.push('  Rullande cylindriskt gods (TSFS 2017:25 8 § – klossning/vagga):');
-    for (const rc of rChecks) {
-      const thTxt = rc.threshold_g === null ? 'okänd (kan inte fastställas)' : `${rc.threshold_g.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g`;
-      const stTxt = rc.ok === null ? 'KAN INTE FASTSTÄLLAS' : rc.ok ? 'OK (klossat/vaggat)' : `OTILLRÄCKLIGT (krav ≥ ${rc.minWedge_mm} mm kloss)`;
-      lines.push(`    - ${rc.name} (R=${Math.round(rc.radius_m * 1000)} mm): tröskel ${thTxt} mot krav ${rc.required_g.toLocaleString('sv-SE')} g → ${stTxt}`);
+    const anyInfeasible = inp.hctUnitSecurings.some((u) => !u.lashing.feasible);
+    const perUnitStr = inp.hctUnitSecurings
+      .map((u) =>
+        `${u.unitId}: ${!u.lashing.feasible ? 'ej genomförbar' : `${Number.isFinite(u.lashing.total) ? u.lashing.total : '∞'} band`}`,
+      )
+      .join(' · ');
+    lines.push('  Dragbilen bär inget eget skåpgods – lastsäkringsplan redovisas per påhängsvagn nedan (avsnitt 5).');
+    lines.push(
+      `  Samlad surrningsplan (HCT): ${anyInfeasible ? 'Minst en enhet ej genomförbar med överfall (μ = 0)' : `Totalt ${sumBands} spännband`} (${perUnitStr}).`,
+    );
+  } else {
+    for (const d of DIRS) {
+      const w = sec.walls[d];
+      const barNote = d === 'backward' && sec.bar ? ' (spärrbalk)' : '';
+      const capTxt =
+        w.load_N <= 0
+          ? '0 daN'
+          : w.capacity_N === null
+            ? `${daN(w.load_N)} mot okänd hållfasthet (kan inte fastställas)`
+            : `${daN(w.load_N)} av ${daN(w.capacity_N)} (${w.ok ? 'klarar' : 'ÖVERSKRIDS'})`;
+      lines.push(`  - ${DIR_SV[d]}${barNote}: kräver säkring på ${sec.needs[d]} kollin · vägglast ${capTxt}`);
+    }
+    for (const b of sec.barriers) {
+      const capTxt =
+        b.load_N <= 0
+          ? '0 daN'
+          : b.capacity_N === null
+            ? `${daN(b.load_N)} (kan inte fastställas)`
+            : `${daN(b.load_N)} av ${daN(b.capacity_N)}${b.capacityEstimated ? ' uppskattat typvärde' : ''} (${
+                b.ok === true ? 'klarar' : b.ok === false ? 'ÖVERSKRIDS' : 'kan inte fastställas'
+              })`;
+      lines.push(`  - Mot ${barrierLabel(b)}: ${capTxt}`);
+    }
+    if (!plan.feasible) {
+      lines.push('  Surrningsplan: Ej genomförbar med överfallssurrning (μ = 0).');
+    } else if (plan.total === 0) {
+      lines.push('  Surrningsplan: 0 spännband behövs (allt förstängt eller hålls av friktionen).');
+    } else {
+      const isDirect = plan.rows.some((r) => r.directSets > 0);
+      const modeNote = isDirect
+        ? `diagonalsurrning EN 12195-1${inp.directLc_daN ? `, LC ${inp.directLc_daN} daN` : ''}`
+        : `STF ${inp.stf_daN} daN`;
+      lines.push(`  Surrningsplan: Totalt ${Number.isFinite(plan.total) ? plan.total : '∞'} spännband (${modeNote}):`);
+      for (const r of plan.rows.filter((x) => x.total > 0)) {
+        if (r.directSets > 0) {
+          const aDeg = Math.round(((r.directAlpha ?? r.alpha) * 180) / Math.PI);
+          const bDeg = Math.round(((r.directBeta ?? 0) * 180) / Math.PI);
+          lines.push(`    Rad ${r.index} (${kg(r.mass)}, α ${aDeg}°, β ${bDeg}°): ${r.directSets} diagonalsurrningskryss (${r.total} band)`);
+        } else {
+          lines.push(
+            `    Rad ${r.index} (${kg(r.mass)}, α ${Math.round((r.alpha * 180) / Math.PI)}°): ${r.total - r.loops} överfall + ${r.loops} grimma`,
+          );
+        }
+      }
+      const ac = plan.anchorCheck;
+      const capReason = ac.loopCappedByAnchor
+        ? ', grimma begränsad av fästpunkt'
+        : ac.directCappedByAnchor
+          ? ', diagonalsurrning begränsad av fästpunkt'
+          : '';
+      lines.push(
+        `  Surrningspunkter (15 §): kraft per punkt ${daN(ac.demand_N)} · märkt kapacitet ${
+          ac.capacity_N === null ? 'okänd – kan inte fastställas' : `${daN(ac.capacity_N)} (${ac.ok ? 'klarar' : 'ÖVERSKRIDS'}${capReason})`
+        }`,
+      );
+    }
+    const rChecks = rollingChecks(inp.items);
+    if (rChecks.length > 0) {
+      lines.push('  Rullande cylindriskt gods (TSFS 2017:25 8 § – klossning/vagga):');
+      for (const rc of rChecks) {
+        const thTxt = rc.threshold_g === null ? 'okänd (kan inte fastställas)' : `${rc.threshold_g.toLocaleString('sv-SE', { maximumFractionDigits: 2 })} g`;
+        const stTxt = rc.ok === null ? 'KAN INTE FASTSTÄLLAS' : rc.ok ? 'OK (klossat/vaggat)' : `OTILLRÄCKLIGT (krav ≥ ${rc.minWedge_mm} mm kloss)`;
+        lines.push(`    - ${rc.name} (R=${Math.round(rc.radius_m * 1000)} mm): tröskel ${thTxt} mot krav ${rc.required_g.toLocaleString('sv-SE')} g → ${stTxt}`);
+      }
     }
   }
   lines.push('');
@@ -272,6 +340,9 @@ export function formatLoadReport(inp: LoadReportInput): string {
     }
     if (ek.trainFee.total > 0) {
       lines.push(`  Överlastavgift fordonståg (lag 1972:435 4 §): ${ek.trainFee.total.toLocaleString('sv-SE')} kr (grund: ${ek.trainFee.basis === 'train' ? 'tågberäkning' : 'summa per fordon'})`);
+    }
+    if (inp.trailerSecuring) {
+      appendUnitSecuring(inp.trailerSecuring, '  ');
     }
     if (trLoaded.length > 0) {
       lines.push('  Placerade kollin på släpet:');
@@ -350,6 +421,11 @@ export function formatLoadReport(inp: LoadReportInput): string {
             ? '4 § 1 st. tågvikt'
             : '4 § 2 st. summa per fordon';
       lines.push(`  Överlastavgift fordonståg (lag 1972:435 2–5 §§): ${hct.trainFee.total.toLocaleString('sv-SE')} kr (styrande: ${basisTxt})`);
+    }
+    if (inp.hctUnitSecurings && inp.hctUnitSecurings.length > 0) {
+      for (const us of inp.hctUnitSecurings) {
+        appendUnitSecuring(us, '  ');
+      }
     }
     for (const u of hct.units) {
       if (u.spec.boxLength_m <= 0) continue;

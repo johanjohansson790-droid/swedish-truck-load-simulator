@@ -369,6 +369,8 @@ function optimizeUnitWithFallback(opts: {
   lifted: string[];
   extraLoads?: PointLoad[];
   couplingBounds?: CouplingBounds;
+  doubleDeck?: DoubleDeckConfig | null;
+  thermoWall?: ThermoWallConfig | null;
 }): { plan: Plan | null; items: CargoItem[]; overflow: CargoItem[] } {
   const spaceLen = cargoSpaceOf(opts.vehicle).length;
   const toPlace = opts.assigned.map((it) => ({ ...it, loaded: true, u: 0, v: 0, w: 0 }));
@@ -391,6 +393,8 @@ function optimizeUnitWithFallback(opts: {
       lifted: opts.lifted,
       extraLoads: opts.extraLoads,
       couplingBounds: opts.couplingBounds,
+      doubleDeck: opts.doubleDeck,
+      thermoWall: opts.thermoWall,
       offsetStep,
     });
     if (res.plans.length > 0) {
@@ -467,6 +471,8 @@ function evaluateEkipageCandidate(
     roadClass: inp.roadClass,
     lifted: [],
     couplingBounds: slotB.couplingBounds,
+    doubleDeck: inp.trailerDoubleDeck,
+    thermoWall: inp.trailerThermoWall,
   });
 
   const isFull = slotB.vehicle.category === 'full_trailer';
@@ -485,6 +491,8 @@ function evaluateEkipageCandidate(
     roadClass: inp.roadClass,
     lifted: inp.lifted,
     extraLoads: truckExtras,
+    doubleDeck: inp.truckDoubleDeck,
+    thermoWall: inp.truckThermoWall,
   });
 
   // Samla ev. oplacerade kollin som olastade på kajen (aldrig borttappade)

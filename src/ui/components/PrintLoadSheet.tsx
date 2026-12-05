@@ -10,6 +10,7 @@ import { itemRollThreshold, rollDirection, rollingChecks } from '../../physics/r
 import { barrierLabel, DIRS, type Dir, type SecuringResult } from '../../physics/securing';
 import { worst, type CheckStatus } from '../../regulations/evaluate';
 import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
+import type { UnitSecuringSummary } from '../../report';
 import type { UnloadPlan } from '../../unloading';
 import type { VehicleProfile } from '../../vehicles/types';
 
@@ -29,9 +30,13 @@ export interface PrintLoadSheetProps {
   unload: UnloadPlan | null;
   ekipage?: EkipageAnalysis | null;
   trailerItems?: CargoItem[];
+  /** Lastsäkring & lossningsförlopp för tillkopplat släp (Kajport B) */
+  trailerSecuring?: UnitSecuringSummary | null;
   /** Eventuellt vändskive-/HCT-ekipage (semitrailer, nordisk, B-dubbel, 34,5 m A-dubbel) */
   hctAnalysis?: HctCombinationAnalysis | null;
   hctUnitItems?: Record<string, CargoItem[]>;
+  /** Lastsäkring & lossningsförlopp per lastbar HCT-enhet (S1, L1, S2) */
+  hctUnitSecurings?: readonly UnitSecuringSummary[];
   /** Varning om flyttade axlar i Chassi- & axellabbet (experimentläge, ej registervärden) */
   chassisNote?: string | null;
   doubleDeck?: DoubleDeckConfig;
@@ -544,72 +549,119 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
               {p.needsFrictionCertificate ? ' (kräver intyg!)' : ' (utan intyg)'} · Kaross:{' '}
               <strong>{sec.body === 'unknown' ? 'Okänd (kan ej fastställas)' : `EN 12642 kod ${sec.body}`}</strong>
             </div>
-            <table className="ps-table">
-              <thead>
-                <tr>
-                  <th>Riktning</th>
-                  <th className="r">Kräver</th>
-                  <th className="r">Vägglast</th>
-                </tr>
-              </thead>
-              <tbody>
-                {DIRS.map((d) => {
-                  const w = sec.walls[d];
-                  return (
-                    <tr key={d} className={sec.needs[d] > 0 || w.ok === false ? 'ps-over' : ''}>
-                      <td>{DIR_SV[d]}</td>
-                      <td className="r num">{sec.needs[d]} kollin</td>
-                      <td className="r num">
-                        {w.load_N <= 0
-                          ? '0 daN'
-                          : w.capacity_N === null
-                            ? `${Math.round(w.load_N / 10)} daN (okänd kap.)`
-                            : `${Math.round(w.load_N / 10)} / ${Math.round(w.capacity_N / 10)} daN`}
-                      </td>
+            {isTractorWithHct && p.hctUnitSecurings && p.hctUnitSecurings.length > 0 ? (
+              <>
+                <div className="ps-meta" style={{ marginTop: 4 }}>
+                  Dragbilen bär inget eget skåpgods – lastsäkring redovisas per påhängsvagn nedan (avsnitt 5):
+                </div>
+                <table className="ps-table" style={{ marginTop: 4 }}>
+                  <thead>
+                    <tr>
+                      <th>Enhet</th>
+                      <th className="r">Kollin</th>
+                      <th className="r">Surrningsplan</th>
                     </tr>
-                  );
-                })}
-                {sec.barriers.map((b) => (
-                  <tr key={`${b.kind}-${b.dir}`} className={b.ok === false ? 'ps-over' : ''}>
-                    <td>Mot {barrierLabel(b)}</td>
-                    <td className="r num">–</td>
-                    <td className="r num">
-                      {b.load_N <= 0
-                        ? '0 daN'
-                        : b.capacity_N === null
-                          ? `${Math.round(b.load_N / 10)} daN (kan inte fastställas)`
-                          : `${Math.round(b.load_N / 10)} / ${Math.round(b.capacity_N / 10)} daN${b.capacityEstimated ? ' (uppskattat – kan inte fastställas)' : ''}`}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="ps-meta" style={{ marginTop: 6 }}>
-              <strong>Surrningsplan:</strong>{' '}
-              {!plan.feasible
-                ? 'Ej genomförbar med överfallssurrning (μ = 0).'
-                : plan.total === 0
-                  ? '0 spännband (allt förstängt, klossat eller hålls av friktion).'
-                  : `${Number.isFinite(plan.total) ? plan.total : '∞'} spännband (${
-                      p.directLc_daN ? `diagonalsurrning LC ${p.directLc_daN} daN` : `STF ${p.stf_daN} daN`
-                    })`}
-            </div>
-            {rChecks.length > 0 && (
-              <div className="ps-meta" style={{ marginTop: 4 }}>
-                <strong>Rullande gods (8 §):</strong>{' '}
-                {rChecks
-                  .map(
-                    (rc) =>
-                      `${rc.name}: ${
-                        rc.ok === null
-                          ? 'klosshöjd okänd (kan ej fastställas)'
-                          : rc.ok
-                            ? `OK (${nf(rc.threshold_g!, 2)} g)`
-                            : `OTILLRÄCKLIGT (krav ≥ ${rc.minWedge_mm} mm)`
-                      }`,
-                  )
-                  .join(' · ')}
-              </div>
+                  </thead>
+                  <tbody>
+                    {p.hctUnitSecurings.map((us) => {
+                      const uLoadedCount = us.items.filter((i) => i.loaded).length;
+                      const anyWallOver = DIRS.some((d) => us.securing.walls[d].ok === false);
+                      return (
+                        <tr key={us.unitId} className={!us.lashing.feasible || anyWallOver ? 'ps-over' : ''}>
+                          <td>{us.label}</td>
+                          <td className="r num">{uLoadedCount} st</td>
+                          <td className="r num">
+                            {!us.lashing.feasible
+                              ? 'Ej genomförbar (μ = 0)'
+                              : us.lashing.total === 0
+                                ? '0 band (förstängt/friktion)'
+                                : `${Number.isFinite(us.lashing.total) ? us.lashing.total : '∞'} spännband`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <div className="ps-meta" style={{ marginTop: 6 }}>
+                  <strong>Totalt hela HCT-tåget:</strong>{' '}
+                  {p.hctUnitSecurings.some((u) => !u.lashing.feasible)
+                    ? 'Minst en enhet ej genomförbar med överfallssurrning (μ = 0).'
+                    : `${p.hctUnitSecurings.reduce(
+                        (s, u) => s + (Number.isFinite(u.lashing.total) ? u.lashing.total : 0),
+                        0,
+                      )} spännband (${p.directLc_daN ? `diagonalsurrning LC ${p.directLc_daN} daN` : `STF ${p.stf_daN} daN`})`}
+                </div>
+              </>
+            ) : (
+              <>
+                <table className="ps-table">
+                  <thead>
+                    <tr>
+                      <th>Riktning</th>
+                      <th className="r">Kräver</th>
+                      <th className="r">Vägglast</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {DIRS.map((d) => {
+                      const w = sec.walls[d];
+                      return (
+                        <tr key={d} className={sec.needs[d] > 0 || w.ok === false ? 'ps-over' : ''}>
+                          <td>{DIR_SV[d]}</td>
+                          <td className="r num">{sec.needs[d]} kollin</td>
+                          <td className="r num">
+                            {w.load_N <= 0
+                              ? '0 daN'
+                              : w.capacity_N === null
+                                ? `${Math.round(w.load_N / 10)} daN (okänd kap.)`
+                                : `${Math.round(w.load_N / 10)} / ${Math.round(w.capacity_N / 10)} daN`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {sec.barriers.map((b) => (
+                      <tr key={`${b.kind}-${b.dir}`} className={b.ok === false ? 'ps-over' : ''}>
+                        <td>Mot {barrierLabel(b)}</td>
+                        <td className="r num">–</td>
+                        <td className="r num">
+                          {b.load_N <= 0
+                            ? '0 daN'
+                            : b.capacity_N === null
+                              ? `${Math.round(b.load_N / 10)} daN (kan inte fastställas)`
+                              : `${Math.round(b.load_N / 10)} / ${Math.round(b.capacity_N / 10)} daN${b.capacityEstimated ? ' (uppskattat – kan inte fastställas)' : ''}`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="ps-meta" style={{ marginTop: 6 }}>
+                  <strong>Surrningsplan:</strong>{' '}
+                  {!plan.feasible
+                    ? 'Ej genomförbar med överfallssurrning (μ = 0).'
+                    : plan.total === 0
+                      ? '0 spännband (allt förstängt, klossat eller hålls av friktion).'
+                      : `${Number.isFinite(plan.total) ? plan.total : '∞'} spännband (${
+                          p.directLc_daN ? `diagonalsurrning LC ${p.directLc_daN} daN` : `STF ${p.stf_daN} daN`
+                        })`}
+                </div>
+                {rChecks.length > 0 && (
+                  <div className="ps-meta" style={{ marginTop: 4 }}>
+                    <strong>Rullande gods (8 §):</strong>{' '}
+                    {rChecks
+                      .map(
+                        (rc) =>
+                          `${rc.name}: ${
+                            rc.ok === null
+                              ? 'klosshöjd okänd (kan ej fastställas)'
+                              : rc.ok
+                                ? `OK (${nf(rc.threshold_g!, 2)} g)`
+                                : `OTILLRÄCKLIGT (krav ≥ ${rc.minWedge_mm} mm)`
+                          }`,
+                      )
+                      .join(' · ')}
+                  </div>
+                )}
+              </>
             )}
           </section>
         </div>
@@ -720,6 +772,27 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                 ))}
               </tbody>
             </table>
+            {p.trailerSecuring && (() => {
+              const us = p.trailerSecuring;
+              const uRChecks = rollingChecks(us.items);
+              return (
+                <div className="ps-meta" style={{ marginTop: 6 }}>
+                  <strong>Lastsäkring släp (TSFS 2017:25):</strong>{' '}
+                  {!us.lashing.feasible
+                    ? 'Ej genomförbar med överfallssurrning (μ = 0).'
+                    : us.lashing.total === 0
+                      ? '0 spännband (förstängt, klossat eller hålls av friktion).'
+                      : `${Number.isFinite(us.lashing.total) ? us.lashing.total : '∞'} spännband (${
+                          p.directLc_daN ? `diagonalsurrning LC ${p.directLc_daN} daN` : `STF ${p.stf_daN} daN`
+                        })`}
+                  {uRChecks.length > 0
+                    ? ` · Rullande 8 §: ${uRChecks
+                        .map((rc) => `${rc.name} (${rc.ok === null ? 'okänd kloss' : rc.ok ? 'OK' : `krav ≥ ${rc.minWedge_mm} mm`})`)
+                        .join(', ')}`
+                    : ''}
+                </div>
+              );
+            })()}
           </section>
         )}
 
@@ -750,14 +823,34 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
               if (u.spec.boxLength_m <= 0 || !u.profile || !u.analysis) return null;
               const uItems = p.hctUnitItems?.[u.spec.id] ?? [];
               const unitTag = u.isCustom ? `EGEN · ${u.registration}` : 'antaget typfordon';
+              const uSec = p.hctUnitSecurings?.find((x) => x.unitId === u.spec.id) ?? null;
+              const uRChecks = uSec ? rollingChecks(uSec.items) : [];
               return (
-                <DeckPlanSvg
-                  key={u.spec.id}
-                  title={`Lastplan ${u.spec.id} – ${u.spec.label} (${unitTag})`}
-                  vehicle={u.profile}
-                  items={uItems}
-                  analysis={u.analysis}
-                />
+                <div key={u.spec.id}>
+                  <DeckPlanSvg
+                    title={`Lastplan ${u.spec.id} – ${u.spec.label} (${unitTag})`}
+                    vehicle={u.profile}
+                    items={uItems}
+                    analysis={u.analysis}
+                  />
+                  {uSec && (
+                    <div className="ps-meta" style={{ marginTop: 2, marginBottom: 6 }}>
+                      <strong>Lastsäkring {u.spec.id}:</strong>{' '}
+                      {!uSec.lashing.feasible
+                        ? 'Ej genomförbar med överfall (μ = 0).'
+                        : uSec.lashing.total === 0
+                          ? '0 spännband (förstängt/friktion).'
+                          : `${Number.isFinite(uSec.lashing.total) ? uSec.lashing.total : '∞'} spännband (${
+                              p.directLc_daN ? `diagonalsurrning LC ${p.directLc_daN} daN` : `STF ${p.stf_daN} daN`
+                            })`}
+                      {uRChecks.length > 0
+                        ? ` · Rullande 8 §: ${uRChecks
+                            .map((rc) => `${rc.name} (${rc.ok === null ? 'okänd kloss' : rc.ok ? 'OK' : `krav ≥ ${rc.minWedge_mm} mm`})`)
+                            .join(', ')}`
+                        : ''}
+                    </div>
+                  )}
+                </div>
               );
             })}
 

@@ -22,10 +22,13 @@ export interface OrderImportModalProps {
   activeUnitLabel: string;
   /** Samtliga kollin som ska exporteras vid klick på "Exportera lastlista (.csv)" */
   exportEntries: Array<{ item: CargoItem; unitTag?: string }>;
+  /** Tillgängliga lastbara enheter för direkt import enligt CSV-kolumnen "Enhet" */
+  availableUnits?: Array<{ id: string; label: string }>;
   /** Om ≥ 2 lastbara enheter är kopplade (ekipage / HCT): indata för direkt hel-ekipagefördelning */
   trainInput?: TrainOptimizeInput | null;
   onImportToDock: (items: CargoItem[], replace: boolean) => void;
   onImportAndLoadActive: (items: CargoItem[], replace: boolean) => void;
+  onImportByUnitHints?: (byUnit: Record<string, CargoItem[]>, replace: boolean) => void;
   onApplyTrainSplit?: (plan: TrainSplitPlan) => void;
   onClose: () => void;
 }
@@ -36,12 +39,39 @@ const DELIM_LABEL: Record<ParsedOrderResult['delimiter'], string> = {
   ',': 'Komma (,)',
 };
 
+function resolveUnitHintId(hint: string | undefined, available: readonly { id: string; label: string }[]): string | null {
+  if (!hint) return null;
+  const norm = hint.trim().toLowerCase();
+  if (!norm) return null;
+  const aliasMap: Record<string, string> = {
+    bil: 'truck',
+    dragbil: 'truck',
+    lastbil: 'truck',
+    truck: 'truck',
+    'kaj a': 'truck',
+    slap: 'trailer',
+    'släp': 'trailer',
+    trailer: 'trailer',
+    'kaj b': 'trailer',
+    s1: 'S1',
+    l1: 'L1',
+    s2: 'S2',
+  };
+  const mapped = aliasMap[norm] ?? hint.trim();
+  const exact = available.find((u) => u.id.toLowerCase() === mapped.toLowerCase());
+  if (exact) return exact.id;
+  const byLabel = available.find((u) => u.label.toLowerCase().includes(norm));
+  return byLabel ? byLabel.id : null;
+}
+
 export function OrderImportModal({
   activeUnitLabel,
   exportEntries,
+  availableUnits,
   trainInput,
   onImportToDock,
   onImportAndLoadActive,
+  onImportByUnitHints,
   onApplyTrainSplit,
   onClose,
 }: OrderImportModalProps) {
@@ -54,6 +84,27 @@ export function OrderImportModal({
   const parsed = useMemo(() => parseOrderCsvText(text), [text]);
   const canImport = parsed.items.length > 0;
   const canAutoSplit = Boolean(trainInput && onApplyTrainSplit && canImport);
+  const hasAnyUnitHints = Object.keys(parsed.unitHints).length > 0;
+
+  const unitHintSplit = useMemo(() => {
+    if (!hasAnyUnitHints || !availableUnits || availableUnits.length < 2) return null;
+    const byUnit: Record<string, CargoItem[]> = {};
+    for (const u of availableUnits) byUnit[u.id] = [];
+    let matchedCount = 0;
+    const fallbackId = availableUnits[0]!.id;
+    for (const item of parsed.items) {
+      const target = resolveUnitHintId(parsed.unitHints[item.id], availableUnits);
+      if (target) {
+        byUnit[target]!.push(item);
+        matchedCount++;
+      } else {
+        byUnit[fallbackId]!.push(item);
+      }
+    }
+    const usedUnits = Object.values(byUnit).filter((list) => list.length > 0).length;
+    if (matchedCount === 0 || usedUnits < 1) return null;
+    return { byUnit, matchedCount };
+  }, [hasAnyUnitHints, availableUnits, parsed]);
 
   const handleExportCsv = () => {
     const csv = exportCargoItemsToCsv(exportEntries);
@@ -93,7 +144,7 @@ export function OrderImportModal({
               Klistra in direkt från Excel (tabbavgränsad), svensk CSV (<code>;</code>) eller standard-CSV (<code>,</code>).
               Kolumner som stöds: <code>Namn</code>, <code>Typ</code>, <code>Antal</code>, <code>Vikt (kg)</code> (eller{' '}
               <code>Totalvikt</code>), <code>Längd/Bredd/Höjd (mm)</code>, <code>Stopp</code>, <code>Stapelbar</code>,{' '}
-              <code>Tempzon</code>.
+              <code>Tempzon</code>, <code>Enhet</code>.
             </p>
           </div>
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -166,7 +217,7 @@ export function OrderImportModal({
             setSplitPreview(null);
             setSplitErr(null);
           }}
-          placeholder="Namn;Typ;Antal;Vikt (kg);Stopp&#10;Frysvaror ICA;EUR;6;720;1"
+          placeholder="Namn;Typ;Antal;Vikt (kg);Stopp;Enhet&#10;Frysvaror ICA;EUR;6;720;1;truck"
         />
 
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
@@ -211,6 +262,7 @@ export function OrderImportModal({
                 <th>Antal</th>
                 <th>Vikt/st</th>
                 <th>Stopp</th>
+                {hasAnyUnitHints && <th>Enhet</th>}
                 <th>Status</th>
               </tr>
             </thead>
@@ -223,6 +275,7 @@ export function OrderImportModal({
                   <td className="num">{r.count}</td>
                   <td className="num">{r.count > 0 ? kgs(r.unitMass_kg) : '–'}</td>
                   <td className="num">{r.stop ?? '–'}</td>
+                  {hasAnyUnitHints && <td className="num">{r.unitHint ?? '–'}</td>}
                   <td className="small">
                     {r.status === 'ok' ? (
                       <span className="chip ok">OK</span>
@@ -305,6 +358,19 @@ export function OrderImportModal({
         >
           Lasta på {activeUnitLabel}
         </button>
+        {unitHintSplit && onImportByUnitHints && (
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => {
+              onImportByUnitHints(unitHintSplit.byUnit, replaceExisting);
+              onClose();
+            }}
+            title={`Importera och lasta kollin direkt till respektive enhet enligt CSV-kolumnen "Enhet" (${unitHintSplit.matchedCount} matchade kollin)`}
+          >
+            Importera enligt Enhet-kolumnen
+          </button>
+        )}
         {canAutoSplit && (
           <button
             type="button"

@@ -6,8 +6,10 @@
  * Förskjutningar prövas i 1 cm-steg inom det lediga utrymmet, med fysikmotor + regelverk (nominella värden).
  * Bruttoviktsgränser påverkas inte av placering – då föreslås avlastning i stället.
  */
-import { boxesOverlap, snapCm } from './cargo/collision';
+import { boxesOverlap, checkPlacement, snapCm } from './cargo/collision';
+import { doubleDeckBeamLoads, type DoubleDeckConfig } from './cargo/doubleDeck';
 import { cargoSpaceOf, itemsToLoads, type RoadClass } from './cargo/scenario';
+import { thermoWallLoad, type ThermoWallConfig } from './cargo/thermoWall';
 import { footprint, type CargoItem } from './cargo/types';
 import { failingChecks, fastEvaluate, isAllowed, minAxleMargin, type FastEval } from './fastEval';
 import type { PointLoad } from './physics/types';
@@ -51,7 +53,15 @@ export interface Remedy {
 export function shiftRemedy(
   v: VehicleProfile,
   items: CargoItem[],
-  o: { roadClass: RoadClass; lifted: string[]; includeTechnical?: boolean; extraLoads?: PointLoad[] },
+  o: {
+    roadClass: RoadClass;
+    lifted: string[];
+    includeTechnical?: boolean;
+    extraLoads?: PointLoad[];
+    doubleDeck?: DoubleDeckConfig | null;
+    thermoWall?: ThermoWallConfig | null;
+    couplingBounds?: { minKg?: number; maxKg?: number | null };
+  },
 ): Remedy | null {
   const includeTechnical = o.includeTechnical ?? true;
   const space = cargoSpaceOf(v);
@@ -60,9 +70,15 @@ export function shiftRemedy(
   if (!movable.length) return null;
   const unit = profileToRigidUnit(v);
   const cargoLoads = itemsToLoads(v, items);
-  const extraLoads = o.extraLoads ?? [];
+  const equipLoads: PointLoad[] = [
+    ...doubleDeckBeamLoads(v, o.doubleDeck),
+    ...thermoWallLoad(v, o.thermoWall),
+  ];
+  const extraLoads = [...(o.extraLoads ?? []), ...equipLoads];
   const movableIds = new Set(movable.map((i) => i.id));
   const frontUnc = (v.provenance['cargoSpace.front_mm']?.uncertainty ?? 0) / 1000;
+  const hasCouplingAxle = v.axles.some((a) => a.coupling);
+  const hasEquipCheck = Boolean(o.thermoWall?.enabled || o.doubleDeck?.enabled);
 
   const freeFront = snapCm(Math.max(0, Math.min(...movable.map((i) => footprint(i).u0))));
   const freeBack = snapCm(Math.max(0, space.length - Math.max(...movable.map((i) => footprint(i).u1))));
@@ -71,15 +87,32 @@ export function shiftRemedy(
     const shifted: PointLoad[] = cargoLoads.map((l) => (movableIds.has(l.id) ? { ...l, x: l.x + s + extra } : { ...l, x: l.x + extra }));
     return fastEvaluate(v, unit, extraLoads.length ? [...shifted, ...extraLoads] : shifted, o);
   };
-  const collides = (s: number) =>
-    fixed.length > 0 && movable.some((m) => fixed.some((f) => boxesOverlap({ ...m, u: m.u + s }, f)));
+  const collides = (s: number) => {
+    if (fixed.length > 0 && movable.some((m) => fixed.some((f) => boxesOverlap({ ...m, u: m.u + s }, f)))) {
+      return true;
+    }
+    if (hasEquipCheck && s !== 0) {
+      const shiftedItems = items.map((i) => (i.loaded && !i.fixed ? { ...i, u: snapCm(i.u + s) } : i));
+      const probs = checkPlacement(shiftedItems, space, { doubleDeck: o.doubleDeck, thermoWall: o.thermoWall });
+      if (probs.some((p) => p.kind !== 'invalid_dimensions')) return true;
+    }
+    return false;
+  };
+  const couplingOk = (e: FastEval): boolean => {
+    if (!hasCouplingAxle || !o.couplingBounds) return true;
+    const kLoad = e.axleKg.K;
+    if (kLoad === undefined) return true;
+    if (o.couplingBounds.minKg !== undefined && kLoad < o.couplingBounds.minKg) return false;
+    if (o.couplingBounds.maxKg != null && kLoad > o.couplingBounds.maxKg) return false;
+    return true;
+  };
 
   // Alla förskjutningar i hela cm inom ledigt utrymme
   const shifts: number[] = [];
   for (let c = -Math.round(freeFront * 100); c <= Math.round(freeBack * 100); c++) shifts.push(c / 100);
   const results = shifts.map((s) => {
     const e = collides(s) ? null : evalShift(s);
-    return { s, e, ok: e ? isAllowed(e, includeTechnical) : false };
+    return { s, e, ok: e ? isAllowed(e, includeTechnical) && couplingOk(e) : false };
   });
   const at0 = results.find((r) => r.s === 0)!;
   const currentAllowed = at0.ok;

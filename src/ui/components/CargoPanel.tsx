@@ -17,6 +17,7 @@ interface Props {
   placeOpts?: PlacementOptions;
   cargoPresets?: readonly CustomCargoPreset[];
   onSaveCargoPreset?: (preset: CustomCargoPreset) => void;
+  onUpdateCargoPreset?: (preset: CustomCargoPreset) => void;
   onDeleteCargoPreset?: (id: string) => void;
   onOpenOrderImport?: () => void;
   onSelect: (id: string | null) => void;
@@ -68,6 +69,7 @@ export function CargoPanel({
   placeOpts,
   cargoPresets,
   onSaveCargoPreset,
+  onUpdateCargoPreset,
   onDeleteCargoPreset,
   onOpenOrderImport,
   onSelect,
@@ -162,6 +164,14 @@ export function CargoPanel({
             onSaveCargoPreset(cp);
             setMsg(`Sparade godsmallen "${cp.name}".`);
           }}
+          onUpdatePreset={
+            onUpdateCargoPreset
+              ? (cp) => {
+                  onUpdateCargoPreset(cp);
+                  setMsg(`Uppdaterade godsmallen "${cp.name}".`);
+                }
+              : undefined
+          }
           onDeletePreset={onDeleteCargoPreset}
           onSpawnFromPreset={(added, name) => {
             onSetItems([...items, ...added], `${added.length} st "${name}" placerade på kajen.`);

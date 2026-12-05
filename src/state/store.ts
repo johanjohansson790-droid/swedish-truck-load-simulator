@@ -51,6 +51,7 @@ export type Action =
       hctUnitItems?: Record<string, CargoItem[]>;
     }
   | { type: 'moveItemUnit'; id: string; from: UnitKind; to: UnitKind; patch?: Partial<CargoItem> }
+  | { type: 'moveItemAnyUnit'; id: string; fromUnit: string; toUnit: string; patch?: Partial<CargoItem> }
   | { type: 'setCouplingPos'; couplingPos_m: number | null }
   | { type: 'setTruckChassis'; override: TruckChassisOverride | undefined; replace?: boolean }
   | { type: 'setTrailerChassis'; trailerId: LoadableTrailerKey; override: TrailerChassisOverride | undefined; replace?: boolean }
@@ -203,6 +204,24 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
         ...commit(h, { ...s, trailerItems: (s.trailerItems ?? []).filter((i) => i.id !== a.id), items: [...s.items, moved] }),
         selectedId: moved.id,
       };
+    }
+    case 'moveItemAnyUnit': {
+      if (a.fromUnit === a.toUnit) return h;
+      const getList = (uid: string): CargoItem[] =>
+        uid === 'truck' ? s.items : uid === 'trailer' ? (s.trailerItems ?? []) : (s.hctUnitItems?.[uid] ?? []);
+      const src = getList(a.fromUnit);
+      const found = src.find((i) => i.id === a.id);
+      if (!found) return h;
+      const moved: CargoItem = { ...found, loaded: false, u: 0, v: 0, w: 0, ...a.patch };
+      const setList = (base: Scenario, uid: string, list: CargoItem[]): Scenario =>
+        uid === 'truck'
+          ? { ...base, items: list }
+          : uid === 'trailer'
+            ? { ...base, trailerItems: list }
+            : { ...base, hctUnitItems: { ...(base.hctUnitItems ?? {}), [uid]: list } };
+      let next = setList(s, a.fromUnit, src.filter((i) => i.id !== a.id));
+      next = setList(next, a.toUnit, [...getList(a.toUnit), moved]);
+      return { ...commit(h, next), selectedId: moved.id };
     }
     case 'setCouplingPos':
       return commit(h, { ...s, couplingPos_m: a.couplingPos_m });
