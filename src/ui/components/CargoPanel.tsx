@@ -1,10 +1,12 @@
 import { useState } from 'react';
+import type { CustomCargoPreset } from '../../cargo/cargoPresets';
 import { canPlace, type PlacementOptions } from '../../cargo/collision';
 import { cargoSpaceOf, makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
 import { isRolling, itemRollThreshold, minWedgeHeight_mm, rollDirection } from '../../physics/rolling';
 import type { VehicleProfile } from '../../vehicles/types';
 import { findFree, rotate } from './cargoActions';
+import { CargoPresetsBar } from './CargoPresetsBar';
 import { kgs } from './format';
 import { QuickActions } from './QuickActions';
 
@@ -13,6 +15,10 @@ interface Props {
   items: CargoItem[];
   selectedId: string | null;
   placeOpts?: PlacementOptions;
+  cargoPresets?: readonly CustomCargoPreset[];
+  onSaveCargoPreset?: (preset: CustomCargoPreset) => void;
+  onDeleteCargoPreset?: (id: string) => void;
+  onOpenOrderImport?: () => void;
   onSelect: (id: string | null) => void;
   onUpdate: (id: string, patch: Partial<CargoItem>) => void;
   onAdd: (item: CargoItem) => void;
@@ -55,7 +61,21 @@ function Num({ label, value, onChange, factor = 1, step = 1, min, disabled }: {
   );
 }
 
-export function CargoPanel({ vehicle, items, selectedId, placeOpts, onSelect, onUpdate, onAdd, onRemove, onSetItems }: Props) {
+export function CargoPanel({
+  vehicle,
+  items,
+  selectedId,
+  placeOpts,
+  cargoPresets,
+  onSaveCargoPreset,
+  onDeleteCargoPreset,
+  onOpenOrderImport,
+  onSelect,
+  onUpdate,
+  onAdd,
+  onRemove,
+  onSetItems,
+}: Props) {
   const [kind, setKind] = useState<CargoKind>('EUR');
   const [mass, setMass] = useState(900);
   const [msg, setMsg] = useState<string | null>(null);
@@ -124,9 +144,30 @@ export function CargoPanel({ vehicle, items, selectedId, placeOpts, onSelect, on
           + Lägg till
         </button>
       </div>
-      <div className="small muted">
-        {loaded.length} lastade kollin · {kgs(loaded.reduce((s, i) => s + i.mass, 0))} · {items.length - loaded.length} olastade
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+        <div className="small muted">
+          {loaded.length} lastade kollin · {kgs(loaded.reduce((s, i) => s + i.mass, 0))} · {items.length - loaded.length} olastade
+        </div>
+        {onOpenOrderImport && (
+          <button type="button" className="btn small" onClick={onOpenOrderImport}>
+            Importera / Exportera CSV…
+          </button>
+        )}
       </div>
+      {cargoPresets && onSaveCargoPreset && onDeleteCargoPreset && (
+        <CargoPresetsBar
+          presets={cargoPresets}
+          selectedItem={sel}
+          onSavePreset={(cp) => {
+            onSaveCargoPreset(cp);
+            setMsg(`Sparade godsmallen "${cp.name}".`);
+          }}
+          onDeletePreset={onDeleteCargoPreset}
+          onSpawnFromPreset={(added, name) => {
+            onSetItems([...items, ...added], `${added.length} st "${name}" placerade på kajen.`);
+          }}
+        />
+      )}
       <QuickActions vehicle={vehicle} items={items} onSetItems={onSetItems} />
       {msg && <div className="notice">{msg}</div>}
       <div className="itemlist">

@@ -44,6 +44,12 @@ export type Action =
   | { type: 'addHctUnitItem'; unitId: string; item: CargoItem }
   | { type: 'removeHctUnitItem'; unitId: string; id: string }
   | { type: 'setHctUnitItems'; unitId: string; items: CargoItem[] }
+  | {
+      type: 'applyTrainSplit';
+      truckItems?: CargoItem[];
+      trailerItems?: CargoItem[];
+      hctUnitItems?: Record<string, CargoItem[]>;
+    }
   | { type: 'moveItemUnit'; id: string; from: UnitKind; to: UnitKind; patch?: Partial<CargoItem> }
   | { type: 'setCouplingPos'; couplingPos_m: number | null }
   | { type: 'setTruckChassis'; override: TruckChassisOverride | undefined; replace?: boolean }
@@ -172,6 +178,15 @@ export function reducer(h: HistoryState, a: Action): HistoryState {
       const prevMap = s.hctUnitItems ?? {};
       return commit(h, { ...s, hctUnitItems: { ...prevMap, [a.unitId]: a.items } });
     }
+    case 'applyTrainSplit': {
+      const next: Scenario = {
+        ...s,
+        ...(a.truckItems !== undefined ? { items: a.truckItems } : {}),
+        ...(a.trailerItems !== undefined ? { trailerItems: a.trailerItems } : {}),
+        ...(a.hctUnitItems !== undefined ? { hctUnitItems: { ...(s.hctUnitItems ?? {}), ...a.hctUnitItems } } : {}),
+      };
+      return { ...commit(h, next), selectedId: null };
+    }
     case 'moveItemUnit': {
       if (a.from === a.to) return h;
       const src = a.from === 'truck' ? s.items : (s.trailerItems ?? []);
@@ -298,6 +313,7 @@ export const KEYS = {
   vehicles: 'stls.vehicles.v1',
   customTrailers: 'stls.customTrailers.v1',
   customSemis: 'stls.customSemis.v1',
+  cargoPresets: 'stls.cargoPresets.v1',
   measurements: 'stls.measurements.v1',
   defaultVehicle: 'stls.defaultVehicle.v1',
   missions: 'stls.missions.v1',

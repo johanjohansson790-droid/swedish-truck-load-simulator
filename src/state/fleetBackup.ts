@@ -10,6 +10,7 @@
  *  - Slår ihop icke-destruktivt med dubblettskydd och tydlig sammanfattning.
  */
 import { parseMeasurementsJson, type Measurement } from '../calibration/calibration';
+import { sanitizeStoredCargoPresets, type CustomCargoPreset } from '../cargo/cargoPresets';
 import { sanitizeScenario, type Scenario } from '../cargo/scenario';
 import { validateProfile } from '../vehicles/adapter';
 import { normalizeRegistration } from '../vehicles/builder';
@@ -29,6 +30,8 @@ export interface FleetBackupFile {
   customTrailers: CustomTrailerProfile[];
   /** Egna påhängsvagnar / semitrailers (valfritt i v2.10.0-backupfiler → bakåtkompatibelt) */
   customSemis?: CustomSemiProfile[];
+  /** Egna återanvändbara godsmallar (valfritt i v2.10–v2.11-backupfiler → bakåtkompatibelt) */
+  customCargoPresets?: CustomCargoPreset[];
   measurements: Measurement[];
   savedScenarios: Scenario[];
 }
@@ -38,6 +41,7 @@ export interface ParsedFleetBackup {
     customVehicles: VehicleProfile[];
     customTrailers: CustomTrailerProfile[];
     customSemis: CustomSemiProfile[];
+    customCargoPresets: CustomCargoPreset[];
     measurements: Measurement[];
     savedScenarios: Scenario[];
   } | null;
@@ -52,6 +56,8 @@ export interface FleetBackupImportSummary {
   skippedTrailers: number;
   addedSemis: number;
   skippedSemis: number;
+  addedCargoPresets: number;
+  skippedCargoPresets: number;
   addedMeasurements: number;
   skippedMeasurements: number;
   addedScenarios: number;
@@ -63,17 +69,19 @@ export interface MergedFleetBackupResult {
   nextVehicles: VehicleProfile[];
   nextCustomTrailers: CustomTrailerProfile[];
   nextCustomSemis: CustomSemiProfile[];
+  nextCargoPresets: CustomCargoPreset[];
   nextMeasurements: Measurement[];
   nextSavedScenarios: Scenario[];
   summary: FleetBackupImportSummary;
 }
 
-/** Exportera ett komplett åkeripaket (egna fordon, egna släp, egna påhängsvagnar, vågmätningar & sparade scenarier) som JSON. */
+/** Exportera ett komplett åkeripaket (egna fordon, egna släp, egna påhängsvagnar, egna godsmallar, vågmätningar & sparade scenarier) som JSON. */
 export function exportFleetBackupJson(input: {
   appVersion: string;
   vehicles: readonly VehicleProfile[];
   customTrailers: readonly CustomTrailerProfile[];
   customSemis?: readonly CustomSemiProfile[];
+  customCargoPresets?: readonly CustomCargoPreset[];
   measurements: readonly Measurement[];
   savedScenarios: readonly Scenario[];
 }): string {
@@ -89,6 +97,7 @@ export function exportFleetBackupJson(input: {
     customVehicles,
     customTrailers: [...input.customTrailers],
     customSemis: [...(input.customSemis ?? [])],
+    customCargoPresets: [...(input.customCargoPresets ?? [])],
     measurements: [...input.measurements],
     savedScenarios: [...input.savedScenarios],
   };
@@ -174,6 +183,13 @@ export function parseFleetBackupJson(
     warnings.push(`${rawSemis.length - customSemis.length} ogiltiga påhängsvagnsprofiler i backupen hoppades över.`);
   }
 
+  // 2c. Validera egna godsmallar (valfritt för bakåtkompatibilitet med v2.10–v2.11)
+  const rawPresets = Array.isArray(obj.customCargoPresets) ? obj.customCargoPresets : [];
+  const customCargoPresets = sanitizeStoredCargoPresets(rawPresets);
+  if (rawPresets.length > customCargoPresets.length) {
+    warnings.push(`${rawPresets.length - customCargoPresets.length} ogiltiga godsmallar i backupen hoppades över.`);
+  }
+
   // Sammanlagd fordons-, släp- och påhängsvagnslista för att validera mätningar & scenarier
   const allVehicles: VehicleProfile[] = [...ctx.existingVehicles];
   for (const v of customVehicles) {
@@ -238,7 +254,7 @@ export function parseFleetBackupJson(
   }
 
   return {
-    backup: { customVehicles, customTrailers, customSemis, measurements, savedScenarios },
+    backup: { customVehicles, customTrailers, customSemis, customCargoPresets, measurements, savedScenarios },
     errors: [],
     warnings,
   };
@@ -246,13 +262,14 @@ export function parseFleetBackupJson(
 
 /**
  * Icke-destruktiv sammanslagning av en validerad Åkeribackup med lokalt tillstånd.
- * Befintliga egna fordon, släp, påhängsvagnar, vågmätningar och scenarier bevaras och dubbletter hoppas över.
+ * Befintliga egna fordon, släp, påhängsvagnar, godsmallar, vågmätningar och scenarier bevaras och dubbletter hoppas över.
  */
 export function mergeFleetBackup(
   current: {
     vehicles: readonly VehicleProfile[];
     customTrailers: readonly CustomTrailerProfile[];
     customSemis?: readonly CustomSemiProfile[];
+    customCargoPresets?: readonly CustomCargoPreset[];
     measurements: readonly Measurement[];
     savedScenarios: readonly Scenario[];
   },
@@ -313,6 +330,23 @@ export function mergeFleetBackup(
     addedSemis++;
   }
 
+  const curPresets = current.customCargoPresets ?? [];
+  const nextCargoPresets = [...curPresets];
+  const existingPresetIds = new Set(curPresets.map((p) => p.id));
+  const existingPresetNames = new Set(curPresets.map((p) => p.name.trim().toLowerCase()));
+  let addedCargoPresets = 0;
+  let skippedCargoPresets = 0;
+  for (const p of incoming.customCargoPresets) {
+    if (existingPresetIds.has(p.id) || existingPresetNames.has(p.name.trim().toLowerCase())) {
+      skippedCargoPresets++;
+      continue;
+    }
+    nextCargoPresets.push(p);
+    existingPresetIds.add(p.id);
+    existingPresetNames.add(p.name.trim().toLowerCase());
+    addedCargoPresets++;
+  }
+
   const nextMeasurements = [...current.measurements];
   const existingMeasIds = new Set(current.measurements.map((m) => m.id));
   let addedMeasurements = 0;
@@ -347,6 +381,7 @@ export function mergeFleetBackup(
     nextVehicles,
     nextCustomTrailers,
     nextCustomSemis,
+    nextCargoPresets,
     nextMeasurements,
     nextSavedScenarios,
     summary: {
@@ -356,6 +391,8 @@ export function mergeFleetBackup(
       skippedTrailers,
       addedSemis,
       skippedSemis,
+      addedCargoPresets,
+      skippedCargoPresets,
       addedMeasurements,
       skippedMeasurements,
       addedScenarios,

@@ -4,6 +4,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { seedMeasurementsCMO123, type Measurement } from '../../calibration/calibration';
+import { sanitizeStoredCargoPresets, type CustomCargoPreset } from '../../cargo/cargoPresets';
 import { makePallet } from '../../cargo/scenario';
 import { KEYS, readJson, writeJson } from '../../state/store';
 import { BUILTIN_PROFILES, cloneProfile, filterStorableVehicles, isBuiltinVehicleId, resolveStoredVehicles } from '../../vehicles/registry';
@@ -38,11 +39,21 @@ function loadCustomSemis(): CustomSemiProfile[] {
   return valid;
 }
 
+function loadCargoPresets(): CustomCargoPreset[] {
+  const raw = readJson<unknown>(KEYS.cargoPresets, []);
+  const valid = sanitizeStoredCargoPresets(raw);
+  if (Array.isArray(raw) && raw.length !== valid.length) {
+    writeJson(KEYS.cargoPresets, valid);
+  }
+  return valid;
+}
+
 export function useVehicleStore() {
   const [initial] = useState(loadVehicles);
   const [vehicles, setVehicles] = useState<VehicleProfile[]>(initial.vehicles);
   const [customTrailers, setCustomTrailers] = useState<CustomTrailerProfile[]>(loadCustomTrailers);
   const [customSemis, setCustomSemis] = useState<CustomSemiProfile[]>(loadCustomSemis);
+  const [cargoPresets, setCargoPresets] = useState<CustomCargoPreset[]>(loadCargoPresets);
   const validVehicleIds = useMemo(
     () => [...new Set(vehicles.flatMap((v) => [v.id, v.registration]))],
     [vehicles],
@@ -87,6 +98,11 @@ export function useVehicleStore() {
     writeJson(KEYS.customSemis, next);
   };
 
+  const persistCargoPresets = (next: CustomCargoPreset[]) => {
+    setCargoPresets(next);
+    writeJson(KEYS.cargoPresets, next);
+  };
+
   const addCustomTrailer = (ct: CustomTrailerProfile) => {
     const exists = customTrailers.some((t) => t.id === ct.id);
     persistCustomTrailers(exists ? customTrailers.map((t) => (t.id === ct.id ? ct : t)) : [...customTrailers, ct]);
@@ -118,6 +134,23 @@ export function useVehicleStore() {
   const deleteCustomSemi = (semiId: string): boolean => {
     if (!customSemis.some((s) => s.id === semiId)) return false;
     persistCustomSemis(customSemis.filter((s) => s.id !== semiId));
+    return true;
+  };
+
+  const addCargoPreset = (cp: CustomCargoPreset) => {
+    const exists = cargoPresets.some((p) => p.id === cp.id);
+    persistCargoPresets(exists ? cargoPresets.map((p) => (p.id === cp.id ? cp : p)) : [...cargoPresets, cp]);
+  };
+
+  const updateCargoPreset = (cp: CustomCargoPreset): boolean => {
+    if (!cargoPresets.some((p) => p.id === cp.id)) return false;
+    persistCargoPresets(cargoPresets.map((p) => (p.id === cp.id ? cp : p)));
+    return true;
+  };
+
+  const deleteCargoPreset = (presetId: string): boolean => {
+    if (!cargoPresets.some((p) => p.id === presetId)) return false;
+    persistCargoPresets(cargoPresets.filter((p) => p.id !== presetId));
     return true;
   };
 
@@ -163,11 +196,13 @@ export function useVehicleStore() {
     nextVehicles: VehicleProfile[];
     nextCustomTrailers: CustomTrailerProfile[];
     nextCustomSemis?: CustomSemiProfile[];
+    nextCargoPresets?: CustomCargoPreset[];
     nextMeasurements: Measurement[];
   }) => {
     persistVehicles(slice.nextVehicles);
     persistCustomTrailers(slice.nextCustomTrailers);
     if (slice.nextCustomSemis) persistCustomSemis(slice.nextCustomSemis);
+    if (slice.nextCargoPresets) persistCargoPresets(slice.nextCargoPresets);
     setMeasurements(slice.nextMeasurements);
   };
 
@@ -185,6 +220,10 @@ export function useVehicleStore() {
     addCustomSemi,
     updateCustomSemi,
     deleteCustomSemi,
+    cargoPresets,
+    addCargoPreset,
+    updateCargoPreset,
+    deleteCargoPreset,
     measurements,
     replaceVehicle,
     importVehicle,

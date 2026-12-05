@@ -11,6 +11,7 @@ import {
   weighHctCombination,
 } from '../trailerUnit';
 import { HCT_PRESETS, type HctPresetId } from '../physics/multiArticulation';
+import type { TrainOptimizeInput, TrainSplitPlan } from '../optimizer/trainOptimizer';
 import { unloadingPlan } from '../unloading';
 import { applyShift, shiftRemedy } from '../remedy';
 import { stopsByRowFromRear } from '../cargo/bulk';
@@ -128,7 +129,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.11.0';
+const VERSION = '2.12.0';
 
 type Menu = AppMenu;
 
@@ -202,6 +203,9 @@ export function App() {
     addCustomSemi,
     updateCustomSemi,
     deleteCustomSemi,
+    cargoPresets,
+    addCargoPreset,
+    deleteCargoPreset,
     measurements,
     replaceVehicle,
     importVehicle,
@@ -1611,6 +1615,7 @@ export function App() {
       vehicles,
       customTrailers,
       customSemis,
+      customCargoPresets: cargoPresets,
       measurements,
       savedScenarios: saved,
     });
@@ -1622,7 +1627,7 @@ export function App() {
     a.download = `lastsimulator-akeribackup-${stamp}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice('Exporterade Åkeribackup (egna fordon, släp, påhängsvagnar, vågprotokoll & scenarier).', 'ok');
+    setNotice('Exporterade Åkeribackup (egna fordon, släp, påhängsvagnar, godsmallar, vågprotokoll & scenarier).', 'ok');
   };
   const handleImportFleetBackup = (jsonText: string) => {
     const parsed = parseFleetBackupJson(jsonText, {
@@ -1634,7 +1639,7 @@ export function App() {
       return { errors: parsed.errors };
     }
     const merged = mergeFleetBackup(
-      { vehicles, customTrailers, customSemis, measurements, savedScenarios: saved },
+      { vehicles, customTrailers, customSemis, customCargoPresets: cargoPresets, measurements, savedScenarios: saved },
       parsed.backup,
       parsed.warnings,
     );
@@ -1642,10 +1647,162 @@ export function App() {
     replaceSavedScenarios(merged.nextSavedScenarios);
     const s = merged.summary;
     setNotice(
-      `Åkeribackup importerad: +${s.addedVehicles} fordon, +${s.addedTrailers} släp, +${s.addedSemis} påhängsvagnar, +${s.addedMeasurements} vågmätningar, +${s.addedScenarios} scenarier.`,
+      `Åkeribackup importerad: +${s.addedVehicles} fordon, +${s.addedTrailers} släp, +${s.addedSemis} påhängsvagnar, +${s.addedCargoPresets} godsmallar, +${s.addedMeasurements} vågmätningar, +${s.addedScenarios} scenarier.`,
       'ok',
     );
     return { summary: s, errors: [] };
+  };
+
+  // Hel-ekipagefördelare (Auto-split): aktiv endast i fritt läge när ≥ 2 lastbara enheter är kopplade
+  const trainOptimizeInput = useMemo<TrainOptimizeInput | null>(() => {
+    if (mission) return null;
+    if (scenario.trailerId && ekipage) {
+      return {
+        mode: 'ekipage',
+        truck: vehicle,
+        trailerId: scenario.trailerId,
+        customTrailer: activeCustomTrailer,
+        trailerOverride: activeTrailerOverride,
+        truckItems: scenario.items,
+        trailerItems: trailerItemsRaw,
+        roadClass: scenario.roadClass,
+        lifted: scenario.liftedAxles,
+        couplingPos_m: scenario.couplingPos_m ?? null,
+        otherExtraLoads: missionExtras,
+        truckDoubleDeck,
+        truckThermoWall,
+        trailerDoubleDeck,
+        trailerThermoWall,
+      };
+    }
+    if (scenario.hctPresetId && hctAnalysis) {
+      const loadableCount =
+        (vehicle.category !== 'tractor' ? 1 : 0) + hctAnalysis.units.filter((u) => u.profile !== null).length;
+      if (loadableCount < 2) return null;
+      const preset = HCT_PRESETS[scenario.hctPresetId];
+      return {
+        mode: 'hct',
+        tractor: vehicle,
+        presetId: scenario.hctPresetId,
+        customSemis: activeCustomSemis,
+        tractorItems: scenario.items,
+        hctUnitItems: hctUnitItemsRaw,
+        roadClass: scenario.roadClass,
+        lifted: scenario.liftedAxles,
+        couplingPos_m: scenario.couplingPos_m ?? null,
+        routeAllowance: preset.nominalTotalLength_m > 25.25 ? 'hct_345m' : 'public_road',
+        equipmentPremises: activeHctPremises,
+      };
+    }
+    return null;
+  }, [
+    mission,
+    scenario.trailerId,
+    scenario.hctPresetId,
+    scenario.items,
+    scenario.roadClass,
+    scenario.liftedAxles,
+    scenario.couplingPos_m,
+    ekipage,
+    hctAnalysis,
+    vehicle,
+    activeCustomTrailer,
+    activeTrailerOverride,
+    trailerItemsRaw,
+    missionExtras,
+    truckDoubleDeck,
+    truckThermoWall,
+    trailerDoubleDeck,
+    trailerThermoWall,
+    activeCustomSemis,
+    hctUnitItemsRaw,
+    activeHctPremises,
+  ]);
+
+  const orderExportEntries = useMemo(() => {
+    const out: Array<{ item: CargoItem; unitTag?: string }> = [];
+    const hasMulti = Boolean(ekipage || hctAnalysis);
+    for (const item of scenario.items) {
+      out.push({ item, ...(hasMulti ? { unitTag: 'truck' } : {}) });
+    }
+    if (ekipage) {
+      for (const item of trailerItemsRaw) {
+        out.push({ item, unitTag: 'trailer' });
+      }
+    }
+    if (hctAnalysis) {
+      for (const u of hctAnalysis.units) {
+        if (!u.profile) continue;
+        for (const item of hctUnitItemsRaw[u.spec.id] ?? []) {
+          out.push({ item, unitTag: u.spec.id });
+        }
+      }
+    }
+    return out;
+  }, [ekipage, hctAnalysis, scenario.items, trailerItemsRaw, hctUnitItemsRaw]);
+
+  const handleApplyTrainSplit = (plan: TrainSplitPlan) => {
+    const nextTruck = plan.unitItems.truck;
+    const nextTrailer = plan.unitItems.trailer;
+    const nextHct: Record<string, CargoItem[]> = {};
+    for (const [uid, list] of Object.entries(plan.unitItems)) {
+      if (uid !== 'truck' && uid !== 'trailer') nextHct[uid] = list;
+    }
+    dispatch({
+      type: 'applyTrainSplit',
+      ...(nextTruck !== undefined ? { truckItems: nextTruck } : {}),
+      ...(nextTrailer !== undefined ? { trailerItems: nextTrailer } : {}),
+      ...(Object.keys(nextHct).length > 0 ? { hctUnitItems: nextHct } : {}),
+    });
+    sfx.place();
+    const s = plan.summary;
+    const summaryTxt = s.unitSummaries.map((u) => `${u.label}: ${u.loadedCount} st (${kgs(u.payload_kg)})`).join(' · ');
+    setNotice(
+      `Hel-ekipagefördelning använd (${plan.title}): ${summaryTxt}. Tågbruttovikt ${kgs(s.trainGross_kg)}. Ångra med Ctrl+Z.`,
+      s.weightsLegal && s.unplacedCount === 0 ? 'ok' : 'warn',
+    );
+  };
+
+  const handleOrderImportToDock = (incoming: CargoItem[], replace: boolean) => {
+    const kept = replace ? activeItemsRaw.filter((i) => i.loaded && i.fixed) : activeItemsRaw;
+    const docked = incoming.map((i) => ({ ...i, loaded: false, u: 0, v: 0, w: 0 }));
+    setItems(
+      [...kept, ...docked],
+      `Importerade ${docked.length} kollin (${kgs(docked.reduce((s, i) => s + i.mass, 0))}) till kajen.`,
+    );
+    sfx.place();
+  };
+
+  const handleOrderImportAndLoad = (incoming: CargoItem[], replace: boolean) => {
+    let next = replace ? activeItemsRaw.filter((i) => i.loaded && i.fixed) : [...activeItemsRaw];
+    let placed = 0;
+    const acceptFn = activeAccessSides
+      ? (it: CargoItem, its: CargoItem[], u: number, v: number) =>
+          canReachPlace(it, u, v, its, activeSpace, activeAccessSides).ok
+      : undefined;
+    for (const it of incoming) {
+      const cand: CargoItem = { ...it, loaded: false, u: 0, v: 0, w: 0 };
+      const pos = findFree(
+        cand,
+        next,
+        activeVehicle,
+        acceptFn ? (u, v) => acceptFn(cand, next, u, v) : undefined,
+        activePlaceOpts,
+      );
+      if (pos) {
+        next = [...next, { ...cand, ...pos, loaded: true }];
+        placed++;
+      } else {
+        next = [...next, cand];
+      }
+    }
+    setItems(
+      next,
+      placed === incoming.length
+        ? `Importerade och lastade ${placed} kollin på aktiv enhet.`
+        : `Importerade ${incoming.length} kollin: ${placed} lastades, ${incoming.length - placed} står på kajen.`,
+    );
+    sfx.place();
   };
   const saveScenario = (raw: string) => {
     const entry = saveScenarioEntry(scenario, raw);
@@ -2399,6 +2556,18 @@ export function App() {
                       items={activeItemsRaw}
                       selectedId={hist.selectedId}
                       placeOpts={activePlaceOpts}
+                      cargoPresets={cargoPresets}
+                      onSaveCargoPreset={(cp) => {
+                        addCargoPreset(cp);
+                        setNotice(`Sparade egen godsmall "${cp.name}".`, 'ok');
+                      }}
+                      onDeleteCargoPreset={(id) => {
+                        const found = cargoPresets.find((x) => x.id === id);
+                        if (deleteCargoPreset(id)) {
+                          setNotice(`Tog bort godsmallen "${found?.name ?? id}".`, 'info');
+                        }
+                      }}
+                      onOpenOrderImport={() => setMenu('order')}
                       onSelect={(id) => dispatch({ type: 'select', id })}
                       onUpdate={(id, patch) => update(id, patch, false)}
                       onAdd={addActiveItem}
@@ -2492,6 +2661,8 @@ export function App() {
               items={activeItemsRaw}
               onSetItems={setItems}
               placeOpts={activePlaceOpts}
+              cargoPresets={cargoPresets}
+              onOpenOrderImport={() => setMenu('order')}
               accept={activeAccessSides ? (it, its, u, v) => canReachPlace(it, u, v, its, activeSpace, activeAccessSides).ok : undefined}
             />
           )}
@@ -2526,11 +2697,17 @@ export function App() {
         activeLifted={activeLifted}
         truckExtraLoads={heavyOpts.extraLoads}
         onApplyOptimizedItems={setItems}
+        trainOptimizeInput={trainOptimizeInput}
+        onApplyTrainSplit={handleApplyTrainSplit}
+        orderExportEntries={orderExportEntries}
+        onOrderImportToDock={handleOrderImportToDock}
+        onOrderImportAndLoad={handleOrderImportAndLoad}
         baseVehicle={baseVehicle}
         vehicle={vehicle}
         vehicles={vehicles}
         customTrailers={customTrailers}
         customSemis={customSemis}
+        cargoPresets={cargoPresets}
         vehTrailerSection={vehTrailerSection}
         scenario={scenario}
         analysis={analysis}

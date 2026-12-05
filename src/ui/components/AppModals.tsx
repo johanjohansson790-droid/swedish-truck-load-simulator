@@ -7,6 +7,7 @@
 import { useRef, useState } from 'react';
 import type { Analysis } from '../../analysis';
 import type { Measurement } from '../../calibration/calibration';
+import type { CustomCargoPreset } from '../../cargo/cargoPresets';
 import type { DoubleDeckConfig } from '../../cargo/doubleDeck';
 import type { Scenario } from '../../cargo/scenario';
 import type { ThermoWallConfig } from '../../cargo/thermoWall';
@@ -19,6 +20,7 @@ import { getRouteById, type RouteId } from '../../game/route';
 import type { TestDriveSpec } from '../../game/testDriveBuilder';
 import type { Weighing } from '../../game/weighing';
 import type { CouplingBounds } from '../../optimizer/optimize';
+import type { TrainOptimizeInput, TrainSplitPlan } from '../../optimizer/trainOptimizer';
 import type { LashingPlan } from '../../physics/lashing';
 import type { PowertrainOverride, resolvePowertrain } from '../../physics/powertrain';
 import { frictionOption, type SecuringResult } from '../../physics/securing';
@@ -41,10 +43,11 @@ import { ControlsHelp, MissionSelect, Overlay, ResultDialog, WeighingReport } fr
 import { GpuNotice } from './GpuNotice';
 import { InfoPanel } from './InfoPanel';
 import { OptimizerPanel } from './OptimizerPanel';
+import { OrderImportModal } from './OrderImportModal';
 import type { SecuringSettings } from './PhysicsPanels';
 import { PrintLoadSheet } from './PrintLoadSheet';
 
-export type AppMenu = null | 'start' | 'opt' | 'veh' | 'info' | 'result' | 'weigh' | 'career';
+export type AppMenu = null | 'start' | 'opt' | 'order' | 'veh' | 'info' | 'result' | 'weigh' | 'career';
 
 export interface AppModalsProps {
   version: string;
@@ -71,11 +74,17 @@ export interface AppModalsProps {
   activeLifted: string[];
   truckExtraLoads: PointLoad[];
   onApplyOptimizedItems: (items: CargoItem[], message: string) => void;
+  trainOptimizeInput?: TrainOptimizeInput | null;
+  onApplyTrainSplit?: (plan: TrainSplitPlan) => void;
+  orderExportEntries?: Array<{ item: CargoItem; unitTag?: string }>;
+  onOrderImportToDock?: (items: CargoItem[], replace: boolean) => void;
+  onOrderImportAndLoad?: (items: CargoItem[], replace: boolean) => void;
   baseVehicle: VehicleProfile;
   vehicle: VehicleProfile;
   vehicles: VehicleProfile[];
   customTrailers?: readonly CustomTrailerProfile[];
   customSemis?: readonly CustomSemiProfile[];
+  cargoPresets?: readonly CustomCargoPreset[];
   vehTrailerSection?: 'drawbar' | 'semi';
   scenario: Scenario;
   analysis: Analysis;
@@ -273,6 +282,7 @@ export function AppModals(p: AppModalsProps) {
   const customVehicleCount = vehicles.filter((v) => !isBuiltinVehicleId(v.id)).length;
   const customTrailerCount = (p.customTrailers ?? []).length;
   const customSemiCount = (p.customSemis ?? []).length;
+  const cargoPresetCount = (p.cargoPresets ?? []).length;
 
   return (
     <>
@@ -317,7 +327,7 @@ export function AppModals(p: AppModalsProps) {
       {menu === 'opt' && (
         <Overlay title={optContext.title} wide onClose={() => setMenu(null)}>
           <OptimizerPanel
-            key={`${activeVehicle.id}:${effUnit}`}
+            key={`${activeVehicle.id}:${effUnit}:${Boolean(p.trainOptimizeInput)}`}
             vehicle={activeVehicle}
             items={activeItemsRaw}
             roadClass={scenario.roadClass}
@@ -325,10 +335,32 @@ export function AppModals(p: AppModalsProps) {
             extraLoads={optContext.extraLoads}
             couplingBounds={optContext.couplingBounds}
             unitLabel={optContext.unitLabel}
+            trainInput={!mission ? p.trainOptimizeInput : null}
+            onApplyTrainPlan={
+              !mission && p.onApplyTrainSplit
+                ? (plan) => {
+                    p.onApplyTrainSplit?.(plan);
+                    setMenu(null);
+                  }
+                : undefined
+            }
             onApply={(it) => {
               p.onApplyOptimizedItems(it, optContext.appliedMsg);
               setMenu(null);
             }}
+          />
+        </Overlay>
+      )}
+      {menu === 'order' && !mission && p.onOrderImportToDock && p.onOrderImportAndLoad && (
+        <Overlay title="Fraktsedel & orderimport (CSV / Excel)" wide onClose={() => setMenu(null)}>
+          <OrderImportModal
+            activeUnitLabel={optContext.unitLabel}
+            exportEntries={p.orderExportEntries ?? []}
+            trainInput={p.trainOptimizeInput}
+            onImportToDock={p.onOrderImportToDock}
+            onImportAndLoadActive={p.onOrderImportAndLoad}
+            onApplyTrainSplit={p.onApplyTrainSplit}
+            onClose={() => setMenu(null)}
           />
         </Overlay>
       )}
@@ -583,7 +615,7 @@ export function AppModals(p: AppModalsProps) {
                 <div className="small muted num" style={{ marginBottom: 8 }}>
                   Lagrat på denna enhet: <strong>{customVehicleCount}</strong> egna fordon ·{' '}
                   <strong>{customTrailerCount}</strong> egna släp · <strong>{customSemiCount}</strong> egna påhängsvagnar ·{' '}
-                  <strong>{measurements.length}</strong> vågmätningar ·{' '}
+                  <strong>{cargoPresetCount}</strong> egna godsmallar · <strong>{measurements.length}</strong> vågmätningar ·{' '}
                   <strong>{p.savedScenarioCount ?? 0}</strong> sparade scenarier
                 </div>
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -630,6 +662,7 @@ export function AppModals(p: AppModalsProps) {
                                 `+${s.addedVehicles} fordon`,
                                 `+${s.addedTrailers} släp`,
                                 `+${s.addedSemis} påhängsvagnar`,
+                                `+${s.addedCargoPresets} godsmallar`,
                                 `+${s.addedMeasurements} vågmätningar`,
                                 `+${s.addedScenarios} scenarier`,
                               ];
@@ -637,6 +670,7 @@ export function AppModals(p: AppModalsProps) {
                                 s.skippedVehicles +
                                 s.skippedTrailers +
                                 s.skippedSemis +
+                                s.skippedCargoPresets +
                                 s.skippedMeasurements +
                                 s.skippedScenarios;
                               setBackupFeedback({

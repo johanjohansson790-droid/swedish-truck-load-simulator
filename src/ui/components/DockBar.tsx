@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { presetToCargoItem, type CustomCargoPreset } from '../../cargo/cargoPresets';
 import type { PlacementOptions } from '../../cargo/collision';
 import { makePallet, newId } from '../../cargo/scenario';
 import { PALLET_TYPES, type CargoItem, type CargoKind } from '../../cargo/types';
@@ -28,8 +29,18 @@ const KIND_NAMES: Partial<Record<CargoKind, [string, string, string]>> = {
   DRUM: ['kabeltrumma', 'kabeltrummor', 'Kabeltrumma'],
 };
 
+const PRESET_PREFIX = 'preset:';
+
 /** Kajens kontroller: ställ fram nya kollin, lasta allt som står på kajen, töm flaket. */
-export function DockBar({ vehicle, items, onSetItems, accept, placeOpts }: {
+export function DockBar({
+  vehicle,
+  items,
+  onSetItems,
+  accept,
+  placeOpts,
+  cargoPresets,
+  onOpenOrderImport,
+}: {
   vehicle: VehicleProfile;
   items: CargoItem[];
   onSetItems: (items: CargoItem[], message: string) => void;
@@ -37,15 +48,37 @@ export function DockBar({ vehicle, items, onSetItems, accept, placeOpts }: {
   accept?: (item: CargoItem, items: CargoItem[], u: number, v: number) => boolean;
   /** Påbyggnadsbegränsningar (dubbla lastplan / 2-zons mellanvägg) */
   placeOpts?: PlacementOptions;
+  /** Användarens egna sparade godsmallar */
+  cargoPresets?: readonly CustomCargoPreset[];
+  /** Öppna modal för Fraktsedel-/CSV-import */
+  onOpenOrderImport?: () => void;
 }) {
-  const [kind, setKind] = useState<CargoKind>('EUR');
+  const [selectedKey, setSelectedKey] = useState<string>('EUR');
   const [mass, setMass] = useState(700);
   const [count, setCount] = useState(1);
   const onDock = items.filter((i) => !i.loaded);
   const onTruck = items.filter((i) => i.loaded);
 
+  const activePreset =
+    selectedKey.startsWith(PRESET_PREFIX) && cargoPresets
+      ? cargoPresets.find((p) => p.id === selectedKey.slice(PRESET_PREFIX.length)) ?? null
+      : null;
+  const effectiveKey = selectedKey.startsWith(PRESET_PREFIX) && !activePreset ? 'EUR' : selectedKey;
+
   const spawn = () => {
     const n = Math.max(1, Math.min(40, Math.floor(count)));
+    if (activePreset) {
+      const added = Array.from({ length: n }, (_, k) => ({
+        ...presetToCargoItem(activePreset, { index: n > 1 ? k + 1 : undefined, loaded: false }),
+        mass: Math.max(0, Math.round(mass)),
+      }));
+      onSetItems(
+        [...items, ...added],
+        `${n} st "${activePreset.name}" à ${Math.round(mass)} kg står på kajen. Dra upp ${n === 1 ? 'den' : 'dem'} på flaket.`,
+      );
+      return;
+    }
+    const kind = effectiveKey as CargoKind;
     const base = items.length;
     const [labelSing, labelPlur, namePrefix] = KIND_NAMES[kind] ?? ['pall', 'pallar', 'Pall'];
     const added = Array.from({ length: n }, (_, k) => {
@@ -73,20 +106,37 @@ export function DockBar({ vehicle, items, onSetItems, accept, placeOpts }: {
   return (
     <div className="dockbar">
       <select
-        value={kind}
+        value={effectiveKey}
         onChange={(e) => {
-          const next = e.target.value as CargoKind;
-          setKind(next);
-          if (DEFAULT_KIND_MASS[next] !== undefined) setMass(DEFAULT_KIND_MASS[next]!);
+          const val = e.target.value;
+          setSelectedKey(val);
+          if (val.startsWith(PRESET_PREFIX)) {
+            const p = cargoPresets?.find((x) => x.id === val.slice(PRESET_PREFIX.length));
+            if (p) setMass(p.mass_kg);
+          } else {
+            const next = val as CargoKind;
+            if (DEFAULT_KIND_MASS[next] !== undefined) setMass(DEFAULT_KIND_MASS[next]!);
+          }
         }}
         aria-label="Typ"
       >
-        {PALLET_TYPES.map((p) => (
-          <option key={p.kind} value={p.kind}>
-            {p.name.replace(' (EPAL 1)', '')}
-          </option>
-        ))}
-        <option value="colli">Kolli 1×1 m</option>
+        <optgroup label="Standardpallar & kollin">
+          {PALLET_TYPES.map((p) => (
+            <option key={p.kind} value={p.kind}>
+              {p.name.replace(' (EPAL 1)', '')}
+            </option>
+          ))}
+          <option value="colli">Kolli 1×1 m</option>
+        </optgroup>
+        {cargoPresets && cargoPresets.length > 0 && (
+          <optgroup label="Egna godsmallar">
+            {cargoPresets.map((p) => (
+              <option key={p.id} value={`${PRESET_PREFIX}${p.id}`}>
+                ★ {p.name} ({p.mass_kg} kg)
+              </option>
+            ))}
+          </optgroup>
+        )}
       </select>
       <input type="number" inputMode="numeric" min={1} max={40} value={count} onChange={(e) => setCount(Number(e.target.value) || 1)} aria-label="Antal" style={{ width: 64 }} />
       <span className="muted">st à</span>
@@ -95,6 +145,16 @@ export function DockBar({ vehicle, items, onSetItems, accept, placeOpts }: {
       <button className="btn" onClick={spawn}>
         + Till kajen
       </button>
+      {onOpenOrderImport && (
+        <button
+          type="button"
+          className="btn"
+          onClick={onOpenOrderImport}
+          title="Importera fraktsedel / orderlista (CSV eller direkt från Excel) eller exportera lastlista"
+        >
+          Order / CSV
+        </button>
+      )}
       <span className="spacer" />
       <button className="btn" disabled={!onDock.length} onClick={loadAll}>
         Lasta allt på kajen

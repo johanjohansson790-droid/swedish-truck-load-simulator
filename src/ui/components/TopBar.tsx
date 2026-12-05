@@ -59,7 +59,7 @@ export interface TopBarProps {
   timeOfDay: TimeOfDay;
   muted: boolean;
   fileRef: RefObject<HTMLInputElement>;
-  onOpenMenu: (menu: 'start' | 'opt' | 'veh' | 'info' | 'career') => void;
+  onOpenMenu: (menu: 'start' | 'opt' | 'order' | 'veh' | 'info' | 'career') => void;
   onOpenTrailerProfiles?: () => void;
   onOpenSemiProfiles?: () => void;
   onOpenCareer: (tab: CareerTab) => void;
@@ -508,7 +508,19 @@ export function TopBar(p: TopBarProps) {
                   label="Verktyg"
                   icon="tools"
                   items={[
-                    { label: 'Lastplaner (optimering)', icon: 'plan', onSelect: () => p.onOpenMenu('opt') },
+                    {
+                      label:
+                        ekipage || (hctAnalysis && hctAnalysis.units.filter((u) => u.profile !== null).length + (vehicle.category !== 'tractor' ? 1 : 0) >= 2)
+                          ? 'Lastplaner & Hel-ekipagefördelare'
+                          : 'Lastplaner (optimering)',
+                      icon: 'plan',
+                      onSelect: () => p.onOpenMenu('opt'),
+                    },
+                    {
+                      label: 'Importera fraktsedel / CSV (Excel)',
+                      icon: 'list',
+                      onSelect: () => p.onOpenMenu('order'),
+                    },
                     { label: 'Fordon, vägning och kalibrering', icon: 'truck', onSelect: () => p.onOpenMenu('veh') },
                     { label: 'Kör till vågen (simulerad)', icon: 'scale', disabled: !!depart, onSelect: p.onWeighFree },
                     { label: 'Provbromsa 0,8 g', icon: 'brake', disabled: !!depart, onSelect: p.onBrakeTestRun },
