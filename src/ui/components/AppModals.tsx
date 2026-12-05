@@ -4,6 +4,7 @@
  * fordonsinfo/drivlinelabb/kalibrering, inställningar/kamera/hjälp, åkeri/karriär
  * samt grafiskt A4-lastblad (PrintLoadSheet).
  */
+import { useRef, useState } from 'react';
 import type { Analysis } from '../../analysis';
 import type { Measurement } from '../../calibration/calibration';
 import type { DoubleDeckConfig } from '../../cargo/doubleDeck';
@@ -17,13 +18,17 @@ import { MISSIONS, type Mission, type MissionRecord, type Score } from '../../ga
 import { getRouteById, type RouteId } from '../../game/route';
 import type { TestDriveSpec } from '../../game/testDriveBuilder';
 import type { Weighing } from '../../game/weighing';
+import type { CouplingBounds } from '../../optimizer/optimize';
 import type { LashingPlan } from '../../physics/lashing';
 import type { PowertrainOverride, resolvePowertrain } from '../../physics/powertrain';
 import { frictionOption, type SecuringResult } from '../../physics/securing';
 import type { PointLoad } from '../../physics/types';
+import { kgToN } from '../../physics/units';
+import type { FleetBackupImportSummary } from '../../state/fleetBackup';
 import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
 import type { unloadingPlan } from '../../unloading';
 import type { TrailerChassisOverride } from '../../vehicles/chassisLab';
+import { isBuiltinVehicleId } from '../../vehicles/registry';
 import type { CustomTrailerProfile } from '../../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../../vehicles/types';
 import type { CameraSettings } from '../three/cameraConfig';
@@ -89,12 +94,16 @@ export interface AppModalsProps {
   onDeleteVehicle: (vehicleId: string) => void;
   onResetVehicle: () => void;
   onCreateCustomTrailer?: (ct: CustomTrailerProfile, attachNow: boolean) => void;
+  onUpdateCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onAttachCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onDeleteCustomTrailer?: (id: string) => void;
   onAddMeasurement: (m: Measurement) => void;
   onImportMeasurements?: (list: Measurement[]) => number;
   onRemoveMeasurement: (id: string) => void;
   onStartTestDrive: () => void;
+  savedScenarioCount?: number;
+  onExportFleetBackup?: () => void;
+  onImportFleetBackup?: (jsonText: string) => { summary?: FleetBackupImportSummary; errors: string[] };
   quality: Quality;
   setQuality: (q: Quality) => void;
   timeOfDay: TimeOfDay;
@@ -195,6 +204,67 @@ export function AppModals(p: AppModalsProps) {
     trailerThermoWall,
   } = p;
 
+  const backupFileRef = useRef<HTMLInputElement>(null);
+  const [backupFeedback, setBackupFeedback] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+    warnings?: string[];
+  } | null>(null);
+
+  // Beräkna rubrik, extraLoads & kopplingsgränser för aktiv enhet i Lastplaner-modalen
+  const optContext = (() => {
+    if (effUnit === 'truck') {
+      return {
+        title: 'Lastplaner',
+        unitLabel: `${vehicle.registration} (Dragbil)`,
+        appliedMsg: 'Lastplan använd på dragbilen.',
+        extraLoads: truckExtraLoads,
+        couplingBounds: undefined as CouplingBounds | undefined,
+      };
+    }
+    if (effUnit === 'trailer') {
+      const reg = ekipage?.isCustomTrailer ? ekipage.trailerProfile.registration : null;
+      const activeCt =
+        ekipage?.isCustomTrailer && scenario.customTrailerId
+          ? (p.customTrailers ?? []).find((t) => t.id === scenario.customTrailerId) ?? null
+          : null;
+      const maxCands = [vehicle.coupling?.maxVertical_kg, activeCt?.maxVertical_kg].filter(
+        (x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0,
+      );
+      return {
+        title: reg ? `Lastplaner (${reg} – Kaj B)` : 'Lastplaner (släp)',
+        unitLabel: reg ? `${reg} (Kaj B)` : (ekipage?.trailerProfile.model ?? 'Släp'),
+        appliedMsg: reg ? `Lastplan använd på ${reg}.` : 'Lastplan använd på släpet.',
+        extraLoads: undefined as PointLoad[] | undefined,
+        couplingBounds:
+          activeVehicle.category === 'center_axle_trailer'
+            ? ({ minKg: 50, maxKg: maxCands.length ? Math.min(...maxCands) : null } satisfies CouplingBounds)
+            : undefined,
+      };
+    }
+    // HCT-enhet (S1, L1, S2)
+    const hctIdx = hctAnalysis?.units.findIndex((u) => u.spec.id === effUnit) ?? -1;
+    const hctUnit = hctIdx >= 0 ? hctAnalysis!.units[hctIdx]! : null;
+    const rearIn = hctIdx >= 0 ? (hctAnalysis!.cascade.units[hctIdx]?.receivedFromRear_kg ?? 0) : 0;
+    const hctExtra: PointLoad[] | undefined =
+      hctUnit && rearIn > 0 && hctUnit.spec.hitchToRearCoupling_m !== null
+        ? [{ id: '__rear_kingpin', forceN: kgToN(rearIn), x: hctUnit.spec.hitchToRearCoupling_m, y: 0, z: 1.22 }]
+        : undefined;
+    const isDirectOnTractor = hctIdx === 0 && vehicle.category === 'tractor';
+    const maxKingpin = isDirectOnTractor ? (vehicle.coupling?.maxVertical_kg ?? null) : null;
+    const lbl = hctUnit ? `${effUnit} – ${hctUnit.spec.label}` : effUnit;
+    return {
+      title: `Lastplaner (${lbl})`,
+      unitLabel: lbl,
+      appliedMsg: `Lastplan använd på ${effUnit}${hctUnit ? ` (${hctUnit.spec.label})` : ''}.`,
+      extraLoads: hctExtra,
+      couplingBounds: { minKg: 500, maxKg: maxKingpin } satisfies CouplingBounds,
+    };
+  })();
+
+  const customVehicleCount = vehicles.filter((v) => !isBuiltinVehicleId(v.id)).length;
+  const customTrailerCount = (p.customTrailers ?? []).length;
+
   return (
     <>
       {menu === 'start' && (
@@ -236,15 +306,18 @@ export function AppModals(p: AppModalsProps) {
         </Overlay>
       )}
       {menu === 'opt' && (
-        <Overlay title={effUnit === 'trailer' ? 'Lastplaner (släp)' : 'Lastplaner'} wide onClose={() => setMenu(null)}>
+        <Overlay title={optContext.title} wide onClose={() => setMenu(null)}>
           <OptimizerPanel
+            key={`${activeVehicle.id}:${effUnit}`}
             vehicle={activeVehicle}
             items={activeItemsRaw}
             roadClass={scenario.roadClass}
             lifted={activeLifted}
-            extraLoads={effUnit === 'truck' ? truckExtraLoads : undefined}
+            extraLoads={optContext.extraLoads}
+            couplingBounds={optContext.couplingBounds}
+            unitLabel={optContext.unitLabel}
             onApply={(it) => {
-              p.onApplyOptimizedItems(it, effUnit === 'trailer' ? 'Lastplan använd på släpet.' : 'Lastplan använd på dragbilen.');
+              p.onApplyOptimizedItems(it, optContext.appliedMsg);
               setMenu(null);
             }}
           />
@@ -261,6 +334,7 @@ export function AppModals(p: AppModalsProps) {
             customTrailers={p.customTrailers}
             activeCustomTrailerId={scenario.customTrailerId ?? null}
             onCreateCustomTrailer={p.onCreateCustomTrailer}
+            onUpdateCustomTrailer={p.onUpdateCustomTrailer}
             onAttachCustomTrailer={p.onAttachCustomTrailer}
             onDeleteCustomTrailer={p.onDeleteCustomTrailer}
             resolvedPowertrain={resolvedPowertrain}
@@ -480,6 +554,102 @@ export function AppModals(p: AppModalsProps) {
                 Tips: tryck <kbd>0</kbd> eller <kbd>Home</kbd> (eller dubbelklicka i körvyn) för att direkt centrera kameran. När Musratt (<kbd>N</kbd>) är aktiv pausas fri musrotation automatiskt.
               </div>
             </div>
+            {(p.onExportFleetBackup || p.onImportFleetBackup) && (
+              <div className="panel" aria-label="Säkerhetskopiering och flytt">
+                <h2>Säkerhetskopiering &amp; Flytt (Windows ↔ iPad)</h2>
+                <p className="small muted" style={{ marginTop: 0 }}>
+                  Exportera alla dina egna fordon, egna släpprofiler, vågprotokoll och sparade scenarier i en enda
+                  JSON-fil för säkerhetskopiering eller flytt mellan Windows-dator och iPad Pro. Vid import slås nya
+                  poster ihop utan att radera befintliga eller ändra inbyggda fordonsprofiler.
+                </p>
+                <div className="small muted num" style={{ marginBottom: 8 }}>
+                  Lagrat på denna enhet: <strong>{customVehicleCount}</strong> egna fordon ·{' '}
+                  <strong>{customTrailerCount}</strong> egna släp · <strong>{measurements.length}</strong> vågmätningar ·{' '}
+                  <strong>{p.savedScenarioCount ?? 0}</strong> sparade scenarier
+                </div>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  {p.onExportFleetBackup && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => {
+                        p.onExportFleetBackup?.();
+                        setBackupFeedback({ kind: 'ok', text: 'Exporterade Åkeribackup (JSON).' });
+                      }}
+                    >
+                      Exportera Åkeribackup (JSON)
+                    </button>
+                  )}
+                  {p.onImportFleetBackup && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setBackupFeedback(null);
+                          backupFileRef.current?.click();
+                        }}
+                      >
+                        Importera Åkeribackup (JSON)…
+                      </button>
+                      <input
+                        ref={backupFileRef}
+                        type="file"
+                        accept="application/json"
+                        hidden
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!f || !p.onImportFleetBackup) return;
+                          try {
+                            const res = p.onImportFleetBackup(await f.text());
+                            if (res.errors.length > 0) {
+                              setBackupFeedback({ kind: 'err', text: res.errors.join(' ') });
+                            } else if (res.summary) {
+                              const s = res.summary;
+                              const parts = [
+                                `+${s.addedVehicles} fordon`,
+                                `+${s.addedTrailers} släp`,
+                                `+${s.addedMeasurements} vågmätningar`,
+                                `+${s.addedScenarios} scenarier`,
+                              ];
+                              const skipped =
+                                s.skippedVehicles + s.skippedTrailers + s.skippedMeasurements + s.skippedScenarios;
+                              setBackupFeedback({
+                                kind: 'ok',
+                                text: `Importerade: ${parts.join(', ')}${skipped > 0 ? ` (${skipped} redan befintliga hoppades över)` : ''}.`,
+                                warnings: s.warnings.length ? s.warnings : undefined,
+                              });
+                            }
+                          } catch (err) {
+                            setBackupFeedback({
+                              kind: 'err',
+                              text: `Kunde inte läsa backupfilen: ${(err as Error).message}`,
+                            });
+                          }
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+                {backupFeedback && (
+                  <div
+                    className={`notice ${backupFeedback.kind === 'err' ? 'err' : 'ok'}`}
+                    role={backupFeedback.kind === 'err' ? 'alert' : 'status'}
+                    style={{ marginTop: 8 }}
+                  >
+                    <div>{backupFeedback.text}</div>
+                    {backupFeedback.warnings && backupFeedback.warnings.length > 0 && (
+                      <ul className="small" style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                        {backupFeedback.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <ControlsHelp />
             <InfoPanel />
           </div>

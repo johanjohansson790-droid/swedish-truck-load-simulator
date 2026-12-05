@@ -59,6 +59,11 @@ export function useScenarioPersistence({ validVehicleIds, validCustomTrailerIds 
     });
   }, []);
 
+  const replaceSavedScenarios = useCallback((next: Scenario[]) => {
+    setSaved(next);
+    writeJson(KEYS.scenarios, next);
+  }, []);
+
   const parseImportedScenario = useCallback(
     (jsonText: string) => {
       const parsed: unknown = JSON.parse(jsonText);
@@ -74,6 +79,7 @@ export function useScenarioPersistence({ validVehicleIds, validCustomTrailerIds 
     saved,
     saveScenarioEntry,
     deleteSavedScenario,
+    replaceSavedScenarios,
     parseImportedScenario,
   };
 }

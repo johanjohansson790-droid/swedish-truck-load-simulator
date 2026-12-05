@@ -53,6 +53,7 @@ import {
   saveCameraSettings,
   type CameraSettings,
 } from './three/cameraConfig';
+import { exportFleetBackupJson, mergeFleetBackup, parseFleetBackupJson } from '../state/fleetBackup';
 import { initHistory, KEYS, readJson, reducer, writeJson } from '../state/store';
 import { BUILTIN_PROFILES, cloneProfile, MANUAL_SOURCE } from '../vehicles/registry';
 import {
@@ -126,7 +127,7 @@ import { isMuted, setMuted, sfx } from './sound';
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.9.0';
+const VERSION = '2.10.0';
 
 type Menu = AppMenu;
 
@@ -193,6 +194,7 @@ export function App() {
     customTrailers,
     validCustomTrailerIds,
     addCustomTrailer,
+    updateCustomTrailer,
     deleteCustomTrailer,
     measurements,
     replaceVehicle,
@@ -202,6 +204,7 @@ export function App() {
     addMeasurement,
     importMeasurements,
     removeMeasurement,
+    applyBackupSlice,
   } = useVehicleStore();
   const {
     switchedToCmo,
@@ -210,6 +213,7 @@ export function App() {
     saved,
     saveScenarioEntry,
     deleteSavedScenario,
+    replaceSavedScenarios,
     parseImportedScenario,
   } = useScenarioPersistence({ validVehicleIds, validCustomTrailerIds });
   const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(loadFreeScenario(true)));
@@ -1484,6 +1488,13 @@ export function App() {
       setNotice(`Sparade egen släpprofil ${ct.registration} (${ct.make} ${ct.model}).`, 'ok');
     }
   };
+  const handleUpdateCustomTrailer = (ct: CustomTrailerProfile) => {
+    if (!updateCustomTrailer(ct)) return;
+    if (scenario.customTrailerId === ct.id && scenario.trailerId !== ct.basePreset) {
+      dispatch({ type: 'setTrailer', trailerId: ct.basePreset, customTrailerId: ct.id });
+    }
+    setNotice(`Uppdaterade egen släpprofil ${ct.registration} (${ct.make} ${ct.model}).`, 'ok');
+  };
   const handleDeleteCustomTrailer = (id: string) => {
     const target = customTrailers.find((t) => t.id === id);
     if (!deleteCustomTrailer(id)) return;
@@ -1492,6 +1503,43 @@ export function App() {
       setActiveUnit('truck');
     }
     setNotice(`Tog bort egen släpprofil ${target?.registration ?? id}.`, 'info');
+  };
+  const handleExportFleetBackup = () => {
+    const json = exportFleetBackupJson({
+      appVersion: VERSION,
+      vehicles,
+      customTrailers,
+      measurements,
+      savedScenarios: saved,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lastsimulator-akeribackup-${stamp}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice('Exporterade Åkeribackup (egna fordon, släp, vågprotokoll & scenarier).', 'ok');
+  };
+  const handleImportFleetBackup = (jsonText: string) => {
+    const parsed = parseFleetBackupJson(jsonText, { existingVehicles: vehicles, existingTrailers: customTrailers });
+    if (!parsed.backup || parsed.errors.length > 0) {
+      return { errors: parsed.errors };
+    }
+    const merged = mergeFleetBackup(
+      { vehicles, customTrailers, measurements, savedScenarios: saved },
+      parsed.backup,
+      parsed.warnings,
+    );
+    applyBackupSlice(merged);
+    replaceSavedScenarios(merged.nextSavedScenarios);
+    const s = merged.summary;
+    setNotice(
+      `Åkeribackup importerad: +${s.addedVehicles} fordon, +${s.addedTrailers} släp, +${s.addedMeasurements} vågmätningar, +${s.addedScenarios} scenarier.`,
+      'ok',
+    );
+    return { summary: s, errors: [] };
   };
   const saveScenario = (raw: string) => {
     const entry = saveScenarioEntry(scenario, raw);
@@ -2392,12 +2440,16 @@ export function App() {
           }
         }}
         onCreateCustomTrailer={handleCreateCustomTrailer}
+        onUpdateCustomTrailer={handleUpdateCustomTrailer}
         onAttachCustomTrailer={handleAttachCustomTrailer}
         onDeleteCustomTrailer={handleDeleteCustomTrailer}
         onAddMeasurement={addMeasurement}
         onImportMeasurements={importMeasurements}
         onRemoveMeasurement={removeMeasurement}
         onStartTestDrive={startTestDrive}
+        savedScenarioCount={saved.length}
+        onExportFleetBackup={handleExportFleetBackup}
+        onImportFleetBackup={handleImportFleetBackup}
         quality={quality}
         setQuality={setQuality}
         timeOfDay={timeOfDay}

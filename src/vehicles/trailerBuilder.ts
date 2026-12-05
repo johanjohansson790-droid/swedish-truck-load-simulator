@@ -570,18 +570,62 @@ export function customTrailerToProfile(
 }
 
 /**
- * Bygg och validera en ny egen `CustomTrailerProfile` ur formulärutkastet.
- * Kontrollerar dubblettregistrering, fysikaliska minimigränser och kör `validateProfile` på den resulterande profilen.
+ * Konvertera en sparad egen släpprofil tillbaka till ett redigerbart formulärutkast utan dataförlust.
  */
-export function createCustomTrailerProfile(
+export function customTrailerToDraft(ct: CustomTrailerProfile): CustomTrailerDraft {
+  return {
+    template: ct.template,
+    basePreset: ct.basePreset,
+    registration: ct.registration,
+    make: ct.make,
+    model: ct.model,
+    modelYear: ct.modelYear,
+    bodyType: ct.bodyType,
+    drawbarLength_mm: ct.drawbarLength_mm,
+    hitchToAxle_mm: ct.hitchToAxle_mm,
+    dollyHitchToAxle_mm: ct.dollyHitchToAxle_mm,
+    turntableToRearAxle_mm: ct.turntableToRearAxle_mm,
+    bogieSpread_mm: ct.bogieSpread_mm,
+    boxLength_mm: ct.boxLength_mm,
+    boxWidth_mm: ct.boxWidth_mm,
+    boxHeight_mm: ct.boxHeight_mm,
+    floorHeight_mm: ct.floorHeight_mm,
+    cargoHeight_mm: ct.cargoHeight_mm,
+    kerb_kg: ct.kerb_kg,
+    grossTechnical_kg: ct.grossTechnical_kg,
+    payloadMax_kg: ct.payloadMax_kg,
+    techMaxPerAxle_kg: ct.techMaxPerAxle_kg,
+    techMaxFrontGroup_kg: ct.techMaxFrontGroup_kg,
+    techMaxRearGroup_kg: ct.techMaxRearGroup_kg,
+    couplingD_kN: ct.couplingD_kN,
+    couplingDc_kN: ct.couplingDc_kN,
+    couplingV_kN: ct.couplingV_kN,
+    maxVertical_kg: ct.maxVertical_kg,
+    airSuspension: ct.airSuspension,
+    twinTyres: ct.twinTyres,
+    accessRear: ct.accessRear,
+    accessLeft: ct.accessLeft,
+    accessRight: ct.accessRight,
+    accessTailLift: ct.accessTailLift,
+    tyreSize: ct.tyreSize,
+  };
+}
+
+function buildCustomTrailerInternal(
   draft: CustomTrailerDraft,
   existing: readonly CustomTrailerProfile[],
+  existingIdToUpdate: string | null,
 ): TrailerBuildResult {
   const errors: string[] = [];
+  if (existingIdToUpdate !== null && !existing.some((t) => t.id === existingIdToUpdate)) {
+    return { trailer: null, errors: [`Släpprofilen "${existingIdToUpdate}" hittades inte.`] };
+  }
+  const otherTrailers = existingIdToUpdate !== null ? existing.filter((t) => t.id !== existingIdToUpdate) : existing;
+
   const reg = normalizeRegistration(draft.registration);
   if (!REG_RE.test(reg)) {
     errors.push('Ange ett giltigt registreringsnummer (2–8 tecken, A–Ö och 0–9, t.ex. SLX24A).');
-  } else if (existing.some((t) => normalizeRegistration(t.registration) === reg)) {
+  } else if (otherTrailers.some((t) => normalizeRegistration(t.registration) === reg)) {
     errors.push(`Registreringsnumret ${reg} finns redan bland dina egna släpprofiler.`);
   }
 
@@ -774,15 +818,15 @@ export function createCustomTrailerProfile(
   }
 
   const validBasePreset: LoadableTrailerKey =
-    draft.basePreset &&
-    ((isFull && (draft.basePreset === 'full32' || draft.basePreset === 'full38')) ||
-      (!isFull && (draft.basePreset === 'box12' || draft.basePreset === 'box18')))
-      ? draft.basePreset
+    draft.template === 'center_axle_2'
+      ? draft.basePreset === 'box12' || draft.basePreset === 'box18'
+        ? draft.basePreset
+        : meta.basePreset
       : meta.basePreset;
 
   const trailer: CustomTrailerProfile = {
     schemaVersion: 1,
-    id: makeCustomTrailerId(reg, existing),
+    id: existingIdToUpdate ?? makeCustomTrailerId(reg, existing),
     registration: reg,
     make,
     model,
@@ -827,6 +871,30 @@ export function createCustomTrailerProfile(
   const schemaErrors = validateProfile(customTrailerToProfile(trailer));
   if (schemaErrors.length) return { trailer: null, errors: schemaErrors };
   return { trailer, errors: [] };
+}
+
+/**
+ * Bygg och validera en ny egen `CustomTrailerProfile` ur formulärutkastet.
+ * Kontrollerar dubblettregistrering, fysikaliska minimigränser och kör `validateProfile` på den resulterande profilen.
+ */
+export function createCustomTrailerProfile(
+  draft: CustomTrailerDraft,
+  existing: readonly CustomTrailerProfile[],
+): TrailerBuildResult {
+  return buildCustomTrailerInternal(draft, existing, null);
+}
+
+/**
+ * Uppdatera en befintlig egen släpprofil (`existingId`) med nya fält ur formulärutkastet.
+ * Bevarar alltid `id` så att aktiv Kajport B-koppling och sparade scenarier inte bryts,
+ * tillåter eget registreringsnummer men nekar dubblett mot övriga egna släpprofiler.
+ */
+export function updateCustomTrailerProfile(
+  existingId: string,
+  draft: CustomTrailerDraft,
+  existing: readonly CustomTrailerProfile[],
+): TrailerBuildResult {
+  return buildCustomTrailerInternal(draft, existing, existingId);
 }
 
 /**

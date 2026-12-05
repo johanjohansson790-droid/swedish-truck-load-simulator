@@ -620,6 +620,7 @@ export function AdvancedVehicleModal({
   customTrailers = [],
   activeCustomTrailerId = null,
   onCreateCustomTrailer,
+  onUpdateCustomTrailer,
   onAttachCustomTrailer,
   onDeleteCustomTrailer,
   onAddMeasurement,
@@ -652,6 +653,7 @@ export function AdvancedVehicleModal({
   customTrailers?: readonly CustomTrailerProfile[];
   activeCustomTrailerId?: string | null;
   onCreateCustomTrailer?: (ct: CustomTrailerProfile, attachNow: boolean) => void;
+  onUpdateCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onAttachCustomTrailer?: (ct: CustomTrailerProfile) => void;
   onDeleteCustomTrailer?: (id: string) => void;
   onAddMeasurement: (m: Measurement) => void;
@@ -1357,6 +1359,7 @@ export function AdvancedVehicleModal({
                 : undefined
           }
           onCreateTrailer={(ct, attachNow) => onCreateCustomTrailer?.(ct, attachNow)}
+          onUpdateTrailer={(ct) => onUpdateCustomTrailer?.(ct)}
           onAttachTrailer={(ct) => onAttachCustomTrailer?.(ct)}
           onDeleteTrailer={(id) => onDeleteCustomTrailer?.(id)}
         />

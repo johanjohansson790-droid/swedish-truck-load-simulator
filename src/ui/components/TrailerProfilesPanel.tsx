@@ -17,6 +17,7 @@ import {
   type CustomTrailerProfile,
 } from '../../vehicles/trailerBuilder';
 import { TrailerBuilderForm } from './TrailerBuilderForm';
+import { TrailerSideProfileSvg } from './TrailerSideProfileSvg';
 
 const m2 = (mm: number) => (mm / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const kgFmt = (kg: number) => `${Math.round(kg).toLocaleString('sv-SE')} kg`;
@@ -27,6 +28,7 @@ export function TrailerProfilesPanel({
   canAttach,
   attachDisabledReason,
   onCreateTrailer,
+  onUpdateTrailer,
   onAttachTrailer,
   onDeleteTrailer,
 }: {
@@ -35,16 +37,23 @@ export function TrailerProfilesPanel({
   canAttach: boolean;
   attachDisabledReason?: string;
   onCreateTrailer: (ct: CustomTrailerProfile, attachNow: boolean) => void;
+  onUpdateTrailer?: (ct: CustomTrailerProfile) => void;
   onAttachTrailer: (ct: CustomTrailerProfile) => void;
   onDeleteTrailer: (id: string) => void;
 }) {
   const [showBuilder, setShowBuilder] = useState(false);
+  const [editingTrailerId, setEditingTrailerId] = useState<string | null>(null);
+  const [toggledDrawings, setToggledDrawings] = useState<Record<string, boolean>>({});
   const [dupTarget, setDupTarget] = useState<{ kind: 'custom'; source: CustomTrailerProfile } | { kind: 'builtin'; presetId: LoadableTrailerId } | null>(null);
   const [dupReg, setDupReg] = useState('');
   const [dupErrors, setDupErrors] = useState<string[]>([]);
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const editingTrailer = editingTrailerId ? customTrailers.find((t) => t.id === editingTrailerId) ?? null : null;
+  const isDrawingOpen = (ct: CustomTrailerProfile, isActive: boolean) =>
+    ct.id in toggledDrawings ? Boolean(toggledDrawings[ct.id]) : isActive;
 
   const tplLabel = (tplId: CustomTrailerProfile['template']) =>
     CUSTOM_TRAILER_TEMPLATES.find((t) => t.id === tplId)?.short ?? tplId;
@@ -85,6 +94,7 @@ export function TrailerProfilesPanel({
             className={`btn ${showBuilder ? 'ghost' : 'primary'}`}
             onClick={() => {
               setShowBuilder((s) => !s);
+              setEditingTrailerId(null);
               setDupTarget(null);
               setImportErrors([]);
             }}
@@ -190,6 +200,21 @@ export function TrailerProfilesPanel({
         />
       )}
 
+      {editingTrailer && (
+        <TrailerBuilderForm
+          key={`edit-${editingTrailer.id}`}
+          existingTrailers={customTrailers}
+          canAttach={canAttach}
+          initialTrailer={editingTrailer}
+          onCreated={(ct) => {
+            if (onUpdateTrailer) onUpdateTrailer(ct);
+            else onCreateTrailer(ct, false);
+            setEditingTrailerId(null);
+          }}
+          onCancel={() => setEditingTrailerId(null)}
+        />
+      )}
+
       <div className="panel">
         <h2>Dina egna släpprofiler ({customTrailers.length})</h2>
         {customTrailers.length === 0 ? (
@@ -202,6 +227,8 @@ export function TrailerProfilesPanel({
             {customTrailers.map((ct) => {
               const isActive = ct.id === activeCustomTrailerId;
               const confirming = confirmDeleteId === ct.id;
+              const drawingOpen = isDrawingOpen(ct, isActive);
+              const isEditingThis = editingTrailerId === ct.id;
               return (
                 <div key={ct.id} className={`tp-card ${isActive ? 'active' : ''}`}>
                   <div className="tp-card-head">
@@ -235,12 +262,34 @@ export function TrailerProfilesPanel({
                       </button>
                       <button
                         type="button"
+                        className={`btn small ${isEditingThis ? 'on' : ''}`}
+                        onClick={() => {
+                          setEditingTrailerId(isEditingThis ? null : ct.id);
+                          setShowBuilder(false);
+                          setDupTarget(null);
+                          setConfirmDeleteId(null);
+                        }}
+                      >
+                        {isEditingThis ? 'Stäng redigering' : 'Redigera'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn small ${drawingOpen ? 'on' : ''}`}
+                        onClick={() =>
+                          setToggledDrawings((prev) => ({ ...prev, [ct.id]: !drawingOpen }))
+                        }
+                      >
+                        {drawingOpen ? 'Dölj 2D-ritning' : '2D-ritning'}
+                      </button>
+                      <button
+                        type="button"
                         className="btn small"
                         onClick={() => {
                           setDupTarget({ kind: 'custom', source: ct });
                           setDupReg('');
                           setDupErrors([]);
                           setShowBuilder(false);
+                          setEditingTrailerId(null);
                         }}
                       >
                         Duplicera
@@ -264,6 +313,7 @@ export function TrailerProfilesPanel({
                             className="btn danger small"
                             onClick={() => {
                               setConfirmDeleteId(null);
+                              if (editingTrailerId === ct.id) setEditingTrailerId(null);
                               onDeleteTrailer(ct.id);
                             }}
                           >
@@ -305,6 +355,7 @@ export function TrailerProfilesPanel({
                       </span>
                     )}
                   </div>
+                  {drawingOpen && <TrailerSideProfileSvg spec={ct} compact />}
                 </div>
               );
             })}

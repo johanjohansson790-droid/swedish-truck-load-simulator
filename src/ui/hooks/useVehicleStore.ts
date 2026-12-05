@@ -72,6 +72,12 @@ export function useVehicleStore() {
     persistCustomTrailers(exists ? customTrailers.map((t) => (t.id === ct.id ? ct : t)) : [...customTrailers, ct]);
   };
 
+  const updateCustomTrailer = (ct: CustomTrailerProfile): boolean => {
+    if (!customTrailers.some((t) => t.id === ct.id)) return false;
+    persistCustomTrailers(customTrailers.map((t) => (t.id === ct.id ? ct : t)));
+    return true;
+  };
+
   const deleteCustomTrailer = (trailerId: string): boolean => {
     if (!customTrailers.some((t) => t.id === trailerId)) return false;
     persistCustomTrailers(customTrailers.filter((t) => t.id !== trailerId));
@@ -116,6 +122,16 @@ export function useVehicleStore() {
   };
   const removeMeasurement = (id: string) => setMeasurements((prev) => prev.filter((m) => m.id !== id));
 
+  const applyBackupSlice = (slice: {
+    nextVehicles: VehicleProfile[];
+    nextCustomTrailers: CustomTrailerProfile[];
+    nextMeasurements: Measurement[];
+  }) => {
+    persistVehicles(slice.nextVehicles);
+    persistCustomTrailers(slice.nextCustomTrailers);
+    setMeasurements(slice.nextMeasurements);
+  };
+
   return {
     initialMessage: initial.message,
     vehicles,
@@ -123,6 +139,7 @@ export function useVehicleStore() {
     customTrailers,
     validCustomTrailerIds,
     addCustomTrailer,
+    updateCustomTrailer,
     deleteCustomTrailer,
     measurements,
     replaceVehicle,
@@ -132,5 +149,6 @@ export function useVehicleStore() {
     addMeasurement,
     importMeasurements,
     removeMeasurement,
+    applyBackupSlice,
   };
 }

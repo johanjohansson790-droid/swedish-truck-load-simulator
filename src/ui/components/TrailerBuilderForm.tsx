@@ -9,11 +9,14 @@ import { useMemo, useState } from 'react';
 import {
   createCustomTrailerProfile,
   CUSTOM_TRAILER_TEMPLATES,
+  customTrailerToDraft,
   defaultTrailerDraftForTemplate,
+  updateCustomTrailerProfile,
   type CustomTrailerDraft,
   type CustomTrailerProfile,
   type CustomTrailerTemplateId,
 } from '../../vehicles/trailerBuilder';
+import { TrailerSideProfileSvg } from './TrailerSideProfileSvg';
 
 type Tri = boolean | null;
 const triVal = (v: Tri) => (v === null ? '' : v ? 'ja' : 'nej');
@@ -29,16 +32,22 @@ function parseNumOrNull(raw: string): number | null {
 export function TrailerBuilderForm({
   existingTrailers,
   canAttach,
+  initialTrailer = null,
   onCreated,
   onCancel,
 }: {
   existingTrailers: readonly CustomTrailerProfile[];
   /** Om släpet kan kopplas direkt vid Kajport B (false på ren dragbil eller i låst uppdrag) */
   canAttach: boolean;
+  /** Om angiven: redigeringsläge för befintlig egen släpprofil (bevarar id) */
+  initialTrailer?: CustomTrailerProfile | null;
   onCreated: (trailer: CustomTrailerProfile) => void;
   onCancel: () => void;
 }) {
-  const [draft, setDraft] = useState<CustomTrailerDraft>(() => defaultTrailerDraftForTemplate('center_axle_2'));
+  const isEditing = initialTrailer !== null;
+  const [draft, setDraft] = useState<CustomTrailerDraft>(() =>
+    initialTrailer ? customTrailerToDraft(initialTrailer) : defaultTrailerDraftForTemplate('center_axle_2'),
+  );
   const [submitted, setSubmitted] = useState(false);
 
   const isFull = draft.template !== 'center_axle_2';
@@ -63,8 +72,11 @@ export function TrailerBuilderForm({
   };
 
   const preview = useMemo(
-    () => createCustomTrailerProfile(draft, existingTrailers),
-    [draft, existingTrailers],
+    () =>
+      initialTrailer
+        ? updateCustomTrailerProfile(initialTrailer.id, draft, existingTrailers)
+        : createCustomTrailerProfile(draft, existingTrailers),
+    [initialTrailer, draft, existingTrailers],
   );
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -76,10 +88,18 @@ export function TrailerBuilderForm({
   };
 
   return (
-    <form className="panel vb-card" onSubmit={handleSubmit} aria-label="Skapa nytt släp">
+    <form
+      className="panel vb-card"
+      onSubmit={handleSubmit}
+      aria-label={isEditing ? `Redigera släp ${initialTrailer.registration}` : 'Skapa nytt släp'}
+    >
       <div className="vb-head">
         <div>
-          <h2>Nytt släp – Registreringsbevis-guide (Del 1)</h2>
+          <h2>
+            {isEditing
+              ? `Redigera släp – ${initialTrailer.registration} (Registreringsbevis del 1)`
+              : 'Nytt släp – Registreringsbevis-guide (Del 1)'}
+          </h2>
           <p className="small muted" style={{ margin: '2px 0 0' }}>
             Fyll i de uppgifter du har från <strong>registreringsbevis del 1 för släpfordon</strong> och dragöglans typskylt.
             Alla valfria fält som lämnas tomma sparas som okända (<em>kan inte fastställas</em>) – inget hittas på.
@@ -416,6 +436,9 @@ export function TrailerBuilderForm({
         </label>
       </div>
 
+      <h3>6. Förhandsgranskning – 2D-sidoprofil</h3>
+      <TrailerSideProfileSvg spec={draft} />
+
       {submitted && preview.errors.length > 0 && (
         <div className="notice err" role="alert">
           {preview.errors.join(' ')}
@@ -426,13 +449,14 @@ export function TrailerBuilderForm({
         <div className="small muted num">
           {preview.trailer ? (
             <>
-              Klar släpprofil: <strong>{preview.trailer.registration}</strong> · {preview.trailer.make}{' '}
+              {isEditing ? 'Uppdaterad släpprofil: ' : 'Klar släpprofil: '}
+              <strong>{preview.trailer.registration}</strong> · {preview.trailer.make}{' '}
               {preview.trailer.model} (tjänstevikt {preview.trailer.kerb_kg.toLocaleString('sv-SE')} kg, skåp{' '}
               {(preview.trailer.boxLength_mm / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m ×{' '}
               {(preview.trailer.boxWidth_mm / 1000).toLocaleString('sv-SE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m)
             </>
           ) : (
-            <span>Fyll i obligatoriska fält (*) för att skapa släpprofilen.</span>
+            <span>Fyll i obligatoriska fält (*) för att {isEditing ? 'spara ändringarna' : 'skapa släpprofilen'}.</span>
           )}
         </div>
         <div className="row" style={{ gap: 8 }}>
@@ -440,7 +464,7 @@ export function TrailerBuilderForm({
             Avbryt
           </button>
           <button type="submit" className="btn primary">
-            {canAttach ? 'Skapa & koppla släp' : 'Skapa & spara släp'}
+            {isEditing ? 'Spara ändringar' : canAttach ? 'Skapa & koppla släp' : 'Skapa & spara släp'}
           </button>
         </div>
       </div>

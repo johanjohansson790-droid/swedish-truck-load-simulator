@@ -1,17 +1,28 @@
 import { useState } from 'react';
 import type { RoadClass } from '../../cargo/scenario';
 import type { CargoItem } from '../../cargo/types';
-import { optimize, type Plan } from '../../optimizer/optimize';
+import { optimize, type CouplingBounds, type Plan } from '../../optimizer/optimize';
 import type { PointLoad } from '../../physics/types';
 import type { VehicleProfile } from '../../vehicles/types';
 import { kgs, mms, pct, statusText } from './format';
 
-export function OptimizerPanel({ vehicle, items, roadClass, lifted, extraLoads, onApply }: {
+export function OptimizerPanel({
+  vehicle,
+  items,
+  roadClass,
+  lifted,
+  extraLoads,
+  couplingBounds,
+  unitLabel,
+  onApply,
+}: {
   vehicle: VehicleProfile;
   items: CargoItem[];
   roadClass: RoadClass;
   lifted: string[];
   extraLoads?: PointLoad[];
+  couplingBounds?: CouplingBounds;
+  unitLabel?: string;
   onApply: (items: CargoItem[]) => void;
 }) {
   const [res, setRes] = useState<{ plans: Plan[]; message: string } | null>(null);
@@ -19,14 +30,14 @@ export function OptimizerPanel({ vehicle, items, roadClass, lifted, extraLoads, 
   const run = () => {
     setBusy(true);
     setTimeout(() => {
-      setRes(optimize({ vehicle, items, roadClass, lifted, extraLoads }));
+      setRes(optimize({ vehicle, items, roadClass, lifted, extraLoads, couplingBounds }));
       setBusy(false);
     }, 10);
   };
   return (
     <div className="col">
       <div className="panel">
-        <h2>Automatisk lastplanering</h2>
+        <h2>{unitLabel ? `Automatisk lastplanering – ${unitLabel}` : 'Automatisk lastplanering'}</h2>
         <p className="small muted">
           Optimeraren packar lastade, olåsta kollin i rader tvärs lastutrymmet (längs- eller tvärgående), provar olika
           sorteringar och förskjutningar, och räknar varje kandidat med samma fysikmotor och regelverk som huvudvyn.
@@ -61,7 +72,25 @@ export function OptimizerPanel({ vehicle, items, roadClass, lifted, extraLoads, 
                   .join(' · ')}
               </div>
               <div className="small num muted">
-                Styraxel {pct(p.metrics.steerShare)} · drivaxel {pct(p.metrics.driveShare)} · sidled {mms(p.metrics.lateralOffsetMm)}
+                {p.metrics.isTrailer ? (
+                  p.metrics.couplingKind === 'drawbar' && p.metrics.couplingLoadKg !== null ? (
+                    <>Stödlast S {kgs(p.metrics.couplingLoadKg)} · sidled {mms(p.metrics.lateralOffsetMm)}</>
+                  ) : p.metrics.couplingKind === 'kingpin' && p.metrics.couplingLoadKg !== null ? (
+                    <>Kingpinlast U {kgs(p.metrics.couplingLoadKg)} · sidled {mms(p.metrics.lateralOffsetMm)}</>
+                  ) : p.metrics.groupBalanceDiff !== null ? (
+                    <>
+                      Axelgruppsskillnad {(p.metrics.groupBalanceDiff * 100).toFixed(1).replace('.', ',')} %-enh · sidled{' '}
+                      {mms(p.metrics.lateralOffsetMm)}
+                    </>
+                  ) : (
+                    <>Sidled {mms(p.metrics.lateralOffsetMm)}</>
+                  )
+                ) : (
+                  <>
+                    Styraxel {pct(p.metrics.steerShare)} · drivaxel {pct(p.metrics.driveShare)} · sidled{' '}
+                    {mms(p.metrics.lateralOffsetMm)}
+                  </>
+                )}
               </div>
               <ul>
                 {p.pros.map((t) => (
