@@ -187,7 +187,7 @@ export class StlsHeadlessEngine {
     this.hctPresetId = cfg.hctPresetId ?? null;
     this.hctUnitItems = cfg.hctUnitItems ? { ...cfg.hctUnitItems } : {};
     this.hctPremises = cfg.hctPremises ?? null;
-    this.forklift = initForkliftState(cfg.forkliftKind ?? 'counterbalance', 4.5, 4.2, Math.PI / 2);
+    this.forklift = initForkliftState(cfg.forkliftKind ?? 'counterbalance', 4.5, 0, 4.2, -Math.PI / 2);
   }
 
   public getVehicle(): VehicleProfile {

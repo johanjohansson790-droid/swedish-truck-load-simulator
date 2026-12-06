@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-12-06, v2.16.5 (`npm test`, **Vitest 5.1.2**, **Node 22**): **1 362 tester, 1 362 godkända, 0 underkända (72 testfiler).** Typkontroll (`npx tsc --noEmit`) grön med 0 fel och ESLint (`npm run lint`, `eslint-plugin-react-hooks`) grön med 0 fel och 0 varningar. Vite 8.4.1 (`build`, `build:single`, `build:core` & `export:ue5`) samt headless Chromium/Playwright CEF WebUI Pre-Flight (`scripts/verify-ue5-webui.py`: `RGBA=(0,0,0,0)`, 0 konsolfel, live 120 Hz kör- & gaffeltrucksbrygga) gröna.
+Körning 2026-12-06, v2.16.6 (`npm test`, **Vitest 5.1.2**, **Node 22**): **1 362 tester, 1 362 godkända, 0 underkända (72 testfiler).** Typkontroll (`npx tsc --noEmit`) grön med 0 fel och ESLint (`npm run lint`, `eslint-plugin-react-hooks`) grön med 0 fel och 0 varningar. Vite 8.4.1 (`build`, `build:single`, `build:core` & `export:ue5`) samt headless Chromium/Playwright CEF WebUI Pre-Flight (`scripts/verify-ue5-webui.py`: `RGBA=(0,0,0,0)`, 0 konsolfel, gaffeltruck `y=0`, live 120 Hz brygga) gröna.
 
 | Fil | Tester | Innehåll |
 |---|---|---|

@@ -146,10 +146,12 @@ describe('UE5 headless motorprotokoll (src/engine)', () => {
       expect(frame.speed_ms).toBeGreaterThan(10);
       expect(frame.axles).toHaveLength(3);
 
-      // Verifiera gaffeltruck-V8-brygga (körning + lyft i kajläge)
+      // Verifiera gaffeltruck-V8-brygga (körning + lyft i kajläge, alltid i marknivå y === 0)
       const flHook = mockWin.__stlsUe5StepForklift as (inpJson: string) => string;
       expect(typeof flHook).toBe('function');
       const flBefore = JSON.parse(pushedJson).forklift;
+      expect(flBefore.y).toBe(0);
+      expect(flBefore.z).toBeCloseTo(4.2, 6);
       flHook(JSON.stringify({ dt_s: 0.05, drive: 1.0, steer: 0.3, lift: 1.0, brake: false, carriedMass_kg: 0 }));
       const flAfter = JSON.parse(pushedJson).forklift;
       expect(flAfter.forkHeight_m).toBeGreaterThan(flBefore.forkHeight_m);

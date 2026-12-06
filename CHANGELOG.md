@@ -1,5 +1,11 @@
 # Versionshistorik
 
+## 2.16.6 – 2026-12-06
+
+**"Gaffeltruck marknivå-fix (`y = 0`) i `StlsHeadlessEngine`"** — korrigerar ett saknat `y = 0`-argument i `initForkliftState(...)` i `src/engine/headlessSession.ts` (upptäckt av vår autonoma UE 5.8 RTX 3070-skärmdumpsgranskning!) så att gaffeltrucken alltid startar i marknivå (`y = 0`, `z = 4,2 m` till vänster om det öppna skåpet, vänd in mot lasten).
+
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 362 tester i 72 testfiler** (utökat med `forklift.y === 0`-kontroll i `tests/engine-protocol.test.ts`), `npm run build`, `npm run build:single`, `npm run export:ue5` samt `python3 scripts/verify-ue5-webui.py`.
+
 ## 2.16.5 – 2026-12-06
 
 **"UE 5.8 CEF WebUI startmeny-bypass & automatiserad Playwright Pre-Flight"** — startar UE 5.8 CEF WebUI (`?ue5=1`) direkt i planerings-HUD:en utan den heltäckande startmenydialogen (`src/ui/App.tsx`) så att mitten av viewporten alltid är 100 % genomskinlig (RGBA `0,0,0,0`) bakom `Tab`-panelen, samt lägger till headless Chromium/Playwright-förkontrollen `scripts/verify-ue5-webui.py` (verifierar transparens pixel-för-pixel, 0 konsolfel samt live 120 Hz `__stlsUe5StartDrive`/`__stlsUe5StepFrame`/`__stlsUe5StepForklift`).
