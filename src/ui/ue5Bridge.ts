@@ -10,11 +10,23 @@
  *    UE5:s inbyggda Chromium V8 — kräver inga tredjepartsplugins som Puerts för live 4-DOF-körning!).
  */
 import type { Scenario } from '../cargo/scenario';
+import type { CargoItem } from '../cargo/types';
 import { StlsHeadlessEngine } from '../engine/headlessSession';
-import type { StlsDriveTickInput, StlsStartDriveOptions } from '../engine/protocol';
-import type { RouteId } from '../game/route';
+import type {
+  StlsDriveTickInput,
+  StlsRouteCompleteExtra,
+  StlsRouteCompleteOutcome,
+  StlsStartDriveOptions,
+  StlsTimeOfDay,
+} from '../engine/protocol';
+import type { FreightContract } from '../game/contracts';
+import type { TrackId } from '../game/drivingTests';
+import type { RouteId, RouteReport, RouteSecuringConfig } from '../game/route';
 import type { RoadSurface } from '../physics/road';
 import type { BodyStrength } from '../physics/securing';
+import type { HctEquipmentPremises } from '../trailerUnit';
+import type { CustomSemiProfile } from '../vehicles/semiBuilder';
+import type { CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 
 export interface Ue5StlsBridgeObject {
@@ -25,6 +37,10 @@ export interface Ue5StlsBridgeObject {
   PushDriveFrameJson?: (frameJson: string) => void;
   requeststartdrive?: (routeMode: boolean, routeId: string) => void;
   RequestStartDrive?: (routeMode: boolean, routeId: string) => void;
+  requestsettimeofday?: (timeOfDay: string) => void;
+  RequestSetTimeOfDay?: (timeOfDay: string) => void;
+  requesttoggleforklift?: (enable: boolean) => void;
+  RequestToggleForklift?: (enable: boolean) => void;
   readfixturejson?: (fileName: string) => Promise<string> | string;
   ReadFixtureJson?: (fileName: string) => Promise<string> | string;
 }
@@ -38,6 +54,11 @@ declare global {
     __stlsUe5StartDrive?: (optsJson?: string) => string;
     __stlsUe5StepFrame?: (inputJson: string) => string;
     __stlsUe5StepForklift?: (inputJson: string) => string;
+    __stlsUe5ForkliftAction?: () => string;
+    __stlsUe5JumpTrack?: (trackId: string) => string;
+    __stlsUe5CycleTraffic?: () => string;
+    __stlsUe5ToggleTagLift?: () => string;
+    __stlsUe5SetTimeOfDay?: (tod: string) => void;
     __stlsUe5SetVisible?: (visible: boolean) => void;
   }
 }
@@ -47,6 +68,8 @@ const MAX_SUBSTEPS = 8;
 
 let activeEngine: StlsHeadlessEngine | null = null;
 let driveAccumulator_s = 0;
+let activeCargoChangedCb: ((items: CargoItem[]) => void) | null = null;
+let activeTimeOfDayCb: ((tod: StlsTimeOfDay) => void) | null = null;
 
 function ensureEngine(): StlsHeadlessEngine {
   if (!activeEngine) {
@@ -111,7 +134,8 @@ export function registerUe5WindowHooks(): void {
     let lastJson = '';
     let steps = 0;
     while (driveAccumulator_s >= FIXED_STEP_S && steps < MAX_SUBSTEPS) {
-      lastJson = JSON.stringify(eng.stepDrive({ ...inp, dt_s: FIXED_STEP_S }));
+      const subIn = steps === 0 ? { ...inp, dt_s: FIXED_STEP_S } : { ...inp, dt_s: FIXED_STEP_S, unloadStop1: false };
+      lastJson = JSON.stringify(eng.stepDrive(subIn));
       driveAccumulator_s -= FIXED_STEP_S;
       steps++;
     }
@@ -150,6 +174,42 @@ export function registerUe5WindowHooks(): void {
     return json;
   };
 
+  window.__stlsUe5ForkliftAction = () => {
+    const eng = ensureEngine();
+    const res = eng.toggleForkliftCarry();
+    if (res.changed && activeCargoChangedCb) {
+      activeCargoChangedCb(res.items);
+    }
+    const json = eng.getDockSnapshotJson();
+    emitDockToUe5(json);
+    return json;
+  };
+
+  window.__stlsUe5JumpTrack = (trackId: string) => {
+    const eng = ensureEngine();
+    const json = JSON.stringify(eng.jumpToTrack(trackId as TrackId));
+    emitDriveFrameToUe5(json);
+    return json;
+  };
+
+  window.__stlsUe5CycleTraffic = () => {
+    const eng = ensureEngine();
+    return eng.cycleTrafficDensity();
+  };
+
+  window.__stlsUe5ToggleTagLift = () => {
+    const eng = ensureEngine();
+    const lifted = eng.toggleTagAxleLift();
+    emitDockToUe5(eng.getDockSnapshotJson());
+    return JSON.stringify(lifted);
+  };
+
+  window.__stlsUe5SetTimeOfDay = (tod: string) => {
+    const valid: StlsTimeOfDay = tod === 'night' ? 'night' : tod === 'dusk' ? 'dusk' : 'day';
+    ensureEngine().setTimeOfDay(valid);
+    activeTimeOfDayCb?.(valid);
+  };
+
   window.__stlsUe5SetVisible = (visible: boolean) => {
     if (typeof document === 'undefined') return;
     document.documentElement.style.background = 'transparent';
@@ -186,8 +246,20 @@ export function pushDockStateToUe5(p: {
   roadSurface: RoadSurface;
   cargoMu: number;
   bodyStrength: BodyStrength;
+  customTrailer?: CustomTrailerProfile | null;
+  customSemis?: Partial<Record<string, CustomSemiProfile>> | null;
+  hctPremises?: HctEquipmentPremises | null;
+  routeSecuring?: RouteSecuringConfig | null;
+  activeContract?: FreightContract | null;
+  fleetTreadDepth_mm?: number | null;
+  timeOfDay?: StlsTimeOfDay;
+  onRouteCompleted?: (report: RouteReport, extra: StlsRouteCompleteExtra) => StlsRouteCompleteOutcome | void;
+  onCargoItemsChanged?: (items: CargoItem[]) => void;
+  onTimeOfDayChanged?: (tod: StlsTimeOfDay) => void;
 }): boolean {
   registerUe5WindowHooks();
+  activeCargoChangedCb = p.onCargoItemsChanged ?? null;
+  activeTimeOfDayCb = p.onTimeOfDayChanged ?? null;
   activeEngine = new StlsHeadlessEngine({
     vehicle: p.vehicle,
     scenario: p.scenario,
@@ -199,8 +271,16 @@ export function pushDockStateToUe5(p: {
     thermoWall: p.scenario.thermoWall ?? null,
     loadableTrailerId: p.scenario.trailerId ?? null,
     trailerItems: p.scenario.trailerItems ?? [],
+    customTrailer: p.customTrailer ?? null,
     hctPresetId: p.scenario.hctPresetId ?? null,
     hctUnitItems: p.scenario.hctUnitItems ?? {},
+    customSemis: p.customSemis ?? null,
+    hctPremises: p.hctPremises ?? null,
+    routeSecuring: p.routeSecuring ?? null,
+    activeContract: p.activeContract ?? null,
+    fleetTreadDepth_mm: p.fleetTreadDepth_mm ?? null,
+    timeOfDay: p.timeOfDay ?? 'day',
+    onRouteCompleted: p.onRouteCompleted,
   });
   const bridge = getUe5Bridge();
   if (!bridge) return false;
@@ -217,5 +297,25 @@ export function requestUe5StartDrive(routeMode: boolean, routeId: RouteId): bool
   const fn = bridge.requeststartdrive ?? bridge.RequestStartDrive;
   if (typeof fn !== 'function') return false;
   fn.call(bridge, routeMode, routeId);
+  return true;
+}
+
+export function requestUe5SetTimeOfDay(tod: StlsTimeOfDay): boolean {
+  registerUe5WindowHooks();
+  const bridge = getUe5Bridge();
+  if (!bridge) return false;
+  const fn = bridge.requestsettimeofday ?? bridge.RequestSetTimeOfDay;
+  if (typeof fn !== 'function') return false;
+  fn.call(bridge, tod);
+  return true;
+}
+
+export function requestUe5ToggleForklift(enable: boolean): boolean {
+  registerUe5WindowHooks();
+  const bridge = getUe5Bridge();
+  if (!bridge) return false;
+  const fn = bridge.requesttoggleforklift ?? bridge.RequestToggleForklift;
+  if (typeof fn !== 'function') return false;
+  fn.call(bridge, enable);
   return true;
 }

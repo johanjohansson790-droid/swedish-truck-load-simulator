@@ -156,9 +156,112 @@ describe('UE5 headless motorprotokoll (src/engine)', () => {
       const flAfter = JSON.parse(pushedJson).forklift;
       expect(flAfter.forkHeight_m).toBeGreaterThan(flBefore.forkHeight_m);
       expect(flAfter.v).toBeGreaterThan(0);
+
+      // Verifiera nya brygg-hooks (provbanehopp, axellyft, dygnsläge)
+      const jumpHook = mockWin.__stlsUe5JumpTrack as (id: string) => string;
+      const liftHook = mockWin.__stlsUe5ToggleTagLift as () => string;
+      expect(typeof jumpHook).toBe('function');
+      expect(typeof liftHook).toBe('function');
+      const hillFrame = JSON.parse(jumpHook('hill_climb'));
+      expect(hillFrame.provingTrackId).toBe('hill_climb');
+      expect(hillFrame.slopePct).toBeCloseTo(8, 3);
+      const liftedNow = JSON.parse(liftHook()) as string[];
+      expect(liftedNow).toContain('A3');
     } finally {
       if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
       else (globalThis as unknown as { window: unknown }).window = origWindow;
     }
+  });
+
+  it('stöder kaj-ekipage (HCT 3-led), provbanehopp, trafiktäthet, axellyft och gaffeltruck-plockning', () => {
+    const hctEng = new StlsHeadlessEngine({ vehicle: TYP_DRAGBIL_6X4, hctPresetId: 'adouble34', timeOfDay: 'night' });
+    const dock = hctEng.getDockSnapshot();
+    expect(dock.articulatedUnits).toHaveLength(3);
+    expect(dock.timeOfDay).toBe('night');
+
+    const eng = new StlsHeadlessEngine({ vehicle: CMO123, scenario: defaultScenarioCMO123() });
+    const lifted1 = eng.toggleTagAxleLift();
+    expect(lifted1).toContain('A3');
+    const lifted2 = eng.toggleTagAxleLift();
+    expect(lifted2).not.toContain('A3');
+
+    eng.startDrive({ routeMode: true, routeId: 'e4_hct' });
+    expect(eng.cycleTrafficDensity()).toBe('dense');
+    expect(eng.cycleTrafficDensity()).toBe('none');
+    expect(eng.cycleTrafficDensity()).toBe('normal');
+
+    const trackFrame = eng.jumpToTrack('downhill_fade');
+    expect(trackFrame.provingTrackId).toBe('downhill_fade');
+    expect(trackFrame.slopePct).toBeCloseTo(-8, 3);
+
+    // Truckplockning: kör/placera gaffeltruck utan krasch och testa toggleForkliftCarry-meddelande
+    const pickMiss = eng.toggleForkliftCarry();
+    expect(pickMiss.toast.length).toBeGreaterThan(5);
+    expect(eng.getDockSnapshot().forkliftToast).toBe(pickMiss.toast);
+  });
+
+  it('kör komplett svensk ruttloop i StlsHeadlessEngine: Stopp 1, Poliskontroll, Stopp 2 och Eco-Coach karriäråterkoppling', async () => {
+    const { getRouteById, routeWorldPoint } = await import('../src/game/route');
+    const route = getRouteById('kaj_till_kund');
+    const baseScenario = defaultScenarioCMO123();
+    // Märk sista pallen (längst bak, obehindrad bakifrån/sidan) med Stopp 1
+    const items = baseScenario.items.map((it, idx) =>
+      idx === baseScenario.items.length - 1 ? { ...it, stop: 1 as const } : it,
+    );
+    let completedCallbackCount = 0;
+    let lastEcoScore = -1;
+    const eng = new StlsHeadlessEngine({
+      vehicle: CMO123,
+      scenario: { ...baseScenario, items },
+      roadSurface: 'dry',
+      bodyStrength: 'L',
+      onRouteCompleted: (_rep, extra) => {
+        completedCallbackCount++;
+        lastEcoScore = extra.ecoCoach.ecoScore;
+        return { net_kr: 8450, balance_kr: 108450, summaryExtra: 'Kontrakt uppfyllt' };
+      },
+    });
+
+    const fStart = eng.startDrive({ routeMode: true, routeId: 'kaj_till_kund', trafficDensity: 'none' });
+    expect(fStart.route.active).toBe(true);
+    expect(fStart.route.hasStop1Cargo).toBe(true);
+    expect(fStart.route.stop1Done).toBe(false);
+    expect(fStart.route.s_m).toBeGreaterThanOrEqual(16);
+
+    // 1. Placera fordonet stillastående i Stopp 1-zonen och utlös live-delavlastning
+    const rt = (eng as unknown as { drive: { state: { x: number; z: number; heading: number; v: number }; params: { wheelbase: number } } }).drive;
+    const placeAtS = (sTarget: number, speed = 0) => {
+      const pt = routeWorldPoint(route, sTarget, route.laneOffset_m);
+      const fx = -Math.cos(pt.heading);
+      const fz = Math.sin(pt.heading);
+      rt.state.x = pt.x - rt.params.wheelbase * fx;
+      rt.state.z = pt.z - rt.params.wheelbase * fz;
+      rt.state.heading = pt.heading;
+      rt.state.v = speed;
+    };
+
+    placeAtS(route.stop1S, 0);
+    const fStop1 = eng.stepDrive({ dt_s: 1 / 60, throttle: 0, brake: 1, steer: 0, unloadStop1: true });
+    expect(fStop1.route.inStop1Zone).toBe(true);
+    expect(fStop1.route.stop1Done).toBe(true);
+    expect(fStop1.route.audioCue).toBe('unload');
+    expect(fStop1.route.toast).toContain('Stopp 1 lossat');
+
+    // 2. Passera Polisens flygande kontrollplats
+    placeAtS(route.inspectionS, 12);
+    const fInsp = eng.stepDrive({ dt_s: 1 / 60, throttle: 0.2, brake: 0, steer: 0 });
+    expect(fInsp.route.inspectionDone).toBe(true);
+    expect(fInsp.route.inspectionVerdict).not.toBe('none');
+
+    // 3. Stanna i Stopp 2-målzonen → Transportrapport 3.0 + Eco-Coach + karriäråterkoppling
+    placeAtS(route.totalLength_m - route.stop2OffsetFromEnd_m, 0);
+    const fDone = eng.stepDrive({ dt_s: 1 / 60, throttle: 0, brake: 1, steer: 0 });
+    expect(fDone.route.completed).toBe(true);
+    expect(fDone.route.reportPassed).not.toBeNull();
+    expect(fDone.route.reportEcoScore).toBe(lastEcoScore);
+    expect(fDone.route.reportNetKr).toBe(8450);
+    expect(fDone.route.reportBalanceKr).toBe(108450);
+    expect(completedCallbackCount).toBe(1);
+    expect(eng.getLastRouteReport()).not.toBeNull();
   });
 });

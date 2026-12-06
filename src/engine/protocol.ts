@@ -13,7 +13,10 @@ import type { DoubleDeckConfig } from '../cargo/doubleDeck';
 import type { RoadClass, Scenario } from '../cargo/scenario';
 import type { ThermoWallConfig } from '../cargo/thermoWall';
 import type { CargoItem } from '../cargo/types';
-import type { RouteId, RouteSegmentId } from '../game/route';
+import type { FreightContract } from '../game/contracts';
+import type { TrackId } from '../game/drivingTests';
+import type { RouteId, RouteReport, RouteSecuringConfig, RouteSegmentId } from '../game/route';
+import type { EcoCoachReport } from '../game/telemetry';
 import type { DriveMode } from '../physics/drive';
 import type { ForkliftKind, ForkliftState } from '../physics/forklift';
 import type { HctPresetId } from '../physics/multiArticulation';
@@ -24,6 +27,8 @@ import type { TrailerPresetId } from '../physics/trailer';
 import type { BlowoutWheel } from '../physics/tyres';
 import type { CheckStatus } from '../regulations/evaluate';
 import type { EkipageAnalysis, HctCombinationAnalysis, HctEquipmentPremises, LoadableTrailerId } from '../trailerUnit';
+import type { CustomSemiProfile } from '../vehicles/semiBuilder';
+import type { CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 
 export const STLS_ENGINE_PROTOCOL_VERSION = 1 as const;
@@ -160,6 +165,17 @@ export interface StlsDriveAudioFrame {
   wetSprayLevel: number;
 }
 
+export type StlsAudioCue =
+  | 'none'
+  | 'camera_flash'
+  | 'wildlife_warn'
+  | 'collision'
+  | 'success'
+  | 'fail'
+  | 'unload';
+
+export type StlsTimeOfDay = 'day' | 'dusk' | 'night';
+
 export interface StlsDockSceneSnapshot {
   protocolVersion: typeof STLS_ENGINE_PROTOCOL_VERSION;
   vehicleId: string;
@@ -180,6 +196,8 @@ export interface StlsDockSceneSnapshot {
   };
   axles: StlsAxleVisualState[];
   cargoItems: StlsCargoVisualState[];
+  /** Eventuellt kopplat släp / 1–3-ledat HCT-ekipage som även visas bakom dragbilen vid lastkajen */
+  articulatedUnits: StlsArticulatedUnitVisualState[];
   overallStatus: CheckStatus;
   gross_kg: number;
   payload_kg: number;
@@ -190,7 +208,9 @@ export interface StlsDockSceneSnapshot {
   securingStrapsTotal: number;
   trailerId: TrailerPresetId;
   hctPresetId: HctPresetId | null;
+  timeOfDay: StlsTimeOfDay;
   forklift: ForkliftState;
+  forkliftToast: string | null;
 }
 
 export interface StlsDriveTickInput {
@@ -216,6 +236,8 @@ export interface StlsDriveTickInput {
   dollyLocked?: boolean;
   /** Släpsträckbroms 0..1 */
   trailerStretchBrake?: number;
+  /** Begär live-delavlastning vid Stopp 1 när fordonet står stilla i zonen */
+  unloadStop1?: boolean;
   blowout?: BlowoutWheel;
   /** Valfri återkoppling från UE5 Landscape/Spline-raycast */
   groundElevation_m?: number;
@@ -232,12 +254,41 @@ export interface StlsRouteProgressSnapshot {
   s_m: number;
   totalLength_m: number;
   segmentId: RouteSegmentId | null;
+  segmentLabel: string;
   speedLimit_kmh: number;
   gradePct: number;
   roadClass: RoadClass;
+  onBk4Bypass: boolean;
   lateralOffset_m: number;
   weatherWetness: number;
   weatherFogBoost: number;
+  nextLandmarkLabel: string | null;
+  nextLandmarkDist_m: number | null;
+  activeEventBadge: string | null;
+  toast: string | null;
+  inStop1Zone: boolean;
+  hasStop1Cargo: boolean;
+  stop1Done: boolean;
+  inspectionDone: boolean;
+  inspectionVerdict: 'none' | 'passed' | 'failed' | 'indeterminate';
+  inspectionOverloadFee_kr: number;
+  violationCount: number;
+  cameraFines_kr: number;
+  wildlifeSavedCount: number;
+  fuelUsed_l: number;
+  peakBrakeTemp_C: number;
+  peakCombinedG: number;
+  trafficDensity: TrafficDensity;
+  completed: boolean;
+  reportPassed: boolean | null;
+  reportStars: 0 | 1 | 2 | 3;
+  reportEcoScore: number | null;
+  reportNetKr: number | null;
+  reportBalanceKr: number | null;
+  reportSummary: string | null;
+  contractTitle: string | null;
+  contractEtaRemaining_s: number | null;
+  audioCue: StlsAudioCue;
 }
 
 export interface StlsDriveFrameSnapshot {
@@ -274,6 +325,7 @@ export interface StlsDriveFrameSnapshot {
   skidding: boolean;
   wheelspin: boolean;
   hydroplaning: boolean;
+  provingTrackId: TrackId;
   axles: StlsAxleVisualState[];
   cargoItems: StlsCargoVisualState[];
   articulatedUnits: StlsArticulatedUnitVisualState[];
@@ -282,6 +334,17 @@ export interface StlsDriveFrameSnapshot {
   slowVehicles: StlsSlowVehicleVisualState[];
   route: StlsRouteProgressSnapshot;
   audio: StlsDriveAudioFrame;
+}
+
+export interface StlsRouteCompleteExtra {
+  ecoCoach: EcoCoachReport;
+  grossTon: number;
+}
+
+export interface StlsRouteCompleteOutcome {
+  net_kr?: number;
+  balance_kr?: number;
+  summaryExtra?: string;
 }
 
 export interface StlsSessionConfig {
@@ -296,10 +359,17 @@ export interface StlsSessionConfig {
   trailerId?: TrailerPresetId;
   loadableTrailerId?: LoadableTrailerId | null;
   trailerItems?: CargoItem[];
+  customTrailer?: CustomTrailerProfile | null;
   hctPresetId?: HctPresetId | null;
   hctUnitItems?: Record<string, CargoItem[]>;
+  customSemis?: Partial<Record<string, CustomSemiProfile>> | null;
   hctPremises?: HctEquipmentPremises | null;
+  routeSecuring?: RouteSecuringConfig | null;
+  activeContract?: FreightContract | null;
+  fleetTreadDepth_mm?: number | null;
+  timeOfDay?: StlsTimeOfDay;
   forkliftKind?: ForkliftKind;
+  onRouteCompleted?: (report: RouteReport, extra: StlsRouteCompleteExtra) => StlsRouteCompleteOutcome | void;
 }
 
 export interface StlsStartDriveOptions {

@@ -5,6 +5,7 @@
  * eller webbläsar-API:er. Hålls 100 % synkad med webb-/PWA-versionen eftersom samma domänmoduler anropas.
  */
 import { analyze } from '../analysis';
+import { canPlace, clampToSpace, snapCm } from '../cargo/collision';
 import {
   DEFAULT_FLOOR_HEIGHT_M,
   cargoSpaceOf,
@@ -15,9 +16,19 @@ import {
   type Scenario,
 } from '../cargo/scenario';
 import { footprint, type CargoItem } from '../cargo/types';
+import { canReachPlace, canTakeOut, openSides, type AccessSide } from '../game/access';
+import type { FreightContract } from '../game/contracts';
+import { TRACK_PRESETS, type TrackId } from '../game/drivingTests';
 import {
+  buildRouteReport,
+  computeFuelStep_l,
+  computeRoutePayloadTon,
   computeSurfaceAudioLevels,
+  evaluateBridgeCrossing,
+  evaluateRouteInspection,
+  evaluateStop1Live,
   getRouteById,
+  initRouteRunState,
   projectOntoRoute,
   routeGravelAt,
   routeIsoClassAt,
@@ -28,8 +39,18 @@ import {
   routeWorldPoint,
   sampleRouteAt,
   type RouteDefinition,
+  type RouteReport,
+  type RouteRunState,
+  type RouteSecuringConfig,
 } from '../game/route';
 import { initRouteEventsState, stepRouteEvents, type RouteEventsState, type RouteEventsStepResult } from '../game/routeEvents';
+import {
+  analyzeRouteTelemetry,
+  createTelemetryRecorder,
+  recordTelemetrySample,
+  type EcoCoachReport,
+  type RouteTelemetryRecorder,
+} from '../game/telemetry';
 import { buildTestDriveSpec, type TestDriveSpec } from '../game/testDriveBuilder';
 import { initCargoDyn, stepCargoDyn, type CargoDynState } from '../physics/cargoDynamics';
 import {
@@ -42,6 +63,8 @@ import {
   type DriveState,
 } from '../physics/drive';
 import {
+  FORKLIFT_SPECS,
+  forkLoadWorldPos,
   initForkliftState,
   stepForklift,
   type ForkliftInput,
@@ -68,7 +91,7 @@ import {
   type SuspensionState,
 } from '../physics/suspension';
 import { effectiveTagSteered } from '../physics/tractionAssist';
-import { initTrafficState, stepTraffic, type TrafficState } from '../physics/traffic';
+import { initTrafficState, stepTraffic, type TrafficDensity, type TrafficState } from '../physics/traffic';
 import {
   TRAILER_PRESETS,
   initTrailerState,
@@ -79,15 +102,19 @@ import {
 } from '../physics/trailer';
 import { ackermannAngles, rearSteerAngle } from '../physics/turning';
 import { computeTyreDeflection } from '../physics/tyres';
+import { G } from '../physics/units';
 import { worst, type CheckStatus, type Evaluation } from '../regulations/evaluate';
 import { analyzeEkipage, analyzeHctCombination, resolveHctUnits, type LoadableTrailerId } from '../trailerUnit';
 import { CMO123 } from '../vehicles/profiles/CMO123';
 import { EAO533 } from '../vehicles/profiles/EAO533';
 import { TYP_DRAGBIL_6X4 } from '../vehicles/profiles/TYP_DRAGBIL_6X4';
+import type { CustomSemiProfile } from '../vehicles/semiBuilder';
+import type { CustomTrailerProfile } from '../vehicles/trailerBuilder';
 import type { VehicleProfile } from '../vehicles/types';
 import {
   STLS_ENGINE_PROTOCOL_VERSION,
   type StlsArticulatedUnitVisualState,
+  type StlsAudioCue,
   type StlsAxleVisualState,
   type StlsCargoVisualState,
   type StlsDockSceneSnapshot,
@@ -95,9 +122,11 @@ import {
   type StlsDriveFrameSnapshot,
   type StlsDriveTickInput,
   type StlsGoldenVectorSuite,
+  type StlsRouteCompleteOutcome,
   type StlsSessionAnalyses,
   type StlsSessionConfig,
   type StlsStartDriveOptions,
+  type StlsTimeOfDay,
 } from './protocol';
 
 const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
@@ -142,9 +171,22 @@ interface ActiveDriveRuntime {
   hctUnits: readonly ArticulatedUnitSpec[];
   hctState: MultiArticulationState | null;
   route: RouteDefinition | null;
+  routeItems: CargoItem[];
+  routeStartPayloadTon: number;
+  routeRun: RouteRunState | null;
+  routeTel: RouteTelemetryRecorder | null;
+  routeReport: RouteReport | null;
+  ecoCoach: EcoCoachReport | null;
+  routeOutcome: StlsRouteCompleteOutcome | null;
   routeEvents: RouteEventsState | null;
   lastRouteEvent: RouteEventsStepResult | null;
   traffic: TrafficState | null;
+  trafficDensity: TrafficDensity;
+  toastText: string | null;
+  toastUntil_s: number;
+  pendingAudioCue: StlsAudioCue;
+  provingTrackId: TrackId;
+  provingDefaultGradePct: number;
   elapsed_s: number;
   travelled_m: number;
   cabRoll_rad: number;
@@ -166,10 +208,18 @@ export class StlsHeadlessEngine {
   private trailerId: TrailerPresetId;
   private loadableTrailerId: LoadableTrailerId | null;
   private trailerItems: CargoItem[];
+  private customTrailer: CustomTrailerProfile | null;
   private hctPresetId: HctPresetId | null;
   private hctUnitItems: Record<string, CargoItem[]>;
+  private customSemis: Partial<Record<string, CustomSemiProfile>> | null;
   private hctPremises: NonNullable<StlsSessionConfig['hctPremises']> | null;
+  private routeSecuring: RouteSecuringConfig | null;
+  private activeContract: FreightContract | null;
+  private fleetTreadDepth_mm: number;
+  private timeOfDay: StlsTimeOfDay;
+  private onRouteCompleted: StlsSessionConfig['onRouteCompleted'];
   private forklift: ForkliftState;
+  private forkliftToast: string | null = null;
   private drive: ActiveDriveRuntime | null = null;
 
   constructor(cfg: StlsSessionConfig = {}) {
@@ -184,9 +234,16 @@ export class StlsHeadlessEngine {
     this.loadableTrailerId = cfg.loadableTrailerId ?? null;
     this.trailerId = cfg.trailerId ?? defaultTrailerPresetFromLoadable(this.loadableTrailerId);
     this.trailerItems = cfg.trailerItems ? cfg.trailerItems.map((x) => ({ ...x })) : [];
+    this.customTrailer = cfg.customTrailer ?? null;
     this.hctPresetId = cfg.hctPresetId ?? null;
     this.hctUnitItems = cfg.hctUnitItems ? { ...cfg.hctUnitItems } : {};
+    this.customSemis = cfg.customSemis ?? null;
     this.hctPremises = cfg.hctPremises ?? null;
+    this.routeSecuring = cfg.routeSecuring ?? null;
+    this.activeContract = cfg.activeContract ?? null;
+    this.fleetTreadDepth_mm = cfg.fleetTreadDepth_mm ?? 10;
+    this.timeOfDay = cfg.timeOfDay ?? 'day';
+    this.onRouteCompleted = cfg.onRouteCompleted;
     this.forklift = initForkliftState(cfg.forkliftKind ?? 'counterbalance', 4.5, 0, 4.2, -Math.PI / 2);
   }
 
@@ -212,6 +269,10 @@ export class StlsHeadlessEngine {
 
   public setLifted(axleIds: string[]): void {
     this.lifted = [...axleIds];
+  }
+
+  public setTimeOfDay(tod: StlsTimeOfDay): void {
+    this.timeOfDay = tod;
   }
 
   public setRoadSurface(surface: RoadSurface): void {
@@ -246,6 +307,162 @@ export class StlsHeadlessEngine {
     this.drive = null;
   }
 
+  /** Växlar lyftbar stödaxel (t.ex. A3) i både kaj- och körläge. */
+  public toggleTagAxleLift(): string[] {
+    const liftable = this.vehicle.axles.find((a) => a.liftable);
+    if (!liftable) return [...this.lifted];
+    if (this.lifted.includes(liftable.id)) {
+      this.lifted = this.lifted.filter((id) => id !== liftable.id);
+    } else {
+      this.lifted = [...this.lifted, liftable.id];
+    }
+    if (this.drive) {
+      this.setDriveToast(
+        this.lifted.includes(liftable.id)
+          ? `Stödaxel ${liftable.id} lyft (ökat drivaxeltryck).`
+          : `Stödaxel ${liftable.id} sänkt (normalt boggiläge).`,
+        3.5,
+      );
+    }
+    return [...this.lifted];
+  }
+
+  /** Växlar AI-trafiktäthet under aktiv rutt (normal → dense → none). */
+  public cycleTrafficDensity(): TrafficDensity {
+    if (!this.drive?.route) return 'none';
+    const order: TrafficDensity[] = ['normal', 'dense', 'none'];
+    const next = order[(order.indexOf(this.drive.trafficDensity) + 1) % order.length]!;
+    this.drive.trafficDensity = next;
+    this.drive.traffic = initTrafficState(this.drive.route, next);
+    const lbl = next === 'dense' ? 'Tät' : next === 'none' ? 'Avstängd' : 'Normal';
+    this.setDriveToast(`AI-trafik: ${lbl}`, 3.0);
+    return next;
+  }
+
+  /** Snabbhopp på fristående provbana (dock / moose / brake / circle / slalom / hill_climb / downhill_fade m.fl.). */
+  public jumpToTrack(trackId: TrackId): StlsDriveFrameSnapshot {
+    if (!this.drive || this.drive.route) {
+      this.startDrive({ routeMode: false });
+    }
+    const d = this.drive!;
+    const preset = TRACK_PRESETS.find((t) => t.id === trackId) ?? TRACK_PRESETS[0]!;
+    const [fx, fz] = forwardVector(preset.heading);
+    const a1Off = d.params.wheelbase;
+    d.state = {
+      ...d.state,
+      x: preset.frontX - a1Off * fx,
+      z: preset.frontZ - a1Off * fz,
+      heading: preset.heading,
+      v: preset.startV,
+      steer: 0,
+      vy: 0,
+      yawRate: 0,
+      ay: 0,
+      roll: 0,
+      rollRate: 0,
+      pitch: 0,
+      pitchRate: 0,
+      brakeTemp_C: DRIVE_TEST.ambientTemp_C,
+      airPressure_bar: 10.5,
+      brakeChamber: 0,
+    };
+    d.lastOut = null;
+    d.provingTrackId = preset.id;
+    d.provingDefaultGradePct = preset.defaultGradePct ?? 0;
+    this.reinitArticulatedForCurrentState(d);
+    this.setDriveToast(`Provbana: ${preset.label} — ${preset.hint}`, 5.0);
+    return this.buildDriveFrameSnapshot(0, 0, false, 0, 0, 0, 0, 0, 0);
+  }
+
+  public getLastRouteReport(): RouteReport | null {
+    return this.drive?.routeReport ?? null;
+  }
+
+  private setDriveToast(msg: string, duration_s = 6.0): void {
+    if (!this.drive) return;
+    this.drive.toastText = msg;
+    this.drive.toastUntil_s = this.drive.elapsed_s + duration_s;
+  }
+
+  private reinitArticulatedForCurrentState(d: ActiveDriveRuntime): void {
+    const hitchPos_m =
+      this.vehicle.coupling?.position_mm != null
+        ? this.vehicle.coupling.position_mm / 1000
+        : (this.vehicle.axles.at(-1)?.position_mm ?? 5000) / 1000 + 1.8;
+    const cogX_m = d.params.chassis ? d.params.chassis.a_m : (this.vehicle.axles.at(-1)?.position_mm ?? 5000) / 2000;
+    const hitchBehindCog_m = hitchPos_m - cogX_m;
+
+    if (d.hctPresetId && d.hctUnits.length > 0) {
+      const [fx, fz] = forwardVector(d.state.heading);
+      const hitchBehindRef = hitchPos_m - d.params.wheelbase;
+      d.hctState = initMultiArticulationState(
+        d.hctPresetId,
+        d.state.x - hitchBehindRef * fx,
+        d.state.z - hitchBehindRef * fz,
+        d.state.heading,
+        d.hctUnits,
+      );
+    } else if (d.trailerSpec) {
+      d.trailerState = initTrailerState(d.state.x, d.state.z, d.state.heading, hitchBehindCog_m, d.trailerSpec);
+    }
+  }
+
+  private buildDockArticulatedUnits(
+    ekipage: StlsSessionAnalyses['ekipage'],
+  ): StlsArticulatedUnitVisualState[] {
+    const units: StlsArticulatedUnitVisualState[] = [];
+    const hitchPos_m =
+      this.vehicle.coupling?.position_mm != null
+        ? this.vehicle.coupling.position_mm / 1000
+        : (this.vehicle.axles.at(-1)?.position_mm ?? 5000) / 1000 + 1.8;
+    const a1Off = (this.vehicle.axles.at(-1)?.position_mm ?? 5000) / 1000;
+    const rearRefX = a1Off;
+
+    if (this.hctPresetId) {
+      const hctSpecs = resolveHctUnits(this.hctPresetId, this.customSemis);
+      const hctSt = initMultiArticulationState(this.hctPresetId, hitchPos_m, 0, 0, hctSpecs);
+      for (let i = 0; i < hctSt.units.length; i++) {
+        const up = hctSt.units[i]!;
+        const us = hctSpecs[i];
+        const axleDist = us?.hitchToAxle_m ?? 6.5;
+        units.push({
+          unitId: up.id,
+          label: us?.label ?? up.id,
+          kind: us?.kind === 'dolly' ? 'dolly' : us?.kind === 'link_trailer' ? 'link' : 'semitrailer',
+          hitchPos_m: { x: up.hitchX, y: 0, z: up.hitchZ },
+          pos_m: { x: up.hitchX + axleDist, y: 0, z: up.hitchZ },
+          heading_rad: 0,
+          pitch_rad: 0,
+          roll_rad: 0,
+          dollyHeading_rad: null,
+          brakeTemp_C: DRIVE_TEST.ambientTemp_C,
+          rollRatio: 0,
+          axleLoads_kg: [],
+        });
+      }
+    } else if (this.trailerId !== 'none') {
+      const trSpec = ekipage?.loadedSpec ?? TRAILER_PRESETS[this.trailerId];
+      const trSt = initTrailerState(rearRefX, 0, 0, hitchPos_m - rearRefX, trSpec);
+      const kind = trSpec.kind ?? 'center_axle';
+      const refX = kind === 'full_trailer' ? (trSt.turntableX ?? trSt.hitchX) : trSt.hitchX;
+      units.push({
+        unitId: trSpec.id,
+        label: trSpec.label,
+        kind,
+        hitchPos_m: { x: trSt.hitchX, y: 0, z: trSt.hitchZ },
+        pos_m: { x: refX + trSpec.hitchToAxle_m, y: 0, z: trSt.hitchZ },
+        heading_rad: 0,
+        pitch_rad: 0,
+        roll_rad: 0,
+        dollyHeading_rad: kind === 'full_trailer' ? 0 : null,
+        brakeTemp_C: DRIVE_TEST.ambientTemp_C,
+        rollRatio: 0,
+        axleLoads_kg: [],
+      });
+    }
+    return units;
+  }
+
   public getAnalyses(samples = 0): StlsSessionAnalyses {
     let ekipage = null;
     let hct = null;
@@ -261,6 +478,7 @@ export class StlsHeadlessEngine {
         lifted: this.lifted,
         samples,
         equipmentPremises: this.hctPremises,
+        customSemis: this.customSemis,
       });
       truckAnalysis = hct.tractorAnalysis;
     } else if (this.loadableTrailerId) {
@@ -274,6 +492,7 @@ export class StlsHeadlessEngine {
         samples,
         truckDoubleDeck: this.doubleDeck,
         truckThermoWall: this.thermoWall,
+        customTrailer: this.customTrailer,
       });
       ekipage = res.ekipage;
       truckAnalysis = res.truckAnalysis;
@@ -299,7 +518,7 @@ export class StlsHeadlessEngine {
   }
 
   public getDockSnapshot(): StlsDockSceneSnapshot {
-    const { truck, securing } = this.getAnalyses(0);
+    const { truck, securing, ekipage } = this.getAnalyses(0);
     const space = cargoSpaceOf(this.vehicle);
     const plan = lashingPlan(this.scenario.items, space, securing, { stf_daN: 500 });
 
@@ -339,7 +558,7 @@ export class StlsHeadlessEngine {
         id: it.id,
         name: it.name,
         kind: it.kind,
-        loaded: it.loaded,
+        loaded: it.loaded && it.id !== this.forklift.carriedId,
         mass_kg: it.mass,
         u_m: it.u,
         v_m: it.v,
@@ -388,6 +607,7 @@ export class StlsHeadlessEngine {
       },
       axles,
       cargoItems,
+      articulatedUnits: this.buildDockArticulatedUnits(ekipage),
       overallStatus: overallStatusOf(truck.evaluation),
       gross_kg: truck.gross.nominal,
       payload_kg: truck.payload,
@@ -398,14 +618,140 @@ export class StlsHeadlessEngine {
       securingStrapsTotal: Number.isFinite(plan.total) ? plan.total : 0,
       trailerId: this.trailerId,
       hctPresetId: this.hctPresetId,
+      timeOfDay: this.timeOfDay,
       forklift: { ...this.forklift },
+      forkliftToast: this.forkliftToast,
     };
   }
 
   public stepForklift(inp: ForkliftInput, dt_s: number): ForkliftOutput {
-    const out = stepForklift(this.forklift, inp, clamp(dt_s, 0, 0.05));
+    const carried = this.forklift.carriedId
+      ? this.scenario.items.find((it) => it.id === this.forklift.carriedId) ?? null
+      : null;
+    const out = stepForklift(
+      this.forklift,
+      { ...inp, carriedMass_kg: carried ? carried.mass : inp.carriedMass_kg },
+      clamp(dt_s, 0, 0.05),
+    );
     this.forklift = out.state;
     return out;
+  }
+
+  /**
+   * Lyfter närmaste nåbara kolli på kajen/flaket eller ställer ner buret kolli på flaket/kajen
+   * med exakt samma åtkomst- och kollisionsregler som grundspelets `forkliftController.ts`.
+   */
+  public toggleForkliftCarry(): { changed: boolean; items: CargoItem[]; toast: string } {
+    const spec = FORKLIFT_SPECS[this.forklift.kind];
+    if (this.forklift.tippedForward) {
+      this.forklift = {
+        ...this.forklift,
+        v: 0,
+        pitchRad: 0,
+        tippedForward: false,
+        forkHeight_m: spec.minForkY_m + 0.04,
+        carriedId: null,
+        carriedUnit: null,
+      };
+      this.forkliftToast = 'Trucken rätades upp och sänkte gafflarna.';
+      return { changed: false, items: this.scenario.items, toast: this.forkliftToast };
+    }
+
+    const space = cargoSpaceOf(this.vehicle);
+    const frontX = this.vehicle.cargoSpace.front_mm / 1000;
+    const floorY =
+      this.vehicle.cargoSpace.floorHeight_mm !== null
+        ? this.vehicle.cargoSpace.floorHeight_mm / 1000
+        : DEFAULT_FLOOR_HEIGHT_M;
+    const fw = forkLoadWorldPos(this.forklift);
+    const rawAllowed = openSides(this.vehicle);
+    const allowedSides: AccessSide[] = rawAllowed.length ? rawAllowed : ['rear'];
+
+    if (!this.forklift.carriedId) {
+      let best: { it: CargoItem; dist: number } | null = null;
+      for (let idx = 0; idx < this.scenario.items.length; idx++) {
+        const it = this.scenario.items[idx]!;
+        let ix: number;
+        let iy: number;
+        let iz: number;
+        if (it.loaded) {
+          const f = footprint(it);
+          ix = frontX + (f.u0 + f.u1) / 2;
+          iy = floorY + it.w;
+          iz = space.width / 2 - (f.v0 + f.v1) / 2;
+        } else {
+          ix = frontX + space.length + 2.6 + (idx % 4) * 1.45;
+          iy = 0;
+          iz = -2.4 + Math.floor(idx / 4) * 1.1;
+        }
+        const dXZ = Math.hypot(ix - fw.x, iz - fw.z);
+        const dY = Math.abs(iy - fw.y);
+        if (dXZ <= 2.6 && dY <= 1.25 && (!best || dXZ < best.dist)) {
+          best = { it, dist: dXZ };
+        }
+      }
+      if (!best) {
+        this.forkliftToast = 'Inget kolli inom räckhåll — kör närmare med gafflarna i rätt höjd (Q/E).';
+        return { changed: false, items: this.scenario.items, toast: this.forkliftToast };
+      }
+      if (best.it.fixed) {
+        this.forkliftToast = `${best.it.name} är fastlåst och får inte flyttas.`;
+        return { changed: false, items: this.scenario.items, toast: this.forkliftToast };
+      }
+      if (best.it.loaded) {
+        const check = canTakeOut(best.it, this.scenario.items, space, allowedSides);
+        if (!check.ok) {
+          this.forkliftToast = `${best.it.name} blockeras av ${check.blockedBy[0]?.name ?? 'annat kolli'}.`;
+          return { changed: false, items: this.scenario.items, toast: this.forkliftToast };
+        }
+      }
+      this.forklift = { ...this.forklift, carriedId: best.it.id, carriedUnit: 'truck' };
+      this.forkliftToast = `Lyfte ${best.it.name} (${Math.round(best.it.mass)} kg) — kör till flaket eller kajen och tryck Mellanslag.`;
+      return { changed: false, items: this.scenario.items, toast: this.forkliftToast };
+    }
+
+    // Släpp buret kolli
+    const carried = this.scenario.items.find((it) => it.id === this.forklift.carriedId);
+    if (!carried) {
+      this.forklift = { ...this.forklift, carriedId: null, carriedUnit: null };
+      this.forkliftToast = 'Gafflarna är tomma.';
+      return { changed: false, items: this.scenario.items, toast: this.forkliftToast };
+    }
+
+    const lu = carried.rotated ? carried.width : carried.length;
+    const lv = carried.rotated ? carried.length : carried.width;
+    const overDeck =
+      fw.x >= frontX - 0.35 &&
+      fw.x <= frontX + space.length + 0.35 &&
+      Math.abs(fw.z) <= space.width / 2 + 0.35 &&
+      fw.y >= floorY - 0.65;
+
+    if (overDeck) {
+      const rawU = fw.x - frontX - lu / 2;
+      const rawV = space.width / 2 - fw.z - lv / 2;
+      const cl = clampToSpace(carried, snapCm(rawU), snapCm(rawV), space);
+      const others = this.scenario.items.filter((x) => x.id !== carried.id);
+      const okFit = canPlace({ ...carried, loaded: true, w: 0 }, cl.u, cl.v, others, space, carried.rotated);
+      const reachRes = canReachPlace({ ...carried, loaded: true }, cl.u, cl.v, others, space, allowedSides);
+      if (!okFit || !reachRes.ok) {
+        this.forkliftToast = 'Platsen på flaket är upptagen eller blockerad — justera positionen.';
+        return { changed: false, items: this.scenario.items, toast: this.forkliftToast };
+      }
+      const nextItems = this.scenario.items.map((x) =>
+        x.id === carried.id ? { ...x, loaded: true, u: cl.u, v: cl.v, w: 0 } : x,
+      );
+      this.scenario = { ...this.scenario, items: nextItems };
+      this.forklift = { ...this.forklift, carriedId: null, carriedUnit: null };
+      this.forkliftToast = `Ställde ${carried.name} på flaket (u=${cl.u.toFixed(2)} m, v=${cl.v.toFixed(2)} m).`;
+      return { changed: true, items: nextItems, toast: this.forkliftToast };
+    }
+
+    // Ställ av på lastkajen
+    const nextItems = this.scenario.items.map((x) => (x.id === carried.id ? { ...x, loaded: false } : x));
+    this.scenario = { ...this.scenario, items: nextItems };
+    this.forklift = { ...this.forklift, carriedId: null, carriedUnit: null };
+    this.forkliftToast = `Ställde av ${carried.name} på lastkajen.`;
+    return { changed: true, items: nextItems, toast: this.forkliftToast };
   }
 
   public startDrive(opts: StlsStartDriveOptions = {}): StlsDriveFrameSnapshot {
@@ -418,6 +764,7 @@ export class StlsHeadlessEngine {
     const routeMode = Boolean(opts.routeMode);
     const routeId = opts.routeId ?? 'kaj_till_kund';
     const route = routeMode ? getRouteById(routeId) : null;
+    const effectiveTread = opts.fleetTreadDepth_mm ?? this.fleetTreadDepth_mm ?? 10;
 
     const { spec } = buildTestDriveSpec({
       driveId: 1,
@@ -432,6 +779,8 @@ export class StlsHeadlessEngine {
       mission: null,
       missionExtras: [],
       ekipage,
+      customTrailer: this.customTrailer,
+      customSemis: this.customSemis,
       hctAnalysis: hct,
       hctPremises: this.hctPremises,
       truckDoubleDeck: this.doubleDeck,
@@ -440,7 +789,7 @@ export class StlsHeadlessEngine {
       routeIdOverride: routeId,
       selectedRouteId: routeId,
       routeEventsEnabled: opts.routeEventsEnabled ?? true,
-      routeSecuring: {
+      routeSecuring: this.routeSecuring ?? {
         body: this.bodyStrength,
         lashOn: false,
         stf_daN: 500,
@@ -448,16 +797,25 @@ export class StlsHeadlessEngine {
         doubleDeck: this.doubleDeck ?? null,
         thermoWall: this.thermoWall ?? null,
       },
-      activeContract: null,
-      fleetTreadDepth_mm: opts.fleetTreadDepth_mm ?? 10,
+      activeContract: this.activeContract,
+      fleetTreadDepth_mm: effectiveTread,
     });
 
-    const startPt = route ? routeWorldPoint(route, 2, route.laneOffset_m) : { x: 0, y: 0, z: 0, heading: 0, gradePct: 0 };
+    const trainLenStart =
+      spec.hctTotalLength_m ??
+      (this.trailerId !== 'none' ? 24.5 : (this.vehicle.dimensions?.length_mm ?? 9900) / 1000);
+    const startS = route ? Math.max(16, Math.ceil(trainLenStart + 8)) : 0;
+    const startPt = route
+      ? routeWorldPoint(route, startS, route.laneOffset_m)
+      : { x: 0, y: 0, z: 0, heading: 0, gradePct: 0 };
     const initSpeed = opts.initialSpeed_ms ?? 0;
 
+    const [sFx, sFz] = forwardVector(startPt.heading);
+    const a1Off = spec.params.wheelbase;
+
     const state: DriveState = {
-      x: startPt.x,
-      z: startPt.z,
+      x: route ? startPt.x - a1Off * sFx : startPt.x,
+      z: route ? startPt.z - a1Off * sFz : startPt.z,
       heading: startPt.heading,
       v: initSpeed,
       steer: 0,
@@ -477,8 +835,9 @@ export class StlsHeadlessEngine {
       compressorOn: false,
     };
 
+    const routeItems: CargoItem[] = this.scenario.items.map((it) => ({ ...it }));
     const cargoDyn = initCargoDyn({
-      items: this.scenario.items,
+      items: routeItems,
       space,
       mu: this.cargoMu,
       lashed,
@@ -488,7 +847,7 @@ export class StlsHeadlessEngine {
       totalVehicleMass_kg: Math.max(1000, truck.gross.nominal),
     });
 
-    const slosh = initSloshSystem(this.scenario.items, spec.floorHeight_m);
+    const slosh = initSloshSystem(routeItems, spec.floorHeight_m);
 
     const hitchPos_m =
       this.vehicle.coupling?.position_mm != null
@@ -503,7 +862,7 @@ export class StlsHeadlessEngine {
     let hctState: MultiArticulationState | null = null;
 
     if (this.hctPresetId) {
-      hctUnits = resolveHctUnits(this.hctPresetId);
+      hctUnits = resolveHctUnits(this.hctPresetId, this.customSemis);
       const [fx, fz] = forwardVector(state.heading);
       const rearRefX = spec.params.wheelbase;
       const hitchBehindRef = hitchPos_m - rearRefX;
@@ -519,6 +878,18 @@ export class StlsHeadlessEngine {
       trailerState = initTrailerState(state.x, state.z, state.heading, hitchBehindCog_m, trailerSpec);
     }
 
+    const fuelKind = resolvedPowertrain.fuelKind === 'lng' ? 'lng' : 'diesel';
+    const routeRun = route
+      ? initRouteRunState(routeItems.some((it) => it.loaded && it.stop === 1), fuelKind, route)
+      : null;
+    if (routeRun) routeRun.s = startS;
+    const routeStartPayloadTon = computeRoutePayloadTon({
+      truckItems: routeItems,
+      hctUnitItems: this.hctPresetId ? this.hctUnitItems : null,
+      trailerItems: !this.hctPresetId && this.loadableTrailerId ? this.trailerItems : null,
+    });
+    const trafficDensity: TrafficDensity = opts.trafficDensity ?? 'normal';
+
     this.drive = {
       spec,
       params: spec.params,
@@ -533,19 +904,34 @@ export class StlsHeadlessEngine {
       hctUnits,
       hctState,
       route,
+      routeItems,
+      routeStartPayloadTon,
+      routeRun,
+      routeTel: route ? createTelemetryRecorder(30) : null,
+      routeReport: null,
+      ecoCoach: null,
+      routeOutcome: null,
       routeEvents: route ? initRouteEventsState(route, opts.routeEventsEnabled ?? true) : null,
       lastRouteEvent: null,
-      traffic: route ? initTrafficState(route, opts.trafficDensity ?? 'normal') : null,
+      traffic: route ? initTrafficState(route, trafficDensity) : null,
+      trafficDensity,
+      toastText: route
+        ? `${route.name}: kör ut på rutten — följ skyltar, Stopp 1, kontrollplats och mål!`
+        : 'Provbana redo: tryck 7–0 för snabbhopp (Kaj / Älgtest / Bromstest / Slalom).',
+      toastUntil_s: 6.5,
+      pendingAudioCue: 'none',
+      provingTrackId: 'dock',
+      provingDefaultGradePct: 0,
       elapsed_s: 0,
       travelled_m: 0,
       cabRoll_rad: 0,
       cabRollVel: 0,
       cabPitch_rad: 0,
       cabPitchVel: 0,
-      fleetTreadDepth_mm: opts.fleetTreadDepth_mm ?? 10,
+      fleetTreadDepth_mm: effectiveTread,
     };
 
-    return this.buildDriveFrameSnapshot(0, 0, false, 0, 0, 0, 0, 0, 0);
+    return this.buildDriveFrameSnapshot(0, 0, false, startPt.y, 0, 0, 0, 0, 0);
   }
 
   public stepDrive(inp: StlsDriveTickInput): StlsDriveFrameSnapshot {
@@ -573,7 +959,7 @@ export class StlsHeadlessEngine {
 
     // 1. Rutt- och underlagsvärden (eller direkt från UE5-raycast)
     let elevY = inp.groundElevation_m ?? 0;
-    let slopePct = inp.groundSlope_pct ?? 0;
+    let slopePct = inp.groundSlope_pct ?? d.provingDefaultGradePct;
     let localMu = inp.surfaceMuOverride ?? ROAD[this.roadSurface].mu;
     let isoClass: IsoRoadClass = 'A';
     let waterDepth = inp.waterDepth_mm ?? (this.roadSurface === 'wet' ? 2.0 : 0);
@@ -824,7 +1210,7 @@ export class StlsHeadlessEngine {
     d.cabPitchVel += (kCab * (cabPitchTarget - d.cabPitch_rad) - cCab * d.cabPitchVel) * dt;
     d.cabPitch_rad += d.cabPitchVel * dt;
 
-    // 7. Rutt-händelser & IDM AI-trafik
+    // 7. Fullständig svensk ruttloop: väghändelser, ATK, BK2-bro, Poliskontroll, Stopp 1, Stopp 2 & IDM AI-trafik
     if (d.route) {
       const [nfx, nfz] = forwardVector(d.state.heading);
       const frontX = d.state.x + a1Off * nfx;
@@ -832,6 +1218,30 @@ export class StlsHeadlessEngine {
       const projNow = projectOntoRoute(d.route, frontX, frontZ, routeS);
       const halfWidth = (this.vehicle.dimensions?.width_mm ?? 2550) / 2000;
       const vehicleLen = d.spec.hctTotalLength_m ?? (this.vehicle.dimensions?.length_mm ?? 9600) / 1000;
+      const rr = d.routeRun;
+      const stepDs = Math.abs(d.state.v) * dt;
+      const combGNow = Math.hypot(stepRes.out.ax, stepRes.out.ay) / G;
+
+      if (rr && !rr.completed) {
+        rr.s = projNow.s;
+        if (projNow.s > rr.maxS) rr.maxS = projNow.s;
+        rr.lateralOffset_m = projNow.lateralOffset_m;
+        rr.elapsed_s += dt;
+        rr.distanceDriven_m += stepDs;
+        const dFuel = Math.max(0, (stepRes.state.fuelUsed_l ?? 0) - (prev.fuelUsed_l ?? 0));
+        const dLng = Math.max(0, (stepRes.state.lngUsed_kg ?? 0) - (prev.lngUsed_kg ?? 0));
+        if (dFuel > 0 || dLng > 0) {
+          rr.fuelUsed_l += dFuel;
+          rr.lngUsed_kg += dLng;
+        } else {
+          rr.fuelUsed_l += computeFuelStep_l(Math.max(12, stepRes.out.enginePower_kW ?? 45), dt);
+        }
+        if (stepRes.out.brakeTemp_C > rr.peakBrakeTemp_C) rr.peakBrakeTemp_C = stepRes.out.brakeTemp_C;
+        const rRatio = stepRes.out.rollRatio ?? 0;
+        if (rRatio > rr.peakRollRatio) rr.peakRollRatio = rRatio;
+        if (combGNow > (rr.peakCombinedG ?? 0)) rr.peakCombinedG = combGNow;
+        if (rr.speedViolationCooldown_s > 0) rr.speedViolationCooldown_s -= dt;
+      }
 
       if (d.routeEvents) {
         const evtRes = stepRouteEvents(
@@ -853,6 +1263,246 @@ export class StlsHeadlessEngine {
         d.lastRouteEvent = evtRes;
         weatherWetness = Math.max(weatherWetness, evtRes.weatherWetness);
         weatherFogBoost = Math.max(weatherFogBoost, evtRes.weatherFogBoost);
+
+        if (rr && !rr.completed) {
+          if (evtRes.newViolations.length > 0) rr.violations.push(...evtRes.newViolations);
+          if (evtRes.cameraFineAdded_kr > 0) rr.cameraFines_kr += evtRes.cameraFineAdded_kr;
+          if (evtRes.wildlifeSavedAdded > 0) rr.wildlifeSavedCount += evtRes.wildlifeSavedAdded;
+
+          if (evtRes.wildlifeCollision) {
+            d.state = { ...d.state, v: d.state.v * 0.25 };
+            d.pendingAudioCue = 'collision';
+          } else if (evtRes.slowVehicleCollision) {
+            d.state = { ...d.state, v: d.state.v * 0.35 };
+            d.pendingAudioCue = 'collision';
+          } else if (evtRes.alertKind === 'camera_flash') {
+            d.pendingAudioCue = 'camera_flash';
+          } else if (evtRes.alertKind === 'wildlife_warn') {
+            d.pendingAudioCue = 'wildlife_warn';
+          } else if (evtRes.alertKind === 'collision') {
+            d.pendingAudioCue = 'collision';
+          }
+          if (evtRes.toast) this.setDriveToast(evtRes.toast, 6.5);
+
+          if (d.routeTel) {
+            recordTelemetrySample(d.routeTel, {
+              s: projNow.s,
+              t_s: rr.elapsed_s,
+              speed_kmh: Math.abs(d.state.v) * 3.6,
+              speedLimit_kmh: evtRes.effectiveSpeedLimit_kmh,
+              brakeTemp_C: stepRes.out.brakeTemp_C,
+              latG: Math.abs(stepRes.out.ay) / G,
+              longG: Math.abs(stepRes.out.ax) / G,
+              combinedG: combGNow,
+              rpm: stepRes.out.rpm,
+              gear: stepRes.out.gear,
+              vebActive: stepRes.out.retarderActive,
+              gradePct: slopePct,
+              throttle: driveInput.throttle,
+            });
+          }
+
+          // Fortkörningskontroll (+8 km/h tolerans)
+          const kmhNow = Math.abs(d.state.v) * 3.6;
+          const limNow = evtRes.effectiveSpeedLimit_kmh;
+          if (kmhNow > limNow + 8 && rr.speedViolationCooldown_s <= 0) {
+            rr.violations.push({
+              s: projNow.s,
+              kind: 'speeding',
+              message: `Fortkörning ${Math.round(kmhNow)} km/h på ${limNow}-sträcka.`,
+            });
+            rr.speedViolationCooldown_s = 12;
+            this.setDriveToast(`Hastighetsöverträdelse (${Math.round(kmhNow)} / ${limNow} km/h)`, 4.0);
+          }
+        }
+      }
+
+      if (rr && !rr.completed) {
+        // BK2-brokontroll (ej på BK4-omfarten)
+        const brSpan = d.route.bridgeSpan;
+        if (
+          brSpan &&
+          brSpan.style === 'truss_bk2' &&
+          projNow.s >= brSpan.sStart + 15 &&
+          projNow.s <= brSpan.sEnd - 15 &&
+          !projNow.onBk4Bypass &&
+          !rr.bk2ViolationLogged
+        ) {
+          const bridge = evaluateBridgeCrossing({
+            vehicle: this.vehicle,
+            truckItems: d.routeItems,
+            lifted: this.lifted,
+            localMaxLength_m: brSpan.localMaxLength_m,
+            hct: this.hctPresetId
+              ? {
+                  presetId: this.hctPresetId,
+                  unitItems: this.hctUnitItems,
+                  couplingPos_m: this.scenario.couplingPos_m ?? null,
+                  customSemis: this.customSemis,
+                }
+              : null,
+            ekipage:
+              !this.hctPresetId && this.loadableTrailerId
+                ? {
+                    trailerId: this.loadableTrailerId,
+                    trailerItems: this.trailerItems,
+                    couplingPos_m: this.scenario.couplingPos_m ?? null,
+                    ...(this.customTrailer ? { customTrailer: this.customTrailer } : {}),
+                  }
+                : null,
+          });
+          if (!bridge.allowed) {
+            rr.bk2ViolationLogged = true;
+            rr.violations.push({ s: projNow.s, kind: 'bk2_bridge', message: bridge.reason });
+            d.pendingAudioCue = 'fail';
+            this.setDriveToast(`BROÖVERTRÄDELSE: ${bridge.reason}`, 8.0);
+          }
+        }
+
+        // Polisens flygande kontrollplats (väger hela fordonståget live + lastsäkring + däckskick)
+        if (projNow.s >= d.route.inspectionS - 20 && !rr.inspectionDone) {
+          rr.inspectionDone = true;
+          const insp = evaluateRouteInspection({
+            vehicle: this.vehicle,
+            remainingTruckItems: d.routeItems,
+            roadClass: this.scenario.roadClass,
+            lifted: this.lifted,
+            securing: d.spec.routeSecuring ?? null,
+            treadDepth_mm: d.fleetTreadDepth_mm,
+            hct: this.hctPresetId
+              ? {
+                  presetId: this.hctPresetId,
+                  unitItems: this.hctUnitItems,
+                  couplingPos_m: this.scenario.couplingPos_m ?? null,
+                  routeAllowance: projNow.effectiveAllowance,
+                  equipmentPremises: this.hctPremises,
+                  customSemis: this.customSemis,
+                }
+              : null,
+            ekipage:
+              !this.hctPresetId && this.loadableTrailerId
+                ? {
+                    trailerId: this.loadableTrailerId,
+                    trailerItems: this.trailerItems,
+                    couplingPos_m: this.scenario.couplingPos_m ?? null,
+                    customTrailer: this.customTrailer,
+                  }
+                : null,
+          });
+          rr.inspectionResult = insp;
+          if (insp.verdict === 'passed') {
+            d.pendingAudioCue = 'success';
+            this.setDriveToast('Polisens flygande kontroll: GODKÄND ✓ — lagliga axeltryck och säkrad last!', 7.5);
+          } else if (insp.verdict === 'indeterminate') {
+            d.pendingAudioCue = 'fail';
+            this.setDriveToast(
+              `Polisens kontroll: KAN INTE FASTSTÄLLAS — ${insp.findings[0] ?? insp.securingNote}`,
+              9.0,
+            );
+          } else {
+            d.pendingAudioCue = 'fail';
+            this.setDriveToast(
+              `Polisens kontroll UNDERKÄND ✕${insp.overloadFee_kr > 0 ? ` · Överlastavgift ${insp.overloadFee_kr.toLocaleString('sv-SE')} kr` : ''} — ${insp.findings[0] ?? insp.securingNote}`,
+              9.0,
+            );
+          }
+        }
+
+        // Stopp 1 live-delavlastning
+        if (inp.unloadStop1) {
+          const inStop1 = Math.abs(projNow.s - d.route.stop1S) <= 55;
+          if (inStop1 && Math.abs(d.state.v) < 0.9 && rr.hasStop1Cargo && !rr.stop1Done) {
+            const stop1Res = evaluateStop1Live({
+              vehicle: this.vehicle,
+              items: d.routeItems,
+              roadClass: this.scenario.roadClass,
+              lifted: this.lifted,
+            });
+            const { outcome } = stop1Res;
+            d.routeItems = outcome.remainingItems;
+            rr.stop1Done = true;
+            rr.stop1Outcome = outcome;
+            d.params = { ...d.params, mass_kg: Math.max(1000, stop1Res.newMass_kg) };
+            const spaceNow = cargoSpaceOf(this.vehicle);
+            const secNow = securingAnalysis(d.routeItems, spaceNow, {
+              mu: this.cargoMu,
+              body: this.bodyStrength,
+              payload_kg: this.vehicle.weights.payloadMax_kg,
+              deckHeight_m: this.doubleDeck?.enabled ? this.doubleDeck.deckHeight_m : null,
+            });
+            const lashedNow = lashedIds(lashingPlan(d.routeItems, spaceNow, secNow, { stf_daN: 500 }));
+            d.cargoDyn = initCargoDyn({
+              items: d.routeItems,
+              space: spaceNow,
+              mu: this.cargoMu,
+              lashed: lashedNow,
+              barU: d.spec.barU,
+              floorHeight_m: d.spec.floorHeight_m,
+              rollAxisHeight_m: d.params.chassis ? d.params.chassis.cogHeight_m - d.params.chassis.rollArm_m : 0.7,
+              totalVehicleMass_kg: Math.max(1000, stop1Res.newMass_kg),
+            });
+            if (outcome.blockedNames.length > 0) {
+              rr.violations.push({
+                s: projNow.s,
+                kind: 'blocked_stop1',
+                message: `${outcome.blockedNames.length} kolli till Stopp 1 var blockerade vid kundgården.`,
+              });
+            }
+            d.pendingAudioCue = 'unload';
+            this.setDriveToast(
+              `Stopp 1 lossat (−${Math.round(outcome.unloadedMass_kg).toLocaleString('sv-SE')} kg) · Nytt A1-tryck: ${Math.round(stop1Res.newA1Load_kg).toLocaleString('sv-SE')} kg${stop1Res.frontAxleOver ? ' ⚠ FRAMAXELÖVERLAST!' : ' ✓'}`,
+              8.5,
+            );
+          }
+        }
+
+        // Stopp 2 målgång → Transportrapport 3.0 + Eco-Coach + Karriär-/Åkeri-återkoppling
+        if (projNow.s >= d.route.totalLength_m - (d.route.stop2OffsetFromEnd_m + 65) && Math.abs(d.state.v) < 0.8) {
+          rr.completed = true;
+          if (d.routeTel) {
+            recordTelemetrySample(
+              d.routeTel,
+              {
+                s: projNow.s,
+                t_s: rr.elapsed_s,
+                speed_kmh: Math.abs(d.state.v) * 3.6,
+                speedLimit_kmh: d.lastRouteEvent?.effectiveSpeedLimit_kmh ?? 50,
+                brakeTemp_C: stepRes.out.brakeTemp_C,
+                latG: Math.abs(stepRes.out.ay) / G,
+                longG: Math.abs(stepRes.out.ax) / G,
+                combinedG: combGNow,
+                rpm: stepRes.out.rpm,
+                gear: stepRes.out.gear,
+                vebActive: stepRes.out.retarderActive,
+                gradePct: slopePct,
+                throttle: driveInput.throttle,
+              },
+              true,
+            );
+          }
+          const endPayloadTon = computeRoutePayloadTon({
+            truckItems: d.routeItems,
+            hctUnitItems: this.hctPresetId ? this.hctUnitItems : null,
+            trailerItems: !this.hctPresetId && this.loadableTrailerId ? this.trailerItems : null,
+          });
+          const avgPayloadTon = rr.hasStop1Cargo
+            ? 0.6 * d.routeStartPayloadTon + 0.4 * endPayloadTon
+            : endPayloadTon;
+          const report = buildRouteReport(rr, avgPayloadTon, d.route);
+          const ecoCoach = analyzeRouteTelemetry(d.routeTel?.samples ?? [], report);
+          d.routeReport = report;
+          d.ecoCoach = ecoCoach;
+          const outcome = this.onRouteCompleted?.(report, {
+            ecoCoach,
+            grossTon: d.params.mass_kg / 1000,
+          });
+          d.routeOutcome = outcome ?? null;
+          d.pendingAudioCue = report.passed ? 'success' : 'fail';
+          this.setDriveToast(
+            `${report.passed ? 'MÅLGÅNG GODKÄND ✓' : 'MÅLGÅNG UNDERKÄND ✕'} · Eco ${ecoCoach.ecoScore}/100 · ${report.summary}`,
+            15.0,
+          );
+        }
       }
 
       if (d.traffic) {
@@ -877,6 +1527,16 @@ export class StlsHeadlessEngine {
           dt,
         );
         d.traffic = trfRes.state;
+        if (trfRes.collision && rr && !rr.completed) {
+          rr.violations.push({
+            s: projNow.s,
+            kind: 'ai_collision',
+            message: `Kollision med ${trfRes.collision.label} (${trfRes.collision.relativeSpeed_kmh} km/h).`,
+          });
+          d.state = { ...d.state, v: d.state.v * 0.35 };
+          d.pendingAudioCue = 'collision';
+          this.setDriveToast(`Kollision med ${trfRes.collision.label}! Håll avstånd i körfältet.`, 6.0);
+        }
       }
     }
 
@@ -1103,12 +1763,42 @@ export class StlsHeadlessEngine {
     const wildlifeKind: 'moose' | 'reindeer' =
       d.route?.scenery === 'alpine_winter' || d.route?.scenery === 'gravel_forest' ? 'reindeer' : 'moose';
 
+    const evt = d.lastRouteEvent;
+    const activeEventBadge =
+      evt?.activeWildlifeLabel
+        ? 'Vilt på väg'
+        : evt?.activeSlowVehicleLabel
+          ? 'LGF 30 km/h'
+          : evt?.activeFrostHeaveLabel
+            ? 'Tjälskott'
+            : evt?.activeRoadworkLabel
+              ? 'Vägarbete'
+              : evt?.activeIceLabel
+                ? 'Blankis'
+                : evt?.activeWeatherKind === 'rain_squall'
+                  ? 'Regnskur'
+                  : evt?.activeWeatherKind === 'snow_squall'
+                    ? 'Snödrev'
+                    : evt?.activeWeatherKind === 'dense_fog'
+                      ? 'Dimma'
+                      : evt?.activeGravelLabel
+                        ? 'Grusväg'
+                        : evt?.activeWindLabel
+                          ? `Vind ${Math.round(evt.extraWindSpeed_ms)} m/s`
+                          : null;
+
+    const rr = d.routeRun;
+    const curToast = d.toastText && d.elapsed_s <= d.toastUntil_s ? d.toastText : null;
+    const audioCue: StlsAudioCue = d.pendingAudioCue;
+    d.pendingAudioCue = 'none';
+    const curContract = d.spec.activeContract ?? this.activeContract ?? null;
+
     return {
       protocolVersion: STLS_ENGINE_PROTOCOL_VERSION,
       elapsed_s: d.elapsed_s,
       truckPos_m: { x: st.x + a1Off * fx, y: elevY, z: st.z + a1Off * fz },
       truckHeading_rad: st.heading,
-      slopePct: out?.gradePct ?? sample?.gradePct ?? 0,
+      slopePct: out?.gradePct ?? sample?.gradePct ?? d.provingDefaultGradePct,
       chassisRoll_rad: out?.rollRad ?? 0,
       chassisPitch_rad: out?.pitchRad ?? 0,
       cabRoll_rad: d.cabRoll_rad,
@@ -1135,6 +1825,7 @@ export class StlsHeadlessEngine {
       skidding: out?.skidding ?? false,
       wheelspin: out?.wheelspin ?? false,
       hydroplaning: out?.hydroplaning ?? false,
+      provingTrackId: d.provingTrackId,
       axles,
       cargoItems,
       articulatedUnits,
@@ -1167,12 +1858,45 @@ export class StlsHeadlessEngine {
         s_m: proj?.s ?? 0,
         totalLength_m: d.route?.totalLength_m ?? 0,
         segmentId: sample?.segmentId ?? null,
+        segmentLabel: sample?.segmentLabel ?? '',
         speedLimit_kmh: d.lastRouteEvent?.effectiveSpeedLimit_kmh ?? sample?.speedLimit_kmh ?? 80,
-        gradePct: sample?.gradePct ?? 0,
-        roadClass: sample?.roadClass ?? this.scenario.roadClass,
+        gradePct: sample?.gradePct ?? d.provingDefaultGradePct,
+        roadClass: proj?.effectiveRoadClass ?? sample?.roadClass ?? this.scenario.roadClass,
+        onBk4Bypass: Boolean(proj?.onBk4Bypass),
         lateralOffset_m: proj?.lateralOffset_m ?? 0,
         weatherWetness,
         weatherFogBoost,
+        nextLandmarkLabel: proj?.nextLandmark?.landmark.short ?? null,
+        nextLandmarkDist_m: proj?.nextLandmark?.distance_m ?? null,
+        activeEventBadge,
+        toast: curToast,
+        inStop1Zone: Boolean(d.route && proj && Math.abs(proj.s - d.route.stop1S) <= 55),
+        hasStop1Cargo: Boolean(rr?.hasStop1Cargo),
+        stop1Done: Boolean(rr?.stop1Done),
+        inspectionDone: Boolean(rr?.inspectionDone),
+        inspectionVerdict: rr?.inspectionResult?.verdict ?? 'none',
+        inspectionOverloadFee_kr: rr?.inspectionResult?.overloadFee_kr ?? 0,
+        violationCount: rr?.violations.length ?? 0,
+        cameraFines_kr: rr?.cameraFines_kr ?? 0,
+        wildlifeSavedCount: rr?.wildlifeSavedCount ?? 0,
+        fuelUsed_l: rr?.fuelUsed_l ?? 0,
+        peakBrakeTemp_C: rr?.peakBrakeTemp_C ?? (out?.brakeTemp_C ?? DRIVE_TEST.ambientTemp_C),
+        peakCombinedG: rr?.peakCombinedG ?? 0,
+        trafficDensity: d.trafficDensity,
+        completed: Boolean(rr?.completed),
+        reportPassed: d.routeReport ? d.routeReport.passed : null,
+        reportStars: d.routeReport ? d.routeReport.stars : 0,
+        reportEcoScore: d.ecoCoach ? d.ecoCoach.ecoScore : null,
+        reportNetKr: d.routeOutcome?.net_kr ?? null,
+        reportBalanceKr: d.routeOutcome?.balance_kr ?? null,
+        reportSummary: d.routeReport
+          ? d.routeOutcome?.summaryExtra
+            ? `${d.routeReport.summary} · ${d.routeOutcome.summaryExtra}`
+            : d.routeReport.summary
+          : null,
+        contractTitle: curContract?.title ?? null,
+        contractEtaRemaining_s: curContract && rr ? curContract.targetTime_s - rr.elapsed_s : null,
+        audioCue,
       },
       audio,
     };

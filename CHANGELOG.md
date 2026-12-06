@@ -1,5 +1,18 @@
 # Versionshistorik
 
+## 2.17.0 – 2026-12-06
+
+**"Full UE 5.8 grundspelsparitet i `@stls/core` & CEF-bryggan"** — ger `StlsHeadlessEngine` och `src/ui/ue5Bridge.ts` 1:1-paritet med hela grundspelets rutt-, provbane-, truck- och karriärloop (samt synkar `VERSION` i `package.json`, `desktop/package.json` och `src/ui/App.tsx` till `2.17.0`).
+
+* **Komplett svensk ruttloop i `StlsHeadlessEngine` (`src/engine/protocol.ts`, `src/engine/headlessSession.ts`):**
+  * **Stopp 1 live-delavlastning (`evaluateStop1Live`)**, **Polisens flygande kontrollplats (`evaluateRouteInspection`)**, **BK2-brokontroll (`evaluateBridgeCrossing`)**, ATK-fartkameror, fortkörning, kollisioner, väghändelse-badges och **Stopp 2 Transportrapport 3.0 + Eco-Coach (`buildRouteReport`, `analyzeRouteTelemetry`)**.
+  * Startposition på rutt anpassad efter tåglängd (`startS ≥ 16 m` så 34,5 m HCT alltid startar helt på vägen).
+  * **Kopplade släp & HCT-enheter direkt på lastkajen** (`articulatedUnits` i `StlsDockSceneSnapshot`), **provbanehopp (`jumpToTrack`)**, **trafiktäthet (`cycleTrafficDensity`)**, **boggilyft (`toggleTagAxleLift`)** och **gaffeltruck-plockning/avlastning (`toggleForkliftCarry`)** med exakt samma åtkomst- och kollisionsregler som `forkliftController.ts`.
+* **Tvåvägs karriär-, kontrakts- och dygnssynk (`src/ui/ue5Bridge.ts`, `src/ui/App.tsx`):**
+  * Slutförda rutter i UE 5.8 anropar `handleRouteCompleted` i `App.tsx` så **Karriärsaldot (SEK), Frakttavla-kontrakt, Flotta & Verkstad-slitage, Körjournal och Medaljer** uppdateras live.
+  * Egna släp-/semiprofiler, däckmönsterdjup, `routeSecuring`, aktivt kontrakt, dygnsläge (`day`/`dusk`/`night`) och truckläge synkas åt båda håll.
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 364 tester i 72 testfiler** (2 nya helhets- och ruttlooptester i `tests/engine-protocol.test.ts`), `npm run build`, `npm run build:single`, `npm run export:ue5` samt `python3 scripts/verify-ue5-webui.py` (`RGBA=(0,0,0,0)`, 0 fel).
+
 ## 2.16.6 – 2026-12-06
 
 **"Gaffeltruck marknivå-fix (`y = 0`) i `StlsHeadlessEngine`"** — korrigerar ett saknat `y = 0`-argument i `initForkliftState(...)` i `src/engine/headlessSession.ts` (upptäckt av vår autonoma UE 5.8 RTX 3070-skärmdumpsgranskning!) så att gaffeltrucken alltid startar i marknivå (`y = 0`, `z = 4,2 m` till vänster om det öppna skåpet, vänd in mot lasten).

@@ -115,12 +115,18 @@ import { TRAILER_PRESETS } from '../physics/trailer';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold } from '../physics/stability';
 import { G, kgToN } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
-import { isUe5WebUi, pushDockStateToUe5, requestUe5StartDrive } from './ue5Bridge';
+import {
+  isUe5WebUi,
+  pushDockStateToUe5,
+  requestUe5SetTimeOfDay,
+  requestUe5StartDrive,
+  requestUe5ToggleForklift,
+} from './ue5Bridge';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.16.4';
+const VERSION = '2.17.0';
 
 type Menu = AppMenu;
 
@@ -1415,10 +1421,14 @@ export function App() {
   };
 
   const ue5WebUi = isUe5WebUi();
+  const handleRouteCompletedRef = useRef(handleRouteCompleted);
+  handleRouteCompletedRef.current = handleRouteCompleted;
 
-  // Synka aktuell lastkaj (fordon, kollin, axellyft, väglag, släp/HCT) till Unreal Engine 5.5 i CEF WebUI-läge
+  // Synka aktuell lastkaj (fordon, kollin, axellyft, väglag, släp/HCT, kontrakt, däckskick & dygnsläge) till Unreal Engine 5.8
   useEffect(() => {
     if (!ue5WebUi) return;
+    const ueTod = timeOfDay === 'evening' ? 'dusk' : timeOfDay;
+    const fleetTread = getVehicleMaintenance(careerRef.current.fleet, vehicle.registration).treadDepth_mm;
     pushDockStateToUe5({
       vehicle,
       scenario,
@@ -1426,8 +1436,63 @@ export function App() {
       roadSurface: road,
       cargoMu: mu,
       bodyStrength: effSec.body,
+      customTrailer: activeCustomTrailer,
+      customSemis: activeCustomSemis,
+      hctPremises: activeHctPremises,
+      routeSecuring: {
+        frictionId: effSec.frictionId,
+        body: effSec.body,
+        lashOn: effSec.lashOn,
+        stf_daN: effSec.stf,
+        lc_daN: effSec.topLc ?? null,
+        deformable: effSec.deformable,
+        bar: barOpt,
+        loop: !effSec.direct && effSec.loop ? { lc_daN: effSec.loopLc } : null,
+        direct: effSec.direct ? { lc_daN: effSec.directLc ?? 2000 } : null,
+        anchorLc_daN: effSec.anchorLc ?? null,
+        thermoWall: truckThermoWall,
+        doubleDeck: truckDoubleDeck,
+      },
+      activeContract,
+      fleetTreadDepth_mm: fleetTread,
+      timeOfDay: ueTod,
+      onRouteCompleted: (report, extra) => {
+        const res = handleRouteCompletedRef.current(report, extra);
+        return {
+          net_kr: res.economics.netProfit_kr,
+          balance_kr: res.balance_kr,
+          summaryExtra: res.contractEval
+            ? res.contractEval.onTime && res.contractEval.fragileOk
+              ? `Kontrakt uppfyllt (${res.contractEval.netAdjustment_kr >= 0 ? '+' : ''}${Math.round(res.contractEval.netAdjustment_kr).toLocaleString('sv-SE')} kr)`
+              : `Kontrakt: ${res.contractEval.notes[0] ?? 'ej uppfyllt'}`
+            : undefined,
+        };
+      },
+      onCargoItemsChanged: (items) => {
+        dispatch({ type: 'load', scenario: { ...scenario, items } });
+      },
+      onTimeOfDayChanged: (tod) => {
+        const mapped: TimeOfDay = tod === 'dusk' ? 'evening' : tod;
+        setTimeOfDay(mapped);
+        writeJson('stls.tod.v1', mapped);
+      },
     });
-  }, [ue5WebUi, vehicle, scenario, road, mu, effSec.body]);
+  }, [
+    ue5WebUi,
+    vehicle,
+    scenario,
+    road,
+    mu,
+    effSec,
+    barOpt,
+    activeCustomTrailer,
+    activeCustomSemis,
+    activeHctPremises,
+    truckThermoWall,
+    truckDoubleDeck,
+    activeContract,
+    timeOfDay,
+  ]);
 
   const launchDrive = (routeMode: boolean, routeIdOverride?: RouteId) => {
     if (depart || testDrive) return;
@@ -2593,7 +2658,13 @@ export function App() {
             }}
             onUndo={() => dispatch({ type: 'undo' })}
             onRedo={() => dispatch({ type: 'redo' })}
-            onSetForkliftMode={setForkliftMode}
+            onSetForkliftMode={(m) => {
+              if (ue5WebUi && requestUe5ToggleForklift(m !== 'off')) {
+                setSideOpen(false);
+                return;
+              }
+              setForkliftMode(m);
+            }}
             onOpenPrint={() => setPrintOpen(true)}
             onStartTestDrive={startTestDrive}
             onStartRouteDrive={startRouteDrive}
@@ -2642,6 +2713,9 @@ export function App() {
               const order: TimeOfDay[] = ['day', 'evening', 'night'];
               const next = order[(order.indexOf(timeOfDay) + 1) % order.length]!;
               setTimeOfDay(next);
+              if (ue5WebUi) {
+                requestUe5SetTimeOfDay(next === 'evening' ? 'dusk' : next);
+              }
               setNotice(`Tid på dygnet: ${({ day: 'dag', evening: 'kväll', night: 'natt' } as const)[next]}.`);
             }}
             onToggleMuted={() => {
