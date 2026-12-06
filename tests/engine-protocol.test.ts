@@ -91,19 +91,23 @@ describe('UE5 headless motorprotokoll (src/engine)', () => {
     expect(s1.driveSequence.maxAbsAy_mps2).toBeGreaterThan(0.5);
   });
 
-  it('ue5Bridge skickar giltig dock-snapshot och körstart till UE5 CEF window.ue.stlsbridge', async () => {
+  it('ue5Bridge skickar giltig dock-snapshot, körstart och 120 Hz V8-körsteg till UE5 CEF window.ue.stlsbridge', async () => {
     const { isUe5WebUi, pushDockStateToUe5, requestUe5StartDrive } = await import('../src/ui/ue5Bridge');
     expect(isUe5WebUi()).toBe(false);
 
     let pushedJson = '';
+    let pushedDriveJson = '';
     let startedArgs: [boolean, string] | null = null;
     const origWindow = (globalThis as unknown as { window?: unknown }).window;
-    (globalThis as unknown as { window: unknown }).window = {
+    const mockWin: Record<string, unknown> = {
       location: { search: '?ue5=1' },
       ue: {
         stlsbridge: {
           pushdocksnapshotjson: (j: string) => {
             pushedJson = j;
+          },
+          pushdriveframejson: (j: string) => {
+            pushedDriveJson = j;
           },
           requeststartdrive: (rm: boolean, rid: string) => {
             startedArgs = [rm, rid];
@@ -111,6 +115,7 @@ describe('UE5 headless motorprotokoll (src/engine)', () => {
         },
       },
     };
+    (globalThis as unknown as { window: unknown }).window = mockWin;
     try {
       expect(isUe5WebUi()).toBe(true);
       const okPush = pushDockStateToUe5({
@@ -128,6 +133,18 @@ describe('UE5 headless motorprotokoll (src/engine)', () => {
 
       expect(requestUe5StartDrive(true, 'kaj_till_kund')).toBe(true);
       expect(startedArgs).toEqual([true, 'kaj_till_kund']);
+
+      // Verifiera noll-plugin V8-körloopen (1/60 s frame → två 120 Hz-substeg → pushdriveframejson)
+      const startHook = mockWin.__stlsUe5StartDrive as (optsJson?: string) => string;
+      const stepHook = mockWin.__stlsUe5StepFrame as (inpJson: string) => string;
+      expect(typeof startHook).toBe('function');
+      expect(typeof stepHook).toBe('function');
+      startHook(JSON.stringify({ routeMode: false, initialSpeed_ms: 10 }));
+      stepHook(JSON.stringify({ dt_s: 1 / 60, throttle: 0.8, brake: 0, steer: 0.25, escEnabled: true }));
+      const frame = JSON.parse(pushedDriveJson);
+      expect(frame.elapsed_s).toBeCloseTo(1 / 60, 6);
+      expect(frame.speed_ms).toBeGreaterThan(10);
+      expect(frame.axles).toHaveLength(3);
     } finally {
       if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
       else (globalThis as unknown as { window: unknown }).window = origWindow;

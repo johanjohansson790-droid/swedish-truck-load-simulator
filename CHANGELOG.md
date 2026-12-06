@@ -1,5 +1,11 @@
 # Versionshistorik
 
+## 2.16.2 – 2026-12-06
+
+**"Inbyggd Chromium V8 120 Hz-körloop för UE 5.8 utan tredjepartsplugins"** — utökar `src/ui/ue5Bridge.ts` med en delad, live-synkad `StlsHeadlessEngine` och globala ingångar (`__stlsUe5StartDrive`, `__stlsUe5StepFrame`, `__stlsUe5RefreshDock`) som kör 120 Hz 4-DOF-substeg direkt i UE 5.8:s inbyggda Chromium V8 (`SWebBrowser::ExecuteJavascript` → `pushdriveframejson`) utan att Puerts behöver installeras på UE 5.8.
+
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 362 tester i 72 testfiler** (utökat V8-körtest i `tests/engine-protocol.test.ts`), `npm run build`, `npm run build:single` och `npm run export:ue5`.
+
 ## 2.16.1 – 2026-12-06
 
 **"UE 5.5 CEF WebUI-overlay (`?ue5=1`)"** — kopplar React-planeringsgränssnittet (lastkaj, fordons-/släpguider, SVG-lastdiagram och A4-lastblad) direkt till Unreal Engine 5.5:s `SWebBrowser`/`UStlsWebUiBridge` (`window.ue.stlsbridge`) utan att ladda Three.js/WebGL i UE5-läget.
