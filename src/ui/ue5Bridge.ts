@@ -37,6 +37,7 @@ declare global {
     __stlsUe5RefreshDock?: () => string;
     __stlsUe5StartDrive?: (optsJson?: string) => string;
     __stlsUe5StepFrame?: (inputJson: string) => string;
+    __stlsUe5StepForklift?: (inputJson: string) => string;
   }
 }
 
@@ -118,6 +119,34 @@ export function registerUe5WindowHooks(): void {
     }
     emitDriveFrameToUe5(lastJson);
     return lastJson;
+  };
+
+  window.__stlsUe5StepForklift = (inputJson: string) => {
+    const inp = JSON.parse(inputJson) as {
+      dt_s?: number;
+      drive?: number;
+      steer?: number;
+      lift?: number;
+      brake?: boolean;
+      carriedMass_kg?: number;
+      groundY_m?: number;
+    };
+    const eng = ensureEngine();
+    const dt = Math.max(0, Math.min(inp.dt_s ?? 1 / 60, 0.05));
+    eng.stepForklift(
+      {
+        drive: inp.drive ?? 0,
+        steer: inp.steer ?? 0,
+        lift: inp.lift ?? 0,
+        brake: Boolean(inp.brake),
+        carriedMass_kg: inp.carriedMass_kg ?? 0,
+        groundY_m: inp.groundY_m ?? 0,
+      },
+      dt,
+    );
+    const json = eng.getDockSnapshotJson();
+    emitDockToUe5(json);
+    return json;
   };
 }
 

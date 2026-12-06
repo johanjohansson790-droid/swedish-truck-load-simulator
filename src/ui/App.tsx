@@ -120,7 +120,7 @@ import { isUe5WebUi, pushDockStateToUe5, requestUe5StartDrive } from './ue5Bridg
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.16.2';
+const VERSION = '2.16.3';
 
 type Menu = AppMenu;
 
