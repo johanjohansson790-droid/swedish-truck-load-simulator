@@ -1,6 +1,7 @@
 import type { Analysis } from '../../analysis';
 import type { Check, CheckStatus } from '../../regulations/evaluate';
 import type { Remedy } from '../../remedy';
+import type { TrainUnloadPlan } from '../../trainUnloading';
 import type { UnloadPlan } from '../../unloading';
 import { kgs } from './format';
 import { overallStatus, tightest } from './limits';
@@ -16,12 +17,13 @@ const VERDICT: Record<CheckStatus, { icon: string; text: string }> = {
 const short = (c: Check) => c.label.split(' (')[0]!.replace('Tekniskt ', 'Tekn. ').replace('Bruttovikt för motorfordon med 3 axlar', 'Bruttovikt');
 
 /** Uppdragskort: ett tydligt besked, varför, marginal till närmaste gräns och åtgärd med ett tryck. */
-export function MissionCard({ analysis, remedy, unload, risk, onApplyShift }: {
+export function MissionCard({ analysis, remedy, unload, trainUnload = null, risk, onApplyShift }: {
   analysis: Analysis;
   /** Sannolikhet för överlast vid vägning (osäkerhet i fordonsdata), null = okänd */
   risk?: number | null;
   remedy: Remedy | null;
   unload: UnloadPlan | null;
+  trainUnload?: TrainUnloadPlan | null;
   onApplyShift: (shift: number, text: string) => void;
 }) {
   const ev = analysis.evaluation;
@@ -93,7 +95,16 @@ export function MissionCard({ analysis, remedy, unload, risk, onApplyShift }: {
 
       <RemedyBox remedy={remedy} onApply={onApplyShift} />
 
-      {unload && unload.problems.some((p) => p.label !== 'Avgång') && (
+      {trainUnload && trainUnload.problems.some((p) => p.label !== 'Avgång') ? (
+        <div className="notice err small" style={{ marginTop: 8 }}>
+          Under lossningen (hela ekipaget):{' '}
+          {trainUnload.problems
+            .filter((p) => p.label !== 'Avgång')
+            .slice(0, 3)
+            .map((p) => `${p.label.toLowerCase()} ${p.category === 'coupling' ? 'kopplingsfel' : p.category === 'technical' ? 'teknisk överlast' : p.status === 'over' ? 'överlast' : 'kan inte fastställas'} (${p.checks.join(', ')})`)
+            .join('; ')}
+        </div>
+      ) : unload && unload.problems.some((p) => p.label !== 'Avgång') ? (
         <div className="notice err small" style={{ marginTop: 8 }}>
           Under lossningen:{' '}
           {unload.problems
@@ -101,7 +112,7 @@ export function MissionCard({ analysis, remedy, unload, risk, onApplyShift }: {
             .map((p) => `${p.label.toLowerCase()} ${p.category === 'technical' ? 'teknisk överlast' : p.status === 'over' ? 'överlast' : 'kan inte fastställas'} (${p.checks.join(', ')})`)
             .join('; ')}
         </div>
-      )}
+      ) : null}
       {!analysis.ok && (
         <div className="notice err small" style={{ marginTop: 8 }}>
           {analysis.issues

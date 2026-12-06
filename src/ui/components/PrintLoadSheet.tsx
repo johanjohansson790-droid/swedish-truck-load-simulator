@@ -8,9 +8,11 @@ import type { LashingPlan } from '../../physics/lashing';
 import { HCT_PRESETS } from '../../physics/multiArticulation';
 import { itemRollThreshold, rollDirection, rollingChecks } from '../../physics/rolling';
 import { barrierLabel, DIRS, type Dir, type SecuringResult } from '../../physics/securing';
+import { kgToN } from '../../physics/units';
 import { worst, type CheckStatus } from '../../regulations/evaluate';
 import type { EkipageAnalysis, HctCombinationAnalysis } from '../../trailerUnit';
 import type { UnitSecuringSummary } from '../../report';
+import type { TrainUnloadPlan } from '../../trainUnloading';
 import type { UnloadPlan } from '../../unloading';
 import type { VehicleProfile } from '../../vehicles/types';
 import { LoadCapacityChart } from './LoadCapacityChart';
@@ -29,6 +31,8 @@ export interface PrintLoadSheetProps {
   directLc_daN?: number | null;
   needsFrictionCertificate: boolean;
   unload: UnloadPlan | null;
+  /** Kopplat hel-ekipage lossningsförlopp (Bil + Släp / HCT) */
+  trainUnload?: TrainUnloadPlan | null;
   ekipage?: EkipageAnalysis | null;
   trailerItems?: CargoItem[];
   /** Lastsäkring & lossningsförlopp för tillkopplat släp (Kajport B) */
@@ -684,7 +688,47 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
           </section>
         </div>
 
-        {p.unload && p.unload.steps.length > 0 && (
+        {p.trainUnload && p.trainUnload.steps.length > 0 ? (
+          <section className="ps-block">
+            <h2>4. Lossningsförlopp per stopp – hela fordonståget</h2>
+            {p.trainUnload.orderHints.length > 0 && (
+              <div className="ps-disclaimer" style={{ borderColor: '#dc2626', background: '#fef2f2', marginBottom: 6 }}>
+                <strong>Lossningsordning:</strong> {p.trainUnload.orderHints.join(' ')}
+              </div>
+            )}
+            <table className="ps-table">
+              <thead>
+                <tr>
+                  <th>Steg</th>
+                  <th className="r">Kollin kvar</th>
+                  <th>Dragbil (axlar)</th>
+                  <th className="r">{p.trainUnload.steps[0]?.couplingSymbol === 'U' ? 'Kingpin U' : 'Stödlast S'}</th>
+                  <th className="r">Drivandel</th>
+                  <th className="r">Tågvikt</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {p.trainUnload.steps.map((st) => (
+                  <tr key={st.label} className={st.legal === 'over' || st.techOver || st.negativeCoupling ? 'ps-over' : ''}>
+                    <td>{st.label}</td>
+                    <td className="r num">{st.remainingTotal}</td>
+                    <td className="num">
+                      {st.tractorAnalysis.axles
+                        .filter((x) => !x.lifted)
+                        .map((x) => `${x.id} ${t2(x.load)}`)
+                        .join(' · ')}
+                    </td>
+                    <td className="r num">{st.couplingLoad_kg === null ? '–' : kg(st.couplingLoad_kg)}</td>
+                    <td className="r num">{nf(st.driveShareOfTrain * 100, 1)} %</td>
+                    <td className="r num">{t2(st.trainGross_kg)}</td>
+                    <td>{st.negativeCoupling ? 'Negativ S/U' : STATUS_SV[st.legal]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        ) : p.unload && p.unload.steps.length > 0 ? (
           <section className="ps-block">
             <h2>4. Lossningsförlopp per stopp</h2>
             <table className="ps-table">
@@ -718,7 +762,7 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
               </tbody>
             </table>
           </section>
-        )}
+        ) : null}
 
         {ekipage && (
           <section className="ps-block ps-ekipage">
@@ -768,6 +812,24 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                 thermoWall={p.trailerThermoWall}
               />
             )}
+            <LoadCapacityChart
+              compact
+              title={`Lastdiagram släp (${p.roadClass}) – max tilläggslast längs flaket`}
+              vehicle={ekipage.trailerProfile}
+              items={p.trailerItems ?? []}
+              options={{
+                roadClass: p.roadClass,
+                lifted: [],
+                doubleDeck: p.trailerDoubleDeck,
+                thermoWall: p.trailerThermoWall,
+                couplingBounds:
+                  ekipage.trailerProfile.category === 'center_axle_trailer'
+                    ? { minKg: 50, maxKg: v.coupling?.maxVertical_kg ?? null }
+                    : undefined,
+              }}
+              cargoCog={ekipage.trailerAnalysis.cargoCog}
+              thermoWall={p.trailerThermoWall}
+            />
             <table className="ps-table">
               <thead>
                 <tr>
@@ -837,12 +899,18 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                 : ''}
             </div>
 
-            {hct.units.map((u) => {
+            {hct.units.map((u, idx) => {
               if (u.spec.boxLength_m <= 0 || !u.profile || !u.analysis) return null;
               const uItems = p.hctUnitItems?.[u.spec.id] ?? [];
               const unitTag = u.isCustom ? `EGEN · ${u.registration}` : 'antaget typfordon';
               const uSec = p.hctUnitSecurings?.find((x) => x.unitId === u.spec.id) ?? null;
               const uRChecks = uSec ? rollingChecks(uSec.items) : [];
+              const rearIn = hct.cascade.units[idx]?.receivedFromRear_kg ?? 0;
+              const uExtraLoads =
+                rearIn > 0 && u.spec.hitchToRearCoupling_m !== null
+                  ? [{ id: '__rear_kingpin', forceN: kgToN(rearIn), x: u.spec.hitchToRearCoupling_m, y: 0, z: 1.22 }]
+                  : undefined;
+              const isDirectOnTractor = idx === 0 && v.category === 'tractor';
               return (
                 <div key={u.spec.id}>
                   <DeckPlanSvg
@@ -850,6 +918,19 @@ export function PrintLoadSheet(p: PrintLoadSheetProps) {
                     vehicle={u.profile}
                     items={uItems}
                     analysis={u.analysis}
+                  />
+                  <LoadCapacityChart
+                    compact
+                    title={`Lastdiagram ${u.spec.id} (${p.roadClass}) – max tilläggslast längs flaket`}
+                    vehicle={u.profile}
+                    items={uItems}
+                    options={{
+                      roadClass: p.roadClass,
+                      lifted: [],
+                      extraLoads: uExtraLoads,
+                      couplingBounds: { minKg: 500, maxKg: isDirectOnTractor ? (v.coupling?.maxVertical_kg ?? null) : null },
+                    }}
+                    cargoCog={u.analysis.cargoCog}
                   />
                   {uSec && (
                     <div className="ps-meta" style={{ marginTop: 2, marginBottom: 6 }}>

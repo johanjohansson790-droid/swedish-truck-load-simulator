@@ -15,6 +15,7 @@ import { rollingChecks } from './physics/rolling';
 import { barrierLabel, DIRS, type Dir, type SecuringResult } from './physics/securing';
 import { worst, type CheckStatus } from './regulations/evaluate';
 import type { EkipageAnalysis, HctCombinationAnalysis } from './trailerUnit';
+import type { TrainUnloadPlan } from './trainUnloading';
 import type { UnloadPlan } from './unloading';
 import type { VehicleProfile } from './vehicles/types';
 
@@ -73,6 +74,8 @@ export interface LoadReportInput {
   directLc_daN?: number | null;
   needsFrictionCertificate: boolean;
   unload: UnloadPlan | null;
+  /** Kopplat hel-ekipage lossningsförlopp (Bil + Släp / HCT) */
+  trainUnload?: TrainUnloadPlan | null;
   /** Eventuell ekipagelastning (dragbil + lastbart typsläp vid Kajport B) */
   ekipage?: EkipageAnalysis | null;
   trailerItems?: CargoItem[];
@@ -145,7 +148,27 @@ export function formatLoadReport(inp: LoadReportInput): string {
   }
   lines.push('');
 
-  if (inp.unload) {
+  if (inp.trainUnload && inp.trainUnload.steps.length > 0) {
+    lines.push('2. LOSSNINGSFÖRLOPP – HELA FORDONSTÅGET');
+    for (const st of inp.trainUnload.steps) {
+      const axTxt = st.tractorAnalysis.axles
+        .filter((x) => !x.lifted)
+        .map((x) => `${x.id} ${kg(x.load)}`)
+        .join(', ');
+      const cTxt = st.couplingSymbol && st.couplingLoad_kg !== null ? ` · ${st.couplingSymbol} ${kg(st.couplingLoad_kg)}` : '';
+      const dsTxt = ` · Drivandel ${fmt1(st.driveShareOfTrain * 100)} %`;
+      lines.push(
+        `  ${st.label} (${st.remainingTotal} kollin kvar): Dragbil ${axTxt}${cTxt}${dsTxt} · Tågvikt ${kg(st.trainGross_kg)} [${STATUS_SV[st.legal]}]`,
+      );
+    }
+    for (const h of inp.trainUnload.orderHints) {
+      lines.push(`  ! Lossningsordning: ${h}`);
+    }
+    for (const p of inp.trainUnload.problems) {
+      lines.push(`  ! Varning ${p.label}: ${STATUS_SV[p.status]} (${p.checks.join(', ')})`);
+    }
+    lines.push('');
+  } else if (inp.unload) {
     lines.push('2. LOSSNINGSFÖRLOPP');
     for (const st of inp.unload.steps) {
       const axTxt = st.analysis.axles

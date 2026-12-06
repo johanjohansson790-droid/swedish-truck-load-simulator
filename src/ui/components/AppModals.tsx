@@ -159,6 +159,7 @@ export interface AppModalsProps {
   lashing: LashingPlan;
   effSec: SecuringSettings;
   unload: ReturnType<typeof unloadingPlan>;
+  trainUnload?: import('../../trainUnloading').TrainUnloadPlan | null;
   trailerSecuring?: UnitSecuringSummary | null;
   hctUnitSecurings?: UnitSecuringSummary[] | null;
   trailerItemsRaw: CargoItem[];
@@ -786,6 +787,7 @@ export function AppModals(p: AppModalsProps) {
           directLc_daN={effSec.direct ? (effSec.directLc ?? 2000) : null}
           needsFrictionCertificate={frictionOption(effSec.frictionId).needsCertificate}
           unload={unload}
+          trainUnload={p.trainUnload}
           trailerSecuring={p.trailerSecuring}
           hctUnitSecurings={p.hctUnitSecurings ?? undefined}
           ekipage={ekipage}
