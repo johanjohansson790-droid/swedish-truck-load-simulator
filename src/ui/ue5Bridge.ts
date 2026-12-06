@@ -38,6 +38,7 @@ declare global {
     __stlsUe5StartDrive?: (optsJson?: string) => string;
     __stlsUe5StepFrame?: (inputJson: string) => string;
     __stlsUe5StepForklift?: (inputJson: string) => string;
+    __stlsUe5SetVisible?: (visible: boolean) => void;
   }
 }
 
@@ -148,6 +149,34 @@ export function registerUe5WindowHooks(): void {
     emitDockToUe5(json);
     return json;
   };
+
+  window.__stlsUe5SetVisible = (visible: boolean) => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.style.background = 'transparent';
+    if (document.body) document.body.style.background = 'transparent';
+    const root = document.getElementById('root');
+    if (root) {
+      root.style.background = 'transparent';
+      root.style.display = visible ? '' : 'none';
+    }
+  };
+
+  if (typeof document !== 'undefined' && isUe5WebUi()) {
+    document.documentElement.style.background = 'transparent';
+    if (document.body) document.body.style.background = 'transparent';
+    const root = document.getElementById('root');
+    if (root) {
+      root.style.background = 'transparent';
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('hidden') === '1') {
+          root.style.display = 'none';
+        }
+      } catch {
+        // Ignorera URL-tolkningsfel i testmiljö
+      }
+    }
+  }
 }
 
 export function pushDockStateToUe5(p: {

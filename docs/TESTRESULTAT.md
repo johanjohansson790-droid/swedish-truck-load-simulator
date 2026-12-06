@@ -1,6 +1,6 @@
 # Testresultat
 
-Körning 2026-12-06, v2.16.3 (`npm test`, **Vitest 5.1.2**, **Node 22**): **1 362 tester, 1 362 godkända, 0 underkända (72 testfiler).** Typkontroll (`npx tsc --noEmit`) grön med 0 fel och ESLint (`npm run lint`, `eslint-plugin-react-hooks`) grön med 0 fel och 0 varningar. Vite 8.4.1 (`build`, `build:single`, `build:core` & `export:ue5` inkl. CEF WebUI med inbyggd 120 Hz V8-körloop och gaffeltruckbrygga) gröna.
+Körning 2026-12-06, v2.16.4 (`npm test`, **Vitest 5.1.2**, **Node 22**): **1 362 tester, 1 362 godkända, 0 underkända (72 testfiler).** Typkontroll (`npx tsc --noEmit`) grön med 0 fel och ESLint (`npm run lint`, `eslint-plugin-react-hooks`) grön med 0 fel och 0 varningar. Vite 8.4.1 (`build`, `build:single`, `build:core` & `export:ue5` inkl. helt genomskinlig CEF WebUI + 120 Hz V8-körloop) gröna.
 
 | Fil | Tester | Innehåll |
 |---|---|---|

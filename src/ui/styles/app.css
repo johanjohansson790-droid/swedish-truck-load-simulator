@@ -2953,9 +2953,10 @@ td > kbd { margin-left: 0; }
   background: rgba(210, 153, 34, 0.08);
 }
 
-/* Unreal Engine 5.5 CEF WebUI-overlay: genomskinlig mitt så UE5-scenen syns bakom sidopanelen */
+/* Unreal Engine 5.8 CEF WebUI-overlay: genomskinlig mitt så UE5-scenen syns bakom sidopanelen */
 html:has(.game3d.ue5-webui),
 body:has(.game3d.ue5-webui),
+#root:has(.game3d.ue5-webui),
 .game3d.ue5-webui {
   background: transparent !important;
 }

@@ -1,5 +1,11 @@
 # Versionshistorik
 
+## 2.16.4 – 2026-12-06
+
+**"UE 5.8 CEF WebUI full genomskinlighet (`#root`) & `__stlsUe5SetVisible`"** — fixar att `#root` tidigare behöll bakgrundsfärgen `#0b0f14` i UE 5.8:s CEF-overlay (`src/ui/styles/app.css`) samt lägger till `window.__stlsUe5SetVisible(bool)` + `?ue5=1&hidden=1` i `src/ui/ue5Bridge.ts` så att 3D-vyn alltid är 100 % fri och genomskinlig vid start och bakom planeringspanelen.
+
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 362 tester i 72 testfiler**, `npm run build`, `npm run build:single` och `npm run export:ue5`.
+
 ## 2.16.3 – 2026-12-06
 
 **"UE 5.8 Steg 3: Gaffeltruck V8-brygga (`__stlsUe5StepForklift`)"** — utökar `src/ui/ue5Bridge.ts` med `window.__stlsUe5StepForklift` så att den körbara Ackermann-gaffeltrucken (med verklig bakhjulsstyrning och framåt-tippgräns ur `src/physics/forklift.ts`) även kan köras i realtid i UE 5.8:s 3D-lastkaj via inbyggd Chromium V8.
