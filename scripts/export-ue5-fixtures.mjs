@@ -8,7 +8,7 @@
  *
  * Fungerar samtidigt som ett automatiskt röktest i ren Node/V8 utan DOM (`window`/`document`).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -102,6 +102,16 @@ const writeJson = (name, data) => {
 writeJson('vehicles.json', vehiclesPayload);
 writeJson('routes.json', routesPayload);
 writeJson('golden-vectors.json', goldenSuite);
+
+const singleHtml = join(root, 'dist-single', 'lastsimulator.html');
+if (existsSync(singleHtml)) {
+  const webUiDir = join(root, 'dist-core', 'stls-webui');
+  mkdirSync(webUiDir, { recursive: true });
+  const webUiIndex = join(webUiDir, 'index.html');
+  copyFileSync(singleHtml, webUiIndex);
+  console.log(`Kopierade CEF WebUI till ${webUiIndex}`);
+}
+
 console.log(
   `UE5-export klar (v${pkg.version}): ${vehiclesPayload.vehicles.length} fordon, ${routesPayload.routes.length} rutter, ` +
     `${goldenSuite.staticCases.length} statiska + ${goldenSuite.securingCases.length} lastsäkrings- + ` +

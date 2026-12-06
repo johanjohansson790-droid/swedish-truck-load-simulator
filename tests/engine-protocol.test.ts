@@ -90,4 +90,47 @@ describe('UE5 headless motorprotokoll (src/engine)', () => {
     expect(s1.driveSequence.steps).toBe(600);
     expect(s1.driveSequence.maxAbsAy_mps2).toBeGreaterThan(0.5);
   });
+
+  it('ue5Bridge skickar giltig dock-snapshot och körstart till UE5 CEF window.ue.stlsbridge', async () => {
+    const { isUe5WebUi, pushDockStateToUe5, requestUe5StartDrive } = await import('../src/ui/ue5Bridge');
+    expect(isUe5WebUi()).toBe(false);
+
+    let pushedJson = '';
+    let startedArgs: [boolean, string] | null = null;
+    const origWindow = (globalThis as unknown as { window?: unknown }).window;
+    (globalThis as unknown as { window: unknown }).window = {
+      location: { search: '?ue5=1' },
+      ue: {
+        stlsbridge: {
+          pushdocksnapshotjson: (j: string) => {
+            pushedJson = j;
+          },
+          requeststartdrive: (rm: boolean, rid: string) => {
+            startedArgs = [rm, rid];
+          },
+        },
+      },
+    };
+    try {
+      expect(isUe5WebUi()).toBe(true);
+      const okPush = pushDockStateToUe5({
+        vehicle: CMO123,
+        scenario: defaultScenarioCMO123(),
+        lifted: [],
+        roadSurface: 'dry',
+        cargoMu: 0.2,
+        bodyStrength: 'L',
+      });
+      expect(okPush).toBe(true);
+      const parsed = JSON.parse(pushedJson);
+      expect(parsed.vehicleId).toBe('CMO123');
+      expect(parsed.axles).toHaveLength(3);
+
+      expect(requestUe5StartDrive(true, 'kaj_till_kund')).toBe(true);
+      expect(startedArgs).toEqual([true, 'kaj_till_kund']);
+    } finally {
+      if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = origWindow;
+    }
+  });
 });

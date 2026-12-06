@@ -115,11 +115,12 @@ import { TRAILER_PRESETS } from '../physics/trailer';
 import { brakingLoads, combinedWheelLoads, rolloverThreshold } from '../physics/stability';
 import { G, kgToN } from '../physics/units';
 import { isMuted, setMuted, sfx } from './sound';
+import { isUe5WebUi, pushDockStateToUe5, requestUe5StartDrive } from './ue5Bridge';
 
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.16.0';
+const VERSION = '2.16.1';
 
 type Menu = AppMenu;
 
@@ -1413,12 +1414,31 @@ export function App() {
     };
   };
 
+  const ue5WebUi = isUe5WebUi();
+
+  // Synka aktuell lastkaj (fordon, kollin, axellyft, väglag, släp/HCT) till Unreal Engine 5.5 i CEF WebUI-läge
+  useEffect(() => {
+    if (!ue5WebUi) return;
+    pushDockStateToUe5({
+      vehicle,
+      scenario,
+      lifted: scenario.liftedAxles,
+      roadSurface: road,
+      cargoMu: mu,
+      bodyStrength: effSec.body,
+    });
+  }, [ue5WebUi, vehicle, scenario, road, mu, effSec.body]);
+
   const launchDrive = (routeMode: boolean, routeIdOverride?: RouteId) => {
     if (depart || testDrive) return;
     setForkliftMode('off');
     setMenu(null);
     if (effUnit !== 'truck') setActiveUnit('truck');
     const chosenRouteId = routeIdOverride ?? mission?.routeId ?? selectedRouteId;
+    if (ue5WebUi && requestUe5StartDrive(routeMode, chosenRouteId)) {
+      setSideOpen(false);
+      return;
+    }
     const chosenRoute = getRouteById(chosenRouteId);
     // Om spelaren i Fritt läge explicit startar Vinterfjället via ruttväljaren, ställ in snöväglag automatiskt om det var torrt
     if (routeMode && !mission && routeIdOverride === 'vinterfjall' && roadChoice === 'dry') {
@@ -2364,9 +2384,10 @@ export function App() {
   };
 
   return (
-    <div className="game3d">
-      <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
-        <Scene3D
+    <div className={`game3d${ue5WebUi ? ' ue5-webui' : ''}`}>
+      {!ue5WebUi && (
+        <Suspense fallback={<div className="loading3d">Laddar 3D…</div>}>
+          <Scene3D
           key={quality}
           quality={quality}
           vehicle={activeVehicle}
@@ -2501,6 +2522,7 @@ export function App() {
           camSlot={camSlot}
         />
       </Suspense>
+      )}
 
       <div className={`hud ${mission ? 'has-left' : ''}`}>
         <div className="hud-top">

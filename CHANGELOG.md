@@ -1,5 +1,14 @@
 # Versionshistorik
 
+## 2.16.1 – 2026-12-06
+
+**"UE 5.5 CEF WebUI-overlay (`?ue5=1`)"** — kopplar React-planeringsgränssnittet (lastkaj, fordons-/släpguider, SVG-lastdiagram och A4-lastblad) direkt till Unreal Engine 5.5:s `SWebBrowser`/`UStlsWebUiBridge` (`window.ue.stlsbridge`) utan att ladda Three.js/WebGL i UE5-läget.
+
+* **Transparent CEF WebUI-läge (`src/ui/ue5Bridge.ts`, `src/ui/App.tsx`, `src/ui/styles/app.css`, `scripts/export-ue5-fixtures.mjs`):**
+  * När appen öppnas med `?ue5=1` eller med `window.ue.stlsbridge` hoppas `<Scene3D>` över helt (0 WebGL-kontexter), bakgrunden görs genomskinlig så UE 5.5-scenen syns bakom sidopanelen, varje last-/fordons-/axeländring synkas live via `pushDockStateToUe5` och *Provkörning* / *Kör svensk rutt* startar körningen direkt i UE 5.5 via `requestUe5StartDrive`.
+  * `scripts/export-ue5-fixtures.mjs` paketerar nu även fristående `dist-core/stls-webui/index.html` för lokal offline-laddning i UE 5.5.
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 362 tester i 72 testfiler** (inkl. nytt `ue5Bridge`-test i `tests/engine-protocol.test.ts`), `npm run build`, `npm run build:single` och `npm run export:ue5`.
+
 ## 2.16.0 – 2026-12-06
 
 **"Unreal Engine 5.5 Fas 0: Headless Domänkärna (`@stls/core`), Motorprotokoll & Golden-Vector-export"** — förbereder projektet som enda sanningskälla (Single Source of Truth) för den nya separata Windows-exklusiva **Unreal Engine 5.5**-versionen i det privata systerrepot `swedish-truck-load-simulator-ue5` utan att påverka befintlig webb-/iPad-PWA eller Electron-app. Samtliga skyddade referensfiler (`CMO123.ts`, `EAO533.ts`, `TYP_DRAGBIL_6X4.ts`, `se-data.ts`, `TRAILER_PRESETS` och `HCT_PRESETS`) är helt oförändrade.
