@@ -220,7 +220,7 @@ export function App() {
   } = useScenarioPersistence({ validVehicleIds, validCustomTrailerIds, validCustomSemiIds });
   const [hist, dispatch] = useReducer(reducer, undefined, () => initHistory(loadFreeScenario(true)));
   const [game, setGame] = useState<Game>({ kind: 'free' });
-  const [menu, setMenu] = useState<Menu>('start');
+  const [menu, setMenu] = useState<Menu>(() => (isUe5WebUi() ? null : 'start'));
   const [vehTab, setVehTab] = useState<VehicleModalTab>('card');
   const [vehTrailerSection, setVehTrailerSection] = useState<'drawbar' | 'semi'>('drawbar');
   const [records, setRecords] = useState<Record<string, MissionRecord>>(() => readJson(KEYS.missions, {}));
