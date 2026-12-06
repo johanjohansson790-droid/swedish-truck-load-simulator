@@ -1,5 +1,18 @@
 # Versionshistorik
 
+## 2.16.0 – 2026-12-06
+
+**"Unreal Engine 5.5 Fas 0: Headless Domänkärna (`@stls/core`), Motorprotokoll & Golden-Vector-export"** — förbereder projektet som enda sanningskälla (Single Source of Truth) för den nya separata Windows-exklusiva **Unreal Engine 5.5**-versionen i det privata systerrepot `swedish-truck-load-simulator-ue5` utan att påverka befintlig webb-/iPad-PWA eller Electron-app. Samtliga skyddade referensfiler (`CMO123.ts`, `EAO533.ts`, `TYP_DRAGBIL_6X4.ts`, `se-data.ts`, `TRAILER_PRESETS` och `HCT_PRESETS`) är helt oförändrade.
+
+* **Motoroberoende headless-skikt (`src/engine/protocol.ts`, `src/engine/headlessSession.ts`, `src/engine/index.ts`):**
+  * Strikt typat SI-motorprotokoll (`STLS_ENGINE_PROTOCOL_VERSION = 1`) helt fritt från React, Three.js och DOM (`StlsDockSceneSnapshot`, `StlsDriveTickInput`, `StlsDriveFrameSnapshot`, `StlsDriveAudioFrame` 1:1 för MetaSounds, `StlsGoldenVectorSuite`). All `provenance` och `null`-fält (`steered: boolean | null`, saknad skåphöjd) bevaras oförändrade.
+  * `StlsHeadlessEngine`: orkestrerar `analyze`, `securingAnalysis`, `lashingPlan`, `analyzeEkipage`, `analyzeHctCombination`, `buildTestDriveSpec`, 4-DOF `stepDrive` (inkl. `steeringFeelTorque_Nm` för USB-ratt Force Feedback), 2-DOF `stepSuspension`, `stepTrailer`, 1–3-ledat `stepMultiArticulation`, `stepCargoDyn`, `stepSloshSystem`, 4-punkts hyttfjädring, `stepForklift` samt alla 4 svenska rutter med `stepRouteEvents` och IDM `stepTraffic` (både direkt objekt-API och JSON-metoder för Puerts Dynamic Delegates).
+  * `generateGoldenVectorSuite()`: exporterar deterministiska orakel för statisk jämvikt (`CMO123` tom/lastad/lyft `A3`, `EAO533`), TSFS 2017:25 lastsäkring, 34,5 m A-dubbel HCT samt 600 steg @ 120 Hz 4-DOF-körsekvens.
+* **Kärnbunt & UE5-fixture-export (`vite.core.config.ts`, `scripts/export-ue5-fixtures.mjs`, `package.json`, `.gitignore`):**
+  * `npm run build:core`: bygger självförsörjande DOM-fri `dist-core/stls-core.js` (`615,8 kB`) och CommonJS `dist-core/stls-core.cjs` (`616,8 kB`, för Puerts `require('stls-core.cjs')`) på `316 ms`.
+  * `npm run export:ue5`: kör automatiskt V8-röktest i ren Node utan DOM och genererar `dist-core/ue5-fixtures/{vehicles,routes,golden-vectors}.json` (`3` fordon + släp/HCT/truckar, alla `4` svenska 3D-rutter och Golden Vectors).
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 361 tester i 72 testfiler** (100 % gröna, inkl. 4 nya tester i `tests/engine-protocol.test.ts`), `npm run build` (`1,61 s`), `npm run build:single` (`1,42 s`, `2 537 kB`), `npm run export:ue5` (`v2.16.0`, 0 varningar) samt bit-för-bit exakt E2E-verifiering av `ue5-bootstrap.js` + `stls-core.cjs` mot `golden-vectors.json` (`dx = 0, dz = 0, dh = 0`).
+
 ## 2.15.0 – 2026-12-06
 
 **"Kopplat Hel-ekipage Lossningsförlopp, Lastsäkrings-jämförare & Full A4-Lastdiagram-paritet"** — knyter ihop *Lossning*- och *Lastsäkring*-flikarna till full hel-ekipageparitet över dragbil, dragstångssläp och 16,5–34,5 m HCT-fordonståg, lägger till lastsäkrings-jämförare med 1-klicks åtgärd, ger full A4-lastdiagram-paritet i utskriftsbladet (`Ctrl+P`) för släp och HCT-enheter, samt bryter ut `SecuringPanel.tsx` ur `PhysicsPanels.tsx` (~575 rader bantat). Samtliga skyddade referensfiler (`CMO123.ts`, `EAO533.ts`, `TYP_DRAGBIL_6X4.ts`, `se-data.ts`, `TRAILER_PRESETS` och `HCT_PRESETS`) är helt oförändrade.

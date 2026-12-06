@@ -83,8 +83,10 @@ cd swedish-truck-load-simulator
 npm install
 npm run dev        # utvecklingsserver, http://localhost:5173
 npm test           # alla automatiska tester
-npm run build      # produktionsbygge i dist/ (PWA, fungerar offline)
-npm run preview    # servera dist/ lokalt
+npm run build       # produktionsbygge i dist/ (PWA, fungerar offline)
+npm run build:core  # motoroberoende DOM-fri kärna i dist-core/ för UE 5.5
+npm run export:ue5  # bygger kärnan + exporterar fordon/rutter/golden vectors för UE 5.5
+npm run preview     # servera dist/ lokalt
 ```
 
 Bygget i `dist/` är statiska filer som kan publiceras var som helst, till exempel på GitHub Pages eller Netlify.

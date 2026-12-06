@@ -1,7 +1,7 @@
 {
   "name": "swedish-truck-load-simulator",
   "private": true,
-  "version": "2.15.0",
+  "version": "2.16.0",
   "description": "Lastplanering, viktfördelning och axeltrycksberäkning för svenska tunga fordon",
   "type": "module",
   "license": "UNLICENSED",
@@ -15,6 +15,8 @@
     "test:watch": "vitest",
     "test:report": "vitest run --reporter=verbose",
     "build:single": "node scripts/build-single.mjs",
+    "build:core": "vite build --config vite.core.config.ts",
+    "export:ue5": "npm run build:core && node scripts/export-ue5-fixtures.mjs",
     "desktop:prepare": "node scripts/prepare-desktop.mjs"
   },
   "dependencies": {

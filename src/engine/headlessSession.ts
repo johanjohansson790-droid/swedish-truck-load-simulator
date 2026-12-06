@@ -1,0 +1,1357 @@
+/**
+ * Motoroberoende headless-session för Lastsimulator (Unreal Engine 5 / Puerts V8 / C++20-testbänk).
+ *
+ * Orkestrerar projektets verifierade fysik- och regelmoduler utan något beroende mot React, Three.js
+ * eller webbläsar-API:er. Hålls 100 % synkad med webb-/PWA-versionen eftersom samma domänmoduler anropas.
+ */
+import { analyze } from '../analysis';
+import {
+  DEFAULT_FLOOR_HEIGHT_M,
+  cargoSpaceOf,
+  defaultScenarioCMO123,
+  defaultScenarioEAO533,
+  defaultScenarioFor,
+  makePallet,
+  type Scenario,
+} from '../cargo/scenario';
+import { footprint, type CargoItem } from '../cargo/types';
+import {
+  computeSurfaceAudioLevels,
+  getRouteById,
+  projectOntoRoute,
+  routeGravelAt,
+  routeIsoClassAt,
+  routeLocalMuAt,
+  routeRoadSurfaceImpulse_m,
+  routeWeatherAt,
+  routeWindAt,
+  routeWorldPoint,
+  sampleRouteAt,
+  type RouteDefinition,
+} from '../game/route';
+import { initRouteEventsState, stepRouteEvents, type RouteEventsState, type RouteEventsStepResult } from '../game/routeEvents';
+import { buildTestDriveSpec, type TestDriveSpec } from '../game/testDriveBuilder';
+import { initCargoDyn, stepCargoDyn, type CargoDynState } from '../physics/cargoDynamics';
+import {
+  DRIVE_TEST,
+  forwardVector,
+  stepDrive,
+  type DriveCarParams,
+  type DriveInput,
+  type DriveOutput,
+  type DriveState,
+} from '../physics/drive';
+import {
+  initForkliftState,
+  stepForklift,
+  type ForkliftInput,
+  type ForkliftOutput,
+  type ForkliftState,
+} from '../physics/forklift';
+import { lashingPlan, lashedIds } from '../physics/lashing';
+import {
+  initMultiArticulationState,
+  stepMultiArticulation,
+  type ArticulatedUnitSpec,
+  type HctPresetId,
+  type MultiArticulationState,
+} from '../physics/multiArticulation';
+import { resolvePowertrain } from '../physics/powertrain';
+import { ROAD, type RoadSurface } from '../physics/road';
+import { DIRS, SECURING_DEFAULTS, securingAnalysis } from '../physics/securing';
+import { initSloshSystem, stepSloshSystem, type SloshSystemState } from '../physics/slosh';
+import {
+  initSuspensionState,
+  isoRoadElevation,
+  stepSuspension,
+  type IsoRoadClass,
+  type SuspensionState,
+} from '../physics/suspension';
+import { effectiveTagSteered } from '../physics/tractionAssist';
+import { initTrafficState, stepTraffic, type TrafficState } from '../physics/traffic';
+import {
+  TRAILER_PRESETS,
+  initTrailerState,
+  stepTrailer,
+  type TrailerPresetId,
+  type TrailerSpec,
+  type TrailerState,
+} from '../physics/trailer';
+import { ackermannAngles, rearSteerAngle } from '../physics/turning';
+import { computeTyreDeflection } from '../physics/tyres';
+import { worst, type CheckStatus, type Evaluation } from '../regulations/evaluate';
+import { analyzeEkipage, analyzeHctCombination, resolveHctUnits, type LoadableTrailerId } from '../trailerUnit';
+import { CMO123 } from '../vehicles/profiles/CMO123';
+import { EAO533 } from '../vehicles/profiles/EAO533';
+import { TYP_DRAGBIL_6X4 } from '../vehicles/profiles/TYP_DRAGBIL_6X4';
+import type { VehicleProfile } from '../vehicles/types';
+import {
+  STLS_ENGINE_PROTOCOL_VERSION,
+  type StlsArticulatedUnitVisualState,
+  type StlsAxleVisualState,
+  type StlsCargoVisualState,
+  type StlsDockSceneSnapshot,
+  type StlsDriveAudioFrame,
+  type StlsDriveFrameSnapshot,
+  type StlsDriveTickInput,
+  type StlsGoldenVectorSuite,
+  type StlsSessionAnalyses,
+  type StlsSessionConfig,
+  type StlsStartDriveOptions,
+} from './protocol';
+
+const clamp = (x: number, lo: number, hi: number) => (x < lo ? lo : x > hi ? hi : x);
+
+function worstOf(statuses: readonly CheckStatus[]): CheckStatus {
+  return statuses.reduce<CheckStatus>((acc, cur) => worst(acc, cur), 'ok');
+}
+
+function overallStatusOf(ev: Evaluation | null): CheckStatus {
+  if (!ev) return 'indeterminate';
+  return worst(ev.legal, ev.technical);
+}
+
+function axleStatusFromEval(ev: Evaluation | null, axleId: string): CheckStatus {
+  if (!ev) return 'indeterminate';
+  const relevant = ev.checks.filter(
+    (c) =>
+      c.category !== 'advisory' &&
+      (c.id.includes(`.${axleId}`) || c.id.endsWith(`_${axleId}`) || c.id === `axle_${axleId}` || c.label.includes(axleId)),
+  );
+  if (relevant.length === 0) return 'ok';
+  return worstOf(relevant.map((c) => c.status));
+}
+
+function defaultTrailerPresetFromLoadable(id: LoadableTrailerId | null): TrailerPresetId {
+  if (!id) return 'none';
+  if (id === 'box12' || id === 'box18' || id === 'full32' || id === 'full38') return id;
+  return 'none';
+}
+
+interface ActiveDriveRuntime {
+  spec: TestDriveSpec;
+  params: DriveCarParams;
+  state: DriveState;
+  lastOut: DriveOutput | null;
+  suspension: SuspensionState;
+  cargoDyn: CargoDynState;
+  slosh: SloshSystemState;
+  trailerSpec: TrailerSpec | null;
+  trailerState: TrailerState | null;
+  hctPresetId: HctPresetId | null;
+  hctUnits: readonly ArticulatedUnitSpec[];
+  hctState: MultiArticulationState | null;
+  route: RouteDefinition | null;
+  routeEvents: RouteEventsState | null;
+  lastRouteEvent: RouteEventsStepResult | null;
+  traffic: TrafficState | null;
+  elapsed_s: number;
+  travelled_m: number;
+  cabRoll_rad: number;
+  cabRollVel: number;
+  cabPitch_rad: number;
+  cabPitchVel: number;
+  fleetTreadDepth_mm: number;
+}
+
+export class StlsHeadlessEngine {
+  private vehicle: VehicleProfile;
+  private scenario: Scenario;
+  private lifted: string[];
+  private roadSurface: RoadSurface;
+  private cargoMu: number;
+  private bodyStrength: NonNullable<StlsSessionConfig['bodyStrength']>;
+  private doubleDeck: StlsSessionConfig['doubleDeck'];
+  private thermoWall: StlsSessionConfig['thermoWall'];
+  private trailerId: TrailerPresetId;
+  private loadableTrailerId: LoadableTrailerId | null;
+  private trailerItems: CargoItem[];
+  private hctPresetId: HctPresetId | null;
+  private hctUnitItems: Record<string, CargoItem[]>;
+  private hctPremises: NonNullable<StlsSessionConfig['hctPremises']> | null;
+  private forklift: ForkliftState;
+  private drive: ActiveDriveRuntime | null = null;
+
+  constructor(cfg: StlsSessionConfig = {}) {
+    this.vehicle = cfg.vehicle ?? CMO123;
+    this.scenario = cfg.scenario ?? defaultScenarioFor(this.vehicle.id);
+    this.lifted = [...(cfg.lifted ?? [])];
+    this.roadSurface = cfg.roadSurface ?? 'dry';
+    this.cargoMu = cfg.cargoMu ?? SECURING_DEFAULTS.mu;
+    this.bodyStrength = cfg.bodyStrength ?? 'unknown';
+    this.doubleDeck = cfg.doubleDeck ?? null;
+    this.thermoWall = cfg.thermoWall ?? null;
+    this.loadableTrailerId = cfg.loadableTrailerId ?? null;
+    this.trailerId = cfg.trailerId ?? defaultTrailerPresetFromLoadable(this.loadableTrailerId);
+    this.trailerItems = cfg.trailerItems ? cfg.trailerItems.map((x) => ({ ...x })) : [];
+    this.hctPresetId = cfg.hctPresetId ?? null;
+    this.hctUnitItems = cfg.hctUnitItems ? { ...cfg.hctUnitItems } : {};
+    this.hctPremises = cfg.hctPremises ?? null;
+    this.forklift = initForkliftState(cfg.forkliftKind ?? 'counterbalance', 4.5, 4.2, Math.PI / 2);
+  }
+
+  public getVehicle(): VehicleProfile {
+    return this.vehicle;
+  }
+
+  public getScenario(): Scenario {
+    return this.scenario;
+  }
+
+  public setVehicle(profile: VehicleProfile, scenario?: Scenario): void {
+    this.vehicle = profile;
+    this.scenario = scenario ?? defaultScenarioFor(profile.id);
+    this.lifted = [];
+    this.drive = null;
+  }
+
+  public setScenario(scenario: Scenario): void {
+    this.scenario = scenario;
+    this.drive = null;
+  }
+
+  public setLifted(axleIds: string[]): void {
+    this.lifted = [...axleIds];
+  }
+
+  public setRoadSurface(surface: RoadSurface): void {
+    this.roadSurface = surface;
+  }
+
+  public setCargoSecuring(mu: number, bodyStrength: NonNullable<StlsSessionConfig['bodyStrength']>): void {
+    this.cargoMu = mu;
+    this.bodyStrength = bodyStrength;
+  }
+
+  public setTrailer(trailerId: TrailerPresetId, loadableTrailerId: LoadableTrailerId | null = null, items: CargoItem[] = []): void {
+    this.trailerId = trailerId;
+    this.loadableTrailerId = loadableTrailerId;
+    this.trailerItems = items.map((x) => ({ ...x }));
+    if (trailerId !== 'none') this.hctPresetId = null;
+    this.drive = null;
+  }
+
+  public setHctPreset(
+    presetId: HctPresetId | null,
+    unitItems: Record<string, CargoItem[]> = {},
+    premises: StlsSessionConfig['hctPremises'] = null,
+  ): void {
+    this.hctPresetId = presetId;
+    this.hctUnitItems = { ...unitItems };
+    this.hctPremises = premises ?? null;
+    if (presetId) {
+      this.trailerId = 'none';
+      this.loadableTrailerId = null;
+    }
+    this.drive = null;
+  }
+
+  public getAnalyses(samples = 0): StlsSessionAnalyses {
+    let ekipage = null;
+    let hct = null;
+    let truckAnalysis;
+
+    if (this.hctPresetId) {
+      hct = analyzeHctCombination({
+        tractor: this.vehicle,
+        tractorItems: this.scenario.items,
+        presetId: this.hctPresetId,
+        unitItems: this.hctUnitItems,
+        roadClass: this.scenario.roadClass,
+        lifted: this.lifted,
+        samples,
+        equipmentPremises: this.hctPremises,
+      });
+      truckAnalysis = hct.tractorAnalysis;
+    } else if (this.loadableTrailerId) {
+      const res = analyzeEkipage({
+        truck: this.vehicle,
+        truckItems: this.scenario.items,
+        trailerId: this.loadableTrailerId,
+        trailerItems: this.trailerItems,
+        roadClass: this.scenario.roadClass,
+        lifted: this.lifted,
+        samples,
+        truckDoubleDeck: this.doubleDeck,
+        truckThermoWall: this.thermoWall,
+      });
+      ekipage = res.ekipage;
+      truckAnalysis = res.truckAnalysis;
+    } else {
+      truckAnalysis = analyze(this.vehicle, this.scenario.items, {
+        roadClass: this.scenario.roadClass,
+        lifted: this.lifted,
+        samples,
+        doubleDeck: this.doubleDeck,
+        thermoWall: this.thermoWall,
+      });
+    }
+
+    const space = cargoSpaceOf(this.vehicle);
+    const securing = securingAnalysis(this.scenario.items, space, {
+      mu: this.cargoMu,
+      body: this.bodyStrength,
+      payload_kg: this.vehicle.weights.payloadMax_kg,
+      deckHeight_m: this.doubleDeck?.enabled ? this.doubleDeck.deckHeight_m : null,
+    });
+
+    return { truck: truckAnalysis, securing, ekipage, hct };
+  }
+
+  public getDockSnapshot(): StlsDockSceneSnapshot {
+    const { truck, securing } = this.getAnalyses(0);
+    const space = cargoSpaceOf(this.vehicle);
+    const plan = lashingPlan(this.scenario.items, space, securing, { stf_daN: 500 });
+
+    const axles: StlsAxleVisualState[] = this.vehicle.axles.map((ax) => {
+      const a = truck.axles.find((x) => x.id === ax.id);
+      const load = a?.load ?? 0;
+      const lifted = a?.lifted ?? this.lifted.includes(ax.id);
+      const halfLoad = lifted ? 0 : load / 2;
+      const isTwin = ax.twinTyres === true;
+      const deflL = computeTyreDeflection(a?.left ?? halfLoad, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m;
+      const deflR = computeTyreDeflection(a?.right ?? halfLoad, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m;
+      return {
+        id: ax.id,
+        label: ax.label,
+        x_m: ax.position_mm / 1000,
+        driven: ax.driven,
+        steered: ax.steered,
+        liftable: ax.liftable,
+        lifted,
+        steerLeft_rad: 0,
+        steerRight_rad: 0,
+        wheelSpin_rad: 0,
+        suspensionCompression_m: 0,
+        tyreDeflectionLeft_m: deflL,
+        tyreDeflectionRight_m: deflR,
+        brakeTemp_C: DRIVE_TEST.ambientTemp_C,
+        load_kg: load,
+        leftLoad_kg: a?.left ?? null,
+        rightLoad_kg: a?.right ?? null,
+        status: axleStatusFromEval(truck.evaluation, ax.id),
+      };
+    });
+
+    const cargoItems: StlsCargoVisualState[] = this.scenario.items.map((it) => {
+      const f = footprint(it);
+      return {
+        id: it.id,
+        name: it.name,
+        kind: it.kind,
+        loaded: it.loaded,
+        mass_kg: it.mass,
+        u_m: it.u,
+        v_m: it.v,
+        w_m: it.w,
+        length_m: f.u1 - f.u0,
+        width_m: f.v1 - f.v0,
+        height_m: it.height,
+        rotated: it.rotated,
+        tiltRoll_rad: 0,
+        tiltPitch_rad: 0,
+        rollAngle_rad: 0,
+        shifted: false,
+        tipped: false,
+        sloshTiltX_rad: it.kind === 'IBC' ? 0 : null,
+        sloshTiltY_rad: it.kind === 'IBC' ? 0 : null,
+      };
+    });
+
+    const anyNeedsSecuring =
+      DIRS.some((d) => securing.needs[d] > 0) || securing.tipping > 0 || securing.rolling > 0;
+    const anyUnknownWall =
+      DIRS.some((d) => securing.walls[d].ok === null && securing.walls[d].load_N > 0) ||
+      securing.rollUnknown > 0;
+    const securingOk: boolean | null = anyNeedsSecuring ? false : anyUnknownWall ? null : true;
+
+    const dims = this.vehicle.dimensions;
+    return {
+      protocolVersion: STLS_ENGINE_PROTOCOL_VERSION,
+      vehicleId: this.vehicle.id,
+      registration: this.vehicle.registration,
+      vehicleName: `${this.vehicle.make} ${this.vehicle.model}`.trim(),
+      roadClass: this.scenario.roadClass,
+      roadSurface: this.roadSurface,
+      dimensions_m: {
+        length: dims?.length_mm != null ? dims.length_mm / 1000 : null,
+        width: dims?.width_mm != null ? dims.width_mm / 1000 : null,
+        height: dims?.height_mm != null ? dims.height_mm / 1000 : null,
+        cargoFrontFromA1: this.vehicle.cargoSpace.front_mm / 1000,
+        cargoLength: space.length,
+        cargoWidth: space.width,
+        cargoInteriorHeight: this.vehicle.cargoSpace.height_mm !== null ? this.vehicle.cargoSpace.height_mm / 1000 : null,
+        floorHeight:
+          this.vehicle.cargoSpace.floorHeight_mm !== null
+            ? this.vehicle.cargoSpace.floorHeight_mm / 1000
+            : DEFAULT_FLOOR_HEIGHT_M,
+      },
+      axles,
+      cargoItems,
+      overallStatus: overallStatusOf(truck.evaluation),
+      gross_kg: truck.gross.nominal,
+      payload_kg: truck.payload,
+      remainingCapacity_kg: truck.remainingCapacity.kg,
+      remainingLimitedBy: truck.remainingCapacity.limitedBy,
+      cog_m: truck.cog ? { x: truck.cog.x / 1000, y: truck.cog.y / 1000, z: truck.cog.z / 1000 } : null,
+      securingOk,
+      securingStrapsTotal: Number.isFinite(plan.total) ? plan.total : 0,
+      trailerId: this.trailerId,
+      hctPresetId: this.hctPresetId,
+      forklift: { ...this.forklift },
+    };
+  }
+
+  public stepForklift(inp: ForkliftInput, dt_s: number): ForkliftOutput {
+    const out = stepForklift(this.forklift, inp, clamp(dt_s, 0, 0.05));
+    this.forklift = out.state;
+    return out;
+  }
+
+  public startDrive(opts: StlsStartDriveOptions = {}): StlsDriveFrameSnapshot {
+    const { truck, securing, ekipage, hct } = this.getAnalyses(0);
+    const space = cargoSpaceOf(this.vehicle);
+    const plan = lashingPlan(this.scenario.items, space, securing, { stf_daN: 500 });
+    const lashed = lashedIds(plan);
+    const resolvedPowertrain = resolvePowertrain(this.vehicle);
+    const roadMu = ROAD[this.roadSurface].mu;
+    const routeMode = Boolean(opts.routeMode);
+    const routeId = opts.routeId ?? 'kaj_till_kund';
+    const route = routeMode ? getRouteById(routeId) : null;
+
+    const { spec } = buildTestDriveSpec({
+      driveId: 1,
+      vehicle: this.vehicle,
+      scenario: this.scenario,
+      resolvedPowertrain,
+      lifted: this.lifted,
+      roadMu,
+      cargoMu: this.cargoMu,
+      securing,
+      lashed,
+      mission: null,
+      missionExtras: [],
+      ekipage,
+      hctAnalysis: hct,
+      hctPremises: this.hctPremises,
+      truckDoubleDeck: this.doubleDeck,
+      truckThermoWall: this.thermoWall,
+      routeMode,
+      routeIdOverride: routeId,
+      selectedRouteId: routeId,
+      routeEventsEnabled: opts.routeEventsEnabled ?? true,
+      routeSecuring: {
+        body: this.bodyStrength,
+        lashOn: false,
+        stf_daN: 500,
+        lc_daN: 2000,
+        doubleDeck: this.doubleDeck ?? null,
+        thermoWall: this.thermoWall ?? null,
+      },
+      activeContract: null,
+      fleetTreadDepth_mm: opts.fleetTreadDepth_mm ?? 10,
+    });
+
+    const startPt = route ? routeWorldPoint(route, 2, route.laneOffset_m) : { x: 0, y: 0, z: 0, heading: 0, gradePct: 0 };
+    const initSpeed = opts.initialSpeed_ms ?? 0;
+
+    const state: DriveState = {
+      x: startPt.x,
+      z: startPt.z,
+      heading: startPt.heading,
+      v: initSpeed,
+      steer: 0,
+      vy: 0,
+      yawRate: 0,
+      ay: 0,
+      roll: 0,
+      rollRate: 0,
+      pitch: 0,
+      pitchRate: 0,
+      gear: 1,
+      rpm: 650,
+      brakeTemp_C: DRIVE_TEST.ambientTemp_C,
+      tyreTemp_C: 45,
+      airPressure_bar: 10.5,
+      brakeChamber: 0,
+      compressorOn: false,
+    };
+
+    const cargoDyn = initCargoDyn({
+      items: this.scenario.items,
+      space,
+      mu: this.cargoMu,
+      lashed,
+      barU: spec.barU,
+      floorHeight_m: spec.floorHeight_m,
+      rollAxisHeight_m: spec.params.chassis ? spec.params.chassis.cogHeight_m - spec.params.chassis.rollArm_m : 0.7,
+      totalVehicleMass_kg: Math.max(1000, truck.gross.nominal),
+    });
+
+    const slosh = initSloshSystem(this.scenario.items, spec.floorHeight_m);
+
+    const hitchPos_m =
+      this.vehicle.coupling?.position_mm != null
+        ? this.vehicle.coupling.position_mm / 1000
+        : (this.vehicle.axles.at(-1)?.position_mm ?? 5000) / 1000 + 1.8;
+    const cogX_m = spec.params.chassis ? spec.params.chassis.a_m : (this.vehicle.axles.at(-1)?.position_mm ?? 5000) / 2000;
+    const hitchBehindCog_m = hitchPos_m - cogX_m;
+
+    let trailerSpec: TrailerSpec | null = null;
+    let trailerState: TrailerState | null = null;
+    let hctUnits: readonly ArticulatedUnitSpec[] = [];
+    let hctState: MultiArticulationState | null = null;
+
+    if (this.hctPresetId) {
+      hctUnits = resolveHctUnits(this.hctPresetId);
+      const [fx, fz] = forwardVector(state.heading);
+      const rearRefX = spec.params.wheelbase;
+      const hitchBehindRef = hitchPos_m - rearRefX;
+      hctState = initMultiArticulationState(
+        this.hctPresetId,
+        state.x - hitchBehindRef * fx,
+        state.z - hitchBehindRef * fz,
+        state.heading,
+        hctUnits,
+      );
+    } else if (this.trailerId !== 'none') {
+      trailerSpec = ekipage?.loadedSpec ?? TRAILER_PRESETS[this.trailerId];
+      trailerState = initTrailerState(state.x, state.z, state.heading, hitchBehindCog_m, trailerSpec);
+    }
+
+    this.drive = {
+      spec,
+      params: spec.params,
+      state,
+      lastOut: null,
+      suspension: initSuspensionState(),
+      cargoDyn,
+      slosh,
+      trailerSpec,
+      trailerState,
+      hctPresetId: this.hctPresetId,
+      hctUnits,
+      hctState,
+      route,
+      routeEvents: route ? initRouteEventsState(route, opts.routeEventsEnabled ?? true) : null,
+      lastRouteEvent: null,
+      traffic: route ? initTrafficState(route, opts.trafficDensity ?? 'normal') : null,
+      elapsed_s: 0,
+      travelled_m: 0,
+      cabRoll_rad: 0,
+      cabRollVel: 0,
+      cabPitch_rad: 0,
+      cabPitchVel: 0,
+      fleetTreadDepth_mm: opts.fleetTreadDepth_mm ?? 10,
+    };
+
+    return this.buildDriveFrameSnapshot(0, 0, false, 0, 0, 0, 0, 0, 0);
+  }
+
+  public stepDrive(inp: StlsDriveTickInput): StlsDriveFrameSnapshot {
+    if (!this.drive) this.startDrive();
+    const d = this.drive!;
+    const dt = clamp(inp.dt_s, 0, 0.05);
+    if (dt <= 1e-7) {
+      return this.buildDriveFrameSnapshot(
+        inp.throttle,
+        inp.brake,
+        Boolean(inp.reverse),
+        0,
+        inp.windSpeed_ms ?? 0,
+        0,
+        0,
+        0,
+        inp.waterDepth_mm ?? 0,
+      );
+    }
+
+    const p = d.params;
+    const prev = d.state;
+    const [fx, fz] = forwardVector(prev.heading);
+    const a1Off = p.wheelbase;
+
+    // 1. Rutt- och underlagsvärden (eller direkt från UE5-raycast)
+    let elevY = inp.groundElevation_m ?? 0;
+    let slopePct = inp.groundSlope_pct ?? 0;
+    let localMu = inp.surfaceMuOverride ?? ROAD[this.roadSurface].mu;
+    let isoClass: IsoRoadClass = 'A';
+    let waterDepth = inp.waterDepth_mm ?? (this.roadSurface === 'wet' ? 2.0 : 0);
+    let gravelLevel = 0;
+    let weatherWetness = this.roadSurface === 'wet' ? 1 : 0;
+    let weatherFogBoost = 0;
+    let windSpeed = inp.windSpeed_ms ?? 0;
+    let routeBump = 0;
+    let routeS = 0;
+
+    if (d.route) {
+      const proj = projectOntoRoute(d.route, prev.x + a1Off * fx, prev.z + a1Off * fz);
+      routeS = proj.s;
+      const sample = sampleRouteAt(d.route, routeS);
+      elevY = inp.groundElevation_m ?? sample.y;
+      slopePct = inp.groundSlope_pct ?? sample.gradePct;
+      isoClass = routeIsoClassAt(routeS, d.route);
+      routeBump = routeRoadSurfaceImpulse_m(routeS, d.route);
+      const localMuInfo = routeLocalMuAt(routeS, ROAD[this.roadSurface].mu, d.route);
+      localMu = inp.surfaceMuOverride ?? localMuInfo.mu;
+      const weather = routeWeatherAt(routeS, d.route);
+      if (weather) {
+        weatherWetness = Math.max(weatherWetness, weather.wetness);
+        waterDepth = Math.max(waterDepth, weather.waterDepth_mm);
+        weatherFogBoost = weather.fogDensityBoost;
+      }
+      const windZone = routeWindAt(routeS, d.route);
+      if (windZone) windSpeed = Math.max(windSpeed, windZone.windSpeed_ms);
+      const gravel = routeGravelAt(routeS, d.route);
+      if (gravel.isGravel) gravelLevel = clamp(Math.abs(prev.v) / 14, 0, 1);
+    }
+
+    // 2. 2-DOF vertikal fjädring
+    const a1X = prev.x + a1Off * fx;
+    const a1Z = prev.z + a1Off * fz;
+    const rearX = prev.x;
+    const rearZ = prev.z;
+    const frontRoad = isoRoadElevation(a1X, a1Z, isoClass) + routeBump;
+    const rearRoad = isoRoadElevation(rearX, rearZ, isoClass) + routeBump * 0.7;
+
+    const a1Profile = this.vehicle.axles[0];
+    const driveProfile = this.vehicle.axles.find((ax) => ax.driven) ?? this.vehicle.axles[1] ?? a1Profile;
+    const tagProfile = this.vehicle.axles.find((ax) => !ax.driven && ax.id !== a1Profile?.id) ?? null;
+
+    const suspOut = stepSuspension(
+      d.suspension,
+      {
+        frontLeftRoad_m: frontRoad,
+        frontRightRoad_m: frontRoad * 0.92,
+        driveLeftRoad_m: rearRoad,
+        driveRightRoad_m: rearRoad * 0.92,
+        tagLeftRoad_m: rearRoad * 0.85,
+        tagRightRoad_m: rearRoad * 0.85,
+        frontLoad_kg: p.frontLoad_kg ?? 6500,
+        driveLoad_kg: p.driveLoad_kg,
+        tagLoad_kg: p.rearNonDrivenLoad_kg ?? 0,
+        a_m: p.chassis?.a_m ?? p.wheelbase * 0.55,
+        b_m: p.chassis?.b_m ?? p.wheelbase * 0.45,
+        frontTrack_m: (a1Profile?.trackWidth_mm ?? 2040) / 1000,
+        rearTrack_m: (driveProfile?.trackWidth_mm ?? 1850) / 1000,
+        frontTwin: a1Profile?.twinTyres === true,
+        driveTwin: driveProfile?.twinTyres !== false,
+        tagTwin: tagProfile?.twinTyres === true,
+      },
+      dt,
+    );
+    d.suspension = suspOut.state;
+
+    // 3. Eventuellt kopplat släp eller 1–3-ledat HCT-ekipage
+    let externalMass_kg = 0;
+    let externalLongForce_N = 0;
+    let externalHoldForce_N = 0;
+    let externalLatForce_N = 0;
+    let externalYawTorque_Nm = 0;
+    let externalLatMass_kg = 0;
+    let externalHitchArm_m = 0;
+    let externalHitchVertForce_N = 0;
+    let externalRollThreat = 0;
+
+    const hitchPos_m =
+      this.vehicle.coupling?.position_mm != null
+        ? this.vehicle.coupling.position_mm / 1000
+        : (this.vehicle.axles.at(-1)?.position_mm ?? 5000) / 1000 + 1.8;
+    const cogX_m = p.chassis?.a_m ?? p.wheelbase * 0.55;
+    const hitchBehindCog_m = hitchPos_m - cogX_m;
+
+    if (d.hctState && d.hctUnits.length > 0) {
+      const hitchBehindRef = hitchPos_m - p.wheelbase;
+      const hx = prev.x - hitchBehindRef * fx;
+      const hz = prev.z - hitchBehindRef * fz;
+      const hctOut = stepMultiArticulation(
+        d.hctState,
+        {
+          hitchX: hx,
+          hitchZ: hz,
+          tractorHeading: prev.heading,
+          tractorSpeed_ms: prev.v,
+          tractorAy_ms2: d.lastOut?.ay ?? 0,
+          tractorYawRate_rads: prev.yawRate ?? 0,
+          tractorVy_ms: prev.vy ?? 0,
+          tractorAx_ms2: d.lastOut?.ax ?? 0,
+          tractorYawAcc_rads2: d.lastOut?.yawAcc ?? 0,
+          hitchBehindRef_m: hitchBehindRef,
+          hitchBehindCog_m,
+          unitCogFromHitch_m: d.spec.hctUnitCogFromHitch_m,
+          unitCogHeight_m: d.spec.hctUnitCogHeights_m,
+          couplingIncludedInTruckMass_kg: d.spec.couplingIncludedInTruckMass_kg ?? 0,
+          brake: inp.brake,
+          mu: localMu,
+          dollyLocked: Boolean(inp.dollyLocked),
+          stretchBrake: inp.trailerStretchBrake ?? 0,
+          supplyPressure_bar: prev.airPressure_bar ?? 10.5,
+          windSpeed_ms: windSpeed,
+          windDir_rad: inp.windDir_rad ?? Math.PI / 2,
+          waterDepth_mm: waterDepth,
+          treadDepth_mm: d.fleetTreadDepth_mm,
+        },
+        d.spec.hctUnitMasses_kg ?? d.hctUnits.map((u) => u.tare_kg),
+        dt,
+        d.hctUnits,
+      );
+      d.hctState = hctOut.state;
+      externalMass_kg = hctOut.trailedMass_kg;
+      externalLongForce_N = hctOut.hitchLongForce_N;
+      externalHoldForce_N = hctOut.hitchHoldForce_N;
+      externalLatForce_N = hctOut.hitchLatForceNonInertial_N;
+      externalYawTorque_Nm = hctOut.hitchYawTorqueNonInertial_Nm;
+      externalLatMass_kg = hctOut.hitchLatMass_kg;
+      externalHitchArm_m = hitchBehindCog_m;
+      externalRollThreat = hctOut.maxRollThreat;
+    } else if (d.trailerState && d.trailerSpec) {
+      const trOut = stepTrailer(
+        d.trailerState,
+        {
+          x: prev.x,
+          z: prev.z,
+          heading: prev.heading,
+          v: prev.v,
+          vy: prev.vy ?? 0,
+          yawRate: prev.yawRate ?? 0,
+          ax: d.lastOut?.ax ?? 0,
+          ay: d.lastOut?.ay ?? 0,
+          yawAcc: d.lastOut?.yawAcc ?? 0,
+          hitchBehindCog_m,
+          brakeInput: inp.brake,
+          stretchBrakeInput: inp.trailerStretchBrake ?? 0,
+          mu: localMu,
+          gradePct: slopePct,
+          escEnabled: inp.escEnabled ?? true,
+          usePneumatics: true,
+          supplyPressure_bar: prev.airPressure_bar ?? 10.5,
+          waterDepth_mm: waterDepth,
+          treadDepth_mm: d.fleetTreadDepth_mm,
+          dollyLocked: Boolean(inp.dollyLocked),
+        },
+        d.trailerSpec,
+        dt,
+      );
+      d.trailerState = trOut.state;
+      externalMass_kg = Math.max(0, d.trailerSpec.mass_kg - (d.spec.couplingIncludedInTruckMass_kg ?? 0));
+      externalLongForce_N = trOut.out.hitchLongForce_N;
+      externalHoldForce_N = trOut.out.hitchHoldForce_N;
+      externalLatForce_N = trOut.out.hitchLatForceNonInertial_N;
+      externalYawTorque_Nm = trOut.out.hitchYawTorqueNonInertial_Nm;
+      externalLatMass_kg = trOut.out.hitchLatMass_kg;
+      externalHitchArm_m = hitchBehindCog_m;
+      externalHitchVertForce_N = trOut.out.hitchVertForce_N;
+      externalRollThreat = trOut.out.rollRatio;
+    }
+
+    // 4. 4-DOF dragbil
+    const retarderVal =
+      inp.retarderStep === 3 ? 1.0 : inp.retarderStep === 2 ? 0.7 : inp.retarderStep === 1 ? 0.35 : 0;
+
+    const driveInput: DriveInput = {
+      throttle: clamp(inp.throttle, 0, 1),
+      brake: clamp(inp.brake, 0, 1),
+      steer: clamp(inp.steer, -1, 1),
+      reverse: Boolean(inp.reverse),
+      reverseGear: inp.reverseGear ?? 1,
+      retarder: retarderVal,
+      cogShiftX_m: d.cargoDyn.cogShiftX_m,
+      cogShiftY_m: d.cargoDyn.cogShiftY_m,
+      rollTorque_Nm: suspOut.rollTorque_Nm,
+      pitchTorque_Nm: suspOut.pitchTorque_Nm,
+      escEnabled: inp.escEnabled ?? true,
+      gradePct: slopePct,
+      manualGear: inp.manualGear ?? null,
+      externalMass_kg,
+      externalLongForce_N,
+      externalHoldForce_N,
+      externalLatForce_N,
+      externalYawTorque_Nm,
+      externalLatMass_kg,
+      externalHitchArm_m,
+      externalHitchVertForce_N,
+      usePneumatics: true,
+      hasTrailer: Boolean(d.trailerState || d.hctState),
+      diffLock: Boolean(inp.diffLock),
+      waterDepth_mm: waterDepth,
+      treadDepth_mm: d.fleetTreadDepth_mm,
+      frontGripScale: suspOut.frontGripScale,
+      rearGripScale: suspOut.rearGripScale,
+      blowout: inp.blowout ?? 'none',
+      driveMode: inp.driveMode ?? 'standard',
+      crawlerGear: Boolean(inp.crawlerGear),
+      tractionAssist: Boolean(inp.bogiePress),
+      externalRollThreat,
+    };
+
+    const stepRes = stepDrive(prev, driveInput, { ...p, mu: localMu }, dt);
+    d.state = stepRes.state;
+    d.lastOut = stepRes.out;
+    d.elapsed_s += dt;
+    d.travelled_m += stepRes.state.v * dt;
+
+    // 5. Tvåvägs lastfysik + IBC-vätskeskvalp
+    const cargoStep = stepCargoDyn(
+      d.cargoDyn,
+      {
+        ax: stepRes.out.ax,
+        ay: stepRes.out.ay,
+        rollRad: stepRes.out.rollRad,
+        pitchRad: stepRes.out.pitchRad,
+      },
+      dt,
+    );
+    d.cargoDyn = cargoStep.state;
+
+    d.slosh = stepSloshSystem(
+      d.slosh,
+      {
+        ax: stepRes.out.ax,
+        ay: stepRes.out.ay,
+        rollRad: stepRes.out.rollRad,
+        pitchRad: stepRes.out.pitchRad,
+      },
+      dt,
+    );
+
+    // 6. 4-punkts hyttfjädring (2:a ordningens mjuk hyttpendel)
+    const cabRollTarget = stepRes.out.rollRad * 1.28 + clamp(stepRes.out.ay * 0.012, -0.06, 0.06);
+    const cabPitchTarget = stepRes.out.pitchRad * 1.25 - clamp(stepRes.out.ax * 0.01, -0.05, 0.05) + suspOut.cabAccelZ_mps2 * 0.002;
+    const kCab = 24;
+    const cCab = 6.2;
+    d.cabRollVel += (kCab * (cabRollTarget - d.cabRoll_rad) - cCab * d.cabRollVel) * dt;
+    d.cabRoll_rad += d.cabRollVel * dt;
+    d.cabPitchVel += (kCab * (cabPitchTarget - d.cabPitch_rad) - cCab * d.cabPitchVel) * dt;
+    d.cabPitch_rad += d.cabPitchVel * dt;
+
+    // 7. Rutt-händelser & IDM AI-trafik
+    if (d.route) {
+      const [nfx, nfz] = forwardVector(d.state.heading);
+      const frontX = d.state.x + a1Off * nfx;
+      const frontZ = d.state.z + a1Off * nfz;
+      const projNow = projectOntoRoute(d.route, frontX, frontZ, routeS);
+      const halfWidth = (this.vehicle.dimensions?.width_mm ?? 2550) / 2000;
+      const vehicleLen = d.spec.hctTotalLength_m ?? (this.vehicle.dimensions?.length_mm ?? 9600) / 1000;
+
+      if (d.routeEvents) {
+        const evtRes = stepRouteEvents(
+          d.routeEvents,
+          d.route,
+          {
+            sFront: projNow.s,
+            sRear: Math.max(0, projNow.s - vehicleLen),
+            lateralOffset_m: projNow.lateralOffset_m,
+            speed_ms: d.state.v,
+            halfWidth_m: halfWidth,
+            frontX,
+            frontZ,
+            baseMu: localMu,
+          },
+          dt,
+        );
+        d.routeEvents = evtRes.state;
+        d.lastRouteEvent = evtRes;
+        weatherWetness = Math.max(weatherWetness, evtRes.weatherWetness);
+        weatherFogBoost = Math.max(weatherFogBoost, evtRes.weatherFogBoost);
+      }
+
+      if (d.traffic) {
+        const trfRes = stepTraffic(
+          d.traffic,
+          d.route,
+          {
+            sFront: projNow.s,
+            sRear: Math.max(0, projNow.s - vehicleLen),
+            lateralOffset_m: projNow.lateralOffset_m,
+            speed_ms: d.state.v,
+            worldBoxes: [
+              {
+                x: d.state.x,
+                z: d.state.z,
+                halfLen: vehicleLen / 2,
+                halfWid: halfWidth,
+                heading: d.state.heading,
+              },
+            ],
+          },
+          dt,
+        );
+        d.traffic = trfRes.state;
+      }
+    }
+
+    return this.buildDriveFrameSnapshot(
+      driveInput.throttle,
+      driveInput.brake,
+      driveInput.reverse,
+      elevY,
+      windSpeed,
+      gravelLevel,
+      weatherWetness,
+      weatherFogBoost,
+      waterDepth,
+    );
+  }
+
+  public getDockSnapshotJson(): string {
+    return JSON.stringify(this.getDockSnapshot());
+  }
+
+  public startDriveJson(optsJson = '{}'): string {
+    const opts = optsJson ? (JSON.parse(optsJson) as StlsStartDriveOptions) : {};
+    return JSON.stringify(this.startDrive(opts));
+  }
+
+  public stepDriveJson(inputJson: string): string {
+    const inp = JSON.parse(inputJson) as StlsDriveTickInput;
+    return JSON.stringify(this.stepDrive(inp));
+  }
+
+  private buildDriveFrameSnapshot(
+    throttle: number,
+    brake: number,
+    reverse: boolean,
+    elevY: number,
+    windSpeed_ms: number,
+    gravelLevel: number,
+    weatherWetness: number,
+    weatherFogBoost: number,
+    waterDepth_mm: number,
+  ): StlsDriveFrameSnapshot {
+    const d = this.drive!;
+    const st = d.state;
+    const out = d.lastOut;
+    const p = d.params;
+    const [fx, fz] = forwardVector(st.heading);
+    const a1Off = p.wheelbase;
+
+    // Ackermann + medstyrande stödaxel
+    const a1Prof = this.vehicle.axles[0];
+    const ack = ackermannAngles(st.steer, p.wheelbase, (a1Prof?.trackWidth_mm ?? 2040) / 1000);
+    const wheelSpin = d.travelled_m / DRIVE_TEST.wheelRadius_m;
+    const { truck } = this.getAnalyses(0);
+
+    const axles: StlsAxleVisualState[] = this.vehicle.axles.map((ax, idx) => {
+      const isFront = idx === 0;
+      const isDriven = ax.driven;
+      const lifted = this.lifted.includes(ax.id);
+      let steerL = 0;
+      let steerR = 0;
+      if (isFront) {
+        steerL = ack.leftRad;
+        steerR = ack.rightRad;
+      } else if (effectiveTagSteered(ax.steered === true, reverse, false) && !lifted) {
+        const rearAng = rearSteerAngle(ack.turnRadius_m, p.wheelbase, ax.position_mm / 1000, Math.sign(st.steer));
+        steerL = rearAng;
+        steerR = rearAng;
+      }
+
+      const wl = isFront
+        ? out?.wheelLoads.front
+        : isDriven
+          ? out?.wheelLoads.drive
+          : out?.wheelLoads.tag;
+      const load_kg = lifted
+        ? 0
+        : wl
+          ? wl.left_kg + wl.right_kg
+          : (truck.axles.find((x) => x.id === ax.id)?.load ?? 0);
+      const left_kg = lifted ? 0 : (wl?.left_kg ?? load_kg / 2);
+      const right_kg = lifted ? 0 : (wl?.right_kg ?? load_kg / 2);
+      const comp = isFront
+        ? d.suspension.front.z - d.suspension.heave_m
+        : isDriven
+          ? d.suspension.drive.z - d.suspension.heave_m
+          : lifted
+            ? 0
+            : d.suspension.tag.z - d.suspension.heave_m;
+      const isTwin = ax.twinTyres === true;
+
+      return {
+        id: ax.id,
+        label: ax.label,
+        x_m: ax.position_mm / 1000,
+        driven: ax.driven,
+        steered: ax.steered,
+        liftable: ax.liftable,
+        lifted,
+        steerLeft_rad: steerL,
+        steerRight_rad: steerR,
+        wheelSpin_rad: lifted ? 0 : wheelSpin,
+        suspensionCompression_m: clamp(comp, -0.11, 0.11),
+        tyreDeflectionLeft_m: computeTyreDeflection(left_kg, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m,
+        tyreDeflectionRight_m: computeTyreDeflection(right_kg, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m,
+        brakeTemp_C: out?.brakeTemp_C ?? DRIVE_TEST.ambientTemp_C,
+        load_kg,
+        leftLoad_kg: left_kg,
+        rightLoad_kg: right_kg,
+        status: axleStatusFromEval(truck.evaluation, ax.id),
+      };
+    });
+
+    const sloshById = new Map(d.slosh.tanks.map((t) => [t.params.id, t] as const));
+    const itemMetaById = new Map(this.scenario.items.map((it) => [it.id, it] as const));
+    const cargoItems: StlsCargoVisualState[] = d.cargoDyn.items.map((ci) => {
+      const meta = itemMetaById.get(ci.id);
+      const tank = sloshById.get(ci.id);
+      return {
+        id: ci.id,
+        name: meta?.name ?? ci.id,
+        kind: meta?.kind ?? 'EUR',
+        loaded: true,
+        mass_kg: ci.mass,
+        u_m: ci.u,
+        v_m: ci.v,
+        w_m: ci.w,
+        length_m: ci.lu,
+        width_m: ci.lv,
+        height_m: ci.height,
+        rotated: meta?.rotated ?? false,
+        tiltRoll_rad: ci.tiltRad,
+        tiltPitch_rad: ci.pitchTiltRad,
+        rollAngle_rad: ci.rollAngleRad,
+        shifted: ci.shifted,
+        tipped: ci.tipped,
+        sloshTiltX_rad: tank ? tank.surfaceTiltX_rad : null,
+        sloshTiltY_rad: tank ? tank.surfaceTiltY_rad : null,
+      };
+    });
+
+    const articulatedUnits: StlsArticulatedUnitVisualState[] = [];
+    if (d.hctState && d.hctUnits.length > 0) {
+      for (let i = 0; i < d.hctState.units.length; i++) {
+        const up = d.hctState.units[i]!;
+        const us = d.hctUnits[i];
+        const [ufx, ufz] = forwardVector(up.heading);
+        const axleDist = us?.hitchToAxle_m ?? 6.5;
+        articulatedUnits.push({
+          unitId: up.id,
+          label: us?.label ?? up.id,
+          kind: us?.kind === 'dolly' ? 'dolly' : us?.kind === 'link_trailer' ? 'link' : 'semitrailer',
+          hitchPos_m: { x: up.hitchX, y: elevY, z: up.hitchZ },
+          pos_m: { x: up.hitchX - axleDist * ufx, y: elevY, z: up.hitchZ - axleDist * ufz },
+          heading_rad: up.heading,
+          pitch_rad: 0,
+          roll_rad: up.roll,
+          dollyHeading_rad: null,
+          brakeTemp_C: up.brakeTemp_C,
+          rollRatio: up.rollRatio,
+          axleLoads_kg: [],
+        });
+      }
+    } else if (d.trailerState && d.trailerSpec) {
+      const ts = d.trailerState;
+      const [tfx, tfz] = forwardVector(ts.heading);
+      const axleDist = d.trailerSpec.hitchToAxle_m;
+      const kind = d.trailerSpec.kind ?? 'center_axle';
+      const refX = kind === 'full_trailer' ? (ts.turntableX ?? ts.hitchX) : ts.hitchX;
+      const refZ = kind === 'full_trailer' ? (ts.turntableZ ?? ts.hitchZ) : ts.hitchZ;
+      articulatedUnits.push({
+        unitId: d.trailerSpec.id,
+        label: d.trailerSpec.label,
+        kind,
+        hitchPos_m: { x: ts.hitchX, y: elevY, z: ts.hitchZ },
+        pos_m: {
+          x: refX - axleDist * tfx,
+          y: elevY,
+          z: refZ - axleDist * tfz,
+        },
+        heading_rad: ts.heading,
+        pitch_rad: 0,
+        roll_rad: ts.roll,
+        dollyHeading_rad: kind === 'full_trailer' ? (ts.dollyHeading ?? ts.heading) : null,
+        brakeTemp_C: ts.brakeTemp_C ?? 40,
+        rollRatio: Math.abs(ts.roll) / 0.18,
+        axleLoads_kg: [],
+      });
+    }
+
+    const proj = d.route ? projectOntoRoute(d.route, st.x + a1Off * fx, st.z + a1Off * fz) : null;
+    const sample = d.route && proj ? sampleRouteAt(d.route, proj.s) : null;
+    const surfAudio = computeSurfaceAudioLevels({
+      speed_ms: st.v,
+      onGravel: gravelLevel > 0.01,
+      road: this.roadSurface,
+      weatherWetness,
+      waterDepth_mm,
+    });
+
+    const cylinders: 6 | 8 = p.powertrain?.architecture === 'v8_diesel' ? 8 : 6;
+    const audio: StlsDriveAudioFrame = {
+      speed_ms: st.v,
+      throttle,
+      brake,
+      reverse,
+      retarderActive: out?.retarderActive ?? false,
+      skidding: out?.skidding ?? false,
+      wheelspin: out?.wheelspin ?? false,
+      snowOrIce: this.roadSurface === 'snow' || this.roadSurface === 'ice',
+      rpm: out?.rpm ?? st.rpm ?? 650,
+      absEscPulse: Boolean(out && (out.absActive || out.escActive || out.rspActive)),
+      lowAirWarn: out?.lowAirWarn ?? false,
+      windSpeed_ms,
+      turboBoost: out?.turboBoost ?? 0,
+      retarderLevel: out?.retarderLevel ?? 0,
+      gear: out?.gear ?? st.gear ?? 1,
+      engineCylinders: cylinders,
+      fanActive: out?.fanActive ?? false,
+      isRangeShift: out?.isRangeShift ?? false,
+      gravelLevel: Math.max(gravelLevel, surfAudio.gravelLevel),
+      wetSprayLevel: surfAudio.wetSprayLevel,
+    };
+
+    const wildlifeKind: 'moose' | 'reindeer' =
+      d.route?.scenery === 'alpine_winter' || d.route?.scenery === 'gravel_forest' ? 'reindeer' : 'moose';
+
+    return {
+      protocolVersion: STLS_ENGINE_PROTOCOL_VERSION,
+      elapsed_s: d.elapsed_s,
+      truckPos_m: { x: st.x + a1Off * fx, y: elevY, z: st.z + a1Off * fz },
+      truckHeading_rad: st.heading,
+      slopePct: out?.gradePct ?? sample?.gradePct ?? 0,
+      chassisRoll_rad: out?.rollRad ?? 0,
+      chassisPitch_rad: out?.pitchRad ?? 0,
+      cabRoll_rad: d.cabRoll_rad,
+      cabPitch_rad: d.cabPitch_rad,
+      heave_m: d.suspension.heave_m,
+      speed_ms: st.v,
+      speed_kmh: st.v * 3.6,
+      ax_mps2: out?.ax ?? 0,
+      ay_mps2: out?.ay ?? 0,
+      beta_rad: out?.betaRad ?? 0,
+      rpm: out?.rpm ?? st.rpm ?? 650,
+      gear: out?.gear ?? st.gear ?? 1,
+      brakeTemp_C: out?.brakeTemp_C ?? DRIVE_TEST.ambientTemp_C,
+      brakeFade: out?.brakeFade ?? 1,
+      airPressure_bar: out?.airPressure_bar ?? 10.5,
+      steeringFeelTorque_Nm: out?.steeringFeel_Nm ?? 0,
+      rollRatio: out?.rollRatio ?? null,
+      absActive: out?.absActive ?? false,
+      asrActive: out?.asrActive ?? false,
+      escActive: out?.escActive ?? false,
+      rspActive: out?.rspActive ?? false,
+      wheelLift: out?.wheelLift ?? false,
+      tipped: out?.tipped ?? false,
+      skidding: out?.skidding ?? false,
+      wheelspin: out?.wheelspin ?? false,
+      hydroplaning: out?.hydroplaning ?? false,
+      axles,
+      cargoItems,
+      articulatedUnits,
+      traffic: (d.traffic?.vehicles ?? []).map((tv) => ({
+        id: tv.id,
+        kind: tv.kind,
+        pos_m: { x: tv.x, y: tv.y, z: tv.z },
+        heading_rad: tv.heading,
+        speed_ms: tv.speed_ms,
+        braking: tv.brakeLights,
+      })),
+      wildlife: (d.routeEvents?.wildlife ?? []).map((w) => ({
+        id: w.id,
+        kind: wildlifeKind,
+        pos_m: { x: w.x, y: w.y, z: w.z },
+        heading_rad: w.heading,
+        walkPhase: w.walkPhase,
+        visible: w.visible,
+      })),
+      slowVehicles: (d.routeEvents?.slowVehicles ?? []).map((sv) => ({
+        id: sv.id,
+        pos_m: { x: sv.x, y: sv.y, z: sv.z },
+        heading_rad: sv.heading,
+        pitch_rad: sv.pitchRad,
+        visible: sv.visible,
+      })),
+      route: {
+        active: Boolean(d.route),
+        routeId: d.route?.id ?? null,
+        s_m: proj?.s ?? 0,
+        totalLength_m: d.route?.totalLength_m ?? 0,
+        segmentId: sample?.segmentId ?? null,
+        speedLimit_kmh: d.lastRouteEvent?.effectiveSpeedLimit_kmh ?? sample?.speedLimit_kmh ?? 80,
+        gradePct: sample?.gradePct ?? 0,
+        roadClass: sample?.roadClass ?? this.scenario.roadClass,
+        lateralOffset_m: proj?.lateralOffset_m ?? 0,
+        weatherWetness,
+        weatherFogBoost,
+      },
+      audio,
+    };
+  }
+}
+
+/**
+ * Genererar en deterministisk Golden-Vector-orakelsvit direkt från projektets verifierade kärna.
+ * Exporteras till `golden-vectors.json` och verifieras i UE5 Automation Tests (`|Δ| ≤ 1e-6`).
+ */
+export function generateGoldenVectorSuite(sourceVersion: string): StlsGoldenVectorSuite {
+  const cmoDefault = defaultScenarioCMO123();
+  const eaoDefault = defaultScenarioEAO533();
+
+  const staticSpecs: Array<{
+    id: string;
+    description: string;
+    vehicle: VehicleProfile;
+    items: CargoItem[];
+    roadClass: Scenario['roadClass'];
+    lifted: string[];
+  }> = [
+    {
+      id: 'cmo123_empty_bk1',
+      description: 'CMO123 tom (0 kg last) på BK1 — verifierar uppmätta tomvikter per axel',
+      vehicle: CMO123,
+      items: [],
+      roadClass: 'BK1',
+      lifted: [],
+    },
+    {
+      id: 'cmo123_default_bk1',
+      description: 'CMO123 standardscenario på BK1 — verifierar tabellstyrd luftfjädringsboggi',
+      vehicle: CMO123,
+      items: cmoDefault.items,
+      roadClass: 'BK1',
+      lifted: [],
+    },
+    {
+      id: 'cmo123_lifted_a3_bk1',
+      description: 'CMO123 standardscenario med lyft stödaxel A3 — verifierar lastöverföring',
+      vehicle: CMO123,
+      items: cmoDefault.items,
+      roadClass: 'BK1',
+      lifted: ['A3'],
+    },
+    {
+      id: 'eao533_default_bk1',
+      description: 'EAO533 (Scania R520 6x2*4) standardscenario på BK1',
+      vehicle: EAO533,
+      items: eaoDefault.items,
+      roadClass: 'BK1',
+      lifted: [],
+    },
+  ];
+
+  const staticCases = staticSpecs.map((sc) => {
+    const an = analyze(sc.vehicle, sc.items, { roadClass: sc.roadClass, lifted: sc.lifted, samples: 0 });
+    return {
+      id: sc.id,
+      description: sc.description,
+      vehicleId: sc.vehicle.id,
+      roadClass: sc.roadClass,
+      lifted: sc.lifted,
+      gross_kg: an.gross.nominal,
+      payload_kg: an.payload,
+      overallStatus: overallStatusOf(an.evaluation),
+      axles_kg: Object.fromEntries(an.axles.map((a) => [a.id, a.load])),
+      cogX_mm: an.cog?.x ?? null,
+      bogieEffectiveX_mm: an.bogieEffectiveX,
+    };
+  });
+
+  const cmoSpace = cargoSpaceOf(CMO123);
+  const secRes = securingAnalysis(cmoDefault.items, cmoSpace, {
+    mu: 0.2,
+    body: 'L',
+    payload_kg: CMO123.weights.payloadMax_kg,
+  });
+  const secPlan = lashingPlan(cmoDefault.items, cmoSpace, secRes, { stf_daN: 500 });
+  const anyNeeds = DIRS.some((d) => secRes.needs[d] > 0) || secRes.tipping > 0 || secRes.rolling > 0;
+  const anyUnknown = DIRS.some((d) => secRes.walls[d].ok === null && secRes.walls[d].load_N > 0) || secRes.rollUnknown > 0;
+
+  const securingCases = [
+    {
+      id: 'securing_cmo123_mu02_codeL',
+      description: 'TSFS 2017:25 / EN 12195-1 surrningsplan på CMO123 standardscenario (μ=0,2, kod L, STF 500 daN)',
+      mu: 0.2,
+      bodyStrength: 'L' as const,
+      totalStraps: Number.isFinite(secPlan.total) ? secPlan.total : 0,
+      allSecured: anyNeeds ? false : anyUnknown ? null : true,
+    },
+  ];
+
+  // HCT A-dubbel 34,5 m / 74 t med TYP6X4 + två lastade semitrailrar
+  const hctS1Items: CargoItem[] = [
+    makePallet('EUR', 1800, 1.0, 0.2, 'HCT S1-1'),
+    makePallet('EUR', 1800, 1.0, 1.3, 'HCT S1-2'),
+    makePallet('EUR', 2000, 5.0, 0.2, 'HCT S1-3'),
+    makePallet('EUR', 2000, 5.0, 1.3, 'HCT S1-4'),
+  ];
+  const hctS2Items: CargoItem[] = [
+    makePallet('EUR', 1800, 1.2, 0.2, 'HCT S2-1'),
+    makePallet('EUR', 1800, 1.2, 1.3, 'HCT S2-2'),
+    makePallet('EUR', 2000, 6.0, 0.2, 'HCT S2-3'),
+    makePallet('EUR', 2000, 6.0, 1.3, 'HCT S2-4'),
+  ];
+  const hctAn = analyzeHctCombination({
+    tractor: TYP_DRAGBIL_6X4,
+    tractorItems: [],
+    presetId: 'adouble34',
+    unitItems: { S1: hctS1Items, S2: hctS2Items },
+    roadClass: 'BK4',
+    routeAllowance: 'hct_345m',
+    lifted: [],
+    samples: 0,
+    equipmentPremises: {
+      hasEsc: true,
+      hasEbs: true,
+      couplingMeetsTsfs2019_127: true,
+      isTemperatureControlled: false,
+    },
+  });
+
+  const hctCases = [
+    {
+      id: 'hct_adouble34_bk4',
+      description: 'TYP6X4 + 34,5 m A-dubbel på BK4 HCT-vägnät — verifierar 3-leds kingpin-kaskad & TSFS 2025:17',
+      presetId: 'adouble34' as const,
+      gross_kg: hctAn.multiCombination.trainGross_kg,
+      totalLength_m: hctAn.totalLength_m,
+      overallStatus: hctAn.hct.status,
+      tractorAxles_kg: Object.fromEntries(hctAn.tractorAnalysis.axles.map((a) => [a.id, a.load])),
+    },
+  ];
+
+  // Deterministisk 5,0 s 4-DOF-körsekvens i 120 Hz (600 steg)
+  const sim = new StlsHeadlessEngine({ vehicle: CMO123, scenario: cmoDefault, roadSurface: 'dry' });
+  sim.startDrive({ routeMode: false, initialSpeed_ms: 12 });
+  const dt_s = 1 / 120;
+  const steps = 600;
+  let maxAbsAy = 0;
+  let lastFrame = sim.stepDrive({ dt_s: 0, throttle: 0, brake: 0, steer: 0 });
+  for (let i = 0; i < steps; i++) {
+    const t = i * dt_s;
+    const throttle = t < 2.0 ? 0.65 : t < 3.5 ? 0.25 : 0;
+    const brake = t >= 3.8 ? 0.55 : 0;
+    const steer = t < 1.0 ? 0 : t < 2.4 ? 0.35 : t < 3.6 ? -0.25 : 0;
+    lastFrame = sim.stepDrive({
+      dt_s,
+      throttle,
+      brake,
+      steer,
+      escEnabled: true,
+    });
+    if (Math.abs(lastFrame.ay_mps2) > maxAbsAy) maxAbsAy = Math.abs(lastFrame.ay_mps2);
+  }
+
+  return {
+    protocolVersion: STLS_ENGINE_PROTOCOL_VERSION,
+    sourceVersion,
+    generatedBy: 'swedish-truck-load-simulator/src/engine/headlessSession.ts',
+    staticCases,
+    securingCases,
+    hctCases,
+    driveSequence: {
+      id: 'drive_cmo123_slalom_5s',
+      description: '600 steg @ 120 Hz 4-DOF-provkörning med CMO123 (acceleration, vänster-/högersväng, inbromsning)',
+      dt_s,
+      steps,
+      finalPos_m: lastFrame.truckPos_m,
+      finalHeading_rad: lastFrame.truckHeading_rad,
+      finalSpeed_ms: lastFrame.speed_ms,
+      finalRoll_rad: lastFrame.chassisRoll_rad,
+      finalPitch_rad: lastFrame.chassisPitch_rad,
+      finalRpm: lastFrame.rpm,
+      finalGear: lastFrame.gear,
+      finalSteeringFeel_Nm: lastFrame.steeringFeelTorque_Nm,
+      maxAbsAy_mps2: maxAbsAy,
+    },
+  };
+}

@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import { analyze } from '../src/analysis';
+import { defaultScenarioCMO123 } from '../src/cargo/scenario';
+import {
+  STLS_ENGINE_PROTOCOL_VERSION,
+  StlsHeadlessEngine,
+  generateGoldenVectorSuite,
+} from '../src/engine';
+import { CMO123 } from '../src/vehicles/profiles/CMO123';
+import { EAO533 } from '../src/vehicles/profiles/EAO533';
+import { TYP_DRAGBIL_6X4 } from '../src/vehicles/profiles/TYP_DRAGBIL_6X4';
+
+describe('UE5 headless motorprotokoll (src/engine)', () => {
+  it('ger exakt samma statiska axeltryck och bruttovikt som analyze() utan DOM eller Three.js', () => {
+    const scenario = defaultScenarioCMO123();
+    const engine = new StlsHeadlessEngine({ vehicle: CMO123, scenario, roadSurface: 'dry' });
+    const dock = engine.getDockSnapshot();
+    const direct = analyze(CMO123, scenario.items, { roadClass: scenario.roadClass, lifted: [], samples: 0 });
+
+    expect(dock.protocolVersion).toBe(STLS_ENGINE_PROTOCOL_VERSION);
+    expect(dock.vehicleId).toBe('CMO123');
+    expect(dock.gross_kg).toBeCloseTo(direct.gross.nominal, 9);
+    expect(dock.payload_kg).toBeCloseTo(direct.payload, 9);
+    expect(dock.axles).toHaveLength(3);
+    for (const ax of direct.axles) {
+      const snapAx = dock.axles.find((a) => a.id === ax.id);
+      expect(snapAx).toBeDefined();
+      expect(snapAx!.load_kg).toBeCloseTo(ax.load, 9);
+    }
+    // Saknad invändig skåphöjd på CMO123 ska alltid förbli null (aldrig påhittad)
+    expect(dock.dimensions_m.cargoInteriorHeight).toBeNull();
+  });
+
+  it('stöder JSON-rundresa och deterministisk 120 Hz 4-DOF-körning med styrkänsla för USB-ratt FFB', () => {
+    const a = new StlsHeadlessEngine({ vehicle: CMO123, roadSurface: 'dry' });
+    const b = new StlsHeadlessEngine({ vehicle: CMO123, roadSurface: 'dry' });
+
+    const startA = JSON.parse(a.startDriveJson(JSON.stringify({ routeMode: false, initialSpeed_ms: 14 })));
+    const startB = b.startDrive({ routeMode: false, initialSpeed_ms: 14 });
+    expect(startA.speed_ms).toBeCloseTo(startB.speed_ms, 9);
+
+    let frameA = startA;
+    let frameB = startB;
+    for (let i = 0; i < 120; i++) {
+      const inp = { dt_s: 1 / 120, throttle: 0.4, brake: 0, steer: 0.3, escEnabled: true };
+      frameA = JSON.parse(a.stepDriveJson(JSON.stringify(inp)));
+      frameB = b.stepDrive(inp);
+    }
+
+    // Determinism mellan JSON-API och direkt FFI-API
+    expect(frameA.truckPos_m.x).toBeCloseTo(frameB.truckPos_m.x, 9);
+    expect(frameA.truckPos_m.z).toBeCloseTo(frameB.truckPos_m.z, 9);
+    expect(frameA.truckHeading_rad).toBeCloseTo(frameB.truckHeading_rad, 9);
+    expect(frameA.chassisRoll_rad).toBeCloseTo(frameB.chassisRoll_rad, 9);
+    expect(Math.abs(frameB.ay_mps2)).toBeGreaterThan(0.2);
+    expect(Number.isFinite(frameB.steeringFeelTorque_Nm)).toBe(true);
+    expect(frameB.audio.engineCylinders).toBe(6);
+    expect(frameB.axles[0]!.steerLeft_rad).toBeGreaterThan(0);
+    expect(frameB.axles[0]!.steerRight_rad).toBeGreaterThan(0);
+    // Inre hjulet i vänstersväng (vänster framhjul) ska styra skarpare än yttre (Ackermann)
+    expect(frameB.axles[0]!.steerLeft_rad).toBeGreaterThan(frameB.axles[0]!.steerRight_rad);
+  });
+
+  it('stöder svensk rutt (kaj_till_kund), 34,5 m HCT (adouble34), 90° V8-ljudprofil (EAO533) och körbar truck', () => {
+    const eaoEngine = new StlsHeadlessEngine({ vehicle: EAO533, roadSurface: 'dry' });
+    eaoEngine.startDrive({ routeMode: true, routeId: 'kaj_till_kund', trafficDensity: 'normal', initialSpeed_ms: 12 });
+    const eaoFrame = eaoEngine.stepDrive({ dt_s: 1 / 60, throttle: 0.5, brake: 0, steer: 0 });
+    expect(eaoFrame.route.active).toBe(true);
+    expect(eaoFrame.route.routeId).toBe('kaj_till_kund');
+    expect(eaoFrame.audio.engineCylinders).toBe(8);
+    expect(eaoFrame.traffic.length).toBeGreaterThan(0);
+
+    const hctEngine = new StlsHeadlessEngine({ vehicle: TYP_DRAGBIL_6X4, hctPresetId: 'adouble34' });
+    hctEngine.startDrive({ routeMode: false, initialSpeed_ms: 15 });
+    const hctFrame = hctEngine.stepDrive({ dt_s: 1 / 60, throttle: 0.3, brake: 0, steer: 0.15 });
+    expect(hctFrame.articulatedUnits).toHaveLength(3); // S1 + D1 + S2
+
+    const fl = eaoEngine.stepForklift({ drive: 0.6, steer: 0.2, lift: 0.5, carriedMass_kg: 0, groundY_m: 0 }, 0.05);
+    expect(fl.state.forkHeight_m).toBeGreaterThan(0.05);
+  });
+
+  it('genererar reproducerbar Golden-Vector-svit för UE5 Automation Tests', () => {
+    const s1 = generateGoldenVectorSuite('test');
+    const s2 = generateGoldenVectorSuite('test');
+    expect(s1).toEqual(s2);
+    expect(s1.staticCases).toHaveLength(4);
+    expect(s1.securingCases).toHaveLength(1);
+    expect(s1.hctCases).toHaveLength(1);
+    expect(s1.hctCases[0]!.totalLength_m).toBeGreaterThan(30);
+    expect(s1.driveSequence.steps).toBe(600);
+    expect(s1.driveSequence.maxAbsAy_mps2).toBeGreaterThan(0.5);
+  });
+});

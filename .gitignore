@@ -6,6 +6,7 @@ coverage
 *.tsbuildinfo
 dist-single
 dist-single-build
+dist-core
 desktop/node_modules
 desktop/release
 desktop/app
