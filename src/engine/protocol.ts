@@ -58,8 +58,12 @@ export interface StlsAxleVisualState {
   /** Däckets radiella nedfjädring vänster/höger [m] */
   tyreDeflectionLeft_m: number;
   tyreDeflectionRight_m: number;
+  /** Fysisk sidolutning av axelbalken [rad] (+ = höger sida lägre) från V/H-fjädring & hjullyft */
+  axleRoll_rad: number;
   /** Aktuell bromsskivetemperatur [°C] (för termisk värmeglöd & Niagara-rök) */
   brakeTemp_C: number;
+  /** Däckets slitbanetemperatur [°C] */
+  tyreTemp_C: number;
   /** Dynamisk eller statisk axellast [kg] */
   load_kg: number;
   /** Dynamisk vänster-/högerhjullast [kg] (null om spårvidd saknas i statik) */
@@ -243,6 +247,8 @@ export interface StlsDriveTickInput {
   groundElevation_m?: number;
   groundSlope_pct?: number;
   surfaceMuOverride?: number;
+  muLeft?: number;
+  muRight?: number;
   waterDepth_mm?: number;
   windSpeed_ms?: number;
   windDir_rad?: number;
@@ -302,6 +308,8 @@ export interface StlsDriveFrameSnapshot {
   chassisPitch_rad: number;
   cabRoll_rad: number;
   cabPitch_rad: number;
+  /** Luftfjädrad förarstols vertikala fjädringsrörelse [m] */
+  cabSeatHeave_m: number;
   heave_m: number;
   speed_ms: number;
   speed_kmh: number;
@@ -312,10 +320,30 @@ export interface StlsDriveFrameSnapshot {
   gear: number;
   brakeTemp_C: number;
   brakeFade: number;
+  tyreTemp_C: number;
   airPressure_bar: number;
   /** Självcentrerande styrmoment [Nm] — matas direkt till USB-ratt Force Feedback */
   steeringFeelTorque_Nm: number;
   rollRatio: number | null;
+  /** Momentan vindhastighet [m/s] och vindriktning i världen [rad] */
+  windSpeed_ms: number;
+  windDir_rad: number;
+  /** Aktuell friktion under vänster resp. höger hjulspår (Split-μ) */
+  muLeft: number;
+  muRight: number;
+  splitMuActive: boolean;
+  /** Dominerande greppförlust ('none' | 'understeer' | 'oversteer') */
+  skidMode: 'none' | 'understeer' | 'oversteer';
+  /** Skvalpintensitet i delvis fyllda IBC-tankar (0..1) */
+  sloshIntensity: number;
+  /** Stående vattendjup på vägen [mm] */
+  waterDepth_mm: number;
+  /** Aktiv däckpunktering ('none' | 'FL' | 'FR' | 'RL' | 'RR') */
+  blowoutWheel: BlowoutWheel;
+  /** true i steget när framaxeln passerar en broskarv (för kamerastöt & ljud) */
+  bridgeJointBump: boolean;
+  /** Momentan bränsleförbrukning [l/100 km], null vid stillastående */
+  fuelRate_lPer100km: number | null;
   absActive: boolean;
   asrActive: boolean;
   escActive: boolean;

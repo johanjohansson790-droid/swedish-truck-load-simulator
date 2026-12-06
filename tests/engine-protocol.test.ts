@@ -264,4 +264,140 @@ describe('UE5 headless motorprotokoll (src/engine)', () => {
     expect(completedCallbackCount).toBe(1);
     expect(eng.getLastRouteReport()).not.toBeNull();
   });
+
+  it('applicerar aerodynamisk sidvind på dragbilen (sidokraft, kursavdrift & krängning vid 18 m/s sidvind)', () => {
+    const calm = new StlsHeadlessEngine({ vehicle: CMO123, scenario: defaultScenarioCMO123(), roadSurface: 'dry' });
+    const windy = new StlsHeadlessEngine({ vehicle: CMO123, scenario: defaultScenarioCMO123(), roadSurface: 'dry' });
+    calm.startDrive({ routeMode: false, initialSpeed_ms: 20 });
+    windy.startDrive({ routeMode: false, initialSpeed_ms: 20 });
+
+    let fCalm = calm.stepDrive({ dt_s: 1 / 120, throttle: 0.25, brake: 0, steer: 0, windSpeed_ms: 0 });
+    let fWind = windy.stepDrive({
+      dt_s: 1 / 120,
+      throttle: 0.25,
+      brake: 0,
+      steer: 0,
+      windSpeed_ms: 18,
+      windDir_rad: Math.PI / 2,
+    });
+    let maxRollDiff = 0;
+    for (let i = 0; i < 180; i++) {
+      fCalm = calm.stepDrive({ dt_s: 1 / 120, throttle: 0.25, brake: 0, steer: 0, windSpeed_ms: 0 });
+      fWind = windy.stepDrive({
+        dt_s: 1 / 120,
+        throttle: 0.25,
+        brake: 0,
+        steer: 0,
+        windSpeed_ms: 18,
+        windDir_rad: Math.PI / 2,
+      });
+      maxRollDiff = Math.max(maxRollDiff, Math.abs(fWind.chassisRoll_rad - fCalm.chassisRoll_rad));
+    }
+
+    expect(fWind.windSpeed_ms).toBeCloseTo(18, 6);
+    expect(fWind.windDir_rad).toBeCloseTo(Math.PI / 2, 6);
+    expect(maxRollDiff).toBeGreaterThan(0.002);
+    expect(Math.abs(fWind.truckPos_m.z - fCalm.truckPos_m.z)).toBeGreaterThan(0.05);
+  });
+
+  it('kopplar tvåvägs IBC-vätskeskvalp till dragbilens chassikrängning och sloshIntensity', () => {
+    const base = defaultScenarioCMO123();
+    const mkItem = (idx: number, isIbc: boolean) => ({
+      id: `t_${idx}`,
+      name: isIbc ? `IBC ${idx}` : `Fast ${idx}`,
+      kind: (isIbc ? 'IBC' : 'IND') as 'IBC' | 'IND',
+      length: 1.2,
+      width: 1.0,
+      height: 1.16,
+      mass: 800,
+      cogHeight: 0.58,
+      cogOffsetU: 0,
+      cogOffsetV: 0,
+      rotated: false,
+      u: 1.0 + Math.floor(idx / 2) * 1.3,
+      v: (idx % 2) * 1.15 + 0.15,
+      w: 0,
+      loaded: true,
+      stop: null,
+      fixed: false,
+      stackable: false,
+      ...(isIbc ? { liquidFill: 0.6 } : {}),
+    });
+    const rigidItems = Array.from({ length: 6 }, (_, i) => mkItem(i, false));
+    const sloshItems = Array.from({ length: 6 }, (_, i) => mkItem(i, true));
+
+    const engRigid = new StlsHeadlessEngine({ vehicle: CMO123, scenario: { ...base, items: rigidItems }, roadSurface: 'dry' });
+    const engSlosh = new StlsHeadlessEngine({ vehicle: CMO123, scenario: { ...base, items: sloshItems }, roadSurface: 'dry' });
+    engRigid.startDrive({ routeMode: false, initialSpeed_ms: 15 });
+    engSlosh.startDrive({ routeMode: false, initialSpeed_ms: 15 });
+
+    let peakRigidRoll = 0;
+    let peakSloshRoll = 0;
+    let peakSloshIntensity = 0;
+    for (let i = 0; i < 240; i++) {
+      const steer = i < 90 ? 0.42 : i < 180 ? -0.42 : 0;
+      const fr = engRigid.stepDrive({ dt_s: 1 / 120, throttle: 0.2, brake: 0, steer, escEnabled: true });
+      const fs = engSlosh.stepDrive({ dt_s: 1 / 120, throttle: 0.2, brake: 0, steer, escEnabled: true });
+      peakRigidRoll = Math.max(peakRigidRoll, Math.abs(fr.chassisRoll_rad));
+      peakSloshRoll = Math.max(peakSloshRoll, Math.abs(fs.chassisRoll_rad));
+      peakSloshIntensity = Math.max(peakSloshIntensity, fs.sloshIntensity);
+    }
+
+    expect(peakSloshIntensity).toBeGreaterThan(0.05);
+    expect(peakSloshRoll).toBeGreaterThan(peakRigidRoll);
+  });
+
+  it('hanterar Split-μ, live däckpunktering (triggerBlowout), luftfjädrad förarstol och per-axel axleRoll_rad', () => {
+    const eng = new StlsHeadlessEngine({ vehicle: CMO123, scenario: defaultScenarioCMO123(), roadSurface: 'dry' });
+    eng.startDrive({ routeMode: false, initialSpeed_ms: 16 });
+
+    // Split-μ inbromsning (torr asfalt vänster, blankis höger)
+    let fSplit = eng.stepDrive({
+      dt_s: 1 / 120,
+      throttle: 0,
+      brake: 0.7,
+      steer: 0,
+      muLeft: 0.8,
+      muRight: 0.14,
+      escEnabled: false,
+    });
+    for (let i = 0; i < 60; i++) {
+      fSplit = eng.stepDrive({
+        dt_s: 1 / 120,
+        throttle: 0,
+        brake: 0.7,
+        steer: 0,
+        muLeft: 0.8,
+        muRight: 0.14,
+        escEnabled: false,
+      });
+    }
+    expect(fSplit.splitMuActive).toBe(true);
+    expect(fSplit.muLeft).toBeGreaterThan(0.72);
+    expect(fSplit.muRight).toBeLessThan(0.16);
+    expect(fSplit.muLeft / fSplit.muRight).toBeCloseTo(0.8 / 0.14, 2);
+    expect(Math.abs(fSplit.truckHeading_rad)).toBeGreaterThan(0.005);
+
+    // Live däckpunktering VF → tydligt girmoment & blowoutWheel === 'FL', sedan återställning
+    const engBlow = new StlsHeadlessEngine({ vehicle: CMO123, scenario: defaultScenarioCMO123(), roadSurface: 'dry' });
+    engBlow.startDrive({ routeMode: false, initialSpeed_ms: 18 });
+    expect(engBlow.triggerBlowout('FL')).toBe('FL');
+
+    let fBlow = engBlow.stepDrive({ dt_s: 1 / 120, throttle: 0.25, brake: 0, steer: 0, escEnabled: false });
+    for (let i = 0; i < 90; i++) {
+      fBlow = engBlow.stepDrive({ dt_s: 1 / 120, throttle: 0.25, brake: 0, steer: 0, escEnabled: false });
+    }
+    expect(fBlow.blowoutWheel).toBe('FL');
+    expect(Math.abs(fBlow.truckHeading_rad)).toBeGreaterThan(0.005);
+    expect(Number.isFinite(fBlow.cabSeatHeave_m)).toBe(true);
+    expect(Number.isFinite(fBlow.tyreTemp_C)).toBe(true);
+    for (const ax of fBlow.axles) {
+      expect(Number.isFinite(ax.axleRoll_rad)).toBe(true);
+      expect(Number.isFinite(ax.tyreTemp_C)).toBe(true);
+    }
+
+    expect(engBlow.triggerBlowout('none')).toBe('none');
+    const fClear = engBlow.stepDrive({ dt_s: 1 / 120, throttle: 0.2, brake: 0, steer: 0 });
+    expect(fClear.blowoutWheel).toBe('none');
+  });
 });

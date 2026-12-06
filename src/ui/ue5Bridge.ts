@@ -59,6 +59,7 @@ declare global {
     __stlsUe5CycleTraffic?: () => string;
     __stlsUe5ToggleTagLift?: () => string;
     __stlsUe5SetTimeOfDay?: (tod: string) => void;
+    __stlsUe5TriggerBlowout?: (wheel: string) => string;
     __stlsUe5SetVisible?: (visible: boolean) => void;
   }
 }
@@ -208,6 +209,12 @@ export function registerUe5WindowHooks(): void {
     const valid: StlsTimeOfDay = tod === 'night' ? 'night' : tod === 'dusk' ? 'dusk' : 'day';
     ensureEngine().setTimeOfDay(valid);
     activeTimeOfDayCb?.(valid);
+  };
+
+  window.__stlsUe5TriggerBlowout = (wheel: string) => {
+    const eng = ensureEngine();
+    const valid = wheel === 'FL' || wheel === 'FR' || wheel === 'RL' || wheel === 'RR' ? wheel : 'none';
+    return eng.triggerBlowout(valid);
   };
 
   window.__stlsUe5SetVisible = (visible: boolean) => {

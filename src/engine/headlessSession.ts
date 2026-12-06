@@ -101,8 +101,9 @@ import {
   type TrailerState,
 } from '../physics/trailer';
 import { ackermannAngles, rearSteerAngle } from '../physics/turning';
-import { computeTyreDeflection } from '../physics/tyres';
+import { computeTyreDeflection, type BlowoutWheel } from '../physics/tyres';
 import { G } from '../physics/units';
+import { computeWindForces, gustAtTime, type BodyAeroGeom } from '../physics/wind';
 import { worst, type CheckStatus, type Evaluation } from '../regulations/evaluate';
 import { analyzeEkipage, analyzeHctCombination, resolveHctUnits, type LoadableTrailerId } from '../trailerUnit';
 import { CMO123 } from '../vehicles/profiles/CMO123';
@@ -193,6 +194,14 @@ interface ActiveDriveRuntime {
   cabRollVel: number;
   cabPitch_rad: number;
   cabPitchVel: number;
+  cabSeatHeave_m: number;
+  cabSeatVel: number;
+  lastCargoRollImpulse_Nms: number;
+  lastCargoPitchImpulse_Nms: number;
+  activeBlowout: BlowoutWheel;
+  ambientTemp_C: number;
+  lastWindDir_rad: number;
+  lastBridgeJointBump: boolean;
   fleetTreadDepth_mm: number;
 }
 
@@ -371,7 +380,7 @@ export class StlsHeadlessEngine {
     d.provingDefaultGradePct = preset.defaultGradePct ?? 0;
     this.reinitArticulatedForCurrentState(d);
     this.setDriveToast(`Provbana: ${preset.label} — ${preset.hint}`, 5.0);
-    return this.buildDriveFrameSnapshot(0, 0, false, 0, 0, 0, 0, 0, 0);
+    return this.buildDriveFrameSnapshot(0, 0, false, 0, 0, Math.PI / 2, 0, 0, 0, 0);
   }
 
   public getLastRouteReport(): RouteReport | null {
@@ -544,7 +553,9 @@ export class StlsHeadlessEngine {
         suspensionCompression_m: 0,
         tyreDeflectionLeft_m: deflL,
         tyreDeflectionRight_m: deflR,
+        axleRoll_rad: 0,
         brakeTemp_C: DRIVE_TEST.ambientTemp_C,
+        tyreTemp_C: DRIVE_TEST.ambientTemp_C,
         load_kg: load,
         leftLoad_kg: a?.left ?? null,
         rightLoad_kg: a?.right ?? null,
@@ -835,6 +846,8 @@ export class StlsHeadlessEngine {
       compressorOn: false,
     };
 
+    const rollAxisHeight_m = spec.params.chassis ? spec.params.chassis.cogHeight_m - spec.params.chassis.rollArm_m : 0.72;
+    const totalGross_kg = Math.max(1000, truck.gross.nominal);
     const routeItems: CargoItem[] = this.scenario.items.map((it) => ({ ...it }));
     const cargoDyn = initCargoDyn({
       items: routeItems,
@@ -843,11 +856,22 @@ export class StlsHeadlessEngine {
       lashed,
       barU: spec.barU,
       floorHeight_m: spec.floorHeight_m,
-      rollAxisHeight_m: spec.params.chassis ? spec.params.chassis.cogHeight_m - spec.params.chassis.rollArm_m : 0.7,
-      totalVehicleMass_kg: Math.max(1000, truck.gross.nominal),
+      rollAxisHeight_m,
+      totalVehicleMass_kg: totalGross_kg,
     });
 
-    const slosh = initSloshSystem(routeItems, spec.floorHeight_m);
+    const slosh = initSloshSystem(routeItems, totalGross_kg, spec.floorHeight_m, rollAxisHeight_m);
+    const ambientTemp_C =
+      route?.id === 'vinterfjall'
+        ? -12
+        : route?.id === 'norrland_skog'
+          ? 2
+          : route?.id === 'e4_hct'
+            ? 11
+            : this.roadSurface === 'snow' || this.roadSurface === 'ice'
+              ? -6
+              : 14;
+    state.tyreTemp_C = Math.max(ambientTemp_C + 10, 12);
 
     const hitchPos_m =
       this.vehicle.coupling?.position_mm != null
@@ -928,10 +952,33 @@ export class StlsHeadlessEngine {
       cabRollVel: 0,
       cabPitch_rad: 0,
       cabPitchVel: 0,
+      cabSeatHeave_m: 0,
+      cabSeatVel: 0,
+      lastCargoRollImpulse_Nms: 0,
+      lastCargoPitchImpulse_Nms: 0,
+      activeBlowout: 'none',
+      ambientTemp_C,
+      lastWindDir_rad: Math.PI / 2,
+      lastBridgeJointBump: false,
       fleetTreadDepth_mm: effectiveTread,
     };
 
-    return this.buildDriveFrameSnapshot(0, 0, false, startPt.y, 0, 0, 0, 0, 0);
+    return this.buildDriveFrameSnapshot(0, 0, false, startPt.y, 0, Math.PI / 2, 0, 0, 0, 0);
+  }
+
+  /** Växla eller sätt valfri live-däckpunktering (övningsläge för spindelbultsdrag & nödhantering). */
+  public triggerBlowout(wheel: BlowoutWheel): BlowoutWheel {
+    if (!this.drive) return 'none';
+    this.drive.activeBlowout = wheel;
+    if (wheel === 'none') {
+      this.setDriveToast('Däck återställt (normalt lufttryck)', 3.5);
+    } else {
+      const label =
+        wheel === 'FL' ? 'VÄNSTER FRAM (VF)' : wheel === 'FR' ? 'HÖGER FRAM (HF)' : wheel === 'RL' ? 'VÄNSTER BAK (VB)' : 'HÖGER BAK (HB)';
+      this.setDriveToast(`DÄCKPUNKTERING ${label} — håll stadigt i ratten och bromsa mjukt!`, 6.0);
+      this.drive.pendingAudioCue = 'collision';
+    }
+    return this.drive.activeBlowout;
   }
 
   public stepDrive(inp: StlsDriveTickInput): StlsDriveFrameSnapshot {
@@ -945,6 +992,7 @@ export class StlsHeadlessEngine {
         Boolean(inp.reverse),
         0,
         inp.windSpeed_ms ?? 0,
+        inp.windDir_rad ?? d.lastWindDir_rad,
         0,
         0,
         0,
@@ -955,20 +1003,26 @@ export class StlsHeadlessEngine {
     const p = d.params;
     const prev = d.state;
     const [fx, fz] = forwardVector(prev.heading);
+    const lx = Math.sin(prev.heading);
+    const lz = Math.cos(prev.heading);
     const a1Off = p.wheelbase;
 
     // 1. Rutt- och underlagsvärden (eller direkt från UE5-raycast)
     let elevY = inp.groundElevation_m ?? 0;
     let slopePct = inp.groundSlope_pct ?? d.provingDefaultGradePct;
     let localMu = inp.surfaceMuOverride ?? ROAD[this.roadSurface].mu;
+    let muLeft = inp.muLeft ?? localMu;
+    let muRight = inp.muRight ?? localMu;
     let isoClass: IsoRoadClass = 'A';
     let waterDepth = inp.waterDepth_mm ?? (this.roadSurface === 'wet' ? 2.0 : 0);
     let gravelLevel = 0;
     let weatherWetness = this.roadSurface === 'wet' ? 1 : 0;
     let weatherFogBoost = 0;
     let windSpeed = inp.windSpeed_ms ?? 0;
+    const windDir_rad = inp.windDir_rad ?? Math.PI / 2;
     let routeBump = 0;
     let routeS = 0;
+    let bridgeJointBump = false;
 
     if (d.route) {
       const proj = projectOntoRoute(d.route, prev.x + a1Off * fx, prev.z + a1Off * fz);
@@ -978,8 +1032,31 @@ export class StlsHeadlessEngine {
       slopePct = inp.groundSlope_pct ?? sample.gradePct;
       isoClass = routeIsoClassAt(routeS, d.route);
       routeBump = routeRoadSurfaceImpulse_m(routeS, d.route);
+      if (d.route.bridgeJoints_s && Math.abs(prev.v) > 2.0) {
+        for (const jS of d.route.bridgeJoints_s) {
+          if (Math.abs(routeS - jS) <= 1.2) {
+            routeBump += 0.028;
+            bridgeJointBump = true;
+            break;
+          }
+        }
+      }
       const localMuInfo = routeLocalMuAt(routeS, ROAD[this.roadSurface].mu, d.route);
       localMu = inp.surfaceMuOverride ?? localMuInfo.mu;
+      muLeft = inp.muLeft ?? localMu;
+      muRight = inp.muRight ?? localMu;
+
+      // Split-μ när höger/vänster hjulpar driver ut mot vägren / snövall
+      if (inp.muLeft == null && inp.muRight == null && !proj.onBk4Bypass) {
+        const halfRoad = d.route.roadWidth_m * 0.5;
+        const shoulderMu = d.route.id === 'vinterfjall' ? Math.min(localMu, 0.16) : Math.min(localMu, 0.34);
+        if (proj.lateralOffset_m > halfRoad - 1.15) {
+          muRight = shoulderMu;
+        } else if (proj.lateralOffset_m < -(halfRoad - 1.15)) {
+          muLeft = shoulderMu;
+        }
+      }
+
       const weather = routeWeatherAt(routeS, d.route);
       if (weather) {
         weatherWetness = Math.max(weatherWetness, weather.wetness);
@@ -987,39 +1064,51 @@ export class StlsHeadlessEngine {
         weatherFogBoost = weather.fogDensityBoost;
       }
       const windZone = routeWindAt(routeS, d.route);
-      if (windZone) windSpeed = Math.max(windSpeed, windZone.windSpeed_ms);
+      const evtWind = d.lastRouteEvent?.extraWindSpeed_ms ?? 0;
+      const zoneWindBase = Math.max(windZone?.windSpeed_ms ?? 0, evtWind);
+      if (zoneWindBase > 0.1 && inp.windSpeed_ms == null) {
+        windSpeed = gustAtTime(zoneWindBase, zoneWindBase * 0.28, d.elapsed_s);
+      }
       const gravel = routeGravelAt(routeS, d.route);
       if (gravel.isGravel) gravelLevel = clamp(Math.abs(prev.v) / 14, 0, 1);
     }
+    d.lastWindDir_rad = windDir_rad;
+    d.lastBridgeJointBump = bridgeJointBump;
 
-    // 2. 2-DOF vertikal fjädring
+    // 2. 2-DOF vertikal fjädring med sann vänster/höger hjulspårssampling (ISO 8608 + broskarvar)
+    const a1Profile = this.vehicle.axles[0];
+    const driveProfile = this.vehicle.axles.find((ax) => ax.driven) ?? this.vehicle.axles[1] ?? a1Profile;
+    const tagProfile = this.vehicle.axles.find((ax) => !ax.driven && ax.id !== a1Profile?.id) ?? null;
+    const frontTrack_m = (a1Profile?.trackWidth_mm ?? 2040) / 1000;
+    const rearTrack_m = (driveProfile?.trackWidth_mm ?? 1850) / 1000;
+    const htF = frontTrack_m * 0.5;
+    const htR = rearTrack_m * 0.5;
+
     const a1X = prev.x + a1Off * fx;
     const a1Z = prev.z + a1Off * fz;
     const rearX = prev.x;
     const rearZ = prev.z;
-    const frontRoad = isoRoadElevation(a1X, a1Z, isoClass) + routeBump;
-    const rearRoad = isoRoadElevation(rearX, rearZ, isoClass) + routeBump * 0.7;
-
-    const a1Profile = this.vehicle.axles[0];
-    const driveProfile = this.vehicle.axles.find((ax) => ax.driven) ?? this.vehicle.axles[1] ?? a1Profile;
-    const tagProfile = this.vehicle.axles.find((ax) => !ax.driven && ax.id !== a1Profile?.id) ?? null;
+    const tagOffBehindDrive =
+      tagProfile && driveProfile ? Math.max(0.8, (tagProfile.position_mm - driveProfile.position_mm) / 1000) : 1.35;
+    const tagX = prev.x - tagOffBehindDrive * fx;
+    const tagZ = prev.z - tagOffBehindDrive * fz;
 
     const suspOut = stepSuspension(
       d.suspension,
       {
-        frontLeftRoad_m: frontRoad,
-        frontRightRoad_m: frontRoad * 0.92,
-        driveLeftRoad_m: rearRoad,
-        driveRightRoad_m: rearRoad * 0.92,
-        tagLeftRoad_m: rearRoad * 0.85,
-        tagRightRoad_m: rearRoad * 0.85,
+        frontLeftRoad_m: isoRoadElevation(a1X + lx * htF, a1Z + lz * htF, isoClass) + routeBump,
+        frontRightRoad_m: isoRoadElevation(a1X - lx * htF, a1Z - lz * htF, isoClass) + routeBump,
+        driveLeftRoad_m: isoRoadElevation(rearX + lx * htR, rearZ + lz * htR, isoClass) + routeBump * 0.65,
+        driveRightRoad_m: isoRoadElevation(rearX - lx * htR, rearZ - lz * htR, isoClass) + routeBump * 0.65,
+        tagLeftRoad_m: isoRoadElevation(tagX + lx * htR, tagZ + lz * htR, isoClass) + routeBump * 0.5,
+        tagRightRoad_m: isoRoadElevation(tagX - lx * htR, tagZ - lz * htR, isoClass) + routeBump * 0.5,
         frontLoad_kg: p.frontLoad_kg ?? 6500,
         driveLoad_kg: p.driveLoad_kg,
         tagLoad_kg: p.rearNonDrivenLoad_kg ?? 0,
         a_m: p.chassis?.a_m ?? p.wheelbase * 0.55,
         b_m: p.chassis?.b_m ?? p.wheelbase * 0.45,
-        frontTrack_m: (a1Profile?.trackWidth_mm ?? 2040) / 1000,
-        rearTrack_m: (driveProfile?.trackWidth_mm ?? 1850) / 1000,
+        frontTrack_m,
+        rearTrack_m,
         frontTwin: a1Profile?.twinTyres === true,
         driveTwin: driveProfile?.twinTyres !== false,
         tagTwin: tagProfile?.twinTyres === true,
@@ -1073,7 +1162,7 @@ export class StlsHeadlessEngine {
           stretchBrake: inp.trailerStretchBrake ?? 0,
           supplyPressure_bar: prev.airPressure_bar ?? 10.5,
           windSpeed_ms: windSpeed,
-          windDir_rad: inp.windDir_rad ?? Math.PI / 2,
+          windDir_rad,
           waterDepth_mm: waterDepth,
           treadDepth_mm: d.fleetTreadDepth_mm,
         },
@@ -1130,9 +1219,29 @@ export class StlsHeadlessEngine {
       externalRollThreat = trOut.out.rollRatio;
     }
 
-    // 4. 4-DOF dragbil
+    // 3b. Aerodynamisk sidvind & stormbyar på dragbilens skåp + hytt (broar & kalfjäll)
+    let windRollTorque_Nm = 0;
+    if (windSpeed > 0.25) {
+      const cargoSpace = cargoSpaceOf(this.vehicle);
+      const bodyLen_m = cargoSpace.length + 2.3;
+      const bodyHgt_m = Math.max(2.6, (this.vehicle.dimensions?.height_mm ?? 3800) / 1000 - 0.55);
+      const aeroGeom: BodyAeroGeom = {
+        sideArea_m2: bodyLen_m * bodyHgt_m,
+        cpX_m: this.vehicle.cargoSpace.front_mm / 1000 + cargoSpace.length * 0.45,
+        cpZ_m: d.spec.floorHeight_m + bodyHgt_m * 0.48,
+      };
+      const rollAxisZ_m = p.chassis ? p.chassis.cogHeight_m - p.chassis.rollArm_m : 0.72;
+      const windRes = computeWindForces(windSpeed, windDir_rad, prev.heading, prev.v, aeroGeom, cogX_m, rollAxisZ_m);
+      externalLatForce_N += windRes.latForce_N;
+      externalYawTorque_Nm += windRes.yawTorque_Nm;
+      externalLongForce_N += windRes.longForce_N;
+      windRollTorque_Nm = windRes.rollTorque_Nm;
+    }
+
+    // 4. 4-DOF dragbil (med tvåvägs IBC-skvalp, godskollisions-impulser, sidvind, Split-μ, klimat & punktering)
     const retarderVal =
       inp.retarderStep === 3 ? 1.0 : inp.retarderStep === 2 ? 0.7 : inp.retarderStep === 1 ? 0.35 : 0;
+    const activeBlowout: BlowoutWheel = inp.blowout && inp.blowout !== 'none' ? inp.blowout : d.activeBlowout;
 
     const driveInput: DriveInput = {
       throttle: clamp(inp.throttle, 0, 1),
@@ -1141,10 +1250,12 @@ export class StlsHeadlessEngine {
       reverse: Boolean(inp.reverse),
       reverseGear: inp.reverseGear ?? 1,
       retarder: retarderVal,
-      cogShiftX_m: d.cargoDyn.cogShiftX_m,
-      cogShiftY_m: d.cargoDyn.cogShiftY_m,
-      rollTorque_Nm: suspOut.rollTorque_Nm,
-      pitchTorque_Nm: suspOut.pitchTorque_Nm,
+      cogShiftX_m: d.cargoDyn.cogShiftX_m + d.slosh.cogShiftX_m,
+      cogShiftY_m: d.cargoDyn.cogShiftY_m + d.slosh.cogShiftY_m,
+      rollImpulse_Nms: d.lastCargoRollImpulse_Nms,
+      pitchImpulse_Nms: d.lastCargoPitchImpulse_Nms,
+      rollTorque_Nm: suspOut.rollTorque_Nm + d.slosh.rollTorque_Nm + windRollTorque_Nm,
+      pitchTorque_Nm: suspOut.pitchTorque_Nm + d.slosh.pitchTorque_Nm,
       escEnabled: inp.escEnabled ?? true,
       gradePct: slopePct,
       manualGear: inp.manualGear ?? null,
@@ -1158,12 +1269,15 @@ export class StlsHeadlessEngine {
       externalHitchVertForce_N,
       usePneumatics: true,
       hasTrailer: Boolean(d.trailerState || d.hctState),
+      muLeft,
+      muRight,
       diffLock: Boolean(inp.diffLock),
       waterDepth_mm: waterDepth,
       treadDepth_mm: d.fleetTreadDepth_mm,
+      ambientTemp_C: d.ambientTemp_C,
       frontGripScale: suspOut.frontGripScale,
       rearGripScale: suspOut.rearGripScale,
-      blowout: inp.blowout ?? 'none',
+      blowout: activeBlowout,
       driveMode: inp.driveMode ?? 'standard',
       crawlerGear: Boolean(inp.crawlerGear),
       tractionAssist: Boolean(inp.bogiePress),
@@ -1176,7 +1290,7 @@ export class StlsHeadlessEngine {
     d.elapsed_s += dt;
     d.travelled_m += stepRes.state.v * dt;
 
-    // 5. Tvåvägs lastfysik + IBC-vätskeskvalp
+    // 5. Tvåvägs lastfysik + IBC-vätskeskvalp (matar impulser & moment tillbaka till nästa 120 Hz-steg)
     const cargoStep = stepCargoDyn(
       d.cargoDyn,
       {
@@ -1188,6 +1302,8 @@ export class StlsHeadlessEngine {
       dt,
     );
     d.cargoDyn = cargoStep.state;
+    d.lastCargoRollImpulse_Nms = cargoStep.rollImpulse_Nms;
+    d.lastCargoPitchImpulse_Nms = cargoStep.pitchImpulse_Nms;
 
     d.slosh = stepSloshSystem(
       d.slosh,
@@ -1200,7 +1316,7 @@ export class StlsHeadlessEngine {
       dt,
     );
 
-    // 6. 4-punkts hyttfjädring (2:a ordningens mjuk hyttpendel)
+    // 6. 4-punkts hyttfjädring + luftfjädrad förarstol (~1,6 Hz, ζ ≈ 0,32)
     const cabRollTarget = stepRes.out.rollRad * 1.28 + clamp(stepRes.out.ay * 0.012, -0.06, 0.06);
     const cabPitchTarget = stepRes.out.pitchRad * 1.25 - clamp(stepRes.out.ax * 0.01, -0.05, 0.05) + suspOut.cabAccelZ_mps2 * 0.002;
     const kCab = 24;
@@ -1209,6 +1325,12 @@ export class StlsHeadlessEngine {
     d.cabRoll_rad += d.cabRollVel * dt;
     d.cabPitchVel += (kCab * (cabPitchTarget - d.cabPitch_rad) - cCab * d.cabPitchVel) * dt;
     d.cabPitch_rad += d.cabPitchVel * dt;
+
+    const omegaSeat = 10.0; // ~1,6 Hz luftfjädrad Volvo/Scania-förarstol
+    const seatDriveAccel = -clamp(suspOut.cabAccelZ_mps2, -12, 12) + (bridgeJointBump ? -4.5 : 0);
+    const seatAcc = seatDriveAccel - 2 * 0.34 * omegaSeat * d.cabSeatVel - omegaSeat * omegaSeat * d.cabSeatHeave_m;
+    d.cabSeatVel += seatAcc * dt;
+    d.cabSeatHeave_m = clamp(d.cabSeatHeave_m + d.cabSeatVel * dt, -0.055, 0.055);
 
     // 7. Fullständig svensk ruttloop: väghändelser, ATK, BK2-bro, Poliskontroll, Stopp 1, Stopp 2 & IDM AI-trafik
     if (d.route) {
@@ -1546,6 +1668,7 @@ export class StlsHeadlessEngine {
       driveInput.reverse,
       elevY,
       windSpeed,
+      windDir_rad,
       gravelLevel,
       weatherWetness,
       weatherFogBoost,
@@ -1573,6 +1696,7 @@ export class StlsHeadlessEngine {
     reverse: boolean,
     elevY: number,
     windSpeed_ms: number,
+    windDir_rad: number,
     gravelLevel: number,
     weatherWetness: number,
     weatherFogBoost: number,
@@ -1626,6 +1750,13 @@ export class StlsHeadlessEngine {
             ? 0
             : d.suspension.tag.z - d.suspension.heave_m;
       const isTwin = ax.twinTyres === true;
+      const deflL = computeTyreDeflection(left_kg, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m;
+      const deflR = computeTyreDeflection(right_kg, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m;
+      const track_m = (ax.trackWidth_mm ?? (isFront ? 2040 : 1850)) / 1000;
+      const liftBoost = !lifted && left_kg <= 10 ? 0.045 : !lifted && right_kg <= 10 ? -0.045 : 0;
+      const axleRoll_rad = lifted
+        ? 0
+        : clamp((deflR - deflL) / track_m + (out?.rollRad ?? 0) * 0.22 + liftBoost, -0.14, 0.14);
 
       return {
         id: ax.id,
@@ -1639,9 +1770,11 @@ export class StlsHeadlessEngine {
         steerRight_rad: steerR,
         wheelSpin_rad: lifted ? 0 : wheelSpin,
         suspensionCompression_m: clamp(comp, -0.11, 0.11),
-        tyreDeflectionLeft_m: computeTyreDeflection(left_kg, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m,
-        tyreDeflectionRight_m: computeTyreDeflection(right_kg, DRIVE_TEST.wheelRadius_m, isTwin).deflection_m,
-        brakeTemp_C: out?.brakeTemp_C ?? DRIVE_TEST.ambientTemp_C,
+        tyreDeflectionLeft_m: deflL,
+        tyreDeflectionRight_m: deflR,
+        axleRoll_rad,
+        brakeTemp_C: out?.brakeTemp_C ?? d.ambientTemp_C,
+        tyreTemp_C: out?.tyreTemp_C ?? d.ambientTemp_C,
         load_kg,
         leftLoad_kg: left_kg,
         rightLoad_kg: right_kg,
@@ -1793,6 +1926,9 @@ export class StlsHeadlessEngine {
     d.pendingAudioCue = 'none';
     const curContract = d.spec.activeContract ?? this.activeContract ?? null;
 
+    const muL = out?.muLeft ?? ROAD[this.roadSurface].mu;
+    const muR = out?.muRight ?? ROAD[this.roadSurface].mu;
+
     return {
       protocolVersion: STLS_ENGINE_PROTOCOL_VERSION,
       elapsed_s: d.elapsed_s,
@@ -1803,6 +1939,7 @@ export class StlsHeadlessEngine {
       chassisPitch_rad: out?.pitchRad ?? 0,
       cabRoll_rad: d.cabRoll_rad,
       cabPitch_rad: d.cabPitch_rad,
+      cabSeatHeave_m: d.cabSeatHeave_m,
       heave_m: d.suspension.heave_m,
       speed_ms: st.v,
       speed_kmh: st.v * 3.6,
@@ -1811,11 +1948,23 @@ export class StlsHeadlessEngine {
       beta_rad: out?.betaRad ?? 0,
       rpm: out?.rpm ?? st.rpm ?? 650,
       gear: out?.gear ?? st.gear ?? 1,
-      brakeTemp_C: out?.brakeTemp_C ?? DRIVE_TEST.ambientTemp_C,
+      brakeTemp_C: out?.brakeTemp_C ?? d.ambientTemp_C,
       brakeFade: out?.brakeFade ?? 1,
+      tyreTemp_C: out?.tyreTemp_C ?? d.ambientTemp_C,
       airPressure_bar: out?.airPressure_bar ?? 10.5,
       steeringFeelTorque_Nm: out?.steeringFeel_Nm ?? 0,
       rollRatio: out?.rollRatio ?? null,
+      windSpeed_ms,
+      windDir_rad,
+      muLeft: muL,
+      muRight: muR,
+      splitMuActive: Math.abs(muL - muR) >= 0.12,
+      skidMode: out?.skidMode ?? 'none',
+      sloshIntensity: d.slosh.peakIntensity,
+      waterDepth_mm,
+      blowoutWheel: out?.blowout ?? d.activeBlowout,
+      bridgeJointBump: d.lastBridgeJointBump,
+      fuelRate_lPer100km: out?.fuelPer100km ?? null,
       absActive: out?.absActive ?? false,
       asrActive: out?.asrActive ?? false,
       escActive: out?.escActive ?? false,

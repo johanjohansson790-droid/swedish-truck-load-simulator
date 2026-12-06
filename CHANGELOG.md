@@ -1,5 +1,20 @@
 # Versionshistorik
 
+## 2.18.0 – 2026-12-06
+
+**"Nästa generations 120 Hz-fysik i `@stls/core` (Sidvind, tvåvägs IBC-skvalp, Split-μ, klimat-°C, luftfjädrad förarstol & live-punktering)"** — kopplar samman projektets samtliga verifierade fysikmodeller till 100 % i den motoroberoende 120 Hz-kärnan (`src/engine/headlessSession.ts`, `src/engine/protocol.ts`, `src/ui/ue5Bridge.ts`) för både grundspelet och UE 5.8 PC-versionen.
+
+* **Tvåvägs IBC-vätskeskvalp & godskollisionsimpulser (`src/engine/headlessSession.ts`):**
+  * Korrigerade parametern `totalVehicleMass_kg` i `initSloshSystem(...)` (tidigare mottog den `floorHeight_m`) och kopplade tillbaka `slosh.rollTorque_Nm`, `slosh.pitchTorque_Nm`, `slosh.cogShiftX_m/Y_m` samt `cargoStep.rollImpulse_Nms/pitchImpulse_Nms` direkt in i 4-DOF `stepDrive`.
+* **Aerodynamisk sidvind & stormbyar på dragbilen (`computeWindForces` + `gustAtTime`):**
+  * Öppna broar och blåsiga fjällpass påverkar nu även dragbilens skåp/hytt med verklig sidokraft, girmoment, krängningsmoment och luftmotstånd.
+* **Sann vänster/höger hjulspårssampling, broskarvar, Split-μ & svenskt klimat:**
+  * ISO 8608-vägprofilen samplas separat för vänster och höger hjulspår (`±halfTrack`), broskarvar (`bridgeJoints_s`) ger distinkta fjädrings- och kamerastötar (`bridgeJointBump`), utglidning mot snö-/grusvägren ger asymmetrisk `muLeft` ≠ `muRight` (`splitMuActive`) som aktiverar EBS GMA-girmomentkompensation, och svensk klimattemperatur (`-12 °C` Vinterfjället, `+2 °C` Norrland, `+11–14 °C` E4/Kaj) styr däck- och bromstermik.
+* **Luftfjädrad förarstol, axelrullning & live däckpunktering (`triggerBlowout`):**
+  * 2:a ordningens luftfjädrad förarstol (`cabSeatHeave_m`, ~1,6 Hz, `ζ = 0,34`), fysisk sidolutning per axel (`axleRoll_rad`) samt valfri live-däckpunktering (`triggerBlowout('FL'|'FR'|'RL'|'RR'|'none')` & `window.__stlsUe5TriggerBlowout`).
+  * Utökat `StlsDriveFrameSnapshot` & `StlsAxleVisualState` med `axleRoll_rad`, `tyreTemp_C`, `cabSeatHeave_m`, `windSpeed_ms`, `windDir_rad`, `muLeft`, `muRight`, `splitMuActive`, `skidMode`, `sloshIntensity`, `waterDepth_mm`, `blowoutWheel`, `bridgeJointBump` och `fuelRate_lPer100km`.
+* **Verifiering:** `npx tsc --noEmit` (0 fel), `npm run lint` (0 fel, 0 varningar), **1 367 tester i 72 testfiler** (3 nya djupgående fysiktester i `tests/engine-protocol.test.ts`), `npm run build`, `npm run build:single`, `npm run export:ue5` samt `python3 scripts/verify-ue5-webui.py` (`RGBA=(0,0,0,0)`, 0 fel).
+
 ## 2.17.0 – 2026-12-06
 
 **"Full UE 5.8 grundspelsparitet i `@stls/core` & CEF-bryggan"** — ger `StlsHeadlessEngine` och `src/ui/ue5Bridge.ts` 1:1-paritet med hela grundspelets rutt-, provbane-, truck- och karriärloop (samt synkar `VERSION` i `package.json`, `desktop/package.json` och `src/ui/App.tsx` till `2.17.0`).

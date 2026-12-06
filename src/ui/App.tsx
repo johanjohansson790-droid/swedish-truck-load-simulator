@@ -126,7 +126,7 @@ import {
 // 3D-scenen (three.js) laddas som egen del så att menyerna syns direkt.
 const Scene3D = lazy(() => import('./three/Scene3D'));
 
-const VERSION = '2.17.0';
+const VERSION = '2.18.0';
 
 type Menu = AppMenu;
 
